@@ -183,6 +183,9 @@ type MemoryConfig struct {
 	SearchMaxHits int `yaml:"search_max_hits"`
 	// PromptMaxTopics is the maximum number of note topics in the system prompt.
 	PromptMaxTopics int `yaml:"prompt_max_topics"`
+	// Notifications selects the change line after a review or a chat turn: off, on, or
+	// verbose. An empty value acts as on.
+	Notifications string `yaml:"notifications"`
 }
 
 // ReviewConfig sets the background memory and skill review.
@@ -764,6 +767,7 @@ func Default() Config {
 			ReadMaxChars:        32000,
 			SearchMaxHits:       8,
 			PromptMaxTopics:     40,
+			Notifications:       "on",
 		},
 		Review: ReviewConfig{MaxRounds: 16, MaxConcurrent: 2, MinUserTurns: 6},
 		Skills: SkillsConfig{

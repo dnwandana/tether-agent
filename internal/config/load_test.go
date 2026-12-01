@@ -166,6 +166,7 @@ func TestValidateEnums(t *testing.T) {
 		{func(c *Config) { c.Cron.MissedRuns = "x" }, "cron.missed_runs"},
 		{func(c *Config) { c.Telegram.Streaming.Transport = "x" }, "telegram.streaming.transport"},
 		{func(c *Config) { c.Telegram.ToolProgress = "x" }, "telegram.tool_progress"},
+		{func(c *Config) { c.Memory.Notifications = "loud" }, "memory.notifications"},
 		{func(c *Config) { c.Providers["fallback"] = Provider{Format: "x"} }, "providers.fallback.format"},
 	}
 	for _, tc := range cases {
@@ -189,6 +190,29 @@ func TestValidateListsAllowedValues(t *testing.T) {
 	err := c.Validate()
 	if err == nil || !strings.Contains(err.Error(), "manual | smart | off") || !strings.Contains(err.Error(), `"auto"`) {
 		t.Fatal(err)
+	}
+}
+
+// TestMemoryNotificationsLoad loads each value of memory.notifications from YAML text. The
+// plain YAML word off must decode to the string "off", not to a bool.
+func TestMemoryNotificationsLoad(t *testing.T) {
+	for _, v := range []string{"off", "on", "verbose"} {
+		c, err := Load(writeTemp(t, minimal+"memory:\n  notifications: "+v+"\n"), mapEnv(nil))
+		if err != nil {
+			t.Fatalf("%s: %v", v, err)
+		}
+		eq(t, c.Memory.Notifications, v)
+	}
+	c, err := Load(writeTemp(t, minimal), mapEnv(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, c.Memory.Notifications, "on")
+	for _, bad := range []string{"loud", `""`} {
+		_, err := Load(writeTemp(t, minimal+"memory:\n  notifications: "+bad+"\n"), mapEnv(nil))
+		if err == nil || !strings.Contains(err.Error(), "memory.notifications") {
+			t.Fatalf("%s: got %v", bad, err)
+		}
 	}
 }
 

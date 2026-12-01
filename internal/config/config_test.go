@@ -28,6 +28,7 @@ func TestDefaultsMatchSpec(t *testing.T) {
 	eq(t, c.Memory.MemoryCharLimit, 2200)
 	eq(t, c.Memory.UserCharLimit, 1375)
 	eq(t, c.Memory.ReviewIntervalTurns, 10)
+	eq(t, c.Memory.Notifications, "on")
 	eq(t, c.Skills.ReviewIntervalToolRounds, 10)
 	eq(t, c.Skills.Guard, true)
 	eq(t, c.Web.SearchBackend, "duckduckgo")

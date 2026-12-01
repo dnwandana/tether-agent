@@ -186,6 +186,7 @@ stays with no parent.
 | `memory.user_char_limit` | `1375` | The maximum size of `memory/user_profile.md`, in characters. |
 | `memory.rules_char_limit` | `1000` | The maximum size of `memory/rules.md`, in characters. The owner rules load first in the system prompt. A rule that does not fit is refused. It does not go to a note. A value of 0 or less uses the default. |
 | `memory.review_interval_turns` | `10` | A background memory review starts after this number of user turns. `0` stops the reviews. |
+| `memory.notifications` | `on` | `off` sends no line after a review or a chat turn. `on` sends one silent line with the kind of each change after a review. `verbose` also shows the new text, and a chat turn with a memory write also sends the line. A held write always sends its card. Undo goes through `/memory log` and `/skills log`. With `on`, a chat-turn write shows only as the tool status line, and with `telegram.tool_progress: off` or `telegram.cleanup_progress: true` it shows in no message. |
 | `memory.entry_max_chars` | `4000` | The maximum length of one memory entry, in characters. The memory threat scan uses the same limit. The minimum is 100. |
 | `memory.lock_wait_s` | `30` | The maximum time that a memory change waits for the file lock, in seconds. The minimum is 1. The maximum is 2592000. |
 | `memory.read_max_chars` | `32000` | The maximum length of the result of a memory `read` action, in characters. The minimum is 1000. |
