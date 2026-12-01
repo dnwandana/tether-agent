@@ -184,10 +184,10 @@ skill, and `tether skills restore <name>` brings an archived skill back.
 ## Memory
 
 The agent keeps three memory files in `~/.tether/memory/`: `rules.md` holds your standing
-rules, `memory.md` holds facts, and `user_profile.md` holds facts about you. Each change sends a
-card with an Undo button. `/memory` shows the files, `/memory log` shows the last changes, and
-`/memory tidy` merges entries. A memory write after outside content, for example a web page,
-waits for your answer in `/memory held`.
+rules, `memory.md` holds facts, and `user_profile.md` holds facts about you. A background review
+sends one silent line with its changes. `/memory log` shows the last changes and undoes one.
+`/memory` shows the files, and `/memory tidy` merges entries. A memory write after outside
+content, for example a web page, waits for your answer in `/memory held`.
 
 ## Architecture
 

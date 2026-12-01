@@ -325,7 +325,8 @@ Set `telegram.cleanup_progress: true` to delete the status message after a succe
 ### Goal and plan messages
 
 A goal turn and a task list send their own messages. These messages are silent, so they do not
-ring the phone. They are never in a status message. See [Goals](Goals).
+ring the phone. They are never in a status message. See [Goals](Goals). The memory change line
+after a review is also silent.
 
 - At the start of each goal turn, the goal line goes out as its own message: "↻ Goal n/max:
   reason", "↻ Goal n/max: retry after a failed turn.", or "▶ Goal barrier lifted — resuming."

@@ -66,9 +66,10 @@ go run ./cmd/tether gen-dashboard-hash       # writes internal/dashboard/dist/.s
      the running turn as a steer (`agent.SteerQueue`), and other messages wait in the queue.
   3. `agent.Agent.RunTurn` runs the loop. It saves each message as soon as the message exists.
      The `memory` and `skill_manage` tools put the ids of their changes into the env
-     (`tools.AddEdit`). The agent turns them into a `notices` row and an `agent.Notice` card, and
-     the gateway adds the buttons. A memory write after outside content waits for the owner
-     (`tools.HeldStore`).
+     (`tools.AddEdit`). The agent turns them into one silent line (`agent.Notice` with `Line`),
+     or, for a command or a held write, a `notices` row and a card, and the gateway adds the
+     buttons. `memory.notifications` controls the line. A memory write after outside content
+     waits for the owner (`tools.HeldStore`).
   4. When the session has an active goal, `goals.Manager` runs the after-turn step: the wait
      check, the gates, and the judge. On `continue`, the gateway adds a continuation turn to
      the end of the queue. The CLI runs it at once.

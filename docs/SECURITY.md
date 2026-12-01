@@ -766,12 +766,15 @@ active after `/new`, after a restart, and after a model change.
   Before the rules, the scan applies Unicode NFKC and folds lookalike letters, for example a
   Cyrillic І, to the Latin letter. The command gate uses the same fold table.
 - Known limit: the scan finds known phrases. A new wording of the same instruction passes.
-  For members, the control is the member toolsets and the review rule.
+  For members, the control is the member toolsets and the review rule. A review write to
+  `memory.md` from member messages, observed group messages, `terminal` output, or `read_file`
+  text is not held. With `memory.notifications: on`, the owner does not see the text of such a
+  write at once.
 - The topic list of the prompt leaves out each note topic whose name,
   with each `-` read as a space, has a finding of the memory threat scan.
   The agent logs a warning for it. The note file stays.
-- The card of a review write to `rules.md`, `memory.md`, or `user_profile.md` shows the full new
-  text, for example:
+- With `memory.notifications: verbose`, the line of a review write to `rules.md`, `memory.md`,
+  or `user_profile.md` shows the full new text, for example:
 
   ```text
   💾 Memory updated (replace)
@@ -782,6 +785,14 @@ active after `/new`, after a restart, and after a model change.
   The "Now" text and the quote of the owner are never cut. The "Was" text is cut at 300
   characters. A hidden character shows as a mark, for example `<U+200B>`. So the user sees each
   character that goes into the system prompt. A write to a note shows the topic of the note.
+- With `on` (the default), the line shows only the kind of change, and a chat-turn write sends
+  no line. `/memory log` shows 10 changes a page, newest first, cut at 60 characters, with
+  « Back and More ›. A write after web, browser, MCP, or subagent text always waits as a held
+  card.
+- Known limit: with `on`, a review write that comes from member messages, observed group
+  messages, `terminal` output, or `read_file` text reaches the prompt with no held card, and the
+  line shows no text. A chat-turn write to `rules.md` sends no line. Set
+  `memory.notifications: verbose` to see the text of each such write.
 - The memory store reads `rules.md`, `memory.md`, `user_profile.md`, and the notes only as regular files. It
   does not follow a symbolic link, and it does not open a FIFO or a device. All reads and writes of
   notes stay in the `notes/` folder that the store examined, also when a link replaces the folder
@@ -789,7 +800,8 @@ active after `/new`, after a restart, and after a model change.
 - `<data>/memory/rules.md`, `<data>/memory/memory.md`, and `<data>/memory/user_profile.md` are
   protected paths.
   `write_file` and `patch` refuse them, and a shell write to them needs an approval. So the
-  `memory` tool, with its scan and its notice, is the only normal writer.
+  `memory` tool, with its scan and its change line (`memory.notifications`), is the only
+  normal writer.
   `<data>/memory/notes/` stays writable.
 - When Tether Agent builds the system prompt, it scans each entry of the three files again. An
   entry with a finding, or an entry over 4000 characters, does not go into the prompt. The

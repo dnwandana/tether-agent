@@ -166,6 +166,7 @@ These keys are the ones that most users change. The full list is in
 | `context.compact_at_tokens` | `200000` | Compaction also starts when the context is above this number of tokens. `0` turns the cap off. Another value must be from 50000 to 2147483647. |
 | `context.tool_output_max_chars` | `50000` | A longer tool output keeps its head and tail. The full output goes to a spill file. |
 | `memory.review_interval_turns` | `10` | A background memory review starts after this number of user turns. `0` stops the reviews. |
+| `memory.notifications` | `on` | `off` sends no line after a review or a chat turn. `on` sends one silent line with the kind of each change after a review. `verbose` also shows the new text, and a chat turn with a memory write also sends the line. A held write always sends its card. Undo goes through `/memory log` and `/skills log`. |
 | `memory.rules_char_limit` | `1000` | The maximum size of the owner rules file, `memory/rules.md`, in characters. The owner rules load first in the system prompt. A rule that does not fit is refused. |
 | `skills.review_max_changes` | `3` | The maximum number of skill changes in one background review. The review refuses each change after this number. |
 | `skills.history_keep` | `5` | The number of copies that `skills/.history/` keeps for each skill. The copies let you undo a skill change. |

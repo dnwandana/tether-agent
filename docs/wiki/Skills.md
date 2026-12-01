@@ -87,11 +87,11 @@ The file tools cannot write in `~/.tether/skills/`. Only `skill_manage` can writ
 
 After a number of tool rounds, a background review reads the conversation again. The default is
 10 rounds (`skills.review_interval_tool_rounds`). The review can create or patch a skill, so the
-agent learns from the work. You see one card after the answer with each change of the review,
-and an ↩ Undo button. The review has these limits:
+agent learns from the work. You see one silent line after the answer with each change of the
+review. `/skills log` and `/skills undo` undo a change. The review has these limits:
 
 - Before each change of `skill_manage`, the program copies the skill folder to
-  `skills/.history/`. `/skills log` shows the copies, and `/skills undo` restores one.
+  `skills/.history/`. `/skills log` shows the copies, 10 a page, and `/skills undo` restores one.
 - A review makes at most 3 skill changes (`skills.review_max_changes`). The next change is
   refused before it runs.
 - A review cannot change a bundled skill or a skill from the hub. A chat turn can, when you ask.
@@ -246,7 +246,7 @@ activity is the newest read, the newest change from a chat turn or from you, or 
 that the curator saw the skill.
 
 After a run that archived a skill, you get a 🗂 Skill curator card in Telegram, with
-↩ Restore all, Restore one ›, and ✓ OK. A `skill_view` of an archived skill answers that it is
+↩ Restore all and Restore one ›. A `skill_view` of an archived skill answers that it is
 archived, so the agent does not write it again. Send `/skills restore <name>` or run
 `tether skills restore <name>` to get it back. Set `skills.curator.enabled` to `false` to stop
 the curator.

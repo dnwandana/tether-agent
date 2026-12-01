@@ -133,9 +133,10 @@ each channel.
 An answered card leaves a one-line record in the chat. The record lasts until the gateway
 restarts. The approval log keeps the permanent record.
 
-A change notice of memory or skills shows as text with command lines, for example
-`Undo: /notice undo 42.a3f1`, and has no buttons. The skill curator card and the held memory
-writes go to Telegram only. With no Telegram, `/memory held` and `/skills archived` show them.
+The memory change line shows as text. A `/memory delete`, `/memory tidy`, or saved held write
+card shows as text with command lines, for example `Undo: /notice undo 42.a3f1`. The skill
+curator card and the held memory writes go to Telegram only. With no Telegram, `/memory held`
+and `/skills archived` show them.
 
 The pages update by themselves when the data changes, when the page connects again, and when
 you come back to the tab. Each page header shows the time of the last update and the Refresh button.
