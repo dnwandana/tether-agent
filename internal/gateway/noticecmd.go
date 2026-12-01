@@ -454,7 +454,8 @@ type cardAction struct {
 }
 
 // CardReply returns the reply of a change card: its text with the buttons of its state. A
-// channel with no buttons gets the commands as lines after the text.
+// channel with no buttons gets the commands as lines after the text. A card has no OK
+// button. /notice ok still answers an old card.
 func CardReply(n learn.Notice, interactive bool) Reply {
 	ref := noticeRef{id: n.ID, stamp: n.Stamp}.String()
 	curator := len(n.Items) > 0
@@ -469,7 +470,6 @@ func CardReply(n learn.Notice, interactive bool) Reply {
 		undo, all, one = "Restore", "Restore all", "Restore one"
 	}
 	undoCmd := "/notice undo " + ref
-	ok := cardAction{label: "✓ OK", cmd: "/notice ok " + ref, line: "OK", text: "/notice ok " + ref}
 	var acts []cardAction
 	switch {
 	case held && n.State == "open":
@@ -479,7 +479,7 @@ func CardReply(n learn.Notice, interactive bool) Reply {
 		}
 	case held:
 	case n.State == "open" && len(n.Items) <= 1:
-		acts = []cardAction{{"↩ " + undo, undoCmd, undo, undoCmd}, ok}
+		acts = []cardAction{{"↩ " + undo, undoCmd, undo, undoCmd}}
 	case n.State == "open":
 		line := undo
 		if curator {
@@ -488,13 +488,11 @@ func CardReply(n learn.Notice, interactive bool) Reply {
 		acts = []cardAction{
 			{"↩ " + all, undoCmd, line, undoCmd},
 			{one + " ›", "/notice pick " + ref, one, undoCmd + " <n>"},
-			ok,
 		}
 	case n.State == "undone":
 		if !curator {
 			acts = append(acts, cardAction{"↪ Redo", "/notice redo " + ref, "Redo", "/notice redo " + ref})
 		}
-		acts = append(acts, ok)
 	}
 	if len(acts) == 0 {
 		return Reply{Text: n.Text}

@@ -257,6 +257,9 @@ func TestCuratorCardGoesToOwner(t *testing.T) {
 		!slices.Equal(n.Items, []learn.NoticeItem{{Kind: "archive", ID: f.ID}}) {
 		t.Fatalf("%+v", n)
 	}
+	if r := gateway.CardReply(n, true); len(r.Buttons) != 1 || r.Buttons[0][0].Text != "↩ Restore" {
+		t.Fatalf("the curator card must have only ↩ Restore: %+v", r.Buttons)
+	}
 	mu.Lock()
 	sent := strings.Join(*calls, " ")
 	mu.Unlock()

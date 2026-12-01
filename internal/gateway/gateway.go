@@ -99,6 +99,10 @@ type Renderer interface {
 // it gets the text of a Reply only.
 type ReplyRenderer interface{ AckReply(r Reply) }
 
+// SilentAcker is a Renderer that can send a text with no sound. sendCard uses it for a
+// change line when the renderer has no AckReply.
+type SilentAcker interface{ AckSilent(text string) }
+
 // AckHandle edits a busy ack that was sent.
 type AckHandle interface {
 	// MsgID returns the message ID of the ack.
@@ -930,7 +934,7 @@ func (g *Gateway) turn(ctx context.Context, p *pendingTurn) (end turnEnd) {
 	op := g.markerUpsertOp(ks, p.in.Key)
 	g.mu.Unlock()
 	g.sendMarker(op)
-	// A review notice goes out as its own message after the answer.
+	// A change line or a change card goes out as its own message after the answer.
 	turnUser := senderOf(p.in)
 	if p.system {
 		turnUser = ""
@@ -963,35 +967,70 @@ func (g *Gateway) turn(ctx context.Context, p *pendingTurn) (end turnEnd) {
 	return end
 }
 
-// sendCard sends a change card of a turn. A card with a notices row gets buttons. A card in
-// a group that has a member goes to the private chat of the owner. A send with no
-// AckReply, or a turn with no user, gets the commands as lines, because no button can
-// bind to a user there.
+// sendCard sends a change line or a change card of a turn. A line has no buttons and goes
+// out with no sound. A card with a notices row gets buttons. In a Telegram group that has a
+// member, the line or the card goes to the private chat of the owner, and no notice text
+// goes to the group. A send with no AckReply, or a card of a turn with no user, gets the
+// commands as lines, because no button can bind to a user there.
 func (g *Gateway) sendCard(ctx context.Context, in Inbound, r Renderer, user string, n agent.Notice) {
 	l := g.Deps.Learn
-	if n.ID == 0 || l == nil || l.Notices == nil {
-		r.Ack(n.Text)
-		return
-	}
-	ln, err := l.Notices.Get(ctx, n.ID)
-	if err != nil {
-		g.logger().Error("gateway: cannot read the notice of a card", "notice", n.ID, "err", err.Error())
-		r.Ack(n.Text)
-		return
-	}
-	if in.Source == "telegram" && l.GroupHasMember != nil && l.SendPrivate != nil && l.GroupHasMember(ctx, in.Key) {
-		err := l.SendPrivate(ctx, in.Key, CardReply(ln, true))
-		if err == nil {
-			r.Ack("Sent to your private chat.")
+	group := in.Source == "telegram" && l != nil && l.GroupHasMember != nil && l.SendPrivate != nil &&
+		l.GroupHasMember(ctx, in.Key)
+	if n.Line {
+		if group {
+			g.sendPrivate(ctx, in.Key, Reply{Text: n.Text, Silent: true})
 			return
 		}
-		g.logger().Error("gateway: cannot send a card to the private chat", "key", in.Key, "err", err.Error())
-	}
-	if rr, ok := r.(ReplyRenderer); ok && user != "" {
-		rr.AckReply(CardReply(ln, true))
+		ackLine(r, n.Text)
 		return
 	}
-	r.Ack(CardReply(ln, false).Text)
+	if n.ID != 0 && l != nil && l.Notices != nil {
+		ln, err := l.Notices.Get(ctx, n.ID)
+		if err == nil {
+			rr, isReply := r.(ReplyRenderer)
+			switch {
+			case group:
+				if g.sendPrivate(ctx, in.Key, CardReply(ln, true)) {
+					r.Ack("Sent to your private chat.")
+				}
+			case isReply && user != "":
+				rr.AckReply(CardReply(ln, true))
+			default:
+				r.Ack(CardReply(ln, false).Text)
+			}
+			return
+		}
+		g.logger().Error("gateway: cannot read the notice of a card", "notice", n.ID, "err", err.Error())
+	}
+	// A card with no row, or with a row that cannot be read, has no buttons.
+	if group {
+		g.sendPrivate(ctx, in.Key, Reply{Text: n.Text})
+		return
+	}
+	r.Ack(n.Text)
+}
+
+// sendPrivate sends rep to the private chat of the owner. It logs a failed send with the
+// session key and reports whether the send worked.
+func (g *Gateway) sendPrivate(ctx context.Context, key string, rep Reply) bool {
+	if err := g.Deps.Learn.SendPrivate(ctx, key, rep); err != nil {
+		g.logger().Error("gateway: cannot send a notice to the private chat", "key", key, "err", err.Error())
+		return false
+	}
+	return true
+}
+
+// ackLine sends a change line with no sound and no buttons.
+func ackLine(r Renderer, text string) {
+	if rr, ok := r.(ReplyRenderer); ok {
+		rr.AckReply(Reply{Text: text, Silent: true})
+		return
+	}
+	if sa, ok := r.(SilentAcker); ok {
+		sa.AckSilent(text)
+		return
+	}
+	r.Ack(text)
 }
 
 // BusyCommandReply is the reply to a command that cannot run while the key is busy. %s is
@@ -1197,6 +1236,9 @@ func (s *sendRenderer) Boundary()                {}
 
 func (s *sendRenderer) Ack(text string) { s.send(text) }
 
+// AckSilent sends text with no sound.
+func (s *sendRenderer) AckSilent(text string) { s.sendOut(Outbound{Text: text, NoSound: true}) }
+
 func (s *sendRenderer) Notice(text string) { s.send(text) }
 
 // GoalLine sends the line as its own message. The turn has no status bubble, so the line
@@ -1211,11 +1253,13 @@ func (s *sendRenderer) Done(final string, err error) {
 	s.send(final)
 }
 
-func (s *sendRenderer) send(text string) {
-	if strings.TrimSpace(text) == "" {
+func (s *sendRenderer) send(text string) { s.sendOut(Outbound{Text: text}) }
+
+func (s *sendRenderer) sendOut(msg Outbound) {
+	if strings.TrimSpace(msg.Text) == "" {
 		return
 	}
-	if err := s.ch.Send(context.WithoutCancel(s.ctx), s.to, Outbound{Text: text}); err != nil {
+	if err := s.ch.Send(context.WithoutCancel(s.ctx), s.to, msg); err != nil {
 		s.log.Error("gateway: cannot send the message", "source", s.to.Source, "chat", s.to.ChatID, "err", err.Error())
 	}
 }

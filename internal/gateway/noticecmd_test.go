@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -51,10 +52,11 @@ func (f *noticeHist) MarkUndone(_ context.Context, id, undoID int64) error {
 	return nil
 }
 
-func (f *noticeHist) Recent(context.Context, int) ([]memory.Edit, error) { return nil, nil }
-func (f *noticeHist) Blocked(context.Context, string) (bool, error)      { return false, nil }
-func (f *noticeHist) AddBlock(context.Context, memory.Block) error       { return nil }
-func (f *noticeHist) ClearBlock(context.Context, string) error           { return nil }
+func (f *noticeHist) RecentPage(context.Context, int, int) ([]memory.Edit, error) { return nil, nil }
+func (f *noticeHist) Recent(context.Context, int) ([]memory.Edit, error)          { return nil, nil }
+func (f *noticeHist) Blocked(context.Context, string) (bool, error)               { return false, nil }
+func (f *noticeHist) AddBlock(context.Context, memory.Block) error                { return nil }
+func (f *noticeHist) ClearBlock(context.Context, string) error                    { return nil }
 func (f *noticeHist) DeleteBlockOf(_ context.Context, editID int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -150,7 +152,7 @@ func TestNoticeUndoOne(t *testing.T) {
 	if !strings.HasSuffix(r.Text, "\n↩ Undone.") || !r.Edit {
 		t.Fatalf("%+v", r)
 	}
-	want := [][]Button{{{"↪ Redo", "/notice redo " + ref(n)}}, {{"✓ OK", "/notice ok " + ref(n)}}}
+	want := [][]Button{{{"↪ Redo", "/notice redo " + ref(n)}}}
 	if !reflect.DeepEqual(r.Buttons, want) {
 		t.Fatalf("%+v", r.Buttons)
 	}
@@ -359,7 +361,7 @@ func TestNoticeArchiveRestore(t *testing.T) {
 		t.Fatal(s)
 	}
 	got := lastSent(t, e.sent)
-	if !strings.HasSuffix(got.Text, "\n↩ Undone.") || len(got.Buttons) != 1 || got.Buttons[0][0].Text != "✓ OK" {
+	if !strings.HasSuffix(got.Text, "\n↩ Undone.") || got.Buttons != nil {
 		t.Fatalf("%+v", got)
 	}
 }
@@ -414,13 +416,13 @@ func TestCardReplyButtons(t *testing.T) {
 		n    learn.Notice
 		want [][]Button
 	}{
-		"one":       {one, [][]Button{b("↩ Undo", "/notice undo 42.a3f1"), b("✓ OK", "/notice ok 42.a3f1")}},
-		"two":       {two, [][]Button{b("↩ Undo all", "/notice undo 42.a3f1"), b("Undo one ›", "/notice pick 42.a3f1"), b("✓ OK", "/notice ok 42.a3f1")}},
-		"undone":    {undone, [][]Button{b("↪ Redo", "/notice redo 42.a3f1"), b("✓ OK", "/notice ok 42.a3f1")}},
+		"one":       {one, [][]Button{b("↩ Undo", "/notice undo 42.a3f1")}},
+		"two":       {two, [][]Button{b("↩ Undo all", "/notice undo 42.a3f1"), b("Undo one ›", "/notice pick 42.a3f1")}},
+		"undone":    {undone, [][]Button{b("↪ Redo", "/notice redo 42.a3f1")}},
 		"kept":      {kept, nil},
-		"curator":   {cur, [][]Button{b("↩ Restore", "/notice undo 42.a3f1"), b("✓ OK", "/notice ok 42.a3f1")}},
-		"curator2":  {curTwo, [][]Button{b("↩ Restore all", "/notice undo 42.a3f1"), b("Restore one ›", "/notice pick 42.a3f1"), b("✓ OK", "/notice ok 42.a3f1")}},
-		"curUndone": {curUndone, [][]Button{b("✓ OK", "/notice ok 42.a3f1")}},
+		"curator":   {cur, [][]Button{b("↩ Restore", "/notice undo 42.a3f1")}},
+		"curator2":  {curTwo, [][]Button{b("↩ Restore all", "/notice undo 42.a3f1"), b("Restore one ›", "/notice pick 42.a3f1")}},
+		"curUndone": {curUndone, nil},
 		"held":      {held, [][]Button{b("❌ Drop", "/notice drop 42.a3f1"), b("✅ Save", "/notice save 42.a3f1")}},
 	} {
 		r := CardReply(tc.n, true)
@@ -433,15 +435,15 @@ func TestCardReplyButtons(t *testing.T) {
 func TestCardReplyLines(t *testing.T) {
 	n := learn.Notice{ID: 42, Stamp: "a3f1", Text: "T", State: "open", Items: []learn.NoticeItem{{Kind: "memory", ID: 1}}}
 	r := CardReply(n, false)
-	if r.Text != "T\n\nUndo: /notice undo 42.a3f1\nOK: /notice ok 42.a3f1" || r.Buttons != nil {
+	if r.Text != "T\n\nUndo: /notice undo 42.a3f1" || r.Buttons != nil {
 		t.Fatalf("%q %+v", r.Text, r.Buttons)
 	}
 	n.Items = append(n.Items, learn.NoticeItem{Kind: "memory", ID: 2})
-	if r := CardReply(n, false); r.Text != "T\n\nUndo: /notice undo 42.a3f1\nUndo one: /notice undo 42.a3f1 <n>\nOK: /notice ok 42.a3f1" {
+	if r := CardReply(n, false); r.Text != "T\n\nUndo: /notice undo 42.a3f1\nUndo one: /notice undo 42.a3f1 <n>" {
 		t.Fatalf("%q", r.Text)
 	}
 	n.State = "undone"
-	if r := CardReply(n, false); r.Text != "T\n\nRedo: /notice redo 42.a3f1\nOK: /notice ok 42.a3f1" {
+	if r := CardReply(n, false); r.Text != "T\n\nRedo: /notice redo 42.a3f1" {
 		t.Fatalf("%q", r.Text)
 	}
 	n.State = "kept"
@@ -449,7 +451,11 @@ func TestCardReplyLines(t *testing.T) {
 		t.Fatalf("%q", r.Text)
 	}
 	cur := learn.Notice{ID: 42, Stamp: "a3f1", Text: "T", State: "open", Items: []learn.NoticeItem{{Kind: "archive", ID: 1}, {Kind: "archive", ID: 2}}}
-	if r := CardReply(cur, false); r.Text != "T\n\nRestore all: /notice undo 42.a3f1\nRestore one: /notice undo 42.a3f1 <n>\nOK: /notice ok 42.a3f1" {
+	if r := CardReply(cur, false); r.Text != "T\n\nRestore all: /notice undo 42.a3f1\nRestore one: /notice undo 42.a3f1 <n>" {
+		t.Fatalf("%q", r.Text)
+	}
+	cur.State = "undone"
+	if r := CardReply(cur, false); r.Text != "T" {
 		t.Fatalf("%q", r.Text)
 	}
 }
@@ -512,7 +518,7 @@ func TestTurnCardWithUserGivesButtons(t *testing.T) {
 	g := cardGateway(e)
 	r := &replyRec{}
 	g.sendCard(context.Background(), Inbound{Key: e.c.Key, Source: "telegram"}, r, "u1", agent.Notice{Text: n.Text, ID: n.ID, Stamp: n.Stamp})
-	if len(r.replies) != 1 || len(r.replies[0].Buttons) != 2 || len(r.acks) != 0 {
+	if len(r.replies) != 1 || len(r.replies[0].Buttons) != 1 || len(r.acks) != 0 {
 		t.Fatalf("%+v %q", r.replies, r.acks)
 	}
 }
@@ -525,17 +531,17 @@ func TestTurnCardGroupWithMember(t *testing.T) {
 	g := cardGateway(e)
 	r := &replyRec{}
 	g.sendCard(context.Background(), Inbound{Key: "telegram:group:9", Source: "telegram"}, r, "u1", agent.Notice{Text: n.Text, ID: n.ID, Stamp: n.Stamp})
-	if len(private) != 1 || len(private[0].Buttons) != 2 {
+	if len(private) != 1 || len(private[0].Buttons) != 1 {
 		t.Fatalf("%+v", private)
 	}
 	if len(r.acks) != 1 || r.acks[0] != "Sent to your private chat." || len(r.replies) != 0 {
 		t.Fatalf("%q %+v", r.acks, r.replies)
 	}
-	// A failed private send falls back to the topic.
+	// A failed private send sends nothing to the group.
 	e.c.Deps.Learn.SendPrivate = func(context.Context, string, Reply) error { return fmt.Errorf("blocked") }
 	r = &replyRec{}
 	g.sendCard(context.Background(), Inbound{Key: "telegram:group:9", Source: "telegram"}, r, "u1", agent.Notice{Text: n.Text, ID: n.ID, Stamp: n.Stamp})
-	if len(r.replies) != 1 {
+	if len(r.replies) != 0 || len(r.acks) != 0 {
 		t.Fatalf("%q %+v", r.acks, r.replies)
 	}
 }
@@ -588,5 +594,96 @@ func TestNoticeHeldAnswerKeepsCard(t *testing.T) {
 	run(t, e.c, "/notice show "+ref(n))
 	if r := lastSent(t, e.sent); r.Buttons != nil {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// A change line goes to AckReply with Silent and no buttons, also on a turn with no user and
+// with no learn deps. A SilentAcker gets AckSilent. Another renderer gets Ack.
+func TestTurnCardLineIsSilent(t *testing.T) {
+	e, _, _ := oneUserNotice(t)
+	g := cardGateway(e)
+	in := Inbound{Key: e.c.Key, Source: "telegram"}
+	line := agent.Notice{Text: "💾 Memory note updated (add): inbox-memory (2)", Line: true}
+	want := []Reply{{Text: line.Text, Silent: true}}
+	for _, user := range []string{"u1", ""} {
+		r := &replyRec{}
+		g.sendCard(context.Background(), in, r, user, line)
+		if !reflect.DeepEqual(r.replies, want) || len(r.acks) != 0 {
+			t.Fatalf("user %q: %+v %q", user, r.replies, r.acks)
+		}
+	}
+	bare := &Gateway{Deps: &Deps{}, Log: slog.New(slog.DiscardHandler)}
+	r := &replyRec{}
+	bare.sendCard(context.Background(), in, r, "u1", line)
+	if !reflect.DeepEqual(r.replies, want) || len(r.acks) != 0 {
+		t.Fatalf("no learn deps: %+v %q", r.replies, r.acks)
+	}
+	s := &silentRec{}
+	g.sendCard(context.Background(), in, s, "u1", line)
+	if !reflect.DeepEqual(s.silent, []string{line.Text}) || len(s.acks) != 0 {
+		t.Fatalf("%q %q", s.silent, s.acks)
+	}
+	p := &recRenderer{}
+	g.sendCard(context.Background(), in, p, "u1", line)
+	if !reflect.DeepEqual(p.acks, []string{line.Text}) {
+		t.Fatalf("%q", p.acks)
+	}
+}
+
+// In a group that has a member, no notice text goes to the group. A line goes to the private
+// chat with Silent and no "Sent to your private chat." line. A card with ID 0, or with a row
+// that cannot be read, goes to the private chat with no buttons. A failed private send logs
+// the session key and sends nothing to the group.
+func TestTurnCardGroupWithMemberKeepsTextPrivate(t *testing.T) {
+	e, n, _ := oneUserNotice(t)
+	var private []Reply
+	fail := false
+	e.c.Deps.Learn.GroupHasMember = func(context.Context, string) bool { return true }
+	e.c.Deps.Learn.SendPrivate = func(_ context.Context, _ string, r Reply) error {
+		if fail {
+			return fmt.Errorf("blocked")
+		}
+		private = append(private, r)
+		return nil
+	}
+	var buf bytes.Buffer
+	g := &Gateway{Deps: e.c.Deps, Log: slog.New(slog.NewTextHandler(&buf, nil))}
+	in := Inbound{Key: "telegram:group:9", Source: "telegram"}
+	line := agent.Notice{Text: "💾 Memory updated (add)", Line: true}
+	for _, tc := range []struct {
+		n    agent.Notice
+		want Reply
+	}{
+		{line, Reply{Text: line.Text, Silent: true}},
+		{agent.Notice{Text: "plain"}, Reply{Text: "plain"}},
+		{agent.Notice{Text: "lost", ID: 999, Stamp: "beef"}, Reply{Text: "lost"}},
+	} {
+		private = nil
+		r := &replyRec{}
+		g.sendCard(context.Background(), in, r, "u1", tc.n)
+		if !reflect.DeepEqual(private, []Reply{tc.want}) || len(r.acks) != 0 || len(r.replies) != 0 {
+			t.Fatalf("%+v: private %+v, group %q %+v", tc.n, private, r.acks, r.replies)
+		}
+	}
+	fail = true
+	for _, nn := range []agent.Notice{line, {Text: "plain"}, {Text: n.Text, ID: n.ID, Stamp: n.Stamp}} {
+		r := &replyRec{}
+		g.sendCard(context.Background(), in, r, "u1", nn)
+		if len(r.acks) != 0 || len(r.replies) != 0 {
+			t.Fatalf("%+v: group %q %+v", nn, r.acks, r.replies)
+		}
+	}
+	if !strings.Contains(buf.String(), "key=telegram:group:9") {
+		t.Fatalf("the log must name the session key:\n%s", buf.String())
+	}
+}
+
+// The CLI prints the text of a change line with no command lines.
+func TestCLICardTextLine(t *testing.T) {
+	e, _, _ := oneUserNotice(t)
+	c := &CLI{Deps: e.c.Deps}
+	line := agent.Notice{Text: "💾 Memory updated (add)", Line: true}
+	if got := c.cardText(context.Background(), line); got != line.Text {
+		t.Fatalf("%q", got)
 	}
 }

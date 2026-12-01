@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -626,5 +627,64 @@ func TestLeftoverSteerOfTwoSendersHasNoSender(t *testing.T) {
 	got := leftoverSteerUsers(t, sharedInb("k", "8", "a"), sharedInb("k", "7", "b"))
 	if !slices.Equal(got, []string{"7", ""}) {
 		t.Fatalf("%q", got)
+	}
+}
+
+// silentRec is a Renderer and a SilentAcker, but not a ReplyRenderer.
+type silentRec struct {
+	recRenderer
+	silent []string
+}
+
+func (r *silentRec) AckSilent(text string) {
+	r.mu.Lock()
+	r.silent = append(r.silent, text)
+	r.mu.Unlock()
+}
+
+// A line of a queued system turn goes out with no sound. Ack keeps the sound. sendRenderer
+// is not a ReplyRenderer, so the other cards keep their command lines there.
+func TestSendRendererAckSilent(t *testing.T) {
+	ch := &recChannel{sent: make(chan Outbound, 2)}
+	to := Target{Source: "telegram", ChatID: "42"}
+	s := &sendRenderer{ctx: context.Background(), ch: ch, to: to, log: slog.New(slog.DiscardHandler)}
+	var _ SilentAcker = s
+	if _, ok := any(s).(ReplyRenderer); ok {
+		t.Fatal("sendRenderer must not be a ReplyRenderer")
+	}
+	s.AckSilent("💾 Memory updated (add)")
+	if m := <-ch.sent; m.Text != "💾 Memory updated (add)" || !m.NoSound || ch.to != to {
+		t.Fatalf("%+v %+v", m, ch.to)
+	}
+	s.Ack("x")
+	if m := <-ch.sent; m.Text != "x" || m.NoSound {
+		t.Fatalf("%+v", m)
+	}
+	s.AckSilent(" \n ")
+	select {
+	case m := <-ch.sent:
+		t.Fatalf("an empty line must send nothing: %q", m.Text)
+	default:
+	}
+}
+
+// lazyRenderer passes AckSilent to an inner SilentAcker, else it calls Ack.
+func TestLazyRendererAckSilent(t *testing.T) {
+	inner := &silentRec{}
+	(&lazyRenderer{new: func() Renderer { return inner }}).AckSilent("a")
+	if !reflect.DeepEqual(inner.silent, []string{"a"}) || len(inner.acks) != 0 {
+		t.Fatalf("%q %q", inner.silent, inner.acks)
+	}
+	plain := &recRenderer{}
+	(&lazyRenderer{new: func() Renderer { return plain }}).AckSilent("b")
+	if !reflect.DeepEqual(plain.acks, []string{"b"}) {
+		t.Fatal(plain.acks)
+	}
+	// ackLine sees a ReplyRenderer first. A silent reply with no buttons still goes out with
+	// no sound when the inner renderer has no AckReply.
+	inner = &silentRec{}
+	ackLine(&lazyRenderer{new: func() Renderer { return inner }}, "c")
+	if !reflect.DeepEqual(inner.silent, []string{"c"}) || len(inner.acks) != 0 {
+		t.Fatalf("%q %q", inner.silent, inner.acks)
 	}
 }

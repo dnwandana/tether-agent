@@ -947,13 +947,27 @@ func (l *lazyRenderer) SetSession(id string) {
 	}
 }
 
-// AckReply sends r with its buttons when the inner renderer can show them, else r.Text.
+// AckReply sends r with its buttons when the inner renderer can show them, else r.Text. A
+// silent reply with no buttons keeps the silence through AckSilent.
 func (l *lazyRenderer) AckReply(r Reply) {
 	if rr, ok := l.get().(ReplyRenderer); ok {
 		rr.AckReply(r)
 		return
 	}
+	if r.Silent && len(r.Buttons) == 0 {
+		l.AckSilent(r.Text)
+		return
+	}
 	l.get().Ack(r.Text)
+}
+
+// AckSilent sends text with no sound when the inner renderer can, else with Ack.
+func (l *lazyRenderer) AckSilent(text string) {
+	if sa, ok := l.get().(SilentAcker); ok {
+		sa.AckSilent(text)
+		return
+	}
+	l.get().Ack(text)
 }
 
 // AckReplyHandle sends r with the inner renderer and returns its handle, or nil.

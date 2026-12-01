@@ -589,7 +589,7 @@ func (c *CLI) AgentTurn(ctx context.Context, sess *sessions.Session, text string
 	// A review notice, for example "💾 Memory updated", shows after the answer. A summary
 	// with several lines prints one dim line for each line.
 	notify, release := agent.HoldNotices(sink.Notices)
-	// A change card shows after the answer, as text with the command lines.
+	// A change line shows after the answer as its text. A change card shows as its text with the command lines.
 	card, releaseCards := agent.HoldCards(func(n agent.Notice) { sink.Notices(c.cardText(ctx, n)) })
 	// Only the first turn after a skill command is marked. A goal continuation of the loop
 	// has another text, and the field is empty then.
@@ -606,8 +606,9 @@ func (c *CLI) AgentTurn(ctx context.Context, sess *sessions.Session, text string
 	return res, err
 }
 
-// cardText returns the text of a change card for the CLI. A card with a notices row gets
-// the command lines of its buttons. Another card, or a failed read, gives the text of n.
+// cardText returns the text of a change line or a change card for the CLI. A card with a
+// notices row gets the command lines of its buttons. A line, another card, or a failed read
+// gives the text of n.
 func (c *CLI) cardText(ctx context.Context, n agent.Notice) string {
 	l := c.deps().Learn
 	if n.ID == 0 || l == nil || l.Notices == nil {

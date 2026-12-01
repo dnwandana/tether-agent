@@ -115,8 +115,9 @@ type TurnInput struct {
 	UserID string
 	Sink   agent.Sink
 	Steer  *agent.SteerQueue
-	// Notify receives the notices of the background reviews of the turn. Wrap the send
-	// function with agent.HoldNotices, so that a notice waits for the answer. It can be nil.
+	// Notify receives the notices of the background reviews of the turn, and the change
+	// line when Card is nil. Wrap the send function with agent.HoldNotices, so that a
+	// notice waits for the answer. It can be nil.
 	Notify func(text string)
 	// OnSteerRead runs after the agent reads the steer texts up to seq. It can be nil.
 	OnSteerRead func(seq uint64)
@@ -129,8 +130,9 @@ type TurnInput struct {
 	Owner bool
 	// Shared is true when all users of the chat or the topic share the session.
 	Shared bool
-	// Card receives the change cards of the turn. Wrap the send function with
-	// agent.HoldCards, so that a card waits for the answer. It can be nil.
+	// Card receives the change line and the change cards of the turn. Wrap the send
+	// function with agent.HoldCards, so that a line or a card waits for the answer. It can
+	// be nil.
 	Card func(agent.Notice)
 }
 
