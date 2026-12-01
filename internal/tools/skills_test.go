@@ -354,8 +354,9 @@ func (r *skillCopies) FinishCopy(id int64, h string) error { r.rows[id-1].HashAf
 func (r *skillCopies) GetCopy(id int64) (skills.Copy, error) {
 	return r.rows[id-1], nil
 }
-func (r *skillCopies) ListCopies(string, int) ([]skills.Copy, error) { return r.rows, nil }
-func (r *skillCopies) MarkCopyUndone(int64, int64) error             { return nil }
+func (r *skillCopies) ListCopies(string, int) ([]skills.Copy, error)  { return r.rows, nil }
+func (r *skillCopies) ListCopiesPage(int, int) ([]skills.Copy, error) { return nil, nil }
+func (r *skillCopies) MarkCopyUndone(int64, int64) error              { return nil }
 func (r *skillCopies) PruneCopies(string, int) ([]skills.Copy, error) {
 	return nil, nil
 }

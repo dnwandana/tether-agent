@@ -151,6 +151,15 @@ func (l *SkillLog) ListCopies(name string, limit int) ([]skills.Copy, error) {
 	return l.queryCopies(`SELECT `+copyCols+` FROM skill_copies WHERE name = ? ORDER BY id DESC LIMIT ?`, name, limit)
 }
 
+// ListCopiesPage returns the newest copies of all skills first after it skips offset copies.
+// A limit of 0 or less uses 10. An offset below 0 uses 0.
+func (l *SkillLog) ListCopiesPage(offset, limit int) ([]skills.Copy, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	return l.queryCopies(`SELECT `+copyCols+` FROM skill_copies ORDER BY id DESC LIMIT ? OFFSET ?`, limit, max(offset, 0))
+}
+
 // PruneCopies deletes the rows of name after the newest keep rows. It returns the deleted
 // rows, oldest first, so the caller can delete the copy folders. A keep of 0 or less
 // deletes nothing.

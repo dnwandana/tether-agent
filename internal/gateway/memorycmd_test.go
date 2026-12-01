@@ -29,6 +29,16 @@ func (h *memHist) Record(ctx context.Context, e memory.Edit) (int64, error) {
 	return h.noticeHist.Record(ctx, e)
 }
 
+func (h *memHist) RecentPage(_ context.Context, offset, limit int) ([]memory.Edit, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []memory.Edit
+	for i := len(h.edits) - 1 - max(offset, 0); i >= 0 && len(out) < limit; i-- {
+		out = append(out, h.edits[i])
+	}
+	return out, nil
+}
+
 func (h *memHist) Recent(_ context.Context, limit int) ([]memory.Edit, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -525,6 +535,7 @@ func TestMemoryActionsFit(t *testing.T) {
 		"/memory delete m-3fa29c1e confirm",
 		"/memory redo 999999999.a3f1",
 		"/memory page 99",
+		"/memory log 99999999999999999999",
 		"/memory save 999999999.a3f1",
 	} {
 		if len(a) > ActionMaxBytes {
@@ -544,7 +555,7 @@ func TestMemoryNotAvailable(t *testing.T) {
 func TestMemoryUsage(t *testing.T) {
 	e := newMemEnv(t, true)
 	run(t, e.c, "/memory nonsense")
-	want := "Use /memory, /memory log, /memory held, /memory delete <id>, /memory undo <id>.<stamp>, " +
+	want := "Use /memory, /memory log [page], /memory held, /memory delete <id>, /memory undo <id>.<stamp>, " +
 		"/memory redo <id>.<stamp>, /memory save <id>.<stamp>, /memory drop <id>.<stamp>, or /memory tidy."
 	if got := e.last(t).Text; got != want {
 		t.Fatal(got)
@@ -624,4 +635,121 @@ func TestMemoryLogUndoAfterRedo(t *testing.T) {
 		}
 	}
 	t.Fatalf("no Undo for the redone change: %+v", e.last(t).Buttons)
+}
+
+// addLog records n changes "fact 01" to "fact <n>" in the history, oldest first. Their ids
+// are 1 to n.
+func (e *memEnv) addLog(t *testing.T, n int) {
+	t.Helper()
+	for i := 1; i <= n; i++ {
+		if _, err := e.mem.History.Record(context.Background(), memory.Edit{Stamp: "ab12", Target: "memory", Idx: -1,
+			Action: "add", NewText: fmt.Sprintf("fact %02d", i), Source: "owner"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// wantLastRow fails the test when the last button row of r is not want.
+func wantLastRow(t *testing.T, r Reply, want ...Button) {
+	t.Helper()
+	if len(r.Buttons) == 0 || !slices.Equal(r.Buttons[len(r.Buttons)-1], want) {
+		t.Fatalf("buttons %+v, want the last row %+v", r.Buttons, want)
+	}
+}
+
+func TestMemoryLogPages(t *testing.T) {
+	e := newMemEnv(t, true)
+	e.addLog(t, 25)
+	run(t, e.c, "/memory log")
+	r := e.last(t)
+	if !strings.HasPrefix(r.Text, "💾 **Memory log**\nNov 26 09:00 · owner · add · memory · fact 25") ||
+		!strings.Contains(r.Text, "fact 16") || strings.Contains(r.Text, "fact 15") || r.Edit {
+		t.Fatalf("%+v", r)
+	}
+	if len(r.Buttons) != 11 || r.Buttons[0][0] != (Button{Text: "↩ Undo 1", Data: "/memory undo 25.ab12"}) {
+		t.Fatalf("%+v", r.Buttons)
+	}
+	wantLastRow(t, r, Button{Text: "More ›", Data: "/memory log 2"})
+
+	run(t, e.c, "/memory log 2")
+	r = e.last(t)
+	if !strings.HasPrefix(r.Text, "💾 **Memory log** (page 2)\nNov 26 09:00 · owner · add · memory · fact 15") ||
+		!strings.Contains(r.Text, "fact 06") || strings.Contains(r.Text, "fact 05") || strings.Contains(r.Text, "fact 16") || !r.Edit {
+		t.Fatalf("%+v", r)
+	}
+	if len(r.Buttons) != 11 || r.Buttons[0][0] != (Button{Text: "↩ Undo 1", Data: "/memory undo 15.ab12"}) ||
+		r.Buttons[9][0] != (Button{Text: "↩ Undo 10", Data: "/memory undo 6.ab12"}) {
+		t.Fatalf("%+v", r.Buttons)
+	}
+	wantLastRow(t, r, Button{Text: "« Back", Data: "/memory log 1"}, Button{Text: "More ›", Data: "/memory log 3"})
+
+	run(t, e.c, "/memory log 3")
+	r = e.last(t)
+	if !strings.HasPrefix(r.Text, "💾 **Memory log** (page 3)\n") || !strings.Contains(r.Text, "fact 01") ||
+		strings.Contains(r.Text, "fact 06") || len(r.Buttons) != 6 {
+		t.Fatalf("%+v", r)
+	}
+	wantLastRow(t, r, Button{Text: "« Back", Data: "/memory log 2"})
+
+	for _, in := range []string{"/memory log 4", "/memory log 9223372036854775807"} {
+		run(t, e.c, in)
+		if r := e.last(t); r.Text != "No more changes. Use /memory log." || !r.Edit {
+			t.Fatalf("%s: %+v", in, r)
+		}
+	}
+}
+
+// More › needs an 11th row. A full page of 10 rows has no More ›.
+func TestMemoryLogMoreNeedsEleventhRow(t *testing.T) {
+	e := newMemEnv(t, true)
+	e.addLog(t, 10)
+	run(t, e.c, "/memory log")
+	if r := e.last(t); len(r.Buttons) != 10 || r.Buttons[9][0].Text != "↩ Undo 10" {
+		t.Fatalf("%+v", r.Buttons)
+	}
+	run(t, e.c, "/memory log 2")
+	if r := e.last(t); r.Text != "No more changes. Use /memory log." || !r.Edit {
+		t.Fatalf("%+v", r)
+	}
+	e = newMemEnv(t, true)
+	e.addLog(t, 11)
+	run(t, e.c, "/memory log")
+	wantLastRow(t, e.last(t), Button{Text: "More ›", Data: "/memory log 2"})
+	run(t, e.c, "/memory log 2")
+	r := e.last(t)
+	if len(r.Buttons) != 2 || r.Buttons[0][0] != (Button{Text: "↩ Undo 1", Data: "/memory undo 1.ab12"}) {
+		t.Fatalf("%+v", r.Buttons)
+	}
+	wantLastRow(t, r, Button{Text: "« Back", Data: "/memory log 1"})
+}
+
+func TestMemoryLogPagesCLI(t *testing.T) {
+	e := newMemEnv(t, false)
+	e.addLog(t, 25)
+	run(t, e.c, "/memory log")
+	got := e.out.String()
+	if !strings.Contains(got, "Undo 1: /memory undo 25.ab12") || !strings.Contains(got, "More: /memory log 2") ||
+		strings.Contains(got, "Back:") {
+		t.Fatal(got)
+	}
+	e.out.Reset()
+	run(t, e.c, "/memory log 2")
+	got = e.out.String()
+	undo, back, more := strings.Index(got, "Undo 10: /memory undo 6.ab12"), strings.Index(got, "Back: /memory log 1"),
+		strings.Index(got, "More: /memory log 3")
+	if !strings.Contains(got, "(page 2)") || undo < 0 || back < undo || more < back {
+		t.Fatal(got)
+	}
+}
+
+func TestMemoryLogBadPage(t *testing.T) {
+	e := newMemEnv(t, true)
+	e.addLog(t, 3)
+	for _, in := range []string{"/memory log x", "/memory log 0", "/memory log -1",
+		"/memory log 99999999999999999999", "/memory log 2 3"} {
+		run(t, e.c, in)
+		if got := e.last(t).Text; got != memoryUsage {
+			t.Fatal(in, got)
+		}
+	}
 }

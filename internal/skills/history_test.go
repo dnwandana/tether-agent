@@ -43,6 +43,7 @@ func (r *memCopies) FinishCopy(id int64, h string) error {
 func (r *memCopies) GetCopy(id int64) (Copy, error) { return *r.row(id), nil }
 
 func (r *memCopies) ListCopies(name string, limit int) ([]Copy, error) { return r.rows, nil }
+func (r *memCopies) ListCopiesPage(offset, limit int) ([]Copy, error)  { return nil, nil }
 
 func (r *memCopies) MarkCopyUndone(id, undoID int64) error {
 	r.row(id).UndoneBy = undoID

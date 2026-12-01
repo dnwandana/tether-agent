@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -86,6 +87,50 @@ func TestMemoryHistoryStampGroupAndOrder(t *testing.T) {
 	}
 	if all, _ := h.Recent(ctx, 0); len(all) != 3 {
 		t.Fatal("a limit of 0 must use 10", len(all))
+	}
+}
+
+func TestMemoryHistoryRecentPage(t *testing.T) {
+	ctx := context.Background()
+	h := NewMemoryHistory(historyDB(t))
+	var ids []int64
+	for i := range 5 {
+		id, err := h.Record(ctx, memory.Edit{Target: "memory", Idx: -1, Action: "add",
+			NewText: fmt.Sprintf("fact %d", i+1), Source: "owner"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	idsOf := func(rows []memory.Edit) []int64 {
+		var out []int64
+		for _, e := range rows {
+			out = append(out, e.ID)
+		}
+		return out
+	}
+	cases := []struct {
+		offset, limit int
+		want          []int64
+	}{
+		{0, 2, []int64{ids[4], ids[3]}},
+		{2, 2, []int64{ids[2], ids[1]}},
+		{4, 2, []int64{ids[0]}},
+		{5, 2, nil},
+		{0, 0, []int64{ids[4], ids[3], ids[2], ids[1], ids[0]}}, // a limit of 0 uses 10
+		{-3, 2, []int64{ids[4], ids[3]}},                        // an offset below 0 uses 0
+	}
+	for _, c := range cases {
+		rows, err := h.RecentPage(ctx, c.offset, c.limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := idsOf(rows); !reflect.DeepEqual(got, c.want) {
+			t.Fatalf("offset %d limit %d: got %v, want %v", c.offset, c.limit, got, c.want)
+		}
+	}
+	if rows, _ := h.RecentPage(ctx, 1, 1); len(rows) != 1 || rows[0].NewText != "fact 4" {
+		t.Fatalf("%+v", rows)
 	}
 }
 

@@ -109,10 +109,19 @@ func (h *MemoryHistory) MarkUndone(ctx context.Context, id, undoID int64) error 
 
 // Recent returns the newest edits first. A limit of 0 or less uses 10.
 func (h *MemoryHistory) Recent(ctx context.Context, limit int) ([]memory.Edit, error) {
+	return h.RecentPage(ctx, 0, limit)
+}
+
+// RecentPage returns the newest edits first after it skips offset edits.
+// A limit of 0 or less uses 10. An offset below 0 uses 0.
+func (h *MemoryHistory) RecentPage(ctx context.Context, offset, limit int) ([]memory.Edit, error) {
 	if limit <= 0 {
 		limit = 10
 	}
-	rows, err := h.db.QueryContext(ctx, `SELECT `+editCols+` FROM memory_edits ORDER BY id DESC LIMIT ?`, limit)
+	if offset < 0 {
+		offset = 0
+	}
+	rows, err := h.db.QueryContext(ctx, `SELECT `+editCols+` FROM memory_edits ORDER BY id DESC LIMIT ? OFFSET ?`, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("learn: list memory edits: %w", err)
 	}

@@ -59,6 +59,15 @@ func (f *fakeHistory) Recent(_ context.Context, limit int) ([]Edit, error) {
 	return out[:min(limit, len(out))], nil
 }
 
+func (f *fakeHistory) RecentPage(_ context.Context, offset, limit int) ([]Edit, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := slices.Clone(f.edits)
+	slices.Reverse(out)
+	out = out[min(max(offset, 0), len(out)):]
+	return out[:min(limit, len(out))], nil
+}
+
 func (f *fakeHistory) Blocked(_ context.Context, norm string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -49,6 +49,9 @@ type CopyRecorder interface {
 	FinishCopy(id int64, hashAfter string) error
 	GetCopy(id int64) (Copy, error)
 	ListCopies(name string, limit int) ([]Copy, error)
+	// ListCopiesPage returns the newest copies of all skills first after it skips offset
+	// copies.
+	ListCopiesPage(offset, limit int) ([]Copy, error)
 	MarkCopyUndone(id, undoID int64) error
 	// PruneCopies deletes the rows of name after the newest keep rows and
 	// returns the deleted rows.

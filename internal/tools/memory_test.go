@@ -339,8 +339,9 @@ func (h *fakeHistory) Get(_ context.Context, id int64) (memory.Edit, error) {
 	defer h.mu.Unlock()
 	return h.edits[id-1], nil
 }
-func (h *fakeHistory) MarkUndone(context.Context, int64, int64) error     { return nil }
-func (h *fakeHistory) Recent(context.Context, int) ([]memory.Edit, error) { return nil, nil }
+func (h *fakeHistory) MarkUndone(context.Context, int64, int64) error              { return nil }
+func (h *fakeHistory) RecentPage(context.Context, int, int) ([]memory.Edit, error) { return nil, nil }
+func (h *fakeHistory) Recent(context.Context, int) ([]memory.Edit, error)          { return nil, nil }
 func (h *fakeHistory) Blocked(_ context.Context, norm string) (bool, error) {
 	return h.blocked[norm], nil
 }

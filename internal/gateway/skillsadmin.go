@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -13,16 +14,17 @@ import (
 // The texts of /skills.
 const (
 	skillsOff     = "Skill commands are not available here."
-	skillsUsage   = "Use /skills stale, /skills archived, /skills log, /skills keep <name>, /skills unkeep <name>, /skills restore <name>, or /skills undo <id>.<stamp>."
+	skillsUsage   = "Use /skills stale, /skills archived, /skills log [page], /skills keep <name>, /skills unkeep <name>, /skills restore <name>, or /skills undo <id>.<stamp>."
 	skillsNoCopy  = "The skill history is not available."
 	skillsNoLog   = "No skill change is recorded yet."
 	skillsNoStale = "No skill is a curator candidate."
 	skillsNoArch  = "No skill is archived."
 	skillsLogMax  = 10
+	skillsLogEnd  = "No more changes. Use /skills log."
 )
 
 func init() {
-	Register(Command{Name: "skills", Help: "See the skill curator and the skill copies: /skills [stale|archived|log|keep <name>|unkeep <name>|restore <name>|undo <id>.<stamp>]", Run: cmdSkills, WhileBusy: true})
+	Register(Command{Name: "skills", Help: "See the skill curator and the skill copies: /skills [stale|archived|log [page]|keep <name>|unkeep <name>|restore <name>|undo <id>.<stamp>]", Run: cmdSkills, WhileBusy: true})
 }
 
 // CuratorCardText returns the text of the curator card. It has no line for an empty list of
@@ -58,8 +60,13 @@ func cmdSkills(ctx context.Context, c *CommandCtx, args string) error {
 		verb = words[0]
 	}
 	switch verb {
-	case "stale", "archived", "log":
+	case "stale", "archived":
 		if len(words) > 1 {
+			c.send(Reply{Text: skillsUsage})
+			return nil
+		}
+	case "log":
+		if _, ok := logPage(words[1:]); !ok {
 			c.send(Reply{Text: skillsUsage})
 			return nil
 		}
@@ -78,7 +85,8 @@ func cmdSkills(ctx context.Context, c *CommandCtx, args string) error {
 	case "archived":
 		return c.skillsArchived(ctx, l)
 	case "log":
-		return c.skillsLog(l)
+		page, _ := logPage(words[1:])
+		return c.skillsLog(l, page, len(words) == 2)
 	case "undo":
 		return c.skillsUndo(ctx, l, words[1])
 	}
@@ -159,21 +167,37 @@ func (c *CommandCtx) skillsArchived(ctx context.Context, l *LearnDeps) error {
 	return nil
 }
 
-func (c *CommandCtx) skillsLog(l *LearnDeps) error {
+// skillsLog shows one page of the skill copies of all skills, 10 copies a page, newest first.
+func (c *CommandCtx) skillsLog(l *LearnDeps, page int, edit bool) error {
 	if l.Copies == nil {
 		c.send(Reply{Text: skillsNoCopy})
 		return nil
 	}
-	copies, err := l.Copies.ListCopies("", skillsLogMax)
+	if page > math.MaxInt/skillsLogMax {
+		c.send(Reply{Text: skillsLogEnd, Edit: edit})
+		return nil
+	}
+	copies, err := l.Copies.ListCopiesPage((page-1)*skillsLogMax, skillsLogMax+1)
 	if err != nil {
 		c.send(Reply{Text: EscapeMarkdown(err.Error())})
 		return nil
 	}
+	more := len(copies) > skillsLogMax
+	if more {
+		copies = copies[:skillsLogMax]
+	}
 	if len(copies) == 0 {
-		c.send(Reply{Text: skillsNoLog})
+		if page > 1 {
+			c.send(Reply{Text: skillsLogEnd, Edit: edit})
+		} else {
+			c.send(Reply{Text: skillsNoLog, Edit: edit})
+		}
 		return nil
 	}
 	var lines []string
+	if page > 1 {
+		lines = append(lines, fmt.Sprintf("🧩 **Skill log** (page %d)", page))
+	}
 	var rows [][]Button
 	for i, cp := range copies {
 		lines = append(lines, fmt.Sprintf("%s · %s · %s · %s · copy %d", cp.At.Format("Jan 2 15:04"),
@@ -191,7 +215,15 @@ func (c *CommandCtx) skillsLog(l *LearnDeps) error {
 			lines = append(lines, fmt.Sprintf("Undo %d: %s", i+1, action))
 		}
 	}
-	c.send(Reply{Text: strings.Join(lines, "\n"), Buttons: rows})
+	row, links := logPageLinks("/skills log", page, more)
+	if c.interactive() {
+		if row != nil {
+			rows = append(rows, row)
+		}
+	} else {
+		lines = append(lines, links...)
+	}
+	c.send(Reply{Text: strings.Join(lines, "\n"), Buttons: rows, Edit: edit})
 	return nil
 }
 

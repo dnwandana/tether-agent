@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"testing"
 	"time"
 
@@ -186,5 +187,48 @@ func TestSkillLogBackfill(t *testing.T) {
 	}
 	if v, ok, _ := d.KVGet(ctx, "skills.curator.backfilled"); !ok || v == "" {
 		t.Fatal("the backfill must set its kv key")
+	}
+}
+
+func TestSkillLogListCopiesPage(t *testing.T) {
+	l := NewSkillLog(skillLogDB(t))
+	var ids []int64
+	for i, name := range []string{"a", "b", "a", "b", "a"} {
+		c, err := l.AddCopy(skills.Copy{Name: name, RelDir: name, At: time.Unix(1764100000+int64(i), 0),
+			Action: "patch", Source: "review"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, c.ID)
+	}
+	idsOf := func(rows []skills.Copy) []int64 {
+		var out []int64
+		for _, c := range rows {
+			out = append(out, c.ID)
+		}
+		return out
+	}
+	cases := []struct {
+		offset, limit int
+		want          []int64
+	}{
+		{0, 2, []int64{ids[4], ids[3]}},
+		{2, 2, []int64{ids[2], ids[1]}},
+		{4, 2, []int64{ids[0]}},
+		{5, 2, nil},
+		{0, 0, []int64{ids[4], ids[3], ids[2], ids[1], ids[0]}}, // a limit of 0 uses 10
+		{-3, 2, []int64{ids[4], ids[3]}},                        // an offset below 0 uses 0
+	}
+	for _, c := range cases {
+		rows, err := l.ListCopiesPage(c.offset, c.limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := idsOf(rows); !slices.Equal(got, c.want) {
+			t.Fatalf("offset %d limit %d: got %v, want %v", c.offset, c.limit, got, c.want)
+		}
+	}
+	if rows, _ := l.ListCopiesPage(1, 1); len(rows) != 1 || rows[0].Name != "b" {
+		t.Fatalf("%+v", rows)
 	}
 }

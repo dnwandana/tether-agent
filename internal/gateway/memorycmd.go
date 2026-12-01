@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,8 +19,9 @@ import (
 
 // The texts of /memory.
 const (
-	memoryUsage = "Use /memory, /memory log, /memory held, /memory delete <id>, /memory undo <id>.<stamp>, " +
+	memoryUsage = "Use /memory, /memory log [page], /memory held, /memory delete <id>, /memory undo <id>.<stamp>, " +
 		"/memory redo <id>.<stamp>, /memory save <id>.<stamp>, /memory drop <id>.<stamp>, or /memory tidy."
+	memoryLogEnd       = "No more changes. Use /memory log."
 	memoryHeldAnswered = "This held write is answered already."
 	memoryPageSize     = 8
 	memoryRowWidth     = 4
@@ -61,8 +63,8 @@ func cmdMemory(ctx context.Context, c *CommandCtx, args string) error {
 			}
 		}
 	case "log":
-		if len(words) == 1 {
-			return c.memoryLog(ctx, l)
+		if page, ok := logPage(words[1:]); ok {
+			return c.memoryLog(ctx, l, page, len(words) == 2)
 		}
 	case "held":
 		if len(words) == 1 {
@@ -209,19 +211,31 @@ func memoryUndoable(ctx context.Context, m *memory.Store, e memory.Edit) bool {
 	return false
 }
 
-// memoryLog shows the last changes of the memory with an Undo for each change that can be
-// undone.
-func (c *CommandCtx) memoryLog(ctx context.Context, l *LearnDeps) error {
+// memoryLog shows one page of the last changes of the memory, 10 changes a page, newest first.
+// Each change that can be undone has an Undo. A page with a number edits the message in place.
+func (c *CommandCtx) memoryLog(ctx context.Context, l *LearnDeps, page int, edit bool) error {
 	if l.Memory.History == nil {
 		c.send(Reply{Text: "The memory history is not available."})
 		return nil
 	}
-	rows, err := l.Memory.History.Recent(ctx, memoryLogRows)
+	if page > math.MaxInt/memoryLogRows {
+		c.send(Reply{Text: memoryLogEnd, Edit: edit})
+		return nil
+	}
+	rows, err := l.Memory.History.RecentPage(ctx, (page-1)*memoryLogRows, memoryLogRows+1)
 	if err != nil {
 		return err
 	}
+	more := len(rows) > memoryLogRows
+	if more {
+		rows = rows[:memoryLogRows]
+	}
 	if len(rows) == 0 {
-		c.send(Reply{Text: "No memory change is recorded yet."})
+		if page > 1 {
+			c.send(Reply{Text: memoryLogEnd, Edit: edit})
+		} else {
+			c.send(Reply{Text: "No memory change is recorded yet.", Edit: edit})
+		}
 		return nil
 	}
 	var (
@@ -244,16 +258,56 @@ func (c *CommandCtx) memoryLog(ctx context.Context, l *LearnDeps) error {
 		buttons = append(buttons, []Button{{Text: fmt.Sprintf("↩ Undo %d", i+1), Data: action}})
 		cmds = append(cmds, fmt.Sprintf("Undo %d: %s", i+1, action))
 	}
-	text := "💾 **Memory log**\n" + strings.Join(lines, "\n")
+	title := "💾 **Memory log**"
+	if page > 1 {
+		title += fmt.Sprintf(" (page %d)", page)
+	}
+	text := title + "\n" + strings.Join(lines, "\n")
+	row, links := logPageLinks("/memory log", page, more)
 	if !c.interactive() {
+		cmds = append(cmds, links...)
 		if len(cmds) > 0 {
 			text += "\n\n" + strings.Join(cmds, "\n")
 		}
-		c.send(Reply{Text: text})
+		c.send(Reply{Text: text, Edit: edit})
 		return nil
 	}
-	sendPrivateFirst(ctx, c, Reply{Text: text, Buttons: buttons})
+	if row != nil {
+		buttons = append(buttons, row)
+	}
+	sendPrivateFirst(ctx, c, Reply{Text: text, Buttons: buttons, Edit: edit})
 	return nil
+}
+
+// logPage returns the page number of /memory log and /skills log from the words after "log".
+// No word is page 1. ok is false for two or more words, or for a word that is not an integer
+// from 1.
+func logPage(words []string) (page int, ok bool) {
+	switch len(words) {
+	case 0:
+		return 1, true
+	case 1:
+		n, err := strconv.Atoi(words[0])
+		return n, err == nil && n > 0
+	}
+	return 0, false
+}
+
+// logPageLinks returns the « Back and More › buttons of a page of the log command cmd, for
+// example "/memory log", and the same links as lines for a channel with no buttons. Both are
+// nil when the page has no link.
+func logPageLinks(cmd string, page int, more bool) (row []Button, lines []string) {
+	if page > 1 {
+		action := fmt.Sprintf("%s %d", cmd, page-1)
+		row = append(row, Button{Text: "« Back", Data: action})
+		lines = append(lines, "Back: "+action)
+	}
+	if more {
+		action := fmt.Sprintf("%s %d", cmd, page+1)
+		row = append(row, Button{Text: "More ›", Data: action})
+		lines = append(lines, "More: "+action)
+	}
+	return row, lines
 }
 
 // findEntry finds the entry with the ID in the three files.

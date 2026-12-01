@@ -91,7 +91,14 @@ func (r *saCopies) GetCopy(id int64) (skills.Copy, error) {
 	}
 	return r.rows[id-1], nil
 }
-func (r *saCopies) ListCopies(string, int) ([]skills.Copy, error)  { return r.rows, nil }
+func (r *saCopies) ListCopies(string, int) ([]skills.Copy, error) { return r.rows, nil }
+func (r *saCopies) ListCopiesPage(offset, limit int) ([]skills.Copy, error) {
+	var out []skills.Copy
+	for i := len(r.rows) - 1 - max(offset, 0); i >= 0 && len(out) < limit; i-- {
+		out = append(out, r.rows[i])
+	}
+	return out, nil
+}
 func (r *saCopies) MarkCopyUndone(id, undoID int64) error          { r.rows[id-1].UndoneBy = undoID; return nil }
 func (r *saCopies) PruneCopies(string, int) ([]skills.Copy, error) { return nil, nil }
 
@@ -248,7 +255,7 @@ func TestSkillsLogAndUndo(t *testing.T) {
 	}
 	var found bool
 	for _, row := range r.Buttons {
-		if row[0] == (Button{Text: "↩ Undo 2", Data: "/skills undo 2.ab12"}) {
+		if row[0] == (Button{Text: "↩ Undo 1", Data: "/skills undo 2.ab12"}) {
 			found = true
 		}
 	}
@@ -327,6 +334,9 @@ func TestSkillsUsage(t *testing.T) {
 }
 
 func TestSkillsActionsFit(t *testing.T) {
+	if n := len("/skills log 99999999999999999999"); n > ActionMaxBytes {
+		t.Fatalf("log action is %d bytes", n)
+	}
 	if n := len("/skills undo 999999999.a3f1"); n > ActionMaxBytes {
 		t.Fatalf("undo action is %d bytes", n)
 	}
@@ -357,4 +367,108 @@ func TestSkillsLogUndoAfterRedo(t *testing.T) {
 		}
 	}
 	t.Fatalf("no Undo for the redone change: %+v", e.last(t).Buttons)
+}
+
+// addCopies adds copies of the skills s01 to s<n>, oldest first. Their ids are 1 to n.
+func (e *saEnv) addCopies(t *testing.T, n int) {
+	t.Helper()
+	for i := 1; i <= n; i++ {
+		name := fmt.Sprintf("s%02d", i)
+		if _, err := e.copies.AddCopy(skills.Copy{Name: name, RelDir: name, At: saNow, Action: "patch", Source: "review"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSkillsLogPages(t *testing.T) {
+	e := newSAEnv(t, true)
+	e.addCopies(t, 25)
+	run(t, e.c, "/skills log")
+	r := e.last(t)
+	if !strings.HasPrefix(r.Text, "Nov 26 12:00 · review · patch · s25 · copy 25") ||
+		!strings.Contains(r.Text, "· s16 ·") || strings.Contains(r.Text, "· s15 ·") || r.Edit {
+		t.Fatalf("%+v", r)
+	}
+	if len(r.Buttons) != 11 || r.Buttons[0][0] != (Button{Text: "↩ Undo 1", Data: "/skills undo 25.ab12"}) {
+		t.Fatalf("%+v", r.Buttons)
+	}
+	wantLastRow(t, r, Button{Text: "More ›", Data: "/skills log 2"})
+
+	run(t, e.c, "/skills log 2")
+	r = e.last(t)
+	if !strings.HasPrefix(r.Text, "🧩 **Skill log** (page 2)\nNov 26 12:00 · review · patch · s15 · copy 15") ||
+		!strings.Contains(r.Text, "· s06 ·") || strings.Contains(r.Text, "· s05 ·") || strings.Contains(r.Text, "· s16 ·") || !r.Edit {
+		t.Fatalf("%+v", r)
+	}
+	if len(r.Buttons) != 11 || r.Buttons[0][0] != (Button{Text: "↩ Undo 1", Data: "/skills undo 15.ab12"}) ||
+		r.Buttons[9][0] != (Button{Text: "↩ Undo 10", Data: "/skills undo 6.ab12"}) {
+		t.Fatalf("%+v", r.Buttons)
+	}
+	wantLastRow(t, r, Button{Text: "« Back", Data: "/skills log 1"}, Button{Text: "More ›", Data: "/skills log 3"})
+
+	run(t, e.c, "/skills log 3")
+	r = e.last(t)
+	if !strings.HasPrefix(r.Text, "🧩 **Skill log** (page 3)\n") || !strings.Contains(r.Text, "· s01 ·") || len(r.Buttons) != 6 {
+		t.Fatalf("%+v", r)
+	}
+	wantLastRow(t, r, Button{Text: "« Back", Data: "/skills log 2"})
+
+	for _, in := range []string{"/skills log 4", "/skills log 9223372036854775807"} {
+		run(t, e.c, in)
+		if r := e.last(t); r.Text != "No more changes. Use /skills log." || !r.Edit {
+			t.Fatalf("%s: %+v", in, r)
+		}
+	}
+}
+
+// More › needs an 11th row. A full page of 10 rows has no More ›.
+func TestSkillsLogMoreNeedsEleventhRow(t *testing.T) {
+	e := newSAEnv(t, true)
+	e.addCopies(t, 10)
+	run(t, e.c, "/skills log")
+	if r := e.last(t); len(r.Buttons) != 10 || r.Buttons[9][0].Text != "↩ Undo 10" {
+		t.Fatalf("%+v", r.Buttons)
+	}
+	e.addCopies(t, 1)
+	run(t, e.c, "/skills log")
+	wantLastRow(t, e.last(t), Button{Text: "More ›", Data: "/skills log 2"})
+	run(t, e.c, "/skills log 2")
+	r := e.last(t)
+	if len(r.Buttons) != 2 || r.Buttons[0][0] != (Button{Text: "↩ Undo 1", Data: "/skills undo 1.ab12"}) {
+		t.Fatalf("%+v", r.Buttons)
+	}
+	wantLastRow(t, r, Button{Text: "« Back", Data: "/skills log 1"})
+}
+
+func TestSkillsLogPagesCLI(t *testing.T) {
+	e := newSAEnv(t, false)
+	e.addCopies(t, 25)
+	run(t, e.c, "/skills log")
+	got := e.last(t).Text
+	if !strings.Contains(got, "Undo 1: /skills undo 25.ab12") || !strings.Contains(got, "More: /skills log 2") ||
+		strings.Contains(got, "Back:") {
+		t.Fatal(got)
+	}
+	run(t, e.c, "/skills log 2")
+	got = e.last(t).Text
+	undo, back, more := strings.Index(got, "Undo 10: /skills undo 6.ab12"), strings.Index(got, "Back: /skills log 1"),
+		strings.Index(got, "More: /skills log 3")
+	if !strings.HasPrefix(got, "🧩 **Skill log** (page 2)\n") || undo < 0 || back < undo || more < back {
+		t.Fatal(got)
+	}
+}
+
+func TestSkillsLogBadPage(t *testing.T) {
+	e := newSAEnv(t, false)
+	e.addCopies(t, 3)
+	for _, in := range []string{"/skills log x", "/skills log 0", "/skills log -1",
+		"/skills log 99999999999999999999", "/skills log 2 3"} {
+		run(t, e.c, in)
+		if got := e.last(t).Text; got != skillsUsage {
+			t.Fatal(in, got)
+		}
+	}
+	if !strings.Contains(skillsUsage, "/skills log [page]") {
+		t.Fatal(skillsUsage)
+	}
 }

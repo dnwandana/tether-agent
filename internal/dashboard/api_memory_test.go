@@ -233,6 +233,7 @@ func (f *fakeHistory) MarkUndone(_ context.Context, id, undoID int64) error {
 	return nil
 }
 
+func (f *fakeHistory) RecentPage(context.Context, int, int) ([]memory.Edit, error) { return nil, nil }
 func (f *fakeHistory) Recent(_ context.Context, limit int) ([]memory.Edit, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

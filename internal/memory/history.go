@@ -56,6 +56,8 @@ type History interface {
 	Get(ctx context.Context, id int64) (Edit, error)
 	MarkUndone(ctx context.Context, id, undoID int64) error
 	Recent(ctx context.Context, limit int) ([]Edit, error)
+	// RecentPage returns the newest edits first after it skips offset edits.
+	RecentPage(ctx context.Context, offset, limit int) ([]Edit, error)
 	// Blocked reports whether a block row matches norm. An empty norm never
 	// matches. Equal texts match. Else the shorter text must have 20 or more
 	// runes and be inside the longer text on word boundaries.
