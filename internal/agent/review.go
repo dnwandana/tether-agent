@@ -309,10 +309,10 @@ type ReviewRequest struct {
 	// source. The review turn starts with them, so a memory write of the review waits for the
 	// owner.
 	Outside []string
-	// Notify receives the text of the change card after the review, when Card is nil. It can
+	// Notify receives the text of the change line after the review, when Card is nil. It can
 	// be nil.
 	Notify func(text string)
-	// Card receives the change card of the review, and one held card for each memory write
+	// Card receives the change line of the review, and one held card for each memory write
 	// that waits for the owner. It can be nil.
 	Card func(Notice)
 	// ParentEnv gives the work dir, the data dir, and the logger of the parent. It can be nil.
@@ -330,7 +330,7 @@ const maxConcurrentReviews = 2
 
 // RunReview runs one review: a fork of the parent conversation that can only save memory
 // and skills. The parent session never changes. It returns the notices of the saved
-// changes, for the log, and sends one change card of them to r.Card (or its text to
+// changes, for the log, and sends one change line of them to r.Card (or its text to
 // r.Notify).
 func (a *Agent) RunReview(ctx context.Context, r ReviewRequest) (saved []string, err error) {
 	if r.Session == nil {
@@ -387,7 +387,7 @@ func (a *Agent) RunReview(ctx context.Context, r ReviewRequest) (saved []string,
 	defer cancel()
 	env := childEnv(r.ParentEnv, sess)
 	defer releaseApprovals(env)
-	// The defer also sends the card when the review fails or times out.
+	// The defer also sends the change line when the review fails or times out.
 	defer func() {
 		mu.Lock()
 		defer mu.Unlock()
@@ -403,9 +403,9 @@ func (a *Agent) RunReview(ctx context.Context, r ReviewRequest) (saved []string,
 			}
 			n++
 		}
-		// The card goes out also when the review ends with a canceled context, so its reads
+		// The line goes out also when the review ends with a canceled context, so its reads
 		// of the history must not stop.
-		a.sendCard(context.WithoutCancel(ctx), r.Session.Key, refs, copies, held, tools.Outside(env), r.Card, r.Notify)
+		a.sendCard(context.WithoutCancel(ctx), r.Session.Key, callerReview, refs, copies, held, tools.Outside(env), r.Card, r.Notify)
 	}()
 	_, err = a.RunTurn(cctx, Turn{
 		Session:  sess,
@@ -547,15 +547,15 @@ var skillPrefixes = [...]struct{ one, many string }{
 	{skillDeletedPrefix, "🧩 Skills deleted: "},
 }
 
-// HoldNotices holds the review notices until the main answer is delivered. A
+// HoldNotices holds the review change lines until the main answer is delivered. A
 // notice that arrives before release waits. release sends the held notices in order, and
 // later notices go out at once. The notices keep their order.
 func HoldNotices(send func(string)) (notify func(string), release func()) {
 	return holdQueue(send)
 }
 
-// HoldCards holds the change cards like HoldNotices holds the notices. Wrap the send
-// function of the channel with it, and call release after the answer.
+// HoldCards holds the change lines and the held cards like HoldNotices holds the notices.
+// Wrap the send function of the channel with it, and call release after the answer.
 func HoldCards(send func(Notice)) (card func(Notice), release func()) {
 	return holdQueue(send)
 }

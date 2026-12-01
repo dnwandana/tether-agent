@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"sync"
@@ -40,12 +41,13 @@ func (h *memHistory) Get(_ context.Context, id int64) (memory.Edit, error) {
 	return h.edits[id-1], nil
 }
 
-func (h *memHistory) MarkUndone(context.Context, int64, int64) error     { return nil }
-func (h *memHistory) Recent(context.Context, int) ([]memory.Edit, error) { return nil, nil }
-func (h *memHistory) Blocked(context.Context, string) (bool, error)      { return false, nil }
-func (h *memHistory) AddBlock(context.Context, memory.Block) error       { return nil }
-func (h *memHistory) ClearBlock(context.Context, string) error           { return nil }
-func (h *memHistory) DeleteBlockOf(context.Context, int64) error         { return nil }
+func (h *memHistory) MarkUndone(context.Context, int64, int64) error              { return nil }
+func (h *memHistory) RecentPage(context.Context, int, int) ([]memory.Edit, error) { return nil, nil }
+func (h *memHistory) Recent(context.Context, int) ([]memory.Edit, error)          { return nil, nil }
+func (h *memHistory) Blocked(context.Context, string) (bool, error)               { return false, nil }
+func (h *memHistory) AddBlock(context.Context, memory.Block) error                { return nil }
+func (h *memHistory) ClearBlock(context.Context, string) error                    { return nil }
+func (h *memHistory) DeleteBlockOf(context.Context, int64) error                  { return nil }
 
 // fakeNotices is a NoticeStore that records each call.
 type fakeNotices struct {
@@ -140,15 +142,86 @@ func TestCardText(t *testing.T) {
 			{Name: "d", Action: "delete"}, {Name: "e", Action: "delete"}}, nil,
 			"🧩 Skills updated: a, b\n🧩 Skill created: c\n🧩 Skills deleted: d, e"},
 		{"skill escape", nil, []skills.Copy{{Name: "my_skill", Action: "patch"}}, nil, "🧩 Skill updated: my\\_skill"},
+		{"skill created and updated in one run", nil, []skills.Copy{{Name: "repo-onboarding", Action: "create"},
+			{Name: "repo-onboarding", Action: "patch"}}, nil, "🧩 Skill created: repo-onboarding"},
+		{"created wins for that skill only", nil, []skills.Copy{{Name: "a", Action: "create"}, {Name: "a", Action: "patch"},
+			{Name: "b", Action: "patch"}, {Name: "a", Action: "delete"}}, nil,
+			"🧩 Skill created: a\n🧩 Skill updated: b\n🧩 Skill deleted: a"},
 		{"expire", []memory.Edit{{Target: "memory", Action: "expire", OldText: "x"}}, nil, nil, ""},
 		{"undo and redo", []memory.Edit{{Target: "memory", Action: "undo"}, {Target: "memory", Action: "redo"}}, nil, nil, ""},
 		{"nothing", nil, nil, nil, ""},
 		{"twelve adds", many, nil, nil, strings.Repeat("💾 Memory updated (add)\nNow: `x`\n", 10) + "… and 2 more. /memory log"},
+		{"the created line covers its patch in the count", many[:9], []skills.Copy{{Name: "a", Action: "create"}, {Name: "a", Action: "patch"}}, nil,
+			strings.Repeat("💾 Memory updated (add)\nNow: `x`\n", 9) + "🧩 Skill created: a"},
+		{"a hidden skill names the skill log", many[:10], []skills.Copy{{Name: "b", Action: "patch"}}, nil,
+			strings.Repeat("💾 Memory updated (add)\nNow: `x`\n", 10) + "… and 1 more. /memory log · /skills log"},
 		{"extra last", []memory.Edit{{Target: "memory", Action: "add", NewText: "x"}}, nil, []string{"User profile 1363 → 712 of 1375"},
 			"💾 Memory updated (add)\nNow: `x`\nUser profile 1363 → 712 of 1375"},
 	}
 	for _, c := range cases {
 		if got := CardText(c.edits, c.copies, c.extra); got != c.want {
+			t.Errorf("%s:\n got %q\nwant %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestCardHeaders(t *testing.T) {
+	add := func(target, text string) memory.Edit {
+		return memory.Edit{Target: target, Action: "add", NewText: text}
+	}
+	// Eleven adds to eleven notes give eleven blocks that do not merge.
+	notes := make([]memory.Edit, 11)
+	var tenHeaders []string
+	for i := range notes {
+		notes[i] = add(fmt.Sprintf("note:t%d", i), "x")
+		if i < 10 {
+			tenHeaders = append(tenHeaders, fmt.Sprintf("💾 Memory note updated (add): t%d", i))
+		}
+	}
+	// Twelve adds to one note merge into one block.
+	same := make([]memory.Edit, 12)
+	for i := range same {
+		same[i] = add("note:inbox-memory", fmt.Sprintf("x%d", i))
+	}
+	ten := strings.Join(tenHeaders, "\n")
+	cases := []struct {
+		name   string
+		edits  []memory.Edit
+		copies []skills.Copy
+		want   string
+	}{
+		{"no was, now, or quote", []memory.Edit{{Target: "user", Action: "add", NewText: "The user prefers Go", Quote: "I prefer Go always"}}, nil,
+			"💾 User profile updated (add)"},
+		{"replace", []memory.Edit{{Target: "memory", Action: "replace", OldText: "VPS = hetzner", NewText: "VPS = ovh"}}, nil,
+			"💾 Memory updated (replace)"},
+		{"rule add", []memory.Edit{add("rule", "Do not send a file unless I ask")}, nil, "📌 Rule saved"},
+		{"move to rule", []memory.Edit{{Target: "note:inbox-user", Dest: "rule", Action: "move", NewText: "r", Quote: "q"}}, nil,
+			"📌 Rule saved"},
+		{"move to note keeps its move line", []memory.Edit{{Target: "memory", Dest: "note:archive-memory", Action: "move", OldText: "a"}}, nil,
+			"💾 Memory updated (move)\nMoved to note archive-memory"},
+		{"the review of the screenshot", []memory.Edit{add("note:inbox-memory", "a"), add("note:inbox-memory", "b")},
+			[]skills.Copy{{Name: "repo-onboarding", Action: "create"}, {Name: "repo-onboarding", Action: "patch"}},
+			"💾 Memory note updated (add): inbox-memory (2)\n🧩 Skill created: repo-onboarding"},
+		{"merge at the place of the first", []memory.Edit{add("memory", "a"), add("user", "b"), add("memory", "c")}, nil,
+			"💾 Memory updated (add) (2)\n💾 User profile updated (add)"},
+		{"two moves to one note from different files", []memory.Edit{
+			{Target: "memory", Dest: "note:archive-memory", Action: "move", OldText: "a"},
+			{Target: "user", Dest: "note:archive-memory", Action: "move", OldText: "b"},
+			{Target: "memory", Dest: "note:archive-memory", Action: "move", OldText: "c"}}, nil,
+			"💾 Memory updated (move) (2)\nMoved to note archive-memory\n💾 User profile updated (move)\nMoved to note archive-memory"},
+		{"skills after the memory blocks", []memory.Edit{add("memory", "x")}, []skills.Copy{{Name: "a", Action: "patch"}, {Name: "b", Action: "patch"}},
+			"💾 Memory updated (add)\n🧩 Skills updated: a, b"},
+		{"cap after the merge", notes, nil, ten + "\n… and 1 more. /memory log · /skills log"},
+		{"ten blocks and a skill", notes[:10], []skills.Copy{{Name: "s", Action: "create"}},
+			ten + "\n… and 1 more. /memory log · /skills log"},
+		{"twelve edits merge and a skill", same, []skills.Copy{{Name: "s", Action: "create"}},
+			"💾 Memory note updated (add): inbox-memory (12)\n🧩 Skill created: s"},
+		{"expire, undo, and redo", []memory.Edit{{Target: "memory", Action: "expire", OldText: "x"},
+			{Target: "memory", Action: "undo"}, {Target: "memory", Action: "redo"}}, nil, ""},
+		{"nothing", nil, nil, ""},
+	}
+	for _, c := range cases {
+		if got := CardHeaders(c.edits, c.copies); got != c.want {
 			t.Errorf("%s:\n got %q\nwant %q", c.name, got, c.want)
 		}
 	}
@@ -222,15 +295,21 @@ func runCard(t *testing.T, a *Agent, sess *sessions.Session, turn Turn) {
 const addVPS = `{"action":"add","target":"memory","content":"VPS = ovh"}`
 
 func TestChatTurnCard(t *testing.T) {
-	a, sess, n := cardAgent(t, scripted(toolCalls(tc("c1", "memory", addVPS)), text("Saved.")))
-	var cards []Notice
-	runCard(t, a, sess, Turn{Card: func(c Notice) { cards = append(cards, c) }})
-	want := Notice{Text: "💾 Memory updated (add)\nNow: `VPS = ovh`", ID: 1, Stamp: "a3f1"}
-	if len(cards) != 1 || cards[0] != want {
-		t.Fatalf("%+v", cards)
-	}
-	if len(n.keys) != 1 || n.keys[0] != sess.Key || !reflect.DeepEqual(n.items[0], []learn.NoticeItem{{Kind: "memory", ID: 1}}) {
-		t.Fatal(n.keys, n.items)
+	for _, c := range []struct {
+		mode string
+		want []Notice
+	}{
+		{"off", nil},
+		{"on", nil},
+		{"verbose", []Notice{{Text: "💾 Memory updated (add)\nNow: `VPS = ovh`", Line: true}}},
+	} {
+		a, sess, n := cardAgent(t, scripted(toolCalls(tc("c1", "memory", addVPS)), text("Saved.")))
+		a.Cfg.Memory.Notifications = c.mode
+		var cards []Notice
+		runCard(t, a, sess, Turn{Card: func(c Notice) { cards = append(cards, c) }})
+		if !reflect.DeepEqual(cards, c.want) || len(n.keys) != 0 {
+			t.Fatalf("%s: %+v, rows %v", c.mode, cards, n.keys)
+		}
 	}
 }
 
@@ -239,15 +318,18 @@ func TestChatTurnTwoWritesOneCard(t *testing.T) {
 		toolCalls(tc("c1", "memory", addVPS)),
 		toolCalls(tc("c2", "memory", `{"action":"add","target":"memory","content":"DNS = cf"}`)),
 		text("Saved.")))
+	a.Cfg.Memory.Notifications = "verbose"
 	var cards []Notice
 	runCard(t, a, sess, Turn{Card: func(c Notice) { cards = append(cards, c) }})
-	if len(cards) != 1 || len(n.items) != 1 || len(n.items[0]) != 2 {
-		t.Fatal(cards, n.items)
+	want := Notice{Text: "💾 Memory updated (add)\nNow: `VPS = ovh`\n💾 Memory updated (add)\nNow: `DNS = cf`", Line: true}
+	if len(cards) != 1 || cards[0] != want || len(n.keys) != 0 {
+		t.Fatal(cards, n.keys)
 	}
 }
 
 func TestChatTurnCardFallsBackToNotify(t *testing.T) {
 	a, sess, _ := cardAgent(t, scripted(toolCalls(tc("c1", "memory", addVPS)), text("Saved.")))
+	a.Cfg.Memory.Notifications = "verbose"
 	var notified []string
 	runCard(t, a, sess, Turn{Notify: func(s string) { notified = append(notified, s) }})
 	if !reflect.DeepEqual(notified, []string{"💾 Memory updated (add)\nNow: `VPS = ovh`"}) {
@@ -257,10 +339,11 @@ func TestChatTurnCardFallsBackToNotify(t *testing.T) {
 
 func TestChatTurnCardWithoutStore(t *testing.T) {
 	a, sess, _ := cardAgent(t, scripted(toolCalls(tc("c1", "memory", addVPS)), text("Saved.")))
+	a.Cfg.Memory.Notifications = "verbose"
 	a.Notices = nil
 	var cards []Notice
 	runCard(t, a, sess, Turn{Card: func(c Notice) { cards = append(cards, c) }})
-	if len(cards) != 1 || cards[0].ID != 0 || cards[0].Stamp != "" || cards[0].Text == "" {
+	if len(cards) != 1 || cards[0] != (Notice{Text: "💾 Memory updated (add)\nNow: `VPS = ovh`", Line: true}) {
 		t.Fatalf("%+v", cards)
 	}
 }
@@ -276,30 +359,36 @@ func TestChatTurnSkillChangeNoCard(t *testing.T) {
 }
 
 func TestCronTurnNoCard(t *testing.T) {
-	a, _, n := cardAgent(t, scripted(toolCalls(tc("c1", "memory", addVPS)), text("Saved.")))
-	sess, err := a.Store.Create(ctx, sessions.Session{Key: "cron:j", Source: "cron", Kind: "cron"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cards []Notice
-	runCard(t, a, sess, Turn{Card: func(c Notice) { cards = append(cards, c) }})
-	if len(cards) != 0 || len(n.keys) != 0 {
-		t.Fatal(cards)
+	for _, mode := range []string{"off", "on", "verbose"} {
+		a, _, n := cardAgent(t, scripted(toolCalls(tc("c1", "memory", addVPS)), text("Saved.")))
+		a.Cfg.Memory.Notifications = mode
+		sess, err := a.Store.Create(ctx, sessions.Session{Key: "cron:j", Source: "cron", Kind: "cron"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cards []Notice
+		runCard(t, a, sess, Turn{Card: func(c Notice) { cards = append(cards, c) }})
+		if len(cards) != 0 || len(n.keys) != 0 {
+			t.Fatal(mode, cards)
+		}
 	}
 }
 
 func TestChatTurnHeldCard(t *testing.T) {
-	a, sess := newAgent(t, scripted(toolCalls(tc("c1", "memory", `{"action":"add","target":"memory","content":"x"}`)), text("Ok.")),
-		heldMemory{next: new(int64)})
-	n := &fakeNotices{}
-	a.Notices = n
-	var cards []Notice
-	runCard(t, a, sess, Turn{Card: func(c Notice) { cards = append(cards, c) }})
-	if len(cards) != 1 || len(n.items) != 1 || !reflect.DeepEqual(n.items[0], []learn.NoticeItem{{Kind: "held", ID: 1}}) {
-		t.Fatal(cards, n.items)
-	}
-	if !strings.HasPrefix(cards[0].Text, "💾 Memory write held: this turn read outside content (web_fetch docs.z.ai).\nadd to memory: `x`") {
-		t.Fatal(cards[0].Text)
+	for _, mode := range []string{"off", "on", "verbose"} {
+		a, sess := newAgent(t, scripted(toolCalls(tc("c1", "memory", `{"action":"add","target":"memory","content":"x"}`)), text("Ok.")),
+			heldMemory{next: new(int64)})
+		a.Cfg.Memory.Notifications = mode
+		n := &fakeNotices{}
+		a.Notices = n
+		var cards []Notice
+		runCard(t, a, sess, Turn{Card: func(c Notice) { cards = append(cards, c) }})
+		if len(cards) != 1 || cards[0].Line || cards[0].ID != 1 || len(n.items) != 1 || !reflect.DeepEqual(n.items[0], []learn.NoticeItem{{Kind: "held", ID: 1}}) {
+			t.Fatal(mode, cards, n.items)
+		}
+		if !strings.HasPrefix(cards[0].Text, "💾 Memory write held: this turn read outside content (web_fetch docs.z.ai).\nadd to memory: `x`") {
+			t.Fatal(mode, cards[0].Text)
+		}
 	}
 }
 
@@ -314,53 +403,62 @@ func reviewCardAgent(t *testing.T, mem tools.Tool, extra ...tools.Tool) (*Agent,
 }
 
 func TestReviewCard(t *testing.T) {
-	m, err := memory.Open(t.TempDir(), 2200, 1375, 1000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.History = &memHistory{}
-	next := new(int64)
-	*next = 10
-	a, sess, n, fp := reviewCardAgent(t, tools.MemoryTool{Store: m, Quotes: acceptQuotes{}},
-		refTool{name: "skill_manage", set: tools.SetSkills, kind: "skill", next: next})
-	a.Memory = m
-	fp.script = []step{toolCalls(
-		tc("r1", "memory", `{"action":"add","target":"memory","content":"x"}`),
-		tc("r2", "skill_manage", `{"action":"patch","name":"a"}`),
-		tc("r3", "skill_manage", `{"action":"patch","name":"b"}`),
-	), text("done")}
-	var cards []Notice
-	if _, err := a.RunReview(ctx, ReviewRequest{Session: sess, System: "SYS", Memory: true, Skills: true,
-		Card: func(c Notice) { cards = append(cards, c) }}); err != nil {
-		t.Fatal(err)
-	}
-	want := "💾 Memory updated (add)\nNow: `x`\n🧩 Skills updated: a, b"
-	if len(cards) != 1 || cards[0].Text != want || cards[0].ID != 1 {
-		t.Fatalf("%+v", cards)
-	}
-	wantItems := []learn.NoticeItem{{Kind: "memory", ID: 1}, {Kind: "skill", ID: 11}, {Kind: "skill", ID: 12}}
-	if len(n.keys) != 1 || n.keys[0] != sess.Key || !reflect.DeepEqual(n.items[0], wantItems) {
-		t.Fatal(n.keys, n.items)
+	for _, c := range []struct {
+		mode string
+		want []Notice
+	}{
+		{"off", nil},
+		{"on", []Notice{{Text: "💾 Memory updated (add)\n🧩 Skills updated: a, b", Line: true}}},
+		{"verbose", []Notice{{Text: "💾 Memory updated (add)\nNow: `x`\n🧩 Skills updated: a, b", Line: true}}},
+	} {
+		m, err := memory.Open(t.TempDir(), 2200, 1375, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.History = &memHistory{}
+		next := new(int64)
+		*next = 10
+		a, sess, n, fp := reviewCardAgent(t, tools.MemoryTool{Store: m, Quotes: acceptQuotes{}},
+			refTool{name: "skill_manage", set: tools.SetSkills, kind: "skill", next: next})
+		a.Memory = m
+		a.Cfg.Memory.Notifications = c.mode
+		fp.script = []step{toolCalls(
+			tc("r1", "memory", `{"action":"add","target":"memory","content":"x"}`),
+			tc("r2", "skill_manage", `{"action":"patch","name":"a"}`),
+			tc("r3", "skill_manage", `{"action":"patch","name":"b"}`),
+		), text("done")}
+		var cards []Notice
+		if _, err := a.RunReview(ctx, ReviewRequest{Session: sess, System: "SYS", Memory: true, Skills: true,
+			Card: func(c Notice) { cards = append(cards, c) }}); err != nil {
+			t.Fatal(err)
+		}
+		// The line makes no notices row, so it has ID 0 and no stamp.
+		if !reflect.DeepEqual(cards, c.want) || len(n.keys) != 0 {
+			t.Fatalf("%s: %+v, rows %v", c.mode, cards, n.keys)
+		}
 	}
 }
 
 func TestReviewCardSkipsHeld(t *testing.T) {
-	a, sess, n, fp := reviewCardAgent(t, heldMemory{next: func() *int64 { v := int64(4); return &v }()})
-	fp.script = []step{toolCalls(tc("r1", "memory", `{"action":"add","target":"memory","content":"x"}`)), text("done")}
-	var cards []Notice
-	saved, err := a.RunReview(ctx, ReviewRequest{Session: sess, System: "SYS", Memory: true,
-		Card: func(c Notice) { cards = append(cards, c) }})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(saved) != 0 {
-		t.Fatal(saved)
-	}
-	if len(cards) != 1 || len(n.items) != 1 || !reflect.DeepEqual(n.items[0], []learn.NoticeItem{{Kind: "held", ID: 5}}) {
-		t.Fatal(cards, n.items)
-	}
-	first, _, _ := strings.Cut(cards[0].Text, "\n")
-	if first != "💾 Memory write held: this turn read outside content (web_fetch docs.z.ai)." {
-		t.Fatal(cards[0].Text)
+	for _, mode := range []string{"off", "on", "verbose"} {
+		a, sess, n, fp := reviewCardAgent(t, heldMemory{next: func() *int64 { v := int64(4); return &v }()})
+		a.Cfg.Memory.Notifications = mode
+		fp.script = []step{toolCalls(tc("r1", "memory", `{"action":"add","target":"memory","content":"x"}`)), text("done")}
+		var cards []Notice
+		saved, err := a.RunReview(ctx, ReviewRequest{Session: sess, System: "SYS", Memory: true,
+			Card: func(c Notice) { cards = append(cards, c) }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(saved) != 0 {
+			t.Fatal(mode, saved)
+		}
+		if len(cards) != 1 || cards[0].Line || cards[0].ID != 1 || len(n.items) != 1 || !reflect.DeepEqual(n.items[0], []learn.NoticeItem{{Kind: "held", ID: 5}}) {
+			t.Fatal(mode, cards, n.items)
+		}
+		first, _, _ := strings.Cut(cards[0].Text, "\n")
+		if first != "💾 Memory write held: this turn read outside content (web_fetch docs.z.ai)." {
+			t.Fatal(mode, cards[0].Text)
+		}
 	}
 }

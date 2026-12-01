@@ -92,7 +92,7 @@ func TestReviewUsesParentToolsAndSystem(t *testing.T) {
 	if last := req.Messages[n+1]; last.Role != provider.RoleUser || !strings.HasPrefix(last.Content, MemoryReviewPrompt) {
 		t.Fatal(last.Content)
 	}
-	if len(saved) != 1 || !reflect.DeepEqual(notified, []string{"💾 Memory updated (add)\nNow: `The user prefers Go`"}) {
+	if len(saved) != 1 || !reflect.DeepEqual(notified, []string{"💾 Memory updated (add)"}) {
 		t.Fatal(saved, notified)
 	}
 	if !strings.Contains(a.Memory.Memory(), "The user prefers Go") {
@@ -119,7 +119,7 @@ func TestReviewSendsOneSummary(t *testing.T) {
 	if len(saved) != 3 {
 		t.Fatal("one notice for each distinct change:", saved)
 	}
-	want := "💾 Memory updated (add)\nNow: `x`\n🧩 Skills updated: a, b"
+	want := "💾 Memory updated (add)\n🧩 Skills updated: a, b"
 	if len(notified) != 1 || notified[0] != want {
 		t.Fatalf("want one notify call with %q, got %q", want, notified)
 	}
@@ -768,7 +768,7 @@ func TestTriggeredReviewRunsAndNotifies(t *testing.T) {
 	waitUntil(t, func() bool { return len(childSessions(t, a, sess.ID)) == 1 })
 	release()
 	waitUntil(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(notices) == 1 })
-	if notices[0] != "💾 Memory updated (add)\nNow: `likes Go`" || !strings.Contains(a.Memory.Memory(), "likes Go") {
+	if notices[0] != "💾 Memory updated (add)" || !strings.Contains(a.Memory.Memory(), "likes Go") {
 		t.Fatal(notices)
 	}
 }
@@ -1021,6 +1021,20 @@ func TestReviewLimitsZeroKeepConsts(t *testing.T) {
 	a := &Agent{Cfg: &config.Config{}}
 	if a.reviewRounds() != reviewMaxTurns || a.reviewConcurrency() != maxConcurrentReviews || a.reviewMinTurns() != reviewMinUserTurns {
 		t.Fatal(a.reviewRounds(), a.reviewConcurrency(), a.reviewMinTurns())
+	}
+}
+
+func TestMemoryNotificationsEmptyIsOn(t *testing.T) {
+	if got := (&Agent{Cfg: &config.Config{}}).memoryNotifications(); got != "on" {
+		t.Fatal("empty value:", got)
+	}
+	if got := (&Agent{}).memoryNotifications(); got != "on" {
+		t.Fatal("no config:", got)
+	}
+	c := config.Config{}
+	c.Memory.Notifications = "verbose"
+	if got := (&Agent{Cfg: &c}).memoryNotifications(); got != "verbose" {
+		t.Fatal("set value:", got)
 	}
 }
 

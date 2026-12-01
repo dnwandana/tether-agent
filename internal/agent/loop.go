@@ -133,7 +133,7 @@ type Agent struct {
 	Prompts *PromptCache
 	// Memory gives the MEMORY and USER PROFILE sections of the system prompt.
 	Memory *memory.Store
-	// Notices saves each change card as a notices row. A nil Notices gives cards with no ID.
+	// Notices saves each held card as a notices row. A nil Notices gives held cards with no ID.
 	Notices NoticeStore
 	// Skills gives the skills index of the system prompt.
 	Skills *tools.SkillCatalog
@@ -235,12 +235,12 @@ type Turn struct {
 	// OnSteerRead runs after the turn puts the steer texts into a tool result. seq is the
 	// highest sequence number of those texts (SteerQueue.PushSeq). It can be nil.
 	OnSteerRead func(seq uint64)
-	// Notify receives the notices of the background reviews that the turn starts, for
+	// Notify receives the change lines of the turn and of its reviews when Card is nil, for
 	// example "💾 Memory updated". Wrap the send function with HoldNotices, so that a
 	// notice waits for the answer. Nil drops the notices.
 	Notify func(text string)
-	// Card receives the change cards of the turn and of the reviews that it starts. Wrap the
-	// send function with HoldCards. When Card is nil, the card text goes to Notify.
+	// Card receives the change lines and the held cards of the turn and of the reviews that it
+	// starts. Wrap the send function with HoldCards. When Card is nil, the text goes to Notify.
 	Card func(Notice)
 
 	// review makes the turn a review run. Only RunReview sets it.
@@ -370,8 +370,9 @@ func (a *Agent) RunTurn(ctx context.Context, t Turn) (res TurnResult, err error)
 	defer func() { res.Outside = tools.Outside(env) }()
 	// The writes use a context without cancel, so a /stop does not lose a finished message.
 	dbCtx := context.WithoutCancel(ctx)
-	// A chat turn sends one card with the memory edits of the turn. A skill change makes no
-	// chat card. The defer runs after the answer is saved.
+	// With memory.notifications: verbose, a chat turn sends one change line with the memory
+	// edits of the turn. A held write sends its card. A skill change makes no chat line. The
+	// defer runs after the answer is saved.
 	var heldCalls []heldCall
 	if t.review == nil && t.Session.Kind == "chat" {
 		defer func() {
@@ -381,7 +382,7 @@ func (a *Agent) RunTurn(ctx context.Context, t Turn) (res TurnResult, err error)
 					refs = append(refs, ref)
 				}
 			}
-			a.sendCard(dbCtx, t.Session.Key, refs, nil, heldCalls, tools.Outside(env), t.Card, t.Notify)
+			a.sendCard(dbCtx, t.Session.Key, callerChatTurn, refs, nil, heldCalls, tools.Outside(env), t.Card, t.Notify)
 		}()
 	}
 	prov := a.providerFor(t.Session)

@@ -75,12 +75,14 @@ func withNotices(ctx context.Context, live bool, sink Sink) context.Context {
 	})
 }
 
-// Notice is a change card for the channel. A Notice with ID 0 has no row in the notices
-// table, so the channel adds no buttons. The channel adds the buttons from the row.
+// Notice is a change line or a card for the channel. A Notice with ID 0 has no row in the
+// notices table, so the channel adds no buttons. The channel adds the buttons from the row.
 type Notice struct {
 	Text  string
 	ID    int64
 	Stamp string
+	// Line marks an information line with no buttons. It goes out with no sound.
+	Line bool
 }
 
 // NoticeStore saves a change card as a notices row.
@@ -149,10 +151,27 @@ func cardHeader(target, action string) string {
 	return "💾 Memory updated (" + action + ")"
 }
 
+// cardBlock returns the header line of one memory change, and the move line of a move to a
+// note.
+func cardBlock(e memory.Edit) []string {
+	if e.Action == memory.ActionMove {
+		if topic, ok := strings.CutPrefix(e.Dest, "note:"); ok {
+			action := e.Action
+			if e.Target == memory.TargetRule {
+				action = memory.ActionRemove
+			}
+			return []string{cardHeader(e.Target, action), "Moved to note " + cardEscape(topic)}
+		}
+		return []string{cardHeader(e.Dest, e.Action)}
+	}
+	return []string{cardHeader(e.Target, e.Action)}
+}
+
 // cardLines returns the lines of the card of one memory change.
 func cardLines(e memory.Edit) []string {
 	was, now := cardSpan(e.OldText, cardWasMax), cardSpan(e.NewText, 0)
-	var lines []string
+	block := cardBlock(e)
+	lines := []string{block[0]}
 	wasLine := func() {
 		if was != "" {
 			lines = append(lines, "Was: `"+was+"`")
@@ -165,26 +184,17 @@ func cardLines(e memory.Edit) []string {
 	}
 	switch e.Action {
 	case memory.ActionMove:
-		if topic, ok := strings.CutPrefix(e.Dest, "note:"); ok {
-			action := e.Action
-			if e.Target == memory.TargetRule {
-				action = memory.ActionRemove
-			}
-			lines = append(lines, cardHeader(e.Target, action))
+		if len(block) > 1 {
 			wasLine()
-			lines = append(lines, "Moved to note "+cardEscape(topic))
+			lines = append(lines, block[1])
 		} else {
-			lines = append(lines, cardHeader(e.Dest, e.Action))
 			nowLine()
 		}
 	case memory.ActionAdd:
-		lines = append(lines, cardHeader(e.Target, e.Action))
 		nowLine()
 	case memory.ActionRemove:
-		lines = append(lines, cardHeader(e.Target, e.Action))
 		wasLine()
 	default:
-		lines = append(lines, cardHeader(e.Target, e.Action))
 		wasLine()
 		nowLine()
 	}
@@ -194,10 +204,11 @@ func cardLines(e memory.Edit) []string {
 	return lines
 }
 
-// CardText returns the text of one change card, or "" when nothing changed. It skips an
-// expire, an undo, and a redo. It shows the first cardMaxItems changes: the memory edits
-// first, then the skill copies. The extra lines go last.
+// CardText returns the text of the full form of a change line or of a card, or "" when
+// nothing changed. It skips an expire, an undo, and a redo. It shows the first cardMaxItems
+// changes: the memory edits first, then the skill copies. The extra lines go last.
 func CardText(edits []memory.Edit, copies []skills.Copy, extra []string) string {
+	copies = dropCreatedUpdates(copies)
 	var kept []memory.Edit
 	for _, e := range edits {
 		switch e.Action {
@@ -221,14 +232,57 @@ func CardText(edits []memory.Edit, copies []skills.Copy, extra []string) string 
 	}
 	lines = append(lines, skillLines(shownCopies)...)
 	if total > cardMaxItems {
-		lines = append(lines, fmt.Sprintf("… and %d more. /memory log", total-cardMaxItems))
+		more := fmt.Sprintf("… and %d more. /memory log", total-cardMaxItems)
+		if len(shownCopies) < len(copies) {
+			more += " · /skills log"
+		}
+		lines = append(lines, more)
 	}
 	lines = append(lines, extra...)
 	return strings.Join(lines, "\n")
 }
 
+// CardHeaders returns the header form of the change line, or "" when nothing changed. It
+// skips an expire, an undo, and a redo. It shows one block for each memory change: the
+// header line, and the move line of a move to a note. Identical blocks merge at the place of
+// the first, with the count on the header line. The skill lines come last. The cap of
+// cardMaxItems applies after the merge.
+func CardHeaders(edits []memory.Edit, copies []skills.Copy) string {
+	var blocks [][]string
+	counts := map[string]int{}
+	index := map[string]int{}
+	for _, e := range edits {
+		switch e.Action {
+		case "expire", "undo", "redo":
+			continue
+		}
+		b := cardBlock(e)
+		key := strings.Join(b, "\n")
+		counts[key]++
+		if _, ok := index[key]; !ok {
+			index[key] = len(blocks)
+			blocks = append(blocks, b)
+		}
+	}
+	var items []string
+	for _, b := range blocks {
+		lines := slices.Clone(b)
+		if n := counts[strings.Join(b, "\n")]; n > 1 {
+			lines[0] += fmt.Sprintf(" (%d)", n)
+		}
+		items = append(items, strings.Join(lines, "\n"))
+	}
+	items = append(items, skillLines(copies)...)
+	if len(items) > cardMaxItems {
+		more := len(items) - cardMaxItems
+		items = append(items[:cardMaxItems], fmt.Sprintf("… and %d more. /memory log · /skills log", more))
+	}
+	return strings.Join(items, "\n")
+}
+
 // skillLines returns one line for each skill action. It puts the names of one action on
-// one line, at the place of the first copy of that action.
+// one line, at the place of the first copy of that action. A skill that the same run created
+// shows only in the created line.
 func skillLines(copies []skills.Copy) []string {
 	type line struct {
 		prefix int
@@ -236,7 +290,7 @@ func skillLines(copies []skills.Copy) []string {
 	}
 	var lines []line
 	group := map[int]int{}
-	for _, c := range copies {
+	for _, c := range dropCreatedUpdates(copies) {
 		p := 1
 		switch c.Action {
 		case "create":
@@ -261,6 +315,28 @@ func skillLines(copies []skills.Copy) []string {
 		} else {
 			out[i] = skillPrefixes[l.prefix].many + strings.Join(l.names, ", ")
 		}
+	}
+	return out
+}
+
+// dropCreatedUpdates returns copies with no update of a skill that the same run created. The
+// created line covers that update. A delete stays.
+func dropCreatedUpdates(copies []skills.Copy) []skills.Copy {
+	created := map[string]bool{}
+	for _, c := range copies {
+		if c.Action == "create" {
+			created[c.Name] = true
+		}
+	}
+	if len(created) == 0 {
+		return copies
+	}
+	var out []skills.Copy
+	for _, c := range copies {
+		if c.Action != "create" && c.Action != "delete" && created[c.Name] {
+			continue
+		}
+		out = append(out, c)
 	}
 	return out
 }
@@ -306,11 +382,40 @@ func heldCardText(h heldCall, facts tools.OutsideFacts) string {
 	return text + "\n" + cardEscape(h.Action) + " to " + cardEscape(target) + ": `" + cardSpan(detail, 0) + "`"
 }
 
-// sendCard sends the change card of a turn or of a review: the memory edits that refs name
-// and the skill copies. It sends nothing when no change shows. The card goes to card, or to
-// notify when card is nil. The held writes of refs and held send their own cards after the
-// change card.
-func (a *Agent) sendCard(ctx context.Context, sessionKey string, refs []tools.EditRef, copies []skills.Copy,
+// cardCaller is the kind of run that sends a change line.
+type cardCaller int
+
+const (
+	// callerChatTurn is a chat turn. It sends a line only with verbose.
+	callerChatTurn cardCaller = iota
+	// callerReview is a background review. It sends a line with on and verbose.
+	callerReview
+)
+
+// memoryNotifications returns memory.notifications. An empty value acts as on.
+func (a *Agent) memoryNotifications() string {
+	if v := a.config().Memory.Notifications; v != "" {
+		return v
+	}
+	return "on"
+}
+
+// lineText returns the text of the change line for the caller, or "" when no line goes out.
+func (a *Agent) lineText(caller cardCaller, edits []memory.Edit, copies []skills.Copy) string {
+	switch mode := a.memoryNotifications(); {
+	case mode == "verbose":
+		return CardText(edits, copies, nil)
+	case mode == "on" && caller == callerReview:
+		return CardHeaders(edits, copies)
+	}
+	return ""
+}
+
+// sendCard sends the change line of a turn or of a review, by memory.notifications and the
+// kind of the caller. The line has the memory edits that refs name and the skill copies. It
+// makes no notices row. It goes to card, or to notify when card is nil. The held writes of
+// refs and held send their own cards, with a row, after the line.
+func (a *Agent) sendCard(ctx context.Context, sessionKey string, caller cardCaller, refs []tools.EditRef, copies []skills.Copy,
 	held []heldCall, facts tools.OutsideFacts, card func(Notice), notify func(string)) {
 	send := func(text string, items []learn.NoticeItem) {
 		n := Notice{Text: text}
@@ -329,15 +434,16 @@ func (a *Agent) sendCard(ctx context.Context, sessionKey string, refs []tools.Ed
 			notify(text)
 		}
 	}
+	mode := a.memoryNotifications()
+	readEdits := mode == "verbose" || (mode == "on" && caller == callerReview)
 	var edits []memory.Edit
-	var items []learn.NoticeItem
 	var heldIDs []int64
 	for _, ref := range refs {
 		switch ref.Kind {
 		case "held":
 			heldIDs = append(heldIDs, ref.ID)
 		case "memory":
-			if a.Memory == nil || a.Memory.History == nil {
+			if !readEdits || a.Memory == nil || a.Memory.History == nil {
 				continue
 			}
 			e, err := a.Memory.History.Get(ctx, ref.ID)
@@ -346,18 +452,15 @@ func (a *Agent) sendCard(ctx context.Context, sessionKey string, refs []tools.Ed
 				continue
 			}
 			edits = append(edits, e)
-			if e.Action != "expire" && e.Action != "undo" && e.Action != "redo" {
-				items = append(items, learn.NoticeItem{Kind: "memory", ID: e.ID})
-			}
 		}
 	}
-	for _, c := range copies {
-		if c.ID > 0 {
-			items = append(items, learn.NoticeItem{Kind: "skill", ID: c.ID})
+	if text := a.lineText(caller, edits, copies); text != "" {
+		switch {
+		case card != nil:
+			card(Notice{Text: text, Line: true})
+		case notify != nil:
+			notify(text)
 		}
-	}
-	if text := CardText(edits, copies, nil); text != "" {
-		send(text, items)
 	}
 	for i, id := range heldIDs {
 		if i < len(held) {
