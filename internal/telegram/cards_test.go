@@ -164,3 +164,50 @@ func TestSendPrivateReplyBindsOwnerChat(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
+
+// A silent reply sends disable_notification. A reply without Silent keeps the sound. An
+// edit ignores Silent.
+func TestAckReplySilent(t *testing.T) {
+	for _, silent := range []bool{true, false} {
+		h, _ := outboundHarness(t)
+		r := h.ch.newRenderer(ctx, 7, "", true)
+		r.userID = "7"
+		r.AckReply(gateway.Reply{Text: "💾 Memory note updated (add): inbox-memory (2)", Silent: silent})
+		c := h.api.lastCall("sendMessage")
+		got, ok := c.Body["disable_notification"]
+		if silent && got != true || !silent && ok {
+			t.Fatalf("silent %v: disable_notification %v", silent, got)
+		}
+	}
+	h, _ := outboundHarness(t)
+	r := h.ch.newRenderer(ctx, 7, "", true)
+	r.userID = "7"
+	r.editMsgID = 55
+	r.AckReply(gateway.Reply{Text: "x", Edit: true, Silent: true})
+	if n := h.api.count("editMessageText"); n != 1 {
+		t.Fatalf("%d edits", n)
+	}
+	if _, ok := h.api.lastCall("editMessageText").Body["disable_notification"]; ok {
+		t.Fatal("an edit must ignore Silent")
+	}
+}
+
+// A silent private reply sends disable_notification. A private reply without Silent keeps
+// the sound.
+func TestSendPrivateReplySilent(t *testing.T) {
+	for _, silent := range []bool{true, false} {
+		h := harness(t, &tgProv{}, func(c *config.TelegramConfig) { c.AllowedUsers = []string{"7"} })
+		err := h.ch.SendPrivateReply(ctx, "7", gateway.Reply{Text: "💾 Memory updated (add)", Silent: silent})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := h.api.lastCall("sendMessage")
+		if c.Body["chat_id"] != float64(7) {
+			t.Fatalf("chat_id %v", c.Body["chat_id"])
+		}
+		got, ok := c.Body["disable_notification"]
+		if silent && got != true || !silent && ok {
+			t.Fatalf("silent %v: disable_notification %v", silent, got)
+		}
+	}
+}

@@ -245,7 +245,8 @@ func (ch *Channel) SendOwnerReply(ctx context.Context, r gateway.Reply) error {
 }
 
 // SendPrivateReply sends r with its buttons to the private chat of the owner. userID is the
-// user of the turn, or "". The send answers the owner, so it uses the reply class.
+// user of the turn, or "". The send answers the owner, so it uses the reply class. A reply
+// with Silent set goes out with no sound.
 func (ch *Channel) SendPrivateReply(ctx context.Context, userID string, r gateway.Reply) error {
 	chatID, ok := ch.OwnerChat(ctx, userID)
 	if !ok {
@@ -255,7 +256,7 @@ func (ch *Channel) SendPrivateReply(ctx context.Context, userID string, r gatewa
 	// the user id is the chat id. When userID is not an owner, the card goes to the home owner
 	// chat, and the owner of that chat must be able to press the buttons.
 	user := strconv.FormatInt(chatID, 10)
-	_, err := ch.sendText(ctx, chatID, "", r.Text, sendOpts{keyboard: cmdKeyboard(user, r.Buttons), class: paceReply})
+	_, err := ch.sendText(ctx, chatID, "", r.Text, sendOpts{keyboard: cmdKeyboard(user, r.Buttons), class: paceReply, noSound: r.Silent})
 	return err
 }
 
@@ -1603,7 +1604,8 @@ func (r *tgRenderer) Ack(text string) {
 
 // AckReply sends a command reply with its buttons. A reply with Edit set replaces the
 // message of the pressed button, when there is one. Rich goes as a rich message, and Text is
-// the fallback when Telegram refuses it.
+// the fallback when Telegram refuses it. A reply with Silent set goes out with no sound. An
+// edit ignores Silent.
 func (r *tgRenderer) AckReply(rep gateway.Reply) {
 	rep.Text, rep.Rich = r.maskOut(rep.Text), r.maskOut(rep.Rich)
 	kb := cmdKeyboard(r.userID, rep.Buttons)
@@ -1624,7 +1626,7 @@ func (r *tgRenderer) AckReply(rep gateway.Reply) {
 	if strings.TrimSpace(rep.Text) == "" {
 		return
 	}
-	if _, err := r.ch.sendText(r.ctx, r.chatID, r.threadID, rep.Text, sendOpts{keyboard: kb, class: paceReply}); err != nil {
+	if _, err := r.ch.sendText(r.ctx, r.chatID, r.threadID, rep.Text, sendOpts{keyboard: kb, class: paceReply, noSound: rep.Silent}); err != nil {
 		r.ch.logger().Warn("telegram: cannot send the reply", "chat", r.chatID, "err", err.Error())
 	}
 }

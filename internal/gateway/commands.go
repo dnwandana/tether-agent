@@ -55,6 +55,8 @@ type Reply struct {
 	Rich string
 	// Edit replaces the message of the pressed button, when there is one.
 	Edit bool
+	// Silent sends the message with no sound. Only Telegram uses it.
+	Silent bool
 }
 
 // CommandHooks connect the commands to the run of the key. With a nil Stop, StopKeep, or
