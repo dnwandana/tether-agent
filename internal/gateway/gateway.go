@@ -961,7 +961,11 @@ func (g *Gateway) turn(ctx context.Context, p *pendingTurn) (end turnEnd) {
 	rs.Steer.Push(res.PendingSteer)
 	// The renderer sends the files of the MEDIA tags. A TTS file goes out also when the
 	// model left out its tag (Hermes _collect_auto_append_media_tags).
-	r.Done(agent.AppendMediaTags(res.Final, res.Media), err)
+	final := agent.AppendMediaTags(res.Final, res.Media)
+	r.Done(final, err)
+	if err == nil && final != "" && g.Deps.TurnAnswered != nil {
+		g.Deps.TurnAnswered()
+	}
 	release()
 	releaseCards()
 	return end

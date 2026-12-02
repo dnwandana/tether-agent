@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -461,6 +462,39 @@ func TestRunCommandSendsReplyToReplyRenderer(t *testing.T) {
 	}
 	if !interactive || len(r.acks) != 0 {
 		t.Fatal(interactive, r.acks)
+	}
+}
+
+// TurnAnswered runs after a turn that ends with a reply. A failed turn does not call it, and
+// a nil hook does nothing.
+func TestTurnAnsweredRunsAfterAReply(t *testing.T) {
+	ctx := context.Background()
+	fp := &fakeProv{script: []step{{err: errors.New("provider down")}}}
+	d := testDeps(t, fp)
+	var n atomic.Int32
+	d.TurnAnswered = func() { n.Add(1) }
+	g := &Gateway{Deps: d}
+	f := &recFactory{}
+
+	end := g.turn(ctx, &pendingTurn{in: inb("k1", "hi"), newRenderer: f.new})
+	if end.err == nil {
+		t.Fatal("the first turn must fail")
+	}
+	if n.Load() != 0 {
+		t.Fatal("a failed turn must not call TurnAnswered")
+	}
+
+	end = g.turn(ctx, &pendingTurn{in: inb("k1", "hi again"), newRenderer: f.new})
+	if end.err != nil || end.res.Final != "ok" {
+		t.Fatalf("%+v", end)
+	}
+	if n.Load() != 1 {
+		t.Fatalf("an answered turn must call TurnAnswered once, got %d", n.Load())
+	}
+
+	d.TurnAnswered = nil
+	if end := g.turn(ctx, &pendingTurn{in: inb("k1", "third"), newRenderer: f.new}); end.err != nil {
+		t.Fatal(end.err)
 	}
 }
 

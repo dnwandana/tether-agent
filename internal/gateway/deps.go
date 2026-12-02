@@ -72,9 +72,23 @@ type Deps struct {
 	// ModeOf returns the /mode value of a scope. The app sets it to Gate.ModeOf. Nil gives
 	// guarded.
 	ModeOf func(ctx context.Context, scope string) string
+	// Doctor runs the shared in-process doctor at most once a minute. It returns the checks,
+	// the time of the run, and cached true when the result is the one of an earlier run.
+	// cmd/tether sets it in the gateway role. Nil makes /doctor reply that doctor is not
+	// available.
+	Doctor func(ctx context.Context) (lines []DoctorLine, at time.Time, cached bool)
+	// TurnAnswered runs after each turn that ends with a reply, after the reply goes out. The
+	// app sets it to end the probation of an update. Nil does nothing.
+	TurnAnswered func()
 	// Learn holds the parts of the change notices and of the memory and skill commands.
 	// Nil turns the notice buttons off, and a card goes out as plain text.
 	Learn *LearnDeps
+	// Checkpoints lists, previews, and restores the file checkpoints for /rollback. Nil means
+	// that checkpoints are off.
+	Checkpoints CheckpointSource
+	// TasksRunning reports whether a turn, a background delegation batch, or a cron agent run
+	// is active. /rollback refuses a restore while it is true. Nil means that no task runs.
+	TasksRunning func() bool
 }
 
 // LearnDeps holds what /notice, /memory, and /skills need to read and undo the changes.

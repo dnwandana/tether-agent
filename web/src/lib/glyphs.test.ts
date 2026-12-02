@@ -64,6 +64,7 @@ const GLYPH_ROWS: [string, string, string, string, string][] = [
   ["📌", "rule", "ListChecks", "info", "rule"],
   ["📖", "help", "BookOpen", "muted", "help"],
   ["📊", "usage", "ChartColumn", "muted", "usage"],
+  ["🔍", "trace", "Search", "muted", "trace"],
   ["💸", "cost", "CircleDollarSign", "warn", "cost alert"],
   ["📜", "runs", "ScrollText", "muted", "runs"],
   ["📎", "file", "Paperclip", "muted", "file"],

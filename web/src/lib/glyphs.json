@@ -49,6 +49,7 @@
     "📌": { "key": "rule", "icon": "ListChecks", "tone": "info", "word": "rule" },
     "📖": { "key": "help", "icon": "BookOpen", "tone": "muted", "word": "help" },
     "📊": { "key": "usage", "icon": "ChartColumn", "tone": "muted", "word": "usage" },
+    "🔍": { "key": "trace", "icon": "Search", "tone": "muted", "word": "trace" },
     "💸": { "key": "cost", "icon": "CircleDollarSign", "tone": "warn", "word": "cost alert" },
     "📜": { "key": "runs", "icon": "ScrollText", "tone": "muted", "word": "runs" },
     "📎": { "key": "file", "icon": "Paperclip", "tone": "muted", "word": "file" },

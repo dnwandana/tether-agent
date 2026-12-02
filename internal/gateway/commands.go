@@ -1060,12 +1060,12 @@ const helpTelegram = "📖 **Commands**\n\n" +
 	"/rename · change the title\n/fork · copy this session\n/archive · hide this session\n" +
 	"/delete · delete a session\n\n" +
 	"**This session**\n/model · change the model\n/effort · change the reasoning effort\n/prompt · change the prompt\n" +
-	"/compact · make the context shorter\n/usage · see tokens and cost\n\n" +
+	"/compact · make the context shorter\n/usage · see tokens and cost\n/trace · see the time and cost of a turn\n/rollback · undo the file changes of a turn\n\n" +
 	"**The current task**\n/stop · stop it\n/steer · send it a note\n/now · run your waiting message now\n" +
 	"/goal · keep working toward a goal\n/todo · see the task list\n" +
 	"/approve · /deny · answer an approval\n\n" +
 	"**Memory and skills**\n/memory · see and change the memory\n/skills · see stale and archived skills\n\n" +
-	"**Setup**\n/sethome · send cron results to this chat\n/jobs · see and control the cron jobs\n/brief · see what needs you\n/approvals · see and remove the Always answers\n/approvals log [all] · see the approval decisions\n/mode · set the approval mode of this chat or topic\n/secrets · see and save the bound secrets\n/reload_mcp · reload the MCP servers\n/restart · restart the gateway"
+	"**Setup**\n/sethome · send cron results to this chat\n/jobs · see and control the cron jobs\n/brief · see what needs you\n/approvals · see and remove the Always answers\n/approvals log [all] · see the approval decisions\n/mode · set the approval mode of this chat or topic\n/secrets · see and save the bound secrets\n/reload_mcp · reload the MCP servers\n/doctor · check the install\n/restart · restart the gateway"
 
 // helpCLI is the reply to /help on a text-only channel. It does not have the Telegram
 // commands, and it has /exit.
@@ -1074,7 +1074,7 @@ const helpCLI = "📖 **Commands**\n\n" +
 	"/rename · change the title\n/fork · copy this session\n/archive · hide this session\n" +
 	"/delete · delete a session\n\n" +
 	"**This session**\n/model · change the model\n/effort · change the reasoning effort\n/prompt · change the prompt\n" +
-	"/compact · make the context shorter\n/usage · see tokens and cost\n\n" +
+	"/compact · make the context shorter\n/usage · see tokens and cost\n/trace · see the time and cost of a turn\n/rollback · undo the file changes of a turn\n\n" +
 	"**The current task**\n/stop · stop it\n/steer · send it a note\n/now · run your waiting message now\n" +
 	"/goal · keep working toward a goal\n/todo · see the task list\n\n" +
 	"**Memory and skills**\n/memory · see and change the memory\n/skills · see stale and archived skills\n\n" +
@@ -1087,7 +1087,7 @@ const helpDashboard = "📖 **Commands**\n\n" +
 	"/rename · change the title\n/fork · copy this session\n/archive · hide this session\n/unarchive · show a hidden session again\n" +
 	"/delete · delete a session\n\n" +
 	"**This session**\n/model · change the model\n/effort · change the reasoning effort\n/prompt · change the prompt\n" +
-	"/compact · make the context shorter\n/usage · see tokens and cost\n\n" +
+	"/compact · make the context shorter\n/usage · see tokens and cost\n/trace · see the time and cost of a turn\n\n" +
 	"**The current task**\n/stop · stop it\n/steer · send it a note\n/now · run your waiting message now\n" +
 	"/goal · keep working toward a goal\n/todo · see the task list\n" +
 	"/approve · /deny · answer an approval\n\n" +
