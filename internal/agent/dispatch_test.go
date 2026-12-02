@@ -14,6 +14,7 @@ import (
 
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/provider"
+	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
@@ -315,5 +316,28 @@ func TestFailureTrackerLimit(t *testing.T) {
 	}
 	if !strings.Contains(f.Err().Error(), "the model sent invalid JSON arguments 1 times in a row") {
 		t.Fatal(f.Err())
+	}
+}
+
+// callIDTool returns the tool call id that the context of the call carries.
+type callIDTool struct{}
+
+func (callIDTool) Name() string       { return "callid" }
+func (callIDTool) Toolset() string    { return tools.SetFile }
+func (callIDTool) ParallelSafe() bool { return true }
+func (callIDTool) Schema() provider.ToolSchema {
+	return provider.ToolSchema{Name: "callid", Description: "callid", Parameters: json.RawMessage(`{"type":"object"}`)}
+}
+func (callIDTool) Run(ctx context.Context, _ json.RawMessage, _ *tools.Env) (string, error) {
+	return security.ToolCallIDFrom(ctx), nil
+}
+
+// TestDispatchCarriesToolCallID gives each call of a round its own id, also in a parallel round.
+func TestDispatchCarriesToolCallID(t *testing.T) {
+	a := agentWith(t, callIDTool{})
+	calls := []provider.ToolCall{{ID: "c1", Name: "callid", Args: "{}"}, {ID: "c2", Name: "callid", Args: "{}"}}
+	res := a.runRound(context.Background(), calls, env(), vis("callid"), nopSink{}, "")
+	if len(res) != 2 || res[0].Text != "c1" || res[1].Text != "c2" {
+		t.Fatalf("%+v", res)
 	}
 }

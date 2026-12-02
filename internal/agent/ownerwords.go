@@ -28,9 +28,18 @@ var ownerWordsCuts = []string{
 }
 
 // OwnerWords returns the words that the owner typed, without the framing blocks that the
-// program adds to a user message.
+// program adds to a user message, also a restore note of /rollback.
 func OwnerWords(text string) string {
 	text = nowPrefixRe.ReplaceAllString(text, "")
+	// A restore note of /rollback goes in front of the owner words. It ends at the first
+	// "]\n\n". A text that starts with a system note and has no end holds no owner words.
+	if strings.HasPrefix(text, RollbackNotePrefix) {
+		i := strings.Index(text, rollbackNoteEnd)
+		if i < 0 {
+			return ""
+		}
+		text = text[i+len(rollbackNoteEnd):]
+	}
 	for _, p := range ownerWordsWholeSkip {
 		if strings.HasPrefix(text, p) {
 			return ""

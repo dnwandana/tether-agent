@@ -31,6 +31,12 @@ func TestOwnerWords(t *testing.T) {
 		{"goal set", "[Goal set] Continue with the goal you were just given; there is no need to re-read it.", ""},
 		{"goal continuation", goals.ContinuationPrefix + "\nGoal: " + rule, ""},
 		{"goal gate", "[Continuing toward your standing goal — a quality gate failed]\nGoal: " + rule, ""},
+		{"rollback note", testNote("a.go") + "\n\n" + rule, rule},
+		{"two rollback notes", testNote("a.go") + "\n" + testNote("b.go") + "\n\n" + rule, rule},
+		{"now prefix and rollback note", "[now: 2026-12-02 09:14 +07] " + testNote("a.go") + "\n\n" + rule, rule},
+		{"rollback note with a wrapped list", wrappedNote() + "\n\n" + rule, rule},
+		{"rollback note before a goal continuation", testNote("a.go") + "\n\n" + goals.ContinuationPrefix + "\nGoal: " + rule, ""},
+		{"rollback note only", testNote("a.go"), ""},
 	} {
 		if got := OwnerWords(c.in); got != c.want {
 			t.Errorf("%s: OwnerWords = %q, want %q", c.name, got, c.want)

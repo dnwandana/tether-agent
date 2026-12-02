@@ -225,15 +225,20 @@ func (a *Agent) forkSession(ctx context.Context, parent *sessions.Session, kind,
 // childEnv returns the tool context of a forked run. It copies the shared fields of the
 // parent context, but not Ask (no user questions) and not Values. RootKind keeps the kind
 // of the top-level run, so the gate applies approvals.cron_mode to a child of a cron run.
+// It copies ChildTime but not Tail. It copies the checkpoint turn too.
 func childEnv(parent *tools.Env, sess *sessions.Session) *tools.Env {
 	env := &tools.Env{SessionID: sess.ID, SessionKey: sess.Key, Kind: sess.Kind, Channel: sess.Source, Values: map[string]any{}}
 	if parent != nil {
 		env.WorkDir, env.DataDir, env.Gate, env.Log, env.Progress = parent.WorkDir, parent.DataDir, parent.Gate, parent.Log, parent.Progress
+		// A child shows the elapsed time of its terminal calls, but never their output.
+		env.ChildTime = parent.ChildTime
 		env.RootKind = parent.RunRootKind()
 		env.Member = parent.Member
 		env.UserID, env.JobName, env.JobPurpose, env.DraftOnly = parent.UserID, parent.JobName, parent.JobPurpose, parent.DraftOnly
 		env.RootSessionID = parent.RunRootSession()
 		env.ModeScope, env.LogScope = parent.ModeScope, parent.LogScope
+		// A foreground child shares the checkpoint turn of its parent.
+		env.CheckpointTurn = parent.CheckpointTurn
 		if parent.Channel != "" {
 			env.Channel = parent.Channel
 		}

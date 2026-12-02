@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/provider"
+	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
@@ -82,7 +83,7 @@ func (a *Agent) runRoundTimed(ctx context.Context, calls []provider.ToolCall, en
 		} else if msg := gateText(ctx, c); msg != "" {
 			results[i] = tools.Result{Text: msg, IsError: true}
 		} else {
-			results[i] = a.dispatch(ctx, c, env, visible)
+			results[i] = a.dispatch(security.WithToolCallID(ctx, c.ID), c, env, visible)
 		}
 		durs[i] = time.Since(t0)
 		ls.ToolEnd(c.Name, results[i].IsError)

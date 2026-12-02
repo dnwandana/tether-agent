@@ -232,6 +232,49 @@ func TestDelegatorRunsChildWithTurnToolsets(t *testing.T) {
 	}
 }
 
+func TestDelegatorChildToolEnd(t *testing.T) {
+	fp := scripted(toolCalls(tc("c1", "web_x", `{"q":"go"}`)), text("child done"))
+	a, dl := delegatorAgent(t, fp, echoTool{}, newNamed("web_x", tools.SetWeb))
+	parent, _ := a.Store.Create(ctx, sessionsFor("telegram:dm:1"))
+	env := &tools.Env{SessionID: parent.ID, SessionKey: parent.Key, Values: map[string]any{}}
+	tools.SetTurnTools(env, tools.Resolve([]string{tools.SetWeb}, nil, nil), nil)
+	var ends []string
+	r := dl.RunChild(ctx, tools.ChildSpecLite{Goal: "x", Name: "1/1", ParentEnv: env,
+		OnToolEnd: func(name string) { ends = append(ends, name) }})
+	if r.Status != "ok" || !slices.Equal(ends, []string{"web_x"}) {
+		t.Fatalf("%+v, ends %q", r, ends)
+	}
+}
+
+func TestStartBackgroundClearsChildTime(t *testing.T) {
+	a, dl := delegatorAgent(t, scripted())
+	var mu sync.Mutex
+	var got []ChildSpec
+	dl.runChild = func(_ context.Context, s ChildSpec) ChildResult {
+		mu.Lock()
+		got = append(got, s)
+		mu.Unlock()
+		return ChildResult{Status: ChildOK, Summary: "ok"}
+	}
+	q := &enqueued{}
+	dl.Batches.Enqueue = q.fn
+	parent, _ := a.Store.Create(ctx, sessionsFor("telegram:dm:1"))
+	env := &tools.Env{SessionID: parent.ID, SessionKey: parent.Key, Values: map[string]any{},
+		ChildTime: func(uint64, string) func() { t.Error("no child time after the turn"); return func() {} }}
+	tools.SetTurnTools(env, all(), nil)
+	spec := tools.ChildSpecLite{Goal: "x", Name: "1/1", ParentEnv: env,
+		OnToolStart: func(string, string) {}, OnToolEnd: func(string) {}}
+	if _, err := dl.StartBackground(ctx, env, []tools.ChildSpecLite{spec}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool { return len(q.list()) == 1 })
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || got[0].Sink != nil || got[0].ParentEnv.ChildTime != nil || got[0].ParentEnv.Progress != nil {
+		t.Fatalf("a background child must get no sink, no progress, and no child time: %+v", got)
+	}
+}
+
 func TestDelegatorNoParentSession(t *testing.T) {
 	a, dl := delegatorAgent(t, scripted())
 	_ = a
@@ -502,4 +545,32 @@ func TestBatchesList(t *testing.T) {
 	if l, err := none.List(ctx, 10); l != nil || err != nil {
 		t.Fatal(l, err)
 	}
+}
+
+func TestBatchesRunningAny(t *testing.T) {
+	var none *Batches
+	if n := none.RunningAny(); n != 0 {
+		t.Fatalf("a nil Batches has %d running batches", n)
+	}
+	d := openTestDB(t)
+	base, stop := context.WithCancel(ctx)
+	defer stop()
+	b := &Batches{DB: d, Enqueue: (&enqueued{}).fn, Ctx: base}
+	if n := b.RunningAny(); n != 0 {
+		t.Fatalf("got %d, want 0", n)
+	}
+	id1, err := b.Start(ctx, "telegram:dm:1", "s1", specs(1), slowRun(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, err := b.Start(ctx, "telegram:dm:2", "s2", specs(1), slowRun(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool { return b.isRunning("telegram:dm:1", id1) && b.isRunning("telegram:dm:2", id2) })
+	if n := b.RunningAny(); n != 2 {
+		t.Fatalf("got %d running batches, want 2", n)
+	}
+	stop()
+	waitUntil(t, func() bool { return b.RunningAny() == 0 })
 }

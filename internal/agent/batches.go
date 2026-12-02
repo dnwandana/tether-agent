@@ -234,6 +234,21 @@ func (b *Batches) Running(key string) int {
 	return len(b.running[key])
 }
 
+// RunningAny returns the number of running background batches of all session keys.
+// /rollback refuses a restore while it is above 0. A nil b has none.
+func (b *Batches) RunningAny() int {
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	for _, m := range b.running {
+		n += len(m)
+	}
+	return n
+}
+
 // BatchInfo is one background batch row, for the System page of the dashboard.
 type BatchInfo struct {
 	ID, Key, Status string
@@ -416,9 +431,14 @@ func (d *Delegator) StartBackground(ctx context.Context, env *tools.Env, specs [
 	}
 	quiet := *env
 	quiet.Progress = nil
+	// A background child runs after the end of the parent turn, so it begins its own
+	// checkpoint turn.
+	quiet.CheckpointTurn = ""
+	// A background batch has no status message, so its children show no time either.
+	quiet.ChildTime = nil
 	tasks := make([]ChildSpec, len(specs))
 	for i, s := range specs {
-		s.OnToolStart = nil
+		s.OnToolStart, s.OnToolEnd = nil, nil
 		cs, err := d.childSpec(ctx, &quiet, s)
 		if err != nil {
 			return "", err
@@ -462,8 +482,8 @@ func (d *Delegator) childSpec(ctx context.Context, parentEnv *tools.Env, spec to
 		Name:           spec.Name,
 		ParentEnv:      parentEnv,
 	}
-	if spec.OnToolStart != nil {
-		cs.Sink = progressSink{onStart: spec.OnToolStart}
+	if spec.OnToolStart != nil || spec.OnToolEnd != nil {
+		cs.Sink = progressSink{onStart: spec.OnToolStart, onEnd: spec.OnToolEnd}
 	}
 	return cs, nil
 }
@@ -496,10 +516,22 @@ func (d *Delegator) limit() chan struct{} {
 	return d.sem
 }
 
-// progressSink sends the tool starts of a child to onStart and drops the rest.
+// progressSink sends the tool starts and the tool ends of a child to its hooks and drops
+// the rest. A nil hook does nothing.
 type progressSink struct {
 	nopSink
 	onStart func(name, preview string)
+	onEnd   func(name string)
 }
 
-func (p progressSink) ToolStart(name, preview string) { p.onStart(name, preview) }
+func (p progressSink) ToolStart(name, preview string) {
+	if p.onStart != nil {
+		p.onStart(name, preview)
+	}
+}
+
+func (p progressSink) ToolEnd(name string, _ bool) {
+	if p.onEnd != nil {
+		p.onEnd(name)
+	}
+}

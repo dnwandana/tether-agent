@@ -102,6 +102,28 @@ type ToolDetailSink interface {
 	ToolResult(callID, text string, isError bool, d time.Duration)
 }
 
+// CheckpointTurns starts and ends the checkpoint turn of a run. The app sets it to the
+// checkpoint manager. BeginTurn returns "" when checkpoints are off. EndTurn takes the
+// "after" snapshot of each project that the turn changed.
+type CheckpointTurns interface {
+	BeginTurn(sessionID, label string) string
+	EndTurn(ctx context.Context, turnID string)
+}
+
+// TailSink is an optional Sink that shows the output of a running terminal call of the main
+// agent. Tail gets a read function that returns the last output bytes and true when they
+// start in the middle of the output. The terminal tool calls stop when the command ends. A
+// child run never gets a tail.
+type TailSink interface {
+	Tail(read func() ([]byte, bool)) (stop func())
+}
+
+// sinkTail gives a TailSink to the tools as a tools.TailRegistry.
+type sinkTail struct{ s TailSink }
+
+// Start calls Tail of the sink.
+func (t sinkTail) Start(read func() ([]byte, bool)) (stop func()) { return t.s.Tail(read) }
+
 // Agent runs the turns of all sessions. One Agent is shared by all channels.
 type Agent struct {
 	// Prov is the default provider.
@@ -159,6 +181,17 @@ type Agent struct {
 	// Reviews counts the turns and the tool rounds of each session for the background
 	// reviews.
 	Reviews ReviewCounters
+
+	// Checkpoints starts and ends the checkpoint turn of each run. Nil takes no checkpoint.
+	Checkpoints CheckpointTurns
+
+	// ckEndMu guards ckEndRun and ckEndIdle.
+	ckEndMu sync.Mutex
+	// ckEndRun counts the checkpoint ends (the "after" snapshots) that still run after
+	// their turn returned.
+	ckEndRun int
+	// ckEndIdle is closed when ckEndRun drops to 0. It is nil when no caller waits.
+	ckEndIdle chan struct{}
 
 	// outsideMu guards pendingOutside: the outside facts of finished background batches, by
 	// session key, for the next turn of the key.
@@ -361,8 +394,22 @@ func (a *Agent) RunTurn(ctx context.Context, t Turn) (res TurnResult, err error)
 		sink = nopSink{}
 	}
 	env := a.turnEnv(t)
+	// Only a sink that shows a tail gets the output of a running terminal call. The env of
+	// the caller can come from an earlier turn, so a sink with no tail clears the field.
+	env.Tail = nil
+	if ts, ok := t.Sink.(TailSink); ok {
+		env.Tail = sinkTail{ts}
+	}
 	tools.ResetOutside(env)
 	tools.ResetEdits(env)
+	// One checkpoint turn covers the turn and its foreground children. The "after" snapshot
+	// runs also after an error or a stop. It runs in its own goroutine, so the answer and
+	// the next message do not wait for the git snapshots. The project lock of the
+	// checkpoint manager keeps it apart from a take, a prune, and a restore of the same
+	// project.
+	if end := a.beginCheckpointTurn(t, env); end != nil {
+		defer a.goCheckpointEnd(context.WithoutCancel(ctx), end)
+	}
 	for _, src := range t.Outside {
 		tools.MarkOutside(env, src, "")
 	}
@@ -412,9 +459,16 @@ func (a *Agent) RunTurn(ctx context.Context, t Turn) (res TurnResult, err error)
 		a.Reviews.remember(t.Session.ID, system, schemas, env, t.Notify, t.Card, t.Mode)
 	}
 
+	// A restore note of /rollback goes into the saved user row, so the system prompt stays
+	// byte-stable and a later turn and a compaction see the note.
+	note := ""
+	if t.review == nil {
+		note = a.rollbackNote(dbCtx, t.Session.ID)
+	}
 	// The stored user message keeps only the image markers. The images go inline only to a
 	// vision model.
 	content, images := a.visionInput(t.Session, t.UserText, t.Images)
+	content = note + content
 	ts := &turnState{sessionID: t.Session.ID, images: images, patched: map[int64]string{}}
 	if t.review != nil {
 		ts.history = t.review.history
@@ -428,6 +482,9 @@ func (a *Agent) RunTurn(ctx context.Context, t Turn) (res TurnResult, err error)
 	// The member flag keeps the words of a member out of the owner quote check.
 	if ts.userID, err = a.save(dbCtx, ts, user, sessions.MessageMeta{Outside: tools.Outside(env).Sources, Member: t.Member}); err != nil {
 		return res, err
+	}
+	if note != "" {
+		a.clearRollbackNote(dbCtx, t.Session.ID)
 	}
 
 	// A review run sends the copy of the parent view, so it uses the cache key of the
@@ -499,6 +556,8 @@ func (a *Agent) RunTurn(ctx context.Context, t Turn) (res TurnResult, err error)
 			addUsage(&res.Usage, usage, false)
 			out.Usage = usage
 			meta := a.meta(prov, out)
+			// Each row of the summary pass ends a turn that used all its tool rounds.
+			meta.FinishReason = sessions.FinishRoundLimit
 			switch {
 			case cerr != nil:
 				// The rule of a failed round: only the text is saved.
@@ -621,9 +680,11 @@ func (a *Agent) RunTurn(ctx context.Context, t Turn) (res TurnResult, err error)
 			}
 		}
 		flags := roundOutside(out.ToolCalls, results, before, tools.Outside(env).Sources)
+		// A stop during the round cuts the calls, so their flags and times are not complete.
+		interrupted := ctx.Err() != nil
 		for i, c := range out.ToolCalls {
 			m := provider.Message{Role: provider.RoleTool, Content: contents[i], ToolCallID: c.ID, ToolName: c.Name}
-			if _, err := a.save(dbCtx, ts, m, sessions.MessageMeta{Outside: flags[i]}); err != nil {
+			if _, err := a.save(dbCtx, ts, m, toolRowMeta(c.Name, results[i], durs[i], interrupted, flags[i])); err != nil {
 				return res, err
 			}
 			// The page shows the same text as the saved row.
@@ -639,6 +700,22 @@ func (a *Agent) RunTurn(ctx context.Context, t Turn) (res TurnResult, err error)
 			return res, failures.Err()
 		}
 	}
+}
+
+// toolRowMeta returns the stored data of one tool row. A failed call has the error flag: an
+// error result, or a terminal call that ended with an exit code other than 0, a timeout, or a
+// kill. The duration does not count the time of a file checkpoint, because the checkpoint runs
+// before the tool. A round that a stop cut saves NULL in both columns, because its values are
+// not complete.
+func toolRowMeta(name string, r tools.Result, d time.Duration, interrupted bool, outside []string) sessions.MessageMeta {
+	m := sessions.MessageMeta{Outside: outside}
+	if interrupted {
+		return m
+	}
+	failed := r.IsError || (name == "terminal" && tools.CommandFailed(r.Text))
+	ms := max(d-r.CheckpointDur, 0).Milliseconds()
+	m.IsError, m.DurationMS = &failed, &ms
+	return m
 }
 
 // roundOutside returns the outside flags of the tool rows of one round. The row of a call with an
@@ -1467,6 +1544,83 @@ func (a *Agent) turnEnv(t Turn) *tools.Env {
 		env.Log = a.logger()
 	}
 	return env
+}
+
+// checkpointLabelMax is the maximum number of runes of the task text in a checkpoint label.
+const checkpointLabelMax = 40
+
+// beginCheckpointTurn starts the checkpoint turn of t and puts its id into env. It returns
+// the function that ends the turn, or nil when the run owns no turn.
+func (a *Agent) beginCheckpointTurn(t Turn, env *tools.Env) func(ctx context.Context) {
+	if t.review != nil {
+		env.CheckpointTurn = ""
+		return nil
+	}
+	if t.Session.Kind == KindSubagent && env.CheckpointTurn != "" {
+		return nil
+	}
+	env.CheckpointTurn = ""
+	if a.Checkpoints == nil {
+		return nil
+	}
+	id := a.Checkpoints.BeginTurn(t.Session.ID, checkpointLabel(t))
+	if id == "" {
+		return nil
+	}
+	env.CheckpointTurn = id
+	return func(ctx context.Context) { a.Checkpoints.EndTurn(ctx, id) }
+}
+
+// goCheckpointEnd runs end in a new goroutine and counts it until it returns.
+func (a *Agent) goCheckpointEnd(ctx context.Context, end func(context.Context)) {
+	a.ckEndMu.Lock()
+	a.ckEndRun++
+	a.ckEndMu.Unlock()
+	go func() {
+		defer func() {
+			a.ckEndMu.Lock()
+			a.ckEndRun--
+			if a.ckEndRun == 0 && a.ckEndIdle != nil {
+				close(a.ckEndIdle)
+				a.ckEndIdle = nil
+			}
+			a.ckEndMu.Unlock()
+		}()
+		end(ctx)
+	}()
+}
+
+// WaitCheckpointEnds waits until the "after" snapshot of each returned turn ends, or until
+// timeout. It returns false at the timeout. Call it before the process exits, else the
+// last snapshot can stop half done.
+func (a *Agent) WaitCheckpointEnds(timeout time.Duration) bool {
+	a.ckEndMu.Lock()
+	if a.ckEndRun == 0 {
+		a.ckEndMu.Unlock()
+		return true
+	}
+	if a.ckEndIdle == nil {
+		a.ckEndIdle = make(chan struct{})
+	}
+	idle := a.ckEndIdle
+	a.ckEndMu.Unlock()
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	select {
+	case <-idle:
+		return true
+	case <-t.C:
+		return false
+	}
+}
+
+// checkpointLabel returns the label of the checkpoint turn of t: the owner words of the
+// user text, or "subagent: " and the task text for a child.
+func checkpointLabel(t Turn) string {
+	if t.Session.Kind == KindSubagent {
+		return "subagent: " + capRunes(oneLine(t.UserText), checkpointLabelMax)
+	}
+	return capRunes(oneLine(OwnerWords(t.UserText)), checkpointLabelMax)
 }
 
 // defaultConfig is the config of an Agent with no Cfg. The value is made once and shared.
