@@ -93,6 +93,10 @@ type Channel struct {
 	// known exact value. The streamed answer holds such a tail until the value is complete.
 	// Nil holds no partial value.
 	Partial func(tail string) int
+	// Redact masks the known secrets in a text. The output lines of a long terminal call go
+	// through it before they show in the status message. Nil shows the elapsed time of the
+	// call but no output line.
+	Redact func(string) string
 	// Held keeps the original of a masked answer for the "post the full answer" button. Run
 	// sets a new store when it is nil. Nil sends no owner note.
 	Held *HeldOriginals
@@ -1308,6 +1312,20 @@ func (ch *Channel) Progress(key string, batch uint64, child, tool, preview strin
 	}
 }
 
+// ChildTime shows the elapsed time of a terminal call of a delegate_task child on its line
+// in the status message of the running turn of the session key. batch and child are the
+// source of the call. With no running turn, it does nothing. The caller calls stop when
+// the call ends.
+func (ch *Channel) ChildTime(key string, batch uint64, child string) (stop func()) {
+	ch.activeMu.Lock()
+	r := ch.active[key]
+	ch.activeMu.Unlock()
+	if r == nil {
+		return func() {}
+	}
+	return r.status.StartTail(r.ctx, Source{Batch: batch, Child: child}, nil)
+}
+
 func (ch *Channel) setActive(r *tgRenderer) {
 	if r.key == "" {
 		return
@@ -1456,6 +1474,7 @@ var (
 	_ gateway.GoalLineRenderer    = (*tgRenderer)(nil)
 	_ gateway.TurnContextRenderer = (*tgRenderer)(nil)
 	_ agent.PlanSink              = (*tgRenderer)(nil)
+	_ agent.TailSink              = (*tgRenderer)(nil)
 	_ gateway.SessionRenderer     = (*tgRenderer)(nil)
 )
 
@@ -1467,6 +1486,21 @@ func (ch *Channel) newRenderer(ctx context.Context, chatID int64, threadID strin
 	sm := &Streamer{C: ch.C, ChatID: chatID, ThreadID: threadID, IsDM: isDM, Cfg: ch.Cfg.Streaming,
 		OnFirstMessage: st.Reset, Log: ch.Log}
 	r := &tgRenderer{ch: ch, ctx: rctx, chatID: chatID, threadID: threadID, status: st, stream: sm}
+	// The tail of a long terminal call updates each 10 s in a private chat. All topics of a
+	// group share one Telegram budget, so a group gets each 20 s.
+	st.TailEvery = 10 * time.Second
+	if !isDM {
+		st.TailEvery = 20 * time.Second
+	}
+	if ch.Redact != nil {
+		st.TailLines = func(raw []byte, mid bool) []string {
+			lines := TailText(raw, mid, ch.Redact, ch.Partial)
+			if len(lines) == 0 {
+				return nil
+			}
+			return strings.Split(r.maskOut(strings.Join(lines, "\n")), "\n")
+		}
+	}
 	if ch.scans(chatID) {
 		sm.Mask = func(t string) (string, []security.Finding) { return ch.Outbound(r.session(), chatID, t) }
 		sm.Partial = ch.Partial
@@ -1496,6 +1530,13 @@ func (r *tgRenderer) maskOut(text string) string {
 	}
 	masked, _ := r.ch.Outbound(r.session(), r.chatID, text)
 	return masked
+}
+
+// Tail shows the elapsed time and the last output lines of a running terminal call of the
+// main agent in the status message. The agent calls it only for a sink that implements
+// agent.TailSink.
+func (r *tgRenderer) Tail(read func() ([]byte, bool)) (stop func()) {
+	return r.status.StartTail(r.ctx, Source{}, read)
 }
 
 // TurnContext ends the wait of an answer message for the send queue when ctx ends, for

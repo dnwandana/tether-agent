@@ -200,9 +200,11 @@ func TestBotCommandsMenu(t *testing.T) {
 		{Command: "now", Description: "Do my waiting message now"},
 		{Command: "goal", Description: "Work toward a goal"},
 		{Command: "todo", Description: "Show the task list"},
+		{Command: "rollback", Description: "Undo the file changes of a turn"},
 		{Command: "model", Description: "Change the model"},
 		{Command: "effort", Description: "Change the reasoning effort"},
 		{Command: "usage", Description: "See tokens and cost"},
+		{Command: "trace", Description: "See the time and cost of the last turn"},
 		{Command: "help", Description: "See all commands"},
 		{Command: "rename", Description: "Change the session title"},
 		{Command: "fork", Description: "Copy this session"},
@@ -217,6 +219,7 @@ func TestBotCommandsMenu(t *testing.T) {
 		{Command: "secrets", Description: "See and save the bound secrets"},
 		{Command: "jobs", Description: "See and control the cron jobs"},
 		{Command: "brief", Description: "See what needs you"},
+		{Command: "doctor", Description: "Check the setup"},
 		{Command: "memory", Description: "See and change the memory"},
 		{Command: "skills", Description: "See stale and archived skills"},
 		{Command: "sethome", Description: "Send cron results here"},
@@ -742,5 +745,109 @@ func TestSingleModeEndsAfter100Updates(t *testing.T) {
 	}
 	if got[101] != 0 {
 		t.Fatalf("request 101 has the limit %d, want no limit", got[101])
+	}
+}
+
+// restartLine is the warning of a batch with update ids under the stored offset.
+const restartLine = `"level":"WARN","msg":"telegram: update ids restarted (offset 884201, got 120005), taking the batch"}`
+
+// TestUpdateIDRestartTakesTheBatch gives the poller a stored offset of 884201 and a batch
+// with the ids 120005 to 120009. Like Telegram, the peer sends the batch again for each
+// offset that does not confirm it.
+func TestUpdateIDRestartTakesTheBatch(t *testing.T) {
+	var batch []string
+	for id := 120005; id <= 120009; id++ {
+		batch = append(batch, `{"update_id":`+strconv.Itoa(id)+`,"message":{"message_id":`+strconv.Itoa(id)+
+			`,"chat":{"id":6,"type":"private"},"text":"m"}}`)
+	}
+	srv, reqs := scriptServer(t, func(_ int, r pollReq) string {
+		if r.Offset == 120010 {
+			return emptyBatch
+		}
+		return `{"ok":true,"result":[` + strings.Join(batch, ",") + `]}`
+	})
+	p, logb, slept := scriptPoller(t, srv)
+	if err := p.DB.KVSet(ctx, offsetKey, "884201"); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var handled []int64
+	handle := func(_ context.Context, u Update) {
+		mu.Lock()
+		defer mu.Unlock()
+		handled = append(handled, u.UpdateID)
+	}
+	runScript(t, p, handle, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(handled) == 5 && len(reqs()) >= 2
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(handled, []int64{120005, 120006, 120007, 120008, 120009}) {
+		t.Fatalf("handled %v, want 120005 to 120009 in order", handled)
+	}
+	if got := reqs(); len(got) < 2 || got[0].Offset != 884201 || got[1].Offset != 120010 {
+		t.Fatalf("requests %v, want the offset 884201 and then 120010", got)
+	}
+	if v, _, _ := p.DB.KVGet(ctx, offsetKey); v != "120010" {
+		t.Fatalf("stored offset %q, want 120010", v)
+	}
+	if strings.Count(logb.String(), restartLine) != 1 {
+		t.Fatalf("want one line %s in\n%s", restartLine, logb)
+	}
+	if len(*slept) != 0 {
+		t.Fatalf("the poller waited %v", *slept)
+	}
+}
+
+// TestUpdateIDRestartSkipsAnUnreadableUpdate gives the single mode one update under the
+// stored offset that does not decode.
+func TestUpdateIDRestartSkipsAnUnreadableUpdate(t *testing.T) {
+	srv, reqs := scriptServer(t, func(i int, r pollReq) string {
+		switch {
+		case i == 0:
+			return "not json"
+		case r.Offset == 884201:
+			return `{"ok":true,"result":[{"update_id":120005,"message":5}]}`
+		}
+		return emptyBatch
+	})
+	p, logb, slept := scriptPoller(t, srv)
+	if err := p.DB.KVSet(ctx, offsetKey, "884201"); err != nil {
+		t.Fatal(err)
+	}
+	runScript(t, p, func(context.Context, Update) {}, func() bool {
+		got := reqs()
+		return len(got) >= 3 && got[len(got)-1].Offset == 120006
+	})
+	if v, _, _ := p.DB.KVGet(ctx, offsetKey); v != "120006" {
+		t.Fatalf("stored offset %q, want 120006", v)
+	}
+	if got := reqs(); len(got) < 3 || got[2].Offset != 120006 {
+		t.Fatalf("requests %v, want the offset 120006 after the skip", got)
+	}
+	skip := `"level":"WARN","msg":"telegram: update cannot be read, skip it","update":120005}`
+	if out := logb.String(); strings.Count(out, restartLine) != 1 || strings.Count(out, skip) != 1 {
+		t.Fatalf("want one line %s and one line %s in\n%s", restartLine, skip, out)
+	}
+	if len(*slept) != 0 {
+		t.Fatalf("the poller waited %v", *slept)
+	}
+}
+
+func TestBotMenuHasTheNewCommands(t *testing.T) {
+	menu := BotCommands(nil, 0)
+	if len(menu) != 32 {
+		t.Fatalf("the menu has %d built-in commands, want 32", len(menu))
+	}
+	pos := map[string]int{}
+	for i, c := range menu {
+		pos[c.Command] = i
+	}
+	for _, pair := range [][2]string{{"todo", "rollback"}, {"usage", "trace"}, {"brief", "doctor"}} {
+		if pos[pair[1]] != pos[pair[0]]+1 {
+			t.Errorf("/%s must come directly after /%s", pair[1], pair[0])
+		}
 	}
 }

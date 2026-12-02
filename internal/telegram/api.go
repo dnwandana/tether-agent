@@ -683,6 +683,20 @@ func (c *Client) GetMe(ctx context.Context) (User, error) {
 	return u, err
 }
 
+// WebhookInfo is the part of the getWebhookInfo reply that tether reads.
+type WebhookInfo struct {
+	URL                string `json:"url"`
+	PendingUpdateCount int    `json:"pending_update_count"`
+}
+
+// GetWebhookInfo returns the webhook state of the bot. PendingUpdateCount is the number of
+// updates that wait in Telegram. The call sends nothing to a chat, so it uses no chat budget.
+func (c *Client) GetWebhookInfo(ctx context.Context) (WebhookInfo, error) {
+	var w WebhookInfo
+	err := c.Call(ctx, "getWebhookInfo", struct{}{}, &w)
+	return w, err
+}
+
 // GetUpdates long-polls for updates from offset. The request deadline is
 // timeoutS + 10 seconds.
 func (c *Client) GetUpdates(ctx context.Context, offset int64, timeoutS int) ([]Update, error) {

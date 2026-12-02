@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dnwandana/tether-agent/internal/obs"
 	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
@@ -35,6 +36,12 @@ const (
 	// the holds can continue for ever. A later hold drops the waiting edit
 	// or the queued message.
 	closedHoldLimit = 5 * time.Minute
+	// tailFirst is the run time of a terminal call before its time and its lines show.
+	tailFirst = 10 * time.Second
+	// defaultTailEvery is the time between two tail updates in a private chat.
+	defaultTailEvery = 10 * time.Second
+	// tailSep goes between a tool line and its elapsed time.
+	tailSep = " · "
 )
 
 // ToolLine returns ToolLineWithin with the default preview limit.
@@ -148,10 +155,28 @@ type queuedSend struct {
 	deletable bool
 }
 
+// tailEntry is one running terminal call that shows its elapsed time, and its last output
+// lines when read is not nil. elapsed is "" until the first update.
+type tailEntry struct {
+	src        Source
+	read       func() ([]byte, bool)
+	start, due time.Time
+	elapsed    string
+	block      []string
+}
+
+// movedLine is a line with a running tail that a split moves into the new bubble.
+type movedLine struct {
+	src  Source
+	idx  int
+	line string
+}
+
 // Status is the tool progress message of one run. All lines go
 // into one message that is edited in place, at most once per Interval. A
 // timer sends a pending edit when no new line arrives. The methods are safe
-// for concurrent use.
+// for concurrent use. A running terminal call can also show its elapsed time and its last
+// output lines (StartTail).
 type Status struct {
 	C        *Client
 	ChatID   int64
@@ -166,6 +191,11 @@ type Status struct {
 	// FlushTimer starts the timer of a later flush and returns its stop function. Nil
 	// means time.AfterFunc. Tests give a fake timer.
 	FlushTimer func(d time.Duration, f func()) (stop func() bool)
+	// TailLines builds the block lines of a terminal tail from the raw output. Nil shows the
+	// elapsed time only.
+	TailLines func(raw []byte, mid bool) []string
+	// TailEvery is the time between two tail updates. 0 means 10 s.
+	TailEvery time.Duration
 
 	mu         sync.Mutex
 	lines      []string                 // the lines of the open bubble
@@ -187,7 +217,13 @@ type Status struct {
 	timerGen   uint64      // the generation of the pending timer, for onTimer
 	flushCtx   context.Context
 	closed     bool
-	closedAt   time.Time // the time of Close
+	closedAt   time.Time      // the time of Close
+	tails      []*tailEntry   // the running terminal calls with a tail, oldest first
+	lineIdx    map[Source]int // the newest line of each source in the open bubble
+	tailTimer  func() bool    // the stop function of the tail timer, nil when none waits
+	tailGen    uint64         // the generation of the tail timer, for onTail
+	// tailAfter starts the tail timer. Nil means time.AfterFunc. Tests replace it.
+	tailAfter func(d time.Duration, f func()) (stop func() bool)
 }
 
 // Add adds the line for one tool call from src. The main agent gets the
@@ -241,6 +277,7 @@ func (s *Status) Add(ctx context.Context, src Source, tool, preview, args string
 		if s.fits(s.lines) {
 			g.count++
 			s.groups[key] = g
+			s.setLineIdx(src, g.idx)
 			s.flush(ctx, false)
 			return
 		}
@@ -262,7 +299,17 @@ func (s *Status) Add(ctx context.Context, src Source, tool, preview, args string
 		s.groups[key] = statusGroup{idx: len(s.lines), count: 1}
 	}
 	s.lines = append(s.lines, line)
+	s.setLineIdx(src, len(s.lines)-1)
 	s.flush(ctx, false)
+}
+
+// setLineIdx records that line i of the open bubble is the newest line of src. s.mu is
+// held.
+func (s *Status) setLineIdx(src Source, i int) {
+	if s.lineIdx == nil {
+		s.lineIdx = map[Source]int{}
+	}
+	s.lineIdx[src] = i
 }
 
 // SetGoalLine sends the goal line of the turn as its own silent message in each mode. The
@@ -316,10 +363,60 @@ func (s *Status) fits(lines []string) bool {
 }
 
 // compose returns the text of a bubble with lines before the cut. A bubble shows tool
-// lines only. ok is true when the text fits in statusTextLimit. s.mu is held.
+// lines. A line with a shown tail also gets its elapsed time at the end of its first text
+// line and, under the line, its output lines with a 2-space indent. A "verbose" line has
+// its JSON arguments on a second text line, so the time goes before them. ok is true when
+// the text fits in statusTextLimit. s.mu is held.
 func (s *Status) compose(lines []string) (text string, ok bool) {
-	text = strings.Join(lines, "\n")
+	deco := s.tailDecor()
+	if len(deco) == 0 {
+		text = strings.Join(lines, "\n")
+		return text, UTF16Len(text) <= statusTextLimit
+	}
+	var b strings.Builder
+	for i, l := range lines {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		e := deco[i]
+		if e == nil {
+			b.WriteString(l)
+			continue
+		}
+		head, args, multi := strings.Cut(l, "\n")
+		b.WriteString(head)
+		b.WriteString(tailSep)
+		b.WriteString(e.elapsed)
+		if multi {
+			b.WriteByte('\n')
+			b.WriteString(args)
+		}
+		for _, bl := range e.block {
+			// A blank line tells nothing, so it never shows.
+			if strings.TrimSpace(bl) != "" {
+				b.WriteString("\n  ")
+				b.WriteString(bl)
+			}
+		}
+	}
+	text = b.String()
 	return text, UTF16Len(text) <= statusTextLimit
+}
+
+// tailDecor returns the shown tail of each line index of the open bubble. s.mu is held.
+func (s *Status) tailDecor() map[int]*tailEntry {
+	var out map[int]*tailEntry
+	for _, e := range s.tails {
+		i, ok := s.lineIdx[e.src]
+		if !ok || e.elapsed == "" {
+			continue
+		}
+		if out == nil {
+			out = map[int]*tailEntry{}
+		}
+		out[i] = e
+	}
+	return out
 }
 
 // planMarker returns the marker of an item line for status.
@@ -338,12 +435,15 @@ func planMarker(status string) string {
 
 // split closes the full bubble with its last lines, and opens a new one. It
 // returns true when the flush found a permanent edit error. Then the flush
-// sent the line of the call alone, and the caller must stop. s.mu is held.
+// sent the line of the call alone, and the caller must stop. The lines of the running
+// tails move into the new bubble. s.mu is held.
 func (s *Status) split(ctx context.Context) bool {
+	moved := s.detachTails()
 	if s.msgID == 0 {
 		// The flush holds a bubble that waits for its first send, so the
 		// lines of the bubble must go into the send queue.
 		s.closeBubble(ctx)
+		s.reattach(moved)
 		return false
 	}
 	s.splitting = true
@@ -351,7 +451,33 @@ func (s *Status) split(ctx context.Context) bool {
 	s.splitting = false
 	s.keepFailedEdit()
 	s.openBubble()
+	s.reattach(moved)
 	return s.noEdit
+}
+
+// detachTails returns the plain line of each source with a running tail in the open
+// bubble, in line order, and removes the line indexes. The closed bubble then keeps the
+// plain lines. s.mu is held.
+func (s *Status) detachTails() []movedLine {
+	var out []movedLine
+	for _, e := range s.tails {
+		if i, ok := s.lineIdx[e.src]; ok && i < len(s.lines) {
+			out = append(out, movedLine{src: e.src, idx: i, line: s.lines[i]})
+		}
+	}
+	slices.SortFunc(out, func(a, b movedLine) int { return a.idx - b.idx })
+	out = slices.CompactFunc(out, func(a, b movedLine) bool { return a.src == b.src })
+	s.lineIdx = nil
+	return out
+}
+
+// reattach adds the moved lines to the open bubble, so each tail shows under its line
+// again. s.mu is held.
+func (s *Status) reattach(moved []movedLine) {
+	for _, m := range moved {
+		s.lines = append(s.lines, m.line)
+		s.setLineIdx(m.src, len(s.lines)-1)
+	}
 }
 
 // Reset closes the open bubble, so the next tool line starts a new message
@@ -386,6 +512,9 @@ func (s *Status) Close(ctx context.Context, success bool) {
 	}
 	s.closed = true
 	s.closedAt = s.now()
+	// A tail after Close has no bubble to show in.
+	s.tails = nil
+	s.stopTail()
 	cleanup := s.Cleanup && success
 	if cleanup {
 		// Do not send a message that the cleanup deletes next.
@@ -421,7 +550,7 @@ func (s *Status) Close(ctx context.Context, success bool) {
 func (s *Status) dropDeletable() {
 	s.queue = slices.DeleteFunc(s.queue, func(e queuedSend) bool { return e.deletable })
 	if s.msgID == 0 {
-		s.lines, s.groups = nil, nil
+		s.lines, s.groups, s.lineIdx = nil, nil, nil
 	}
 }
 
@@ -516,7 +645,7 @@ func (s *Status) keepFailedEdit() {
 
 func (s *Status) openBubble() {
 	s.stopTimer()
-	s.lines, s.msgID, s.shown, s.groups = nil, 0, "", nil
+	s.lines, s.msgID, s.shown, s.groups, s.lineIdx = nil, 0, "", nil, nil
 	if len(s.waiting) > 0 || len(s.queue) > 0 {
 		s.armTimer(s.editWait())
 	}
@@ -773,6 +902,8 @@ func (s *Status) sendQueueN(ctx context.Context, n int) time.Duration {
 // s.mu is held.
 func (s *Status) closeBubble(ctx context.Context) {
 	s.editHeld = false
+	// The last text of the closed bubble has no time and no block.
+	s.lineIdx = nil
 	switch {
 	case s.msgID != 0 && !s.noEdit:
 		if !s.now().Before(s.floodUntil) {
@@ -850,6 +981,126 @@ func (s *Status) stopTimer() {
 		s.timer = nil
 		s.timerGen++
 	}
+}
+
+// StartTail shows the elapsed time of a running terminal call of src after 10 s, and the
+// last output lines from read under the newest line of src. A nil read shows the time
+// only. The time and the lines update each TailEvery through the flush, so the edit pacing
+// and the pace holds stay the same. stop removes both, and the line is the same as before.
+// "off" mode and a message that cannot be edited show nothing.
+func (s *Status) StartTail(ctx context.Context, src Source, read func() ([]byte, bool)) (stop func()) {
+	if s.mode() == "off" {
+		return func() {}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.noEdit {
+		return func() {}
+	}
+	if s.flushCtx == nil {
+		s.flushCtx = context.WithoutCancel(ctx)
+	}
+	now := s.now()
+	e := &tailEntry{src: src, read: read, start: now, due: now.Add(tailFirst)}
+	s.tails = append(s.tails, e)
+	s.armTail()
+	var once sync.Once
+	return func() { once.Do(func() { s.endTail(e) }) }
+}
+
+// endTail removes e. When e showed a time, a flush shows the plain line again.
+func (s *Status) endTail(e *tailEntry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := slices.Index(s.tails, e)
+	if i < 0 {
+		return
+	}
+	s.tails = slices.Delete(s.tails, i, i+1)
+	s.armTail()
+	if e.elapsed == "" || s.closed || s.noEdit || s.flushCtx == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(s.flushCtx, flushTimeout)
+	defer cancel()
+	s.flush(ctx, false)
+}
+
+// armTail starts the tail timer for the next due tail. With no tail, it only stops the
+// timer. s.mu is held.
+func (s *Status) armTail() {
+	s.stopTail()
+	if len(s.tails) == 0 || s.closed {
+		return
+	}
+	next := s.tails[0].due
+	for _, e := range s.tails[1:] {
+		if e.due.Before(next) {
+			next = e.due
+		}
+	}
+	s.tailGen++
+	gen := s.tailGen
+	f := func() { s.onTail(gen) }
+	d := max(next.Sub(s.now()), 0)
+	if s.tailAfter != nil {
+		s.tailTimer = s.tailAfter(d, f)
+		return
+	}
+	s.tailTimer = time.AfterFunc(d, f).Stop
+}
+
+// stopTail stops the tail timer. It changes the generation, so a callback that fired
+// already does nothing. s.mu is held.
+func (s *Status) stopTail() {
+	if s.tailTimer != nil {
+		s.tailTimer()
+		s.tailTimer = nil
+		s.tailGen++
+	}
+}
+
+// onTail updates the time and the lines of each due tail, and flushes one time. A text
+// that does not fit closes the bubble, and the lines of the tails move into the new one.
+func (s *Status) onTail(gen uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if gen != s.tailGen {
+		return
+	}
+	s.tailTimer = nil
+	if s.closed || s.noEdit || s.flushCtx == nil {
+		return
+	}
+	now := s.now()
+	for _, e := range s.tails {
+		if now.Before(e.due) {
+			continue
+		}
+		e.elapsed = obs.FormatElapsed(now.Sub(e.start))
+		if e.read != nil && s.TailLines != nil {
+			raw, mid := e.read()
+			e.block = s.TailLines(raw, mid)
+		}
+		e.due = now.Add(s.tailEvery())
+	}
+	ctx, cancel := context.WithTimeout(s.flushCtx, flushTimeout)
+	defer cancel()
+	if len(s.lines) > 0 && !s.fits(s.lines) {
+		s.split(ctx)
+	}
+	if !s.noEdit {
+		s.flush(ctx, false)
+	}
+	s.armTail()
+}
+
+// tailEvery returns TailEvery, or 10 s for 0.
+func (s *Status) tailEvery() time.Duration {
+	if s.TailEvery <= 0 {
+		return defaultTailEvery
+	}
+	return s.TailEvery
 }
 
 // mode returns Mode, with "all" for an empty value.

@@ -56,9 +56,12 @@ type Poller struct {
 // order. The messages of other chats run in parallel. A callback query runs in
 // its own goroutine, because a button press must not wait for a message. So
 // handle must return soon: it must not wait for a turn. For an edited
-// message, handle gets the edit in both Message and EditedMessage. After a reply that
-// it cannot read, Run reads one update for each call. It skips a single update that does
-// not decode. Run returns only after each handle call that it started has returned.
+// message, handle gets the edit in both Message and EditedMessage. After a
+// reply that it cannot read, Run reads one update for each call. It skips a
+// single update that does not decode. When an update id is under the stored
+// offset, Telegram started the ids again: Run then takes the whole batch and
+// stores the highest id plus 1. Run returns only after each handle call that
+// it started has returned.
 func (p *Poller) Run(ctx context.Context, handle func(ctx context.Context, u Update)) error {
 	hctx := p.HandleCtx
 	if hctx == nil {
@@ -101,7 +104,10 @@ func (p *Poller) Run(ctx context.Context, handle func(ctx context.Context, u Upd
 				single, seen = true, 0
 				p.logger().Warn("telegram: cannot read the update batch, read one update at a time")
 				continue
-			case unreadable && ue.HasID && ue.UpdateID >= offset:
+			case unreadable && ue.HasID:
+				if ue.UpdateID < offset {
+					p.warnRestart(offset, ue.UpdateID)
+				}
 				p.logger().Warn("telegram: update cannot be read, skip it", "update", ue.UpdateID)
 				offset = ue.UpdateID + 1
 				if err := p.DB.KVSet(ctx, offsetKey, strconv.FormatInt(offset, 10)); err != nil {
@@ -135,11 +141,25 @@ func (p *Poller) Run(ctx context.Context, handle func(ctx context.Context, u Upd
 				single = false
 			}
 		}
+		// An id under the stored offset means that Telegram started the ids again. Telegram
+		// sends the same batch again until the offset confirms it, so the poller takes each
+		// update of the batch and stores the highest id plus 1 (OpenClaw).
+		restarted := false
 		for _, u := range ups {
 			if u.UpdateID < offset {
+				p.warnRestart(offset, u.UpdateID)
+				restarted = true
+				break
+			}
+		}
+		if restarted {
+			offset = 0
+		}
+		for _, u := range ups {
+			if !restarted && u.UpdateID < offset {
 				continue
 			}
-			offset = u.UpdateID + 1
+			offset = max(offset, u.UpdateID+1)
 			if err := p.DB.KVSet(ctx, offsetKey, strconv.FormatInt(offset, 10)); err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -162,6 +182,12 @@ func (p *Poller) Run(ctx context.Context, handle func(ctx context.Context, u Upd
 			}
 		}
 	}
+}
+
+// warnRestart logs that Telegram gave an update id under the stored offset. Telegram can
+// start the ids again at a lower number, for example after a week with no update.
+func (p *Poller) warnRestart(offset, got int64) {
+	p.logger().Warn(fmt.Sprintf("telegram: update ids restarted (offset %d, got %d), taking the batch", offset, got))
 }
 
 // chatQueues runs the updates of each chat in order, one at a time. Each chat
@@ -322,9 +348,11 @@ func builtinCommands() []BotCommand {
 		{Command: "now", Description: "Do my waiting message now"},
 		{Command: "goal", Description: "Work toward a goal"},
 		{Command: "todo", Description: "Show the task list"},
+		{Command: "rollback", Description: "Undo the file changes of a turn"},
 		{Command: "model", Description: "Change the model"},
 		{Command: "effort", Description: "Change the reasoning effort"},
 		{Command: "usage", Description: "See tokens and cost"},
+		{Command: "trace", Description: "See the time and cost of the last turn"},
 		{Command: "help", Description: "See all commands"},
 		{Command: "rename", Description: "Change the session title"},
 		{Command: "fork", Description: "Copy this session"},
@@ -339,6 +367,7 @@ func builtinCommands() []BotCommand {
 		{Command: "secrets", Description: "See and save the bound secrets"},
 		{Command: "jobs", Description: "See and control the cron jobs"},
 		{Command: "brief", Description: "See what needs you"},
+		{Command: "doctor", Description: "Check the setup"},
 		{Command: "memory", Description: "See and change the memory"},
 		{Command: "skills", Description: "See stale and archived skills"},
 		{Command: "sethome", Description: "Send cron results here"},

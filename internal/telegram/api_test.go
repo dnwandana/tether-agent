@@ -70,6 +70,20 @@ func TestCallPathAndJSON(t *testing.T) {
 	}
 }
 
+func TestGetWebhookInfo(t *testing.T) {
+	srv := tgServer(t, func(method string, _ map[string]any) any {
+		if method != "getWebhookInfo" {
+			t.Errorf("method %q", method)
+		}
+		return map[string]any{"url": "", "has_custom_certificate": false, "pending_update_count": 7}
+	})
+	c := &Client{Token: "T", BaseURL: srv.URL, HC: srv.Client()}
+	info, err := c.GetWebhookInfo(ctx)
+	if err != nil || info.PendingUpdateCount != 7 || info.URL != "" {
+		t.Fatal(info, err)
+	}
+}
+
 func TestTypedHelpers(t *testing.T) {
 	var seen []string
 	srv := tgServer(t, func(method string, body map[string]any) any {
