@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"os"
+	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/gateway"
+	"github.com/dnwandana/tether-agent/internal/update"
 )
 
 // sendRecorder is a Telegram channel that records the texts that it sends.
@@ -241,5 +245,158 @@ func TestBootNoticeDashboardOff(t *testing.T) {
 	}
 	if v, _, _ := a.DB.KVGet(ctx, LastVersionKey); v != "0.6.4" {
 		t.Fatalf("last version %q", v)
+	}
+}
+
+const rollbackText = "⚠️ Tether rolled back to 0.26.1. Version 0.27.0 failed 3 starts. " +
+	"tether update skips 0.27.0 now. Run tether update --tag 0.27.0 to try it again."
+
+// writeRolledBack writes the rollback record that the start script of the unit leaves.
+func writeRolledBack(t *testing.T, a *App, p update.Probation) {
+	t.Helper()
+	dir := update.StateDir(a.DataDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "rolled-back.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A rollback sends one notice to the home chat. With a version change it replaces the
+// "updated" line, and with no version change it still goes out. The failed version goes
+// into the skip list, and the record is removed.
+func TestBootNoticeRollback(t *testing.T) {
+	home := gateway.Target{Source: "telegram", ChatID: "100"}
+	for _, c := range []struct{ name, last string }{
+		{"the failed binary saved its version", "0.27.0"},
+		{"no version change", "0.26.1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a, rec := bootApp(t, true)
+			if err := a.DB.KVSet(ctx, LastVersionKey, c.last); err != nil {
+				t.Fatal(err)
+			}
+			writeRolledBack(t, a, update.Probation{From: "0.26.1", To: "0.27.0", At: time.Now().UnixMilli()})
+			a.BootNotice(ctx, "0.26.1")
+			if rec.n != 1 || rec.sent[home] != rollbackText {
+				t.Fatalf("%d %v", rec.n, rec.sent)
+			}
+			skipped, err := update.ReadSkipped(a.DataDir)
+			if err != nil || !slices.Equal(skipped, []string{"0.27.0"}) {
+				t.Fatal(skipped, err)
+			}
+			if _, err := os.Stat(filepath.Join(update.StateDir(a.DataDir), "rolled-back.json")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("the record must be removed:", err)
+			}
+			// The next start sends no second notice.
+			rec.n, rec.sent = 0, nil
+			a.BootNotice(ctx, "0.26.1")
+			if rec.n != 0 {
+				t.Fatal(rec.sent)
+			}
+		})
+	}
+}
+
+// A record whose version is not a version string sends no notice and adds no skip entry.
+func TestBootNoticeRollbackBadVersion(t *testing.T) {
+	a, rec := bootApp(t, true)
+	if err := a.DB.KVSet(ctx, LastVersionKey, "0.26.1"); err != nil {
+		t.Fatal(err)
+	}
+	writeRolledBack(t, a, update.Probation{From: "0.26.1", To: "0.27.0; rm -rf ~", At: 1})
+	a.BootNotice(ctx, "0.26.1")
+	if rec.n != 0 {
+		t.Fatal(rec.sent)
+	}
+	if skipped, _ := update.ReadSkipped(a.DataDir); len(skipped) != 0 {
+		t.Fatal(skipped)
+	}
+}
+
+// probationOpen reports whether probation.json exists.
+func probationOpen(t *testing.T, a *App) bool {
+	t.Helper()
+	_, err := os.Stat(filepath.Join(update.StateDir(a.DataDir), "probation.json"))
+	return err == nil
+}
+
+// startProbation writes a probation from 0.26.1 to 0.27.0 into the data dir of a.
+func startProbation(t *testing.T, a *App) {
+	t.Helper()
+	if err := update.WriteProbation(a.DataDir, update.Probation{From: "0.26.1", To: "0.27.0", At: time.Now().UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The first answered turn of the new release ends the probation. A gateway of another
+// version leaves the files.
+func TestProbationEndsAtTheFirstAnsweredTurn(t *testing.T) {
+	a := gatewayApp(t, "", "")
+	startProbation(t, a)
+	a.StartProbation(ctx, "0.26.1")
+	a.Gateway().Deps.TurnAnswered()
+	if !probationOpen(t, a) {
+		t.Fatal("a gateway of the old version must not end the probation")
+	}
+	b := gatewayApp(t, "", "")
+	startProbation(t, b)
+	b.StartProbation(ctx, "0.27.0")
+	if !probationOpen(t, b) {
+		t.Fatal("the probation must stay open until an event")
+	}
+	b.Gateway().Deps.TurnAnswered()
+	if probationOpen(t, b) {
+		t.Fatal("the first answered turn must end the probation")
+	}
+}
+
+// 120 s after the start of the process end the probation. A long getMe outage in the
+// probation makes the time pass before StartProbation, so the end comes at once.
+func TestProbationEndsByTime(t *testing.T) {
+	old := processStart
+	t.Cleanup(func() { processStart = old })
+	processStart = time.Now().Add(-3 * time.Minute)
+	a := gatewayApp(t, "", "")
+	startProbation(t, a)
+	a.StartProbation(ctx, "0.27.0")
+	if probationOpen(t, a) {
+		t.Fatal("the probation must end at once after 120 s of the process")
+	}
+
+	b := gatewayApp(t, "", "")
+	startProbation(t, b)
+	pctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	processStart = time.Now().Add(-probationWindow + 300*time.Millisecond)
+	b.StartProbation(pctx, "0.27.0")
+	if !probationOpen(t, b) {
+		t.Fatal("the probation must stay open until the timer fires")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for probationOpen(t, b) {
+		if time.Now().After(deadline) {
+			t.Fatal("the timer must end the probation")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A clean stop of the new release ends the probation.
+func TestProbationEndsAtACleanStop(t *testing.T) {
+	a := gatewayApp(t, "", "")
+	startProbation(t, a)
+	a.EndProbation("0.26.1")
+	if !probationOpen(t, a) {
+		t.Fatal("another version must leave the files")
+	}
+	a.EndProbation("0.27.0")
+	if probationOpen(t, a) {
+		t.Fatal("a clean stop of the new release must end the probation")
 	}
 }

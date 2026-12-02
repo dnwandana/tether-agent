@@ -513,9 +513,13 @@ func (a *App) logDeliveryDecision(ctx context.Context, j cron.Job, decision, rea
 }
 
 // sweepHeld ends each held send older than 24 h and edits its card to "Expired.". It also
-// sweeps the held memory writes and the old notice cards, and it runs the curator check.
+// sweeps the held memory writes and the old notice cards, and it runs the curator check. It also
+// starts the weekly copy of state.db.
 func (a *App) sweepHeld(ctx context.Context) {
+	// The weekly copy comes first, so the early return below cannot skip it.
+	a.startWeeklySnapshot(ctx, time.Now(), func() bool { return len(a.Gateway().BusyKeys()) > 0 })
 	a.sweepLearn(ctx)
+	a.pruneCheckpoints(ctx)
 	held := a.Sched.Deliver.Held
 	rows, err := held.ClaimExpired(ctx, time.Now().Add(-heldExpiry))
 	if err != nil {

@@ -17,9 +17,10 @@ const restartNotifyMaxAge = 10 * time.Minute
 
 // BootNotice tells the chats that the gateway is back. The chat that sent /restart can be a
 // Telegram chat or the dashboard, and it gets one message. The home chat is Telegram only and
-// gets one message when the version changed. A chat that is both gets only the first message.
-// The function sends nothing to a channel that is off. A send error is logged. The two kv keys
-// are updated in every case.
+// gets one message when the version changed, or the rollback notice after the start script
+// put the old binary back. A chat that is both gets only the first message. The function
+// sends nothing to a channel that is off. A send error is logged. The two kv keys are
+// updated in every case.
 func (a *App) BootNotice(ctx context.Context, version string) {
 	// channelOf returns the channel of source. Telegram counts only when telegram.enabled is
 	// true, because a test or an old run can leave a channel in the map.
@@ -38,6 +39,9 @@ func (a *App) BootNotice(ctx context.Context, version string) {
 	}
 	last, _, _ := a.DB.KVGet(ctx, LastVersionKey)
 	changed := last != "" && last != version
+	// The rollback record comes from the start script of the unit. Its notice goes to the
+	// home chat also when the version did not change, and it replaces the "updated" line.
+	rollback, rolled := a.rollbackNotice()
 
 	var req gateway.Target
 	var reqCh gateway.Channel
@@ -71,7 +75,10 @@ func (a *App) BootNotice(ctx context.Context, version string) {
 		}
 		send(reqCh, req, text)
 	}
-	if changed && haveHome && !(haveReq && sameChat(req, home)) {
+	switch {
+	case rolled && haveHome:
+		send(tgCh, home, rollback)
+	case changed && haveHome && !(haveReq && sameChat(req, home)):
 		send(tgCh, home, "♻ Tether updated from "+last+" to "+version+" and restarted.")
 	}
 

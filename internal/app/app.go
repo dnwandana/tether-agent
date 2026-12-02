@@ -26,6 +26,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/agent"
 	"github.com/dnwandana/tether-agent/internal/brief"
 	"github.com/dnwandana/tether-agent/internal/browser"
+	"github.com/dnwandana/tether-agent/internal/checkpoint"
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/cron"
 	"github.com/dnwandana/tether-agent/internal/ctxmgr"
@@ -157,6 +158,9 @@ type App struct {
 	Telegram *telegram.Channel
 	// Dashboard is the dashboard channel. AddDashboard sets it in the gateway role.
 	Dashboard *dashboard.Channel
+	// Doctor runs the in-process doctor for /doctor. cmd/tether sets it in the gateway role,
+	// before the first call of Gateway, so Deps copies it. Nil turns /doctor off.
+	Doctor func(ctx context.Context) ([]gateway.DoctorLine, time.Time, bool)
 	// Delegator runs the children of delegate_task.
 	Delegator *agent.Delegator
 	// Batches runs the background delegation batches. It is nil outside the gateway role,
@@ -167,8 +171,14 @@ type App struct {
 	// Procs records the background processes of the terminal tool. A process exit wakes a
 	// goal that waits on it.
 	Procs *tools.ProcRegistry
+	// Checkpoints is the checkpoint manager of /rollback. It is nil when checkpoints are off.
+	Checkpoints *checkpoint.Manager
+	// ck holds the prune throttle of the checkpoint store.
+	ck checkpointState
 
 	telegramBaseURL string
+	// getMeWait waits between two getMe tries at start. Nil uses a real timer. Tests set it.
+	getMeWait func(ctx context.Context, d time.Duration) error
 	// terminal is the registered terminal tool. The goal gates run through it.
 	terminal *tools.TerminalTool
 	// recordUsage records the usage of a model call outside a turn in an aux session. An
@@ -261,6 +271,9 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 
 	if a.DB, err = db.Open(filepath.Join(dir, "state.db")); err != nil {
 		return nil, err
+	}
+	if w := a.DB.SnapshotWarning; w != "" {
+		a.Log.Warn("db: the state.db snapshot before the migration failed", "warning", w)
 	}
 	a.tightenDBModes(dir, false)
 	a.Store = sessions.New(a.DB)
@@ -409,6 +422,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	a.Goals = goals.NewManager(a.goalDeps())
 	// A process exit can lift the barrier of a goal that waits on that process.
 	a.Procs.OnExit(func(sessionID string, _ int) { a.wakeGoal(context.Background(), sessionID) })
+	a.setupCheckpoints(home)
 	return a, nil
 }
 
@@ -720,7 +734,8 @@ func (a *App) cronTurn(ctx context.Context, t cron.CronTurn) (cron.TurnOutput, e
 }
 
 // AddTelegram checks the bot token with getMe, builds the Telegram channel, and adds it to
-// the gateway. It also gives the cron deliverer its send function and its home channel.
+// the gateway. A network error or a 5xx answer of getMe gets a retry with no limit. Only a
+// bad token stops the start. It also gives the cron deliverer its send function and its home channel.
 // Only the gateway role calls it: the chat role never polls Telegram.
 func (a *App) AddTelegram(ctx context.Context) (*telegram.Channel, error) {
 	cfg := a.Cfg.Telegram
@@ -732,8 +747,11 @@ func (a *App) AddTelegram(ctx context.Context) (*telegram.Channel, error) {
 	c := &telegram.Client{Token: cfg.BotToken, BaseURL: a.telegramBaseURL, Log: a.Log, Pace: telegram.NewChatPace(),
 		CallTimeout:   time.Duration(cfg.APITimeoutS) * time.Second,
 		UploadTimeout: time.Duration(cfg.UploadTimeoutS) * time.Second}
-	me, err := c.GetMe(ctx)
+	me, err := a.getMe(ctx, c)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("telegram: the gateway stopped before the bot token check (getMe) worked: %w", err)
+		}
 		return nil, fmt.Errorf("telegram: the bot token check (getMe) failed, so check telegram.bot_token: %w", err)
 	}
 	ffmpeg, _ := exec.LookPath("ffmpeg")
@@ -804,6 +822,7 @@ func (a *App) AddTelegram(ctx context.Context) (*telegram.Channel, error) {
 	a.Gateway().Channels[ch.Name()] = ch
 	ch.Outbound = a.channelOutbound()
 	ch.Partial = a.Redactor.PartialExact
+	ch.Redact = a.Redactor.Redact
 	ch.PrivateChat = func(chat int64) bool {
 		return a.isPrivateTarget(context.Background(), cron.Target{Source: "telegram", ChatID: strconv.FormatInt(chat, 10)})
 	}
@@ -835,6 +854,67 @@ func (a *App) AddTelegram(ctx context.Context) (*telegram.Channel, error) {
 	}
 	a.Log.Info("telegram bot checked", "bot", me.Username)
 	return ch, nil
+}
+
+// getMeMaxWait is the longest wait between two getMe tries at start.
+const getMeMaxWait = 60 * time.Second
+
+// getMeBackoff returns the wait after the failed try n (n starts at 1): 2 s, then double
+// each time, up to getMeMaxWait.
+func getMeBackoff(n int) time.Duration {
+	d := 2 * time.Second
+	for i := 1; i < n && d < getMeMaxWait; i++ {
+		d *= 2
+	}
+	return min(d, getMeMaxWait)
+}
+
+// badToken reports whether err is a 401 or a 404 answer of the Bot API. Only these answers
+// tell that the token is bad. Each other error can be a network fault.
+func badToken(err error) bool {
+	var apiErr *telegram.APIError
+	return errors.As(err, &apiErr) && (apiErr.Code == http.StatusUnauthorized || apiErr.Code == http.StatusNotFound)
+}
+
+// getMe checks the bot token with getMe. After a network error or a 5xx answer, it tries
+// again with getMeBackoff and no limit, so a network outage at start does not count as a
+// failed start. It logs one warning at the first failure and one line when getMe works. A
+// bad token or the end of ctx returns the error.
+func (a *App) getMe(ctx context.Context, c *telegram.Client) (telegram.User, error) {
+	for n := 1; ; n++ {
+		me, err := c.GetMe(ctx)
+		if err == nil {
+			if n > 1 {
+				a.Log.Info("telegram: getMe works again", "tries", n)
+			}
+			return me, nil
+		}
+		if badToken(err) || ctx.Err() != nil {
+			return me, err
+		}
+		if n == 1 {
+			a.Log.Warn("telegram: getMe failed; the gateway tries again until it works",
+				"err", err.Error(), "next_try_s", int(getMeBackoff(n)/time.Second))
+		}
+		if werr := a.waitGetMe(ctx, getMeBackoff(n)); werr != nil {
+			return me, fmt.Errorf("%w (the last getMe error: %v)", werr, err)
+		}
+	}
+}
+
+// waitGetMe waits d, or until ctx ends. It uses getMeWait when a test set it.
+func (a *App) waitGetMe(ctx context.Context, d time.Duration) error {
+	if a.getMeWait != nil {
+		return a.getMeWait(ctx, d)
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // stickerDescriber returns the function that describes a static sticker with the vision
@@ -1219,6 +1299,9 @@ func (a *App) NewTurnEnv(sess *sessions.Session, channel, userID string) *tools.
 		env.Progress = func(batch uint64, child, tool, preview string) {
 			ch.Progress(key, batch, child, tool, preview)
 		}
+		env.ChildTime = func(batch uint64, child string) func() {
+			return ch.ChildTime(key, batch, child)
+		}
 	case channel == "dashboard" && a.Dashboard != nil:
 		// The dashboard has one owner, so every prompt is an owner prompt.
 		cards := a.Dashboard.Cards()
@@ -1280,6 +1363,7 @@ func (a *App) Deps() *gateway.Deps {
 		// The skill commands show the status of each env name of a skill.
 		EnvStatus: func(names []string) []string { return envStatus(a.Cfg, a.DotEnv, names) },
 		ModeOf:    a.Gate.ModeOf,
+		Doctor:    a.Doctor,
 	}
 	// A notice with no turn goes to the channel of its session, with the buttons when
 	// the channel has them. sendNotice reads a.Telegram and a.Dashboard at call time.
@@ -1295,6 +1379,10 @@ func (a *App) Deps() *gateway.Deps {
 			return pair != nil && pair.IsApproved(context.Background(), "telegram", uid)
 		})
 	}
+	if a.Checkpoints != nil {
+		d.Checkpoints = a.Checkpoints
+	}
+	d.TasksRunning = a.tasksRunning
 	return d
 }
 
@@ -1634,9 +1722,18 @@ func (a *App) cleanMedia() {
 	}
 }
 
+// checkpointEndWait is the maximum time that Close waits for the "after" snapshots of the
+// last turns. One snapshot has a budget of 30 s.
+const checkpointEndWait = 30 * time.Second
+
 // Close stops Chrome, the MCP servers, and the coding agents, and closes the database and the log file.
 func (a *App) Close() error {
 	var errs []error
+	// A turn returns before its "after" snapshot ends, so an exit now can stop the snapshot
+	// half done.
+	if a.Agent != nil && !a.Agent.WaitCheckpointEnds(checkpointEndWait) && a.Log != nil {
+		a.Log.Warn("checkpoints: an after snapshot did not end before the stop")
+	}
 	if a.mcpStop != nil {
 		a.mcpStop()
 		a.mcpStop = nil

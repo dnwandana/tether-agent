@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -592,6 +594,25 @@ func TestGatewayOptionBuildsScheduler(t *testing.T) {
 	}
 }
 
+// App.Deps copies the doctor of the gateway role into the gateway deps.
+func TestDepsCopiesDoctor(t *testing.T) {
+	a := newApp(t)
+	if a.Deps().Doctor != nil {
+		t.Fatal("no doctor by default")
+	}
+	want := []gateway.DoctorLine{{Status: "ok", Name: "config", Detail: "loads"}}
+	at := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	a.Doctor = func(context.Context) ([]gateway.DoctorLine, time.Time, bool) { return want, at, true }
+	d := a.Deps()
+	if d.Doctor == nil {
+		t.Fatal("Deps must copy the doctor")
+	}
+	lines, gotAt, cached := d.Doctor(ctx)
+	if !reflect.DeepEqual(lines, want) || !gotAt.Equal(at) || !cached {
+		t.Fatal(lines, gotAt, cached)
+	}
+}
+
 func TestCronTurnRunsWithCronKind(t *testing.T) {
 	a := gatewayApp(t, "", "")
 	sess, err := a.Store.Create(ctx, sessions.Session{Source: "cron", Kind: "cron", Key: "cron:j1"})
@@ -637,6 +658,154 @@ func TestAddTelegramNeedsToken(t *testing.T) {
 	}
 	if len(b.Gateway().Channels) != 0 {
 		t.Fatal("a failed check must not add the channel")
+	}
+}
+
+// flakyBotAPI starts a fake Bot API. The first fails getMe calls get fail. The next getMe
+// calls get the bot "tether_bot". Each other method succeeds. getMes counts the getMe calls.
+func flakyBotAPI(t *testing.T, fails int32, fail func(w http.ResponseWriter)) (url string, getMes *atomic.Int32) {
+	t.Helper()
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		if method == "getMe" {
+			if n.Add(1) <= fails {
+				fail(w)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"id":99,"is_bot":true,"username":"tether_bot"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, &n
+}
+
+// fail502 is a JSON error answer of a proxy in front of the Bot API.
+func fail502(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadGateway)
+	_, _ = w.Write([]byte(`{"ok":false,"error_code":502,"description":"Bad Gateway"}`))
+}
+
+// fail503HTML is a 5xx answer that is not JSON.
+func fail503HTML(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = w.Write([]byte("<html>down</html>"))
+}
+
+// failDrop closes the connection with no answer, as a network fault does.
+func failDrop(w http.ResponseWriter) {
+	conn, _, err := w.(http.Hijacker).Hijack()
+	if err == nil {
+		conn.Close()
+	}
+}
+
+// recordWaits makes a wait for the getMe retry return at once, and records each wait.
+func recordWaits(a *App) *[]time.Duration {
+	var waits []time.Duration
+	a.getMeWait = func(_ context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		return nil
+	}
+	return &waits
+}
+
+func TestGetMeBackoff(t *testing.T) {
+	want := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second,
+		32 * time.Second, 60 * time.Second, 60 * time.Second}
+	for i, w := range want {
+		if got := getMeBackoff(i + 1); got != w {
+			t.Fatalf("try %d: got %v, want %v", i+1, got, w)
+		}
+	}
+	if got := getMeBackoff(500); got != 60*time.Second {
+		t.Fatalf("a long outage must stay at 60 s: %v", got)
+	}
+}
+
+// A network fault or a 5xx answer at start makes the gateway try getMe again. The start
+// then works, with one warning and one line when getMe works.
+func TestAddTelegramRetriesGetMe(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		fail func(http.ResponseWriter)
+	}{
+		{"502 JSON", fail502},
+		{"503 not JSON", fail503HTML},
+		{"connection drop", failDrop},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			url, getMes := flakyBotAPI(t, 3, c.fail)
+			a := gatewayApp(t, url, "telegram:\n  enabled: true\n  bot_token: T\n")
+			var logs bytes.Buffer
+			a.Log = slog.New(slog.NewTextHandler(&logs, nil))
+			waits := recordWaits(a)
+			ch, err := a.AddTelegram(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ch.Bot.Username != "tether_bot" || getMes.Load() != 4 {
+				t.Fatal(ch.Bot.Username, getMes.Load())
+			}
+			if !slices.Equal(*waits, []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second}) {
+				t.Fatal(*waits)
+			}
+			if n := strings.Count(logs.String(), "getMe failed"); n != 1 {
+				t.Fatalf("want one warning, got %d:\n%s", n, logs.String())
+			}
+			if n := strings.Count(logs.String(), "getMe works again"); n != 1 {
+				t.Fatalf("want one line when getMe works, got %d:\n%s", n, logs.String())
+			}
+		})
+	}
+}
+
+// A 401 or a 404 answer is a bad token. The start stops at once, with no wait.
+func TestAddTelegramBadTokenNoRetry(t *testing.T) {
+	for _, code := range []int{401, 404} {
+		fail := func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(code)
+			_, _ = fmt.Fprintf(w, `{"ok":false,"error_code":%d,"description":"Unauthorized"}`, code)
+		}
+		url, getMes := flakyBotAPI(t, 100, fail)
+		a := gatewayApp(t, url, "telegram:\n  enabled: true\n  bot_token: T\n")
+		waits := recordWaits(a)
+		if _, err := a.AddTelegram(ctx); err == nil || !strings.Contains(err.Error(), "getMe") {
+			t.Fatalf("%d: %v", code, err)
+		}
+		if len(*waits) != 0 || getMes.Load() != 1 {
+			t.Fatalf("%d: a bad token must not get a retry: waits %v, calls %d", code, *waits, getMes.Load())
+		}
+		if len(a.Gateway().Channels) != 0 {
+			t.Fatal("a failed check must not add the channel")
+		}
+	}
+}
+
+// The end of the context during the back-off stops the retry.
+func TestAddTelegramRetryStopsWithContext(t *testing.T) {
+	url, getMes := flakyBotAPI(t, 100, fail502)
+	a := gatewayApp(t, url, "telegram:\n  enabled: true\n  bot_token: T\n")
+	n := 0
+	a.getMeWait = func(context.Context, time.Duration) error {
+		n++
+		if n == 2 {
+			return context.Canceled
+		}
+		return nil
+	}
+	_, err := a.AddTelegram(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if getMes.Load() != 2 {
+		t.Fatal(getMes.Load())
 	}
 }
 
