@@ -24,6 +24,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/acp"
 	"github.com/dnwandana/tether-agent/internal/app"
 	"github.com/dnwandana/tether-agent/internal/browser"
+	"github.com/dnwandana/tether-agent/internal/checkpoint"
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/dashboard"
 	"github.com/dnwandana/tether-agent/internal/db"
@@ -58,6 +59,13 @@ const acpCheckTimeout = 30 * time.Second
 // fallback of doctor.min_free_bytes.
 const minFreeBytes = 1 << 30
 
+// pendingRecheck is the wait before the second reading of the pending updates. A message
+// can arrive during the check, so one reading over 0 is normal.
+const pendingRecheck = 5 * time.Second
+
+// aliveWindow is the age under which a gateway heartbeat shows a running gateway.
+const aliveWindow = 2 * time.Minute
+
 // secondsOr returns n seconds as a duration, or def when n is 0 or less.
 func secondsOr(n int, def time.Duration) time.Duration {
 	if n <= 0 {
@@ -76,8 +84,8 @@ type Check struct {
 }
 
 // Doctor checks the install: the config, .env, the providers, Telegram, state.db, the host
-// programs, the systemd unit, the user of the gateway, the MCP servers, the disk, the data folder
-// mode, the blocked memory entries, and the newest release. It needs no user input, and it does
+// programs, the pending Telegram updates, the systemd unit, the user of the gateway, the MCP servers, the disk, the data folder
+// mode, the blocked memory entries, the file checkpoints, and the newest release. It needs no user input, and it does
 // not take the gateway lock, so it can run next to a running gateway.
 type Doctor struct {
 	DataDir    string
@@ -117,6 +125,9 @@ type Doctor struct {
 	modesKept func(dir string) bool
 	// probeACP starts one coding agent. Tests replace it. Nil uses acp.Probe.
 	probeACP func(ctx context.Context, agentID string, a config.ACPAgent, dotenv map[string]string) (acp.ProbeResult, error)
+	// sleep waits between the two readings of the pending updates. Tests replace it. Nil
+	// waits with a timer.
+	sleep func(ctx context.Context, d time.Duration) error
 }
 
 // Run runs every check in a fixed order, so the output is stable. A check that depends on
@@ -158,11 +169,21 @@ func (d *Doctor) Run(ctx context.Context) []Check {
 	}
 	if cfg != nil {
 		out = append(out, d.checkProviders(ctx, cfg)...)
-		out = append(out, d.checkTelegram(ctx, cfg))
+		tg := d.checkTelegram(ctx, cfg)
+		out = append(out, tg)
+		// The pending updates need a bot token that works.
+		if cfg.Telegram.Enabled && tg.Status != StatusFail {
+			out = append(out, d.checkPendingUpdates(ctx, cfg, sdb, time.Now()))
+		}
 		// A database that does not open counts as no signed-in device (nil sdb).
 		out = append(out, d.checkDashboard(ctx, cfg, sdb, time.Now()))
 	}
 	out = append(out, d.checkStateDB(ctx, sdb, openErr)...)
+	out = append(out, d.checkSnapshots(ctx, sdb, time.Now()))
+	out = append(out, d.checkCron(ctx, sdb)...)
+	if c, ok := d.checkUncleanStop(ctx, sdb, time.Now()); ok {
+		out = append(out, c)
+	}
 	if cfg != nil {
 		out = append(out, d.checkSecrets(ctx, cfg, dotenv)...)
 	}
@@ -171,7 +192,7 @@ func (d *Doctor) Run(ctx context.Context) []Check {
 		def := config.Default()
 		hostCfg = &def
 	}
-	out = append(out, d.checkDataDir(), d.checkMemory(hostCfg.Memory.EntryMaxChars))
+	out = append(out, d.checkDataDir(), d.checkMemory(hostCfg.Memory.EntryMaxChars), d.checkCheckpoints(ctx, hostCfg))
 	out = append(out, d.HostChecks(hostCfg)...)
 	if c, ok := d.checkUnit(hostCfg.Agent.RestartDrainTimeoutS); ok {
 		out = append(out, c)
@@ -471,6 +492,76 @@ func (d *Doctor) checkTelegram(ctx context.Context, cfg *config.Config) Check {
 	return c
 }
 
+// checkPendingUpdates reads pending_update_count. One reading over 0 is normal, because a
+// message can arrive during the check. It warns when a second reading, 5 s later, is also over
+// 0 and a gateway heartbeat is under 2 minutes old.
+func (d *Doctor) checkPendingUpdates(ctx context.Context, cfg *config.Config, sdb *db.DB, now time.Time) Check {
+	c := Check{Name: "telegram updates", Status: StatusOK}
+	cl := &telegram.Client{Token: cfg.Telegram.BotToken, BaseURL: d.TelegramBase, HC: d.hc()}
+	read := func() (int, error) {
+		rctx, cancel := context.WithTimeout(ctx, secondsOr(cfg.Doctor.CheckTimeoutS, checkTimeout))
+		defer cancel()
+		w, err := cl.GetWebhookInfo(rctx)
+		return w.PendingUpdateCount, err
+	}
+	fail := func(err error) Check {
+		c.Status, c.Detail = StatusWarn, "getWebhookInfo failed: "+err.Error()
+		c.Next = "check the network and the bot token, then run tether doctor again"
+		return c
+	}
+	first, err := read()
+	if err != nil {
+		return fail(err)
+	}
+	c.Detail = "pending_update_count " + strconv.Itoa(first)
+	if first == 0 {
+		return c
+	}
+	at, ok := gatewayAliveAt(ctx, sdb)
+	if !ok || now.Sub(at) >= aliveWindow {
+		c.Detail += "; no gateway runs, so the updates wait for its start"
+		return c
+	}
+	if d.wait(ctx, pendingRecheck) != nil {
+		return c
+	}
+	second, err := read()
+	if err != nil {
+		return fail(err)
+	}
+	c.Detail = "pending_update_count " + strconv.Itoa(second)
+	if second == 0 {
+		return c
+	}
+	c.Status = StatusWarn
+	c.Detail += " in two readings 5 s apart, and the gateway runs"
+	c.Next = `check the gateway log for "update ids restarted" and "getUpdates failed", then restart the gateway`
+	return c
+}
+
+// gatewayAliveAt returns the last heartbeat of a gateway in sdb.
+func gatewayAliveAt(ctx context.Context, sdb *db.DB) (time.Time, bool) {
+	if sdb == nil {
+		return time.Time{}, false
+	}
+	return (&app.App{DB: sdb}).AliveAt(ctx)
+}
+
+// wait waits for w, or until ctx ends.
+func (d *Doctor) wait(ctx context.Context, w time.Duration) error {
+	if d.sleep != nil {
+		return d.sleep(ctx, w)
+	}
+	t := time.NewTimer(w)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
 // needsAllGroupMessages reports whether the config needs the plain group messages that
 // BotFather privacy mode blocks. A text that matches a mention pattern is plain text, not a
 // mention, so privacy mode also blocks it.
@@ -591,6 +682,170 @@ func (d *Doctor) checkStateDB(ctx context.Context, sdb *db.DB, openErr error) []
 		out = append(out, Check{Name: "approvals notice", Status: StatusWarn, Detail: detail})
 	}
 	return out
+}
+
+// cronErrorMax is the length in characters of the error text in a cron warning.
+const cronErrorMax = 80
+
+// cronErrorText returns the last error of a job as one line cut at cronErrorMax characters.
+// An empty last_error uses last_output, which holds the pause text of the scheduler.
+func cronErrorText(lastError, lastOutput string) string {
+	text := lastError
+	if strings.TrimSpace(text) == "" {
+		text = lastOutput
+	}
+	text = strings.Join(strings.Fields(text), " ")
+	if r := []rune(text); len(r) > cronErrorMax {
+		text = string(r[:cronErrorMax]) + "…"
+	}
+	return text
+}
+
+// snapshotMaxAge is the age of the newest state.db copy after which doctor warns, when a
+// gateway ran in the data folder.
+const snapshotMaxAge = 14 * 24 * time.Hour
+
+// snapshotNext is the next action of a snapshots warning.
+const snapshotNext = `look for "snapshot" in the gateway log, and check the free disk space`
+
+// uncleanShowFor is the time for which doctor shows an unclean stop.
+const uncleanShowFor = 7 * 24 * time.Hour
+
+// checkUncleanStop reports the last unclean stop of the gateway while it is less than
+// uncleanShowFor old. ok is false when there is nothing to show. sdb can be nil.
+func (d *Doctor) checkUncleanStop(ctx context.Context, sdb *db.DB, now time.Time) (c Check, ok bool) {
+	if sdb == nil {
+		return Check{}, false
+	}
+	v, found, err := sdb.KVGet(ctx, app.UncleanAtKey)
+	if err != nil || !found {
+		return Check{}, false
+	}
+	ms, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return Check{}, false
+	}
+	at := time.UnixMilli(ms)
+	if now.Sub(at) >= uncleanShowFor {
+		return Check{}, false
+	}
+	return Check{Name: "last stop", Status: StatusWarn,
+		Detail: "the last run did not stop cleanly (" + at.Local().Format("2006-01-02 15:04") + ")",
+		Next:   "read the gateway log before that time, for example with journalctl --user -u tether"}, true
+}
+
+// checkSnapshots reports the state.db copies in <data>/snapshots: the count, the age of the
+// newest copy, and the total size. It reads only the files that end in .db. It warns when
+// the newest copy is more than snapshotMaxAge old, or no copy exists, and sdb has a gateway
+// heartbeat. sdb can be nil.
+func (d *Doctor) checkSnapshots(ctx context.Context, sdb *db.DB, now time.Time) Check {
+	dir := db.SnapshotsDir(d.DataDir)
+	files, err := db.ListSnapshots(dir)
+	if err != nil {
+		return Check{Name: "snapshots", Status: StatusWarn,
+			Detail: "cannot read " + dir + ": " + err.Error(), Next: "check the mode of " + dir}
+	}
+	beat := false
+	if sdb != nil {
+		if _, ok, err := sdb.KVGet(ctx, "gateway.alive_at"); err == nil && ok {
+			beat = true
+		}
+	}
+	if len(files) == 0 {
+		if beat {
+			return Check{Name: "snapshots", Status: StatusWarn, Detail: "no copy of state.db exists", Next: snapshotNext}
+		}
+		return Check{Name: "snapshots", Status: StatusOK,
+			Detail: "no copies yet; the gateway copies state.db each week and before each migration"}
+	}
+	var total int64
+	for _, f := range files {
+		total += f.Size
+	}
+	noun := "copies"
+	if len(files) == 1 {
+		noun = "copy"
+	}
+	c := Check{Name: "snapshots", Status: StatusOK,
+		Detail: fmt.Sprintf("%d %s in %s, the newest %s, %.1f MB in total",
+			len(files), noun, dir, obs.Ago(now.Sub(files[0].ModTime)), float64(total)/(1<<20))}
+	if beat && now.Sub(files[0].ModTime) > snapshotMaxAge {
+		c.Status = StatusWarn
+		c.Next = snapshotNext
+	}
+	return c
+}
+
+// checkCron reports the cron jobs that need the owner: each job with a pause_reason, and
+// each enabled job with a fail streak. A job that the owner paused gets no line. With no such
+// job, it gives one ok line with the count of the jobs. A nil sdb gives no line.
+func (d *Doctor) checkCron(ctx context.Context, sdb *db.DB) []Check {
+	if sdb == nil {
+		return nil
+	}
+	type job struct {
+		id, name, pause, lastErr, lastOut string
+		enabled, streak                   int
+	}
+	var jobs []job
+	rows, err := sdb.QueryContext(ctx, `SELECT id, name, enabled, fail_streak, pause_reason, last_error, last_output
+		FROM cron_jobs ORDER BY CASE WHEN name = '' THEN id ELSE name END, id`)
+	if err != nil {
+		return []Check{{Name: "cron", Status: StatusWarn, Detail: "cannot read the cron jobs: " + err.Error()}}
+	}
+	for rows.Next() {
+		var j job
+		if err := rows.Scan(&j.id, &j.name, &j.enabled, &j.streak, &j.pause, &j.lastErr, &j.lastOut); err != nil {
+			rows.Close()
+			return []Check{{Name: "cron", Status: StatusWarn, Detail: "cannot read the cron jobs: " + err.Error()}}
+		}
+		jobs = append(jobs, j)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return []Check{{Name: "cron", Status: StatusWarn, Detail: "cannot read the cron jobs: " + err.Error()}}
+	}
+	var out []Check
+	for _, j := range jobs {
+		label := j.name
+		if label == "" {
+			label = j.id
+		}
+		text := cronErrorText(j.lastErr, j.lastOut)
+		c := Check{Name: "cron " + label, Status: StatusWarn}
+		switch {
+		case j.pause == "failures":
+			c.Detail = fmt.Sprintf("paused after %d failed runs in a row: %s", j.streak, text)
+			c.Next = "fix the cause, then resume the job with /jobs"
+		case j.pause == "schedule":
+			c.Detail = "paused, because its stored schedule is not valid: " + text
+			c.Next = "change the schedule of the job with /jobs"
+		case j.pause != "":
+			c.Detail = "paused (" + j.pause + "): " + text
+			c.Next = "see the job with /jobs"
+		case j.enabled == 1 && j.streak > 0:
+			c.Detail = fmt.Sprintf("the last %d runs failed: %s", j.streak, text)
+			if j.streak == 1 {
+				c.Detail = "the last run failed: " + text
+			}
+			c.Next = "see the runs of the job with /jobs"
+		default:
+			continue
+		}
+		out = append(out, c)
+	}
+	if len(out) > 0 {
+		return out
+	}
+	detail := fmt.Sprintf("%d jobs; none is paused or failing", len(jobs))
+	switch len(jobs) {
+	case 0:
+		detail = "no cron jobs"
+	case 1:
+		detail = "1 job; it is not paused or failing"
+	}
+	return []Check{{Name: "cron", Status: StatusOK, Detail: detail}}
 }
 
 // checkSecrets reports the exec_secrets names that have no value in .env or that have an
@@ -985,6 +1240,38 @@ func (d *Doctor) checkDisk(minFree uint64) Check {
 		c.Status = StatusWarn
 		c.Next = "free some disk space; the logs, the cache, and state.db need room"
 	}
+	return c
+}
+
+// checkCheckpoints shows whether the file checkpoints of /rollback are on, whether git 2.32
+// or later is there for them, and the size of the store.
+func (d *Doctor) checkCheckpoints(ctx context.Context, cfg *config.Config) Check {
+	c := Check{Name: "checkpoints", Status: StatusOK}
+	if !cfg.Checkpoints.Enabled {
+		c.Detail = "off (checkpoints.enabled: false)"
+		return c
+	}
+	noGit := func() Check {
+		c.Status, c.Detail = StatusWarn, "on, but git 2.32 or later is not installed"
+		c.Next = "install git 2.32 or later, or set checkpoints.enabled: false"
+		return c
+	}
+	bin, err := d.lookPath("git")
+	if err != nil {
+		return noGit()
+	}
+	gctx, cancel := context.WithTimeout(ctx, secondsOr(cfg.Doctor.CheckTimeoutS, checkTimeout))
+	defer cancel()
+	if checkpoint.CheckGit(gctx, bin) != nil {
+		return noGit()
+	}
+	n, err := checkpoint.StoreSize(d.DataDir)
+	if err != nil {
+		c.Status, c.Detail = StatusWarn, "on; cannot read the size of the store: "+err.Error()
+		c.Next = "check the mode of " + filepath.Join(d.DataDir, "checkpoints")
+		return c
+	}
+	c.Detail = fmt.Sprintf("on; the store uses %.1f MB of %d MB", float64(n)/(1<<20), cfg.Checkpoints.MaxTotalSizeMB)
 	return c
 }
 

@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +25,8 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/acp"
+	"github.com/dnwandana/tether-agent/internal/app"
+	"github.com/dnwandana/tether-agent/internal/checkpoint"
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/db"
 	"github.com/dnwandana/tether-agent/internal/hostos"
@@ -84,12 +87,13 @@ func botServer(t *testing.T, results map[string]func() any) *httptest.Server {
 	return srv
 }
 
-// okTelegram is a fake Bot API whose getMe works.
+// okTelegram is a fake Bot API whose getMe works and that has no pending update.
 func okTelegram(t *testing.T) *httptest.Server {
 	return botServer(t, map[string]func() any{
 		"getMe": func() any {
 			return map[string]any{"id": 99, "is_bot": true, "username": "tether_test_bot", "can_read_all_group_messages": true}
 		},
+		"getWebhookInfo": func() any { return map[string]any{"url": "", "pending_update_count": 0} },
 	})
 }
 
@@ -166,7 +170,7 @@ func TestAllGreen(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"config", ".env", "provider primary", "telegram", "state.db", "chrome",
-		"python3", "pdftotext", "ffmpeg", "edge-tts", "whisper-cli", "disk", "data folder", "memory"} {
+		"telegram updates", "python3", "pdftotext", "ffmpeg", "edge-tts", "whisper-cli", "disk", "data folder", "memory", "checkpoints"} {
 		find(t, checks, name)
 	}
 	if c := find(t, checks, "provider primary"); !strings.Contains(c.Detail, "model m answered") {
@@ -495,6 +499,76 @@ func TestTelegramPrivacyMode(t *testing.T) {
 	}
 }
 
+// TestPendingUpdatesNeedsTwoReadings checks that one reading over 0 is normal, and that two
+// readings over 0 with a running gateway give one warning.
+func TestPendingUpdatesNeedsTwoReadings(t *testing.T) {
+	now := time.Now()
+	const warnDetail = "pending_update_count 2 in two readings 5 s apart, and the gateway runs"
+	const warnNext = `check the gateway log for "update ids restarted" and "getUpdates failed", then restart the gateway`
+	cases := []struct {
+		name      string
+		counts    []int
+		alive     time.Duration // the age of the heartbeat; 0 writes no heartbeat
+		status    string
+		detail    string
+		readings  int
+		waitCalls int
+	}{
+		{"no pending update", []int{0}, time.Minute, StatusOK, "pending_update_count 0", 1, 0},
+		{"one reading over 0", []int{3, 0}, time.Minute, StatusOK, "pending_update_count 0", 2, 1},
+		{"two readings over 0", []int{3, 2}, time.Minute, StatusWarn, warnDetail, 2, 1},
+		{"no gateway", []int{3}, 0, StatusOK, "pending_update_count 3; no gateway runs, so the updates wait for its start", 1, 0},
+		{"an old heartbeat", []int{3}, 3 * time.Minute, StatusOK, "pending_update_count 3; no gateway runs, so the updates wait for its start", 1, 0},
+	}
+	for _, c := range cases {
+		var n atomic.Int32
+		srv := botServer(t, map[string]func() any{"getWebhookInfo": func() any {
+			i := int(n.Add(1)) - 1
+			return map[string]any{"url": "", "pending_update_count": c.counts[min(i, len(c.counts)-1)]}
+		}})
+		sdb, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.alive > 0 {
+			if err := sdb.KVSet(ctx, "gateway.alive_at", strconv.FormatInt(now.Add(-c.alive).UnixMilli(), 10)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var waits []time.Duration
+		d := &Doctor{TelegramBase: srv.URL, HC: srv.Client(),
+			sleep: func(_ context.Context, w time.Duration) error { waits = append(waits, w); return nil }}
+		cfg := config.Default()
+		cfg.Telegram.Enabled, cfg.Telegram.BotToken = true, "T"
+		got := d.checkPendingUpdates(ctx, &cfg, sdb, now)
+		sdb.Close()
+		if got.Name != "telegram updates" || got.Status != c.status || got.Detail != c.detail {
+			t.Errorf("%s: %+v", c.name, got)
+		}
+		if c.status == StatusWarn && got.Next != warnNext {
+			t.Errorf("%s: next %q", c.name, got.Next)
+		}
+		if int(n.Load()) != c.readings || len(waits) != c.waitCalls {
+			t.Errorf("%s: %d readings and waits %v", c.name, n.Load(), waits)
+		}
+		if c.waitCalls == 1 && waits[0] != 5*time.Second {
+			t.Errorf("%s: wait %v, want 5 s", c.name, waits[0])
+		}
+	}
+}
+
+func TestPendingUpdatesReadFails(t *testing.T) {
+	srv := botServer(t, map[string]func() any{}) // getWebhookInfo answers 404
+	d := &Doctor{TelegramBase: srv.URL, HC: srv.Client()}
+	cfg := config.Default()
+	cfg.Telegram.Enabled, cfg.Telegram.BotToken = true, "T"
+	got := d.checkPendingUpdates(ctx, &cfg, nil, time.Now())
+	if got.Status != StatusWarn || !strings.HasPrefix(got.Detail, "getWebhookInfo failed: ") ||
+		got.Next != "check the network and the bot token, then run tether doctor again" {
+		t.Fatalf("%+v", got)
+	}
+}
+
 func TestHostChecksGit(t *testing.T) {
 	t.Cleanup(hostos.Set(hostos.Ubuntu))
 	cfg := config.Default()
@@ -606,6 +680,196 @@ func TestLastAnswerNoRow(t *testing.T) {
 		if c.Name == "last answer" {
 			t.Fatalf("no stored answer must give no check: %+v", c)
 		}
+	}
+}
+
+// The unclean-stop line shows while gateway.unclean_at is less than 7 days old.
+func TestUncleanStopLine(t *testing.T) {
+	d := doctorWithFakes(t, okProvider(t), okTelegram(t), allPrograms)
+	if _, ok := d.checkUncleanStop(ctx, nil, time.Now()); ok {
+		t.Fatal("no state.db gives no line")
+	}
+	seedStateDB(t, d)
+	sdb, err := db.Open(filepath.Join(d.DataDir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sdb.Close()
+	at := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
+	if _, ok := d.checkUncleanStop(ctx, sdb, at.Add(time.Hour)); ok {
+		t.Fatal("no key gives no line")
+	}
+	if err := sdb.KVSet(ctx, app.UncleanAtKey, strconv.FormatInt(at.UnixMilli(), 10)); err != nil {
+		t.Fatal(err)
+	}
+	c, ok := d.checkUncleanStop(ctx, sdb, at.Add(48*time.Hour))
+	want := Check{Name: "last stop", Status: StatusWarn,
+		Detail: "the last run did not stop cleanly (" + at.Local().Format("2006-01-02 15:04") + ")",
+		Next:   "read the gateway log before that time, for example with journalctl --user -u tether"}
+	if !ok || c != want {
+		t.Fatalf("got %+v %v", c, ok)
+	}
+	if _, ok := d.checkUncleanStop(ctx, sdb, at.Add(8*24*time.Hour)); ok {
+		t.Fatal("the line must stop after 7 days")
+	}
+}
+
+// writeSnapshot writes a snapshot of size bytes with the age into the data dir of d.
+func writeSnapshot(t *testing.T, d *Doctor, name string, size int, age time.Duration, now time.Time) {
+	t.Helper()
+	dir := db.SnapshotsDir(d.DataDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, make([]byte, size), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(p, now.Add(-age), now.Add(-age)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// openSeeded makes state.db in the data dir of d, with a gateway heartbeat when beat is
+// true, and returns an open handle.
+func openSeeded(t *testing.T, d *Doctor, beat bool) *db.DB {
+	t.Helper()
+	sdb := cronDB(t, d)
+	if beat {
+		if err := sdb.KVSet(ctx, "gateway.alive_at", "1764670000000"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return sdb
+}
+
+func TestSnapshotsLine(t *testing.T) {
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	day := 24 * time.Hour
+
+	d := doctorWithFakes(t, okProvider(t), okTelegram(t), allPrograms)
+	got := d.checkSnapshots(ctx, nil, now)
+	want := Check{Name: "snapshots", Status: StatusOK,
+		Detail: "no copies yet; the gateway copies state.db each week and before each migration"}
+	if got != want {
+		t.Fatalf("no state.db: got %+v", got)
+	}
+
+	sdb := openSeeded(t, d, true)
+	got = d.checkSnapshots(ctx, sdb, now)
+	want = Check{Name: "snapshots", Status: StatusWarn, Detail: "no copy of state.db exists", Next: snapshotNext}
+	if got != want {
+		t.Fatalf("no copy with a heartbeat: got %+v", got)
+	}
+
+	dir := db.SnapshotsDir(d.DataDir)
+	writeSnapshot(t, d, "weekly-20261125.db", 1<<20, 7*day, now)
+	writeSnapshot(t, d, "pre-015-20261201-090000.db", 1<<20, 3*day, now)
+	writeSnapshot(t, d, "notes.txt", 5<<20, day, now)
+	got = d.checkSnapshots(ctx, sdb, now)
+	want = Check{Name: "snapshots", Status: StatusOK,
+		Detail: "2 copies in " + dir + ", the newest 3 days ago, 2.0 MB in total"}
+	if got != want {
+		t.Fatalf("fresh copies: got %+v", got)
+	}
+
+	old := now.Add(-15 * day)
+	for _, n := range []string{"weekly-20261125.db", "pre-015-20261201-090000.db"} {
+		if err := os.Chtimes(filepath.Join(dir, n), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got = d.checkSnapshots(ctx, sdb, now)
+	want = Check{Name: "snapshots", Status: StatusWarn,
+		Detail: "2 copies in " + dir + ", the newest 15 days ago, 2.0 MB in total", Next: snapshotNext}
+	if got != want {
+		t.Fatalf("old copies with a heartbeat: got %+v", got)
+	}
+}
+
+// With no gateway heartbeat, an old copy is not a warning.
+func TestSnapshotsLineNoHeartbeat(t *testing.T) {
+	now := time.Now()
+	d := doctorWithFakes(t, okProvider(t), okTelegram(t), allPrograms)
+	sdb := openSeeded(t, d, false)
+	writeSnapshot(t, d, "weekly-20261001.db", 1<<20, 60*24*time.Hour, now)
+	if c := d.checkSnapshots(ctx, sdb, now); c.Status != StatusOK || c.Detail != "1 copy in "+db.SnapshotsDir(d.DataDir)+", the newest 60 days ago, 1.0 MB in total" {
+		t.Fatalf("%+v", c)
+	}
+	if c := find(t, d.Run(ctx), "snapshots"); c.Status != StatusOK {
+		t.Fatalf("Run must show the line: %+v", c)
+	}
+}
+
+// cronDB makes state.db in the data dir of d and returns an open handle.
+func cronDB(t *testing.T, d *Doctor) *db.DB {
+	t.Helper()
+	seedStateDB(t, d)
+	sdb, err := db.Open(filepath.Join(d.DataDir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sdb.Close() })
+	return sdb
+}
+
+// addCronJob inserts one cron job row.
+func addCronJob(t *testing.T, sdb *db.DB, id, name string, enabled, failStreak int, pauseReason, lastError, lastOutput string) {
+	t.Helper()
+	if _, err := sdb.Exec(`INSERT INTO cron_jobs (id, name, schedule, enabled, fail_streak, pause_reason, last_error, last_output)
+		VALUES (?, ?, 'every 1h', ?, ?, ?, ?, ?)`, id, name, enabled, failStreak, pauseReason, lastError, lastOutput); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCronCheckWarnings(t *testing.T) {
+	d := doctorWithFakes(t, okProvider(t), okTelegram(t), allPrograms)
+	sdb := cronDB(t, d)
+	long := strings.Repeat("x", 100)
+	addCronJob(t, sdb, "j1", "backup", 0, 3, "failures", "exit status 1:\ndisk full", "")
+	addCronJob(t, sdb, "j2", "news", 1, 2, "", long, "")
+	addCronJob(t, sdb, "j3", "", 0, 0, "schedule", "", "is paused: its stored schedule \"every 0h\" is not valid.")
+	addCronJob(t, sdb, "j4", "owner-paused", 0, 4, "", "boom", "")
+	addCronJob(t, sdb, "j5", "fine", 1, 0, "", "", "")
+	got := d.checkCron(ctx, sdb)
+	want := []Check{
+		{Name: "cron backup", Status: StatusWarn,
+			Detail: "paused after 3 failed runs in a row: exit status 1: disk full",
+			Next:   "fix the cause, then resume the job with /jobs"},
+		{Name: "cron j3", Status: StatusWarn,
+			Detail: "paused, because its stored schedule is not valid: is paused: its stored schedule \"every 0h\" is not valid.",
+			Next:   "change the schedule of the job with /jobs"},
+		{Name: "cron news", Status: StatusWarn,
+			Detail: "the last 2 runs failed: " + strings.Repeat("x", 80) + "…",
+			Next:   "see the runs of the job with /jobs"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got  %+v\nwant %+v", got, want)
+	}
+}
+
+func TestCronCheckOK(t *testing.T) {
+	d := doctorWithFakes(t, okProvider(t), okTelegram(t), allPrograms)
+	if got := d.checkCron(ctx, nil); got != nil {
+		t.Fatalf("no state.db gives no line: %+v", got)
+	}
+	sdb := cronDB(t, d)
+	want := []Check{{Name: "cron", Status: StatusOK, Detail: "no cron jobs"}}
+	if got := d.checkCron(ctx, sdb); !reflect.DeepEqual(got, want) {
+		t.Fatalf("%+v", got)
+	}
+	addCronJob(t, sdb, "j1", "fine", 1, 0, "", "", "")
+	want = []Check{{Name: "cron", Status: StatusOK, Detail: "1 job; it is not paused or failing"}}
+	if got := d.checkCron(ctx, sdb); !reflect.DeepEqual(got, want) {
+		t.Fatalf("%+v", got)
+	}
+	addCronJob(t, sdb, "j2", "owner-paused", 0, 2, "", "boom", "")
+	want = []Check{{Name: "cron", Status: StatusOK, Detail: "2 jobs; none is paused or failing"}}
+	if got := d.checkCron(ctx, sdb); !reflect.DeepEqual(got, want) {
+		t.Fatalf("%+v", got)
+	}
+	if c := find(t, d.Run(ctx), "cron"); c.Status != StatusOK {
+		t.Fatalf("Run must show the line: %+v", c)
 	}
 }
 
@@ -1536,5 +1800,90 @@ func TestDoctorListsBlockedRule(t *testing.T) {
 	id := tools.MemoryEntryID(hostile)
 	if c := d.checkMemory(0); c.Status != StatusWarn || c.Detail != "1 blocked entry: rules.md "+id+" (prompt_injection)" {
 		t.Fatal(c)
+	}
+}
+
+// checkpointsOn adds checkpoints.enabled: true to the config.yaml of d.
+func checkpointsOn(t *testing.T, d *Doctor) {
+	t.Helper()
+	f, err := os.OpenFile(d.ConfigPath, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString("checkpoints:\n  enabled: true\n"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCheckpointsOffLine(t *testing.T) {
+	d := doctorWithFakes(t, okProvider(t), okTelegram(t), allPrograms)
+	c := find(t, d.Run(ctx), "checkpoints")
+	if c.Status != StatusOK || c.Detail != "off (checkpoints.enabled: false)" || c.Next != "" {
+		t.Fatalf("%+v", c)
+	}
+}
+
+func TestCheckpointsNoGit(t *testing.T) {
+	d := doctorWithFakes(t, okProvider(t), okTelegram(t), without("git"))
+	checkpointsOn(t, d)
+	c := find(t, d.Run(ctx), "checkpoints")
+	want := Check{Name: "checkpoints", Status: StatusWarn, Detail: "on, but git 2.32 or later is not installed",
+		Next: "install git 2.32 or later, or set checkpoints.enabled: false"}
+	if c != want {
+		t.Fatalf("got %+v", c)
+	}
+	if out := Format([]Check{c}); !strings.Contains(out, "checkpoints: on, but git 2.32 or later is not installed") {
+		t.Fatalf("format: %q", out)
+	}
+}
+
+func TestCheckpointsOldGit(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "git")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho 'git version 2.20.1'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	look := func(name string) (string, error) {
+		if name == "git" {
+			return bin, nil
+		}
+		return allPrograms(name)
+	}
+	d := doctorWithFakes(t, okProvider(t), okTelegram(t), look)
+	checkpointsOn(t, d)
+	c := find(t, d.Run(ctx), "checkpoints")
+	if c.Status != StatusWarn || c.Detail != "on, but git 2.32 or later is not installed" {
+		t.Fatalf("%+v", c)
+	}
+}
+
+func TestCheckpointsStoreSize(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("no git")
+	}
+	if checkpoint.CheckGit(ctx, git) != nil {
+		t.Skip("git is older than 2.32")
+	}
+	look := func(name string) (string, error) {
+		if name == "git" {
+			return git, nil
+		}
+		return allPrograms(name)
+	}
+	d := doctorWithFakes(t, okProvider(t), okTelegram(t), look)
+	checkpointsOn(t, d)
+	if c := find(t, d.Run(ctx), "checkpoints"); c.Status != StatusOK || c.Detail != "on; the store uses 0.0 MB of 500 MB" {
+		t.Fatalf("no store: %+v", c)
+	}
+	store := filepath.Join(d.DataDir, "checkpoints")
+	if err := os.MkdirAll(store, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store, "pack"), make([]byte, 3<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c := find(t, d.Run(ctx), "checkpoints"); c.Status != StatusOK || c.Detail != "on; the store uses 3.0 MB of 500 MB" {
+		t.Fatalf("3 MiB store: %+v", c)
 	}
 }
