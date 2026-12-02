@@ -69,6 +69,11 @@ func TestDefaultsMatchSpec(t *testing.T) {
 	eq(t, c.Log.Level, "info")
 	eq(t, c.Log.MaxSizeMB, 10)
 	eq(t, c.Log.MaxFiles, 3)
+	eq(t, c.Checkpoints.Enabled, false)
+	eq(t, c.Checkpoints.MaxSnapshots, 20)
+	eq(t, c.Checkpoints.MaxTotalSizeMB, 500)
+	eq(t, c.Checkpoints.MaxFileSizeMB, 10)
+	eq(t, c.Checkpoints.RetentionDays, 7)
 }
 
 func TestDefaultExtraKeys(t *testing.T) {

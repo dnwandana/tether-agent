@@ -172,6 +172,9 @@ func TestShellWriteToProtectedIsDangerous(t *testing.T) {
 		"echo x >> /home/d/.tether/memory/memory.md",
 		"cp /tmp/p /home/d/.tether/memory/user_profile.md",
 		"tee /home/d/.tether/memory/rules.md < x",
+		"cp /tmp/x.db /home/d/.tether/snapshots/weekly-20261202.db",
+		"echo x > /home/d/.tether/checkpoints/store/HEAD",
+		"tee /home/d/.tether/update/skipped.json < x",
 	} {
 		if _, ok := MatchDangerous(NormalizeCommand(c)); !ok {
 			t.Errorf("%q must be dangerous", c)
@@ -206,6 +209,41 @@ func TestProtectedPathsBackupsAndDBLock(t *testing.T) {
 	for _, f := range []string{
 		filepath.Join(data, "pre-restore-20261029-091500/state.db"),
 		filepath.Join(data, "backups-old/x"),
+	} {
+		if err := CheckWritable(f, p, false); err != nil {
+			t.Fatalf("%s must be writable: %v", f, err)
+		}
+	}
+}
+
+// TestProtectedPathsDataFolders checks the folders of the state.db copies, the checkpoint
+// store, and the update state. skill_manage (allowSkills) cannot write them either.
+func TestProtectedPathsDataFolders(t *testing.T) {
+	home := t.TempDir()
+	data := filepath.Join(home, ".tether")
+	p := ProtectedPaths(data, home)
+	for _, f := range []string{
+		filepath.Join(data, "snapshots"),
+		filepath.Join(data, "snapshots/pre-016-20261202-090000.db"),
+		filepath.Join(data, "snapshots/weekly-20261202.db"),
+		filepath.Join(data, "checkpoints"),
+		filepath.Join(data, "checkpoints/store/HEAD"),
+		filepath.Join(data, "checkpoints/meta/0123456789abcdef0123456789abcdef01234567.json"),
+		filepath.Join(data, "update"),
+		filepath.Join(data, "update/probation.json"),
+		filepath.Join(data, "update/skipped.json"),
+	} {
+		for _, allowSkills := range []bool{false, true} {
+			if err := CheckWritable(f, p, allowSkills); !errors.Is(err, ErrProtected) {
+				t.Fatalf("%s (allowSkills %v): %v", f, allowSkills, err)
+			}
+		}
+	}
+	for _, f := range []string{
+		filepath.Join(data, "snapshots-old/x.db"),
+		filepath.Join(data, "checkpoints.txt"),
+		filepath.Join(data, "update-notes.md"),
+		filepath.Join(home, "work/app/checkpoints/x.go"),
 	} {
 		if err := CheckWritable(f, p, false); err != nil {
 			t.Fatalf("%s must be writable: %v", f, err)

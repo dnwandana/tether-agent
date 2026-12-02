@@ -621,6 +621,10 @@ func newIntKeys() []intKey {
 		{"doctor.check_timeout_s", 1, maxS, func(c *Config, v int) { c.Doctor.CheckTimeoutS = v }},
 		{"doctor.acp_check_timeout_s", 1, maxS, func(c *Config, v int) { c.Doctor.ACPCheckTimeoutS = v }},
 		{"doctor.min_free_bytes", 1, imax, func(c *Config, v int) { c.Doctor.MinFreeBytes = v }},
+		{"checkpoints.max_snapshots", 1, i32, func(c *Config, v int) { c.Checkpoints.MaxSnapshots = v }},
+		{"checkpoints.max_total_size_mb", 1, i32, func(c *Config, v int) { c.Checkpoints.MaxTotalSizeMB = v }},
+		{"checkpoints.max_file_size_mb", 1, i32, func(c *Config, v int) { c.Checkpoints.MaxFileSizeMB = v }},
+		{"checkpoints.retention_days", 1, 36500, func(c *Config, v int) { c.Checkpoints.RetentionDays = v }},
 	}
 }
 
@@ -755,6 +759,30 @@ func TestLoadRefusesNewKeyOutOfRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	eq(t, c.Cron.ScriptTimeoutS, 900)
+}
+
+// TestCheckpointsLoad loads the checkpoints section from YAML text. A file with no section
+// keeps the defaults, and a value out of range names its key.
+func TestCheckpointsLoad(t *testing.T) {
+	c, err := Load(writeTemp(t, minimal), mapEnv(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, c.Checkpoints.Enabled, false)
+	eq(t, c.Checkpoints.MaxSnapshots, 20)
+	c, err = Load(writeTemp(t, minimal+"checkpoints:\n  enabled: true\n  max_snapshots: 5\n  max_total_size_mb: 200\n  max_file_size_mb: 2\n  retention_days: 30\n"), mapEnv(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, c.Checkpoints.Enabled, true)
+	eq(t, c.Checkpoints.MaxSnapshots, 5)
+	eq(t, c.Checkpoints.MaxTotalSizeMB, 200)
+	eq(t, c.Checkpoints.MaxFileSizeMB, 2)
+	eq(t, c.Checkpoints.RetentionDays, 30)
+	_, err = Load(writeTemp(t, minimal+"checkpoints:\n  max_snapshots: 0\n"), mapEnv(nil))
+	if err == nil || !strings.Contains(err.Error(), "config: checkpoints.max_snapshots is 0. Use a value from 1 to 2147483647") {
+		t.Fatal(err)
+	}
 }
 
 // A config that sets only one channel keeps the default member list.

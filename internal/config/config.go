@@ -34,6 +34,7 @@ type Config struct {
 	ExecSecrets   map[string]ExecSecret `yaml:"exec_secrets"`
 	CodeExecution CodeExecConfig        `yaml:"code_execution"`
 	Files         FilesConfig           `yaml:"files"`
+	Checkpoints   CheckpointsConfig     `yaml:"checkpoints"`
 	Todo          TodoConfig            `yaml:"todo"`
 	Delegation    DelegationConfig      `yaml:"delegation"`
 	Approvals     ApprovalsConfig       `yaml:"approvals"`
@@ -307,6 +308,23 @@ type FilesConfig struct {
 	ReadMaxLines      int `yaml:"read_max_lines"`
 	ReadMaxLineChars  int `yaml:"read_max_line_chars"`
 	PatchContextLines int `yaml:"patch_context_lines"`
+}
+
+// CheckpointsConfig sets the file checkpoints that /rollback restores. The defaults are the
+// Hermes defaults.
+type CheckpointsConfig struct {
+	// Enabled turns on the checkpoints. It needs git 2.32 or later.
+	Enabled bool `yaml:"enabled"`
+	// MaxSnapshots is the number of checkpoints that the store keeps for each project folder.
+	MaxSnapshots int `yaml:"max_snapshots"`
+	// MaxTotalSizeMB is the size limit of the checkpoint store, in MB.
+	MaxTotalSizeMB int `yaml:"max_total_size_mb"`
+	// MaxFileSizeMB is the size limit of one file in a checkpoint, in MB. A larger file is not
+	// stored.
+	MaxFileSizeMB int `yaml:"max_file_size_mb"`
+	// RetentionDays is the number of days after the last checkpoint of a project. After it,
+	// the gateway removes all checkpoints of the project.
+	RetentionDays int `yaml:"retention_days"`
 }
 
 // TodoConfig sets the limits of the todo list.
@@ -810,8 +828,9 @@ func Default() Config {
 			MaxStdoutBytes: 50000,
 			MaxStderrChars: 10000,
 		},
-		Files: FilesConfig{ReadMaxLines: 2000, ReadMaxLineChars: 2000, PatchContextLines: 3},
-		Todo:  TodoConfig{MaxItems: 256, MaxItemChars: 4000},
+		Files:       FilesConfig{ReadMaxLines: 2000, ReadMaxLineChars: 2000, PatchContextLines: 3},
+		Checkpoints: CheckpointsConfig{MaxSnapshots: 20, MaxTotalSizeMB: 500, MaxFileSizeMB: 10, RetentionDays: 7},
+		Todo:        TodoConfig{MaxItems: 256, MaxItemChars: 4000},
 		Delegation: DelegationConfig{
 			MaxConcurrentChildren: 5,
 			MaxSpawnDepth:         1,

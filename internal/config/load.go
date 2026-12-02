@@ -681,5 +681,9 @@ func (c *Config) checkLimits() []error {
 	add(intRange("doctor.check_timeout_s", c.Doctor.CheckTimeoutS, 1, maxSeconds))
 	add(intRange("doctor.acp_check_timeout_s", c.Doctor.ACPCheckTimeoutS, 1, maxSeconds))
 	add(intRange("doctor.min_free_bytes", c.Doctor.MinFreeBytes, 1, imax))
+	add(intRange("checkpoints.max_snapshots", c.Checkpoints.MaxSnapshots, 1, i32))
+	add(intRange("checkpoints.max_total_size_mb", c.Checkpoints.MaxTotalSizeMB, 1, i32))
+	add(intRange("checkpoints.max_file_size_mb", c.Checkpoints.MaxFileSizeMB, 1, i32))
+	add(intRange("checkpoints.retention_days", c.Checkpoints.RetentionDays, 1, 36500))
 	return errs
 }

@@ -28,6 +28,18 @@ const scriptsDir = "scripts"
 // scripts, so an agent must not plant a crafted archive there.
 const backupsDir = "backups"
 
+// snapshotsDir is the folder of the automatic state.db copies in the data dir. A copy holds
+// all messages with no mask, and a restore by hand trusts it, so no tool can write in it.
+const snapshotsDir = "snapshots"
+
+// checkpointsDir is the folder of the file checkpoint store in the data dir. A restore writes
+// the files of the store into a project, so no tool can change the store.
+const checkpointsDir = "checkpoints"
+
+// updateDir is the folder of the update state files in the data dir. The rollback guard reads
+// them at each start of the service, so no tool can write in it.
+const updateDir = "update"
+
 // memoryDir is the memory folder in the data dir. Its three tier-1 files go into
 // the system prompt, so only the memory tool, with its threat scan, writes them.
 const memoryDir = "memory"
@@ -102,6 +114,9 @@ func ProtectedPaths(dataDir, home string) []string {
 			filepath.Join(dataDir, skillsDir)+"/",
 			filepath.Join(dataDir, scriptsDir)+"/",
 			filepath.Join(dataDir, backupsDir)+"/",
+			filepath.Join(dataDir, snapshotsDir)+"/",
+			filepath.Join(dataDir, checkpointsDir)+"/",
+			filepath.Join(dataDir, updateDir)+"/",
 		)
 	}
 	return out
