@@ -24,6 +24,9 @@ import (
 // agent loop truncates the result further and spills the full capture.
 const defaultMaxOutputBytes = 8 << 20
 
+// tailReadBytes is the size of the output tail that a TailRegistry reads.
+const tailReadBytes = 4 << 10
+
 // waitDelay is the time that Exec waits for the output pipes to close after
 // bash exits. A child that bash left in the background can hold the pipes open.
 const waitDelay = 2 * time.Second
@@ -192,6 +195,12 @@ func (t *TerminalTool) execIn(ctx context.Context, env *Env, command, dir string
 		return "", -1, toolErr("cannot start bash: %v", err)
 	}
 	pgid := cmd.Process.Pid
+	// A reader of the tail sees the output while the command runs. The read is a short
+	// copy under the buffer lock, and execIn itself starts no timer for it.
+	if env != nil && env.Tail != nil {
+		stop := env.Tail.Start(func() ([]byte, bool) { return buf.TailBytes(tailReadBytes) })
+		defer stop()
+	}
 
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
@@ -576,6 +585,47 @@ func appendNote(b *strings.Builder, note string) {
 	b.WriteString(note)
 }
 
+// failNoteLines is the number of non-empty lines at the end of a terminal result that
+// CommandFailed checks. execIn adds the note of a failed command at the end of the output,
+// and the notes of the secrets can come after it.
+const failNoteLines = 3
+
+// CommandFailed reports whether the last lines of the result text of a terminal call have
+// a note of a failed command: an exit code that is not 0, a timeout, or a kill by a signal.
+// It checks only the last failNoteLines non-empty lines, so a note line in the output of
+// the command itself, for example in a printed log, does not count. An error result is a
+// failure too, but the caller checks that.
+func CommandFailed(text string) bool {
+	rest := text
+	for checked := 0; checked < failNoteLines && rest != ""; {
+		i := strings.LastIndexByte(rest, '\n')
+		line := strings.TrimSpace(rest[i+1:])
+		rest = rest[:max(i, 0)]
+		if line == "" {
+			continue
+		}
+		checked++
+		if failNote(line) {
+			return true
+		}
+	}
+	return false
+}
+
+// failNote reports whether line is the note of a failed command.
+func failNote(line string) bool {
+	if rest, ok := strings.CutPrefix(line, "[exit code: "); ok {
+		num, ok := strings.CutSuffix(rest, "]")
+		if !ok {
+			return false
+		}
+		v, err := strconv.Atoi(num)
+		return err == nil && v != 0
+	}
+	return strings.HasSuffix(line, "]") &&
+		(strings.HasPrefix(line, "[timed out after ") || strings.HasPrefix(line, "[killed by signal "))
+}
+
 // formatSeconds returns d as whole seconds, for example "1s".
 func formatSeconds(d time.Duration) string {
 	return strconv.FormatInt(int64(d.Round(time.Second)/time.Second), 10) + "s"
@@ -632,6 +682,36 @@ func (c *capBuffer) Write(p []byte) (int, error) {
 		c.tailPos = (c.tailPos + 1) % c.tailMax
 	}
 	return n, nil
+}
+
+// TailBytes returns a copy of the last n bytes of the kept output. The bool is true when
+// bytes come before the returned bytes. After a drop, only the ring gives bytes, because
+// a gap lies between the head and the ring. It copies only the returned bytes, because it
+// runs under the lock that Write also takes.
+func (c *capBuffer) TailBytes(n int) ([]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	kept := c.tailLen
+	if c.dropped == 0 {
+		kept += len(c.head)
+	}
+	k := max(min(n, kept), 0)
+	mid := k < kept || c.dropped > 0
+	if k == 0 {
+		return nil, mid
+	}
+	out := make([]byte, k)
+	// The ring gives the last bytes. The head gives the rest, and only with no drop.
+	fromRing := min(k, c.tailLen)
+	fromHead := k - fromRing
+	copy(out, c.head[len(c.head)-fromHead:])
+	if fromRing > 0 {
+		// The ring ends before tailPos, so its last fromRing bytes start here.
+		start := (c.tailPos - fromRing + c.tailMax) % c.tailMax
+		m := copy(out[fromHead:], c.tail[start:min(start+fromRing, c.tailMax)])
+		copy(out[fromHead+m:], c.tail[:fromRing-m])
+	}
+	return out, mid
 }
 
 // String returns the kept output, with a note in place of the dropped bytes.

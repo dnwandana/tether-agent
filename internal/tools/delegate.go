@@ -98,6 +98,8 @@ type ChildSpecLite struct {
 	Batch uint64
 	// OnToolStart receives each tool start of the child. It can be nil.
 	OnToolStart func(name, preview string)
+	// OnToolEnd receives each tool end of the child. It can be nil.
+	OnToolEnd func(name string)
 	// ParentEnv is the Env of the delegate_task call.
 	ParentEnv *Env
 }
@@ -337,27 +339,61 @@ func normalizeRole(r string) string {
 
 // runForeground runs the children with at most MaxConcurrent at the same time, and returns
 // the results in task order. The tool starts of the children go to env.Progress one at a
-// time. All children of the call get one new batch number.
+// time. A terminal call of a child also gets the time entry of env.ChildTime until it ends.
+// All children of the call get one new batch number.
 func (t DelegateTool) runForeground(ctx context.Context, env *Env, specs []ChildSpecLite) []ChildResultLite {
 	var progressMu sync.Mutex
 	results := make([]ChildResultLite, len(specs))
 	sem := make(chan struct{}, t.maxChildren())
 	var wg sync.WaitGroup
 	batch := delegateBatches.Add(1)
+	var progress func(batch uint64, child, tool, preview string)
+	var childTime ChildTimeFunc
+	if env != nil {
+		progress, childTime = env.Progress, env.ChildTime
+	}
 	for i := range specs {
 		spec := specs[i]
 		spec.Batch = batch
-		if env != nil && env.Progress != nil {
-			progress := env.Progress
+		endTime := func() {}
+		if progress != nil || childTime != nil {
+			var timeMu sync.Mutex
+			var stop func()
+			endTime = func() {
+				timeMu.Lock()
+				defer timeMu.Unlock()
+				if stop != nil {
+					stop()
+					stop = nil
+				}
+			}
 			spec.OnToolStart = func(name, preview string) {
-				progressMu.Lock()
-				defer progressMu.Unlock()
-				progress(spec.Batch, spec.Name, name, preview)
+				if progress != nil {
+					progressMu.Lock()
+					progress(spec.Batch, spec.Name, name, preview)
+					progressMu.Unlock()
+				}
+				if name == "terminal" && childTime != nil {
+					timeMu.Lock()
+					defer timeMu.Unlock()
+					if stop != nil {
+						stop()
+					}
+					stop = childTime(spec.Batch, spec.Name)
+				}
+			}
+			if childTime != nil {
+				spec.OnToolEnd = func(name string) {
+					if name == "terminal" {
+						endTime()
+					}
+				}
 			}
 		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer endTime()
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():

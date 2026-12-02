@@ -203,6 +203,8 @@ func (s *RPCServer) call(ctx context.Context, req rpcRequest) rpcResponse {
 		env = *s.Env
 	}
 	env.ScriptCall = true
+	// A script call shows no terminal output. The execute_code line keeps its own text.
+	env.Tail = nil
 	res := s.Reg.Dispatch(ctx, req.Tool, args, &env, s.Visible)
 	if res.IsError {
 		resp.Error = res.Text

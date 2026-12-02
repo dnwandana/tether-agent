@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -192,6 +193,125 @@ func TestDispatchSanitizesInvalidUTF8(t *testing.T) {
 	res := r.Dispatch(ctx, "cat", json.RawMessage(`{}`), &Env{}, map[string]bool{"cat": true})
 	if res.IsError || !utf8.ValidString(res.Text) || !strings.HasSuffix(res.Text, "\x00ok") {
 		t.Fatalf("%q", res.Text)
+	}
+}
+
+// fakeCheckpointer records the calls of Before. It can wait and panic.
+type fakeCheckpointer struct {
+	mu     sync.Mutex
+	calls  []string
+	sleep  time.Duration
+	panics bool
+}
+
+func (f *fakeCheckpointer) Before(_ context.Context, env *Env, tool string, args json.RawMessage) {
+	f.mu.Lock()
+	f.calls = append(f.calls, env.CheckpointTurn+" "+tool+" "+string(args))
+	f.mu.Unlock()
+	time.Sleep(f.sleep)
+	if f.panics {
+		panic("checkpoint boom")
+	}
+}
+
+func (f *fakeCheckpointer) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
+}
+
+// probeTool calls run when it runs.
+type probeTool struct {
+	fakeTool
+	run func()
+}
+
+func (p probeTool) Run(_ context.Context, _ json.RawMessage, _ *Env) (string, error) {
+	p.run()
+	if p.panics {
+		panic("boom")
+	}
+	return "ok", nil
+}
+
+// TestDispatchCallsCheckpointer checks that Dispatch calls the checkpointer once, before the
+// tool runs, and returns its time in CheckpointDur.
+func TestDispatchCallsCheckpointer(t *testing.T) {
+	cp := &fakeCheckpointer{sleep: 20 * time.Millisecond}
+	r := NewRegistry()
+	r.SetCheckpointer(cp)
+	seen := -1
+	r.Register(probeTool{fakeTool: fakeTool{name: "write_file", set: "file"}, run: func() { seen = cp.count() }})
+	env := &Env{CheckpointTurn: "t1", Log: slog.Default()}
+	res := r.Dispatch(ctx, "write_file", json.RawMessage(`{"path":"/p/a.go"}`), env, map[string]bool{"write_file": true})
+	if res.IsError || res.Text != "ok" {
+		t.Fatal(res)
+	}
+	if want := []string{`t1 write_file {"path":"/p/a.go"}`}; len(cp.calls) != 1 || cp.calls[0] != want[0] {
+		t.Fatalf("calls = %q, want %q", cp.calls, want)
+	}
+	if seen != 1 {
+		t.Fatalf("the tool saw %d checkpoint calls, want 1 before it ran", seen)
+	}
+	if res.CheckpointDur < 20*time.Millisecond {
+		t.Fatalf("CheckpointDur = %v, want at least 20ms", res.CheckpointDur)
+	}
+}
+
+// TestDispatchSkipsCheckpointer checks the calls that get no checkpoint: no turn, no
+// checkpointer, an unknown or hidden tool, bad JSON, and a call that read-only mode refuses.
+func TestDispatchSkipsCheckpointer(t *testing.T) {
+	cp := &fakeCheckpointer{}
+	r := NewRegistry()
+	r.SetCheckpointer(cp)
+	r.Register(fakeTool{name: "write_file", set: "file", out: "ok"})
+	vis := map[string]bool{"write_file": true}
+	res := r.Dispatch(ctx, "write_file", json.RawMessage(`{}`), &Env{}, vis)
+	if res.IsError || res.CheckpointDur != 0 {
+		t.Fatal(res)
+	}
+	r.Dispatch(ctx, "nope", json.RawMessage(`{}`), &Env{CheckpointTurn: "t1"}, vis)
+	r.Dispatch(ctx, "write_file", json.RawMessage(`{}`), &Env{CheckpointTurn: "t1"}, nil)
+	r.Dispatch(ctx, "write_file", json.RawMessage(`{bad`), &Env{CheckpointTurn: "t1"}, vis)
+	env := readOnlyEnv(security.ModeReadOnly, nil)
+	env.CheckpointTurn = "t1"
+	if res := r.Dispatch(ctx, "write_file", json.RawMessage(`{}`), env, vis); !res.IsError {
+		t.Fatal("read-only mode must refuse write_file")
+	}
+	if n := cp.count(); n != 0 {
+		t.Fatalf("got %d checkpoint calls, want 0: %q", n, cp.calls)
+	}
+	plain := NewRegistry()
+	plain.Register(fakeTool{name: "write_file", set: "file", out: "ok"})
+	if res := plain.Dispatch(ctx, "write_file", json.RawMessage(`{}`), &Env{CheckpointTurn: "t1"}, vis); res.IsError {
+		t.Fatal("a registry with no checkpointer must run the call")
+	}
+}
+
+// TestDispatchCheckpointerPanic checks that a failed checkpoint does not stop the call.
+func TestDispatchCheckpointerPanic(t *testing.T) {
+	r := NewRegistry()
+	r.SetCheckpointer(&fakeCheckpointer{panics: true})
+	r.Register(fakeTool{name: "terminal", set: "terminal", out: "done"})
+	env, buf := bufEnv()
+	env.CheckpointTurn = "t1"
+	res := r.Dispatch(ctx, "terminal", json.RawMessage(`{"command":"rm a"}`), env, map[string]bool{"terminal": true})
+	if res.IsError || res.Text != "done" {
+		t.Fatalf("the call must run: %+v", res)
+	}
+	if !strings.Contains(buf.String(), "the checkpoint failed") {
+		t.Fatalf("log = %s", buf.String())
+	}
+}
+
+// TestDispatchCheckpointDurOnToolPanic keeps CheckpointDur when the tool panics.
+func TestDispatchCheckpointDurOnToolPanic(t *testing.T) {
+	r := NewRegistry()
+	r.SetCheckpointer(&fakeCheckpointer{sleep: 20 * time.Millisecond})
+	r.Register(probeTool{fakeTool: fakeTool{name: "patch", set: "file", panics: true}, run: func() {}})
+	res := r.Dispatch(ctx, "patch", json.RawMessage(`{}`), &Env{CheckpointTurn: "t1", Log: slog.Default()}, map[string]bool{"patch": true})
+	if !res.IsError || res.Text != "tool patch failed: internal error" || res.CheckpointDur < 20*time.Millisecond {
+		t.Fatalf("got %+v", res)
 	}
 }
 

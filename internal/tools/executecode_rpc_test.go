@@ -124,6 +124,35 @@ func TestRPCToolErrorIsNotOK(t *testing.T) {
 	}
 }
 
+// tailProbe is a script-callable tool that records whether its env has a tail.
+type tailProbe struct {
+	echoTool
+	hadTail *bool
+}
+
+func (p tailProbe) Run(_ context.Context, _ json.RawMessage, env *Env) (string, error) {
+	*p.hadTail = env.Tail != nil
+	return "ok", nil
+}
+
+// TestRPCClearsTail checks that a call from an execute_code script gets no tail, also when
+// the env of the execute_code call has one.
+func TestRPCClearsTail(t *testing.T) {
+	had := true
+	env := &Env{Tail: &recTail{}}
+	s := &RPCServer{Reg: regWith(tailProbe{echoTool: echoTool{name: "web_fetch"}, hadTail: &had}), Env: env, Visible: vis("web_fetch")}
+	sock := listenRPC(t, s)
+	if resp := rpc(t, sock, `{"id":1,"tool":"web_fetch","args":{}}`); !resp.OK {
+		t.Fatal(resp)
+	}
+	if had {
+		t.Fatal("a script call must get no tail")
+	}
+	if env.Tail == nil {
+		t.Fatal("the copy must not change the env of the execute_code call")
+	}
+}
+
 func TestRPCRefusesNonCallable(t *testing.T) {
 	s := &RPCServer{Reg: regWith(echoAs("memory")), Env: &Env{}, Visible: vis("memory"), MaxCalls: 50}
 	sock := listenRPC(t, s)

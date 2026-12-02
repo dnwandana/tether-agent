@@ -42,6 +42,9 @@ func (r *slowRunner) RunChild(ctx context.Context, spec ChildSpecLite) ChildResu
 		if spec.OnToolStart != nil {
 			spec.OnToolStart(ts[0], ts[1])
 		}
+		if spec.OnToolEnd != nil {
+			spec.OnToolEnd(ts[0])
+		}
 	}
 	select {
 	case <-time.After(r.d):
@@ -237,6 +240,81 @@ func TestForegroundBatchNumbers(t *testing.T) {
 	}
 	if len(second) != 2 || second[0] != second[1] || second[0] <= first[0] {
 		t.Fatalf("the next call takes a higher number: %v, then %v", first, second)
+	}
+}
+
+// childTimes records the ChildTime calls of an env and the calls of their stops.
+type childTimes struct {
+	mu     sync.Mutex
+	starts []string
+	stops  int
+}
+
+func (c *childTimes) fn(batch uint64, child string) func() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.starts = append(c.starts, fmt.Sprintf("%d|%s", batch, child))
+	return func() {
+		c.mu.Lock()
+		c.stops++
+		c.mu.Unlock()
+	}
+}
+
+func (c *childTimes) get() ([]string, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.starts), c.stops
+}
+
+// TestForegroundChildTerminalTime checks that only a terminal call of a foreground child
+// gets the time entry, also with no progress function.
+func TestForegroundChildTerminalTime(t *testing.T) {
+	r := &slowRunner{script: map[string][][2]string{
+		"1/2": {{"terminal", "make"}, {"read_file", "a"}},
+		"2/2": {{"read_file", "b"}},
+	}}
+	env := envDepth(0)
+	ct := &childTimes{}
+	env.ChildTime = ct.fn
+	runToolEnv(t, delegateTool(r), `{"tasks":[{"goal":"a"},{"goal":"b"}]}`, env)
+	b := strconv.FormatUint(r.specs[0].Batch, 10)
+	if starts, stops := ct.get(); !slices.Equal(starts, []string{b + "|1/2"}) || stops != 1 {
+		t.Fatalf("starts %q, stops %d, want one start for 1/2 and one stop", starts, stops)
+	}
+}
+
+// TestForegroundChildTimeStopsAtTheEnd checks that a child that ends during a terminal
+// call still stops its time entry.
+func TestForegroundChildTimeStopsAtTheEnd(t *testing.T) {
+	runner := fakeRunnerFunc(func(_ context.Context, spec ChildSpecLite) ChildResultLite {
+		spec.OnToolStart("terminal", "make") // the child ends before the end of the call
+		return ChildResultLite{Status: "cancelled", Error: "the child was cancelled"}
+	})
+	env := envDepth(0)
+	ct := &childTimes{}
+	env.ChildTime = ct.fn
+	dispatch(t, DelegateTool{Runner: runner, MaxConcurrent: 5, MaxDepth: 1}, `{"goal":"x"}`, env)
+	if starts, stops := ct.get(); len(starts) != 1 || stops != 1 {
+		t.Fatalf("starts %q, stops %d, want 1 and 1", starts, stops)
+	}
+}
+
+func TestBackgroundChildGetsNoTime(t *testing.T) {
+	r, bg := &slowRunner{}, &fakeStarter{}
+	tool := delegateTool(r)
+	tool.Background = bg
+	env := envDepth(0)
+	ct := &childTimes{}
+	env.ChildTime = ct.fn
+	runToolEnv(t, tool, `{"tasks":[{"goal":"a"}],"background":true}`, env)
+	for _, s := range bg.specs {
+		if s.OnToolStart != nil || s.OnToolEnd != nil {
+			t.Fatalf("a background child must get no hooks: %+v", s)
+		}
+	}
+	if starts, _ := ct.get(); len(starts) != 0 {
+		t.Fatalf("starts %q, want none", starts)
 	}
 }
 

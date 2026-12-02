@@ -37,6 +37,19 @@ type Tool interface {
 	Run(ctx context.Context, args json.RawMessage, env *Env) (string, error)
 }
 
+// TailRegistry receives each running foreground terminal call that can show its output.
+// Start gets a read function: it returns the last bytes of the output, at most 4 KB, and
+// true when the bytes start in the middle of the output. The terminal tool calls stop when
+// the command ends.
+type TailRegistry interface {
+	Start(read func() ([]byte, bool)) (stop func())
+}
+
+// ChildTimeFunc registers the elapsed time of a terminal call of a foreground
+// delegate_task child. batch and child name the child. The caller calls stop when the
+// call ends.
+type ChildTimeFunc func(batch uint64, child string) (stop func())
+
 // Env is the per-call context of a tool.
 type Env struct {
 	SessionID  string
@@ -52,6 +65,12 @@ type Env struct {
 	Ask      Asker
 	Gate     Approver
 	Progress ProgressFunc
+	// Tail shows the output of a running foreground terminal call. Nil shows no output.
+	// Only a turn whose sink shows a tail sets it.
+	Tail TailRegistry
+	// ChildTime shows the elapsed time of a terminal call of a foreground child. Nil
+	// shows no time.
+	ChildTime ChildTimeFunc
 	// Values holds per-session tool state, for example the read tracker.
 	Values map[string]any
 	// Todo holds the todo limits of the session. A zero field uses the const.
@@ -77,6 +96,9 @@ type Env struct {
 	JobName, JobPurpose string
 	// DraftOnly is true for the run of a draft-only cron job and for each of its children.
 	DraftOnly bool
+	// CheckpointTurn is the checkpoint turn of the run. A foreground child gets the turn of its
+	// parent. "" takes no checkpoint.
+	CheckpointTurn string
 }
 
 // RunRootKind returns the kind of the top-level run of env: RootKind, or Kind for a
@@ -210,6 +232,9 @@ type Result struct {
 	// Note is a note of Tether Agent that goes after the untrusted block of an outside result.
 	// It is set only when Outside is true. For other results, the note is in Text.
 	Note string
+	// CheckpointDur is the time of the checkpoint before the call. The duration of the call
+	// leaves it out.
+	CheckpointDur time.Duration
 }
 
 // RemoteError is an error whose text comes from outside: an MCP error result, an HTTP error
@@ -219,16 +244,60 @@ type RemoteError struct{ Text string }
 // Error returns the remote text.
 func (e *RemoteError) Error() string { return e.Text }
 
+// Checkpointer takes a file checkpoint before a tool call that can change files. app sets it,
+// so tools does not import the checkpoint package. Before logs its own errors and never stops
+// the call.
+type Checkpointer interface {
+	Before(ctx context.Context, env *Env, tool string, args json.RawMessage)
+}
+
 // Registry holds the tools by name. It is safe for concurrent use: /reload-mcp
 // changes the MCP tools while turns read the registry.
 type Registry struct {
 	mu    sync.RWMutex
 	tools map[string]Tool
+	cp    Checkpointer
 }
 
 // NewRegistry returns an empty registry.
 func NewRegistry() *Registry {
 	return &Registry{tools: map[string]Tool{}}
+}
+
+// SetCheckpointer sets the checkpointer that Dispatch calls before each call with a
+// checkpoint turn. nil turns the checkpoints off.
+func (r *Registry) SetCheckpointer(c Checkpointer) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cp = c
+}
+
+// checkpoint calls the checkpointer and returns its time. It does nothing when the call has
+// no checkpoint turn or the registry has no checkpointer. A panic in the checkpointer is
+// logged, and the call goes on.
+func (r *Registry) checkpoint(ctx context.Context, env *Env, name string, args json.RawMessage) (d time.Duration) {
+	if env.CheckpointTurn == "" {
+		return 0
+	}
+	r.mu.RLock()
+	c := r.cp
+	r.mu.RUnlock()
+	if c == nil {
+		return 0
+	}
+	start := time.Now()
+	defer func() {
+		d = time.Since(start)
+		if p := recover(); p != nil {
+			log := env.Log
+			if log == nil {
+				log = slog.Default()
+			}
+			log.Warn("tools: the checkpoint failed, so the call runs with no checkpoint", "tool", name, "panic", fmt.Sprint(p))
+		}
+	}()
+	c.Before(ctx, env, name, args)
+	return d
 }
 
 // Register adds t. It panics on a duplicate name, because a duplicate at
@@ -316,6 +385,10 @@ func (r *Registry) Dispatch(ctx context.Context, name string, args json.RawMessa
 	if env == nil {
 		env = &Env{}
 	}
+	// The time of the checkpoint stays in the result, also when the panic result replaces it.
+	// This defer runs after the recover below, because it is registered first.
+	var cpDur time.Duration
+	defer func() { res.CheckpointDur = cpDur }()
 	defer func() {
 		if p := recover(); p != nil {
 			log := env.Log
@@ -343,6 +416,9 @@ func (r *Registry) Dispatch(ctx context.Context, name string, args json.RawMessa
 	// The check runs under the recover. A panic result replaces the whole
 	// result, so it gets no note.
 	note := argsNote(name, t, args, env)
+	// The checkpoint runs after the read-only check and before the tool. The approval gate of
+	// a command runs inside t.Run, so a denied command leaves one unused checkpoint.
+	cpDur = r.checkpoint(ctx, env, name, args)
 	out, err := t.Run(ctx, args, env)
 	countTool(env, name)
 	noteOutside(name, t, args, env, err)
