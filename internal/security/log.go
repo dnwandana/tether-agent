@@ -70,6 +70,9 @@ func (g *Gate) record(ctx context.Context, req ApprovalRequest, decision, source
 	if g.DB == nil {
 		return
 	}
+	if req.ToolCallID == "" {
+		req.ToolCallID = ToolCallIDFrom(ctx)
+	}
 	scope := req.LogScope
 	if scope == "" {
 		scope = req.Scope
@@ -82,9 +85,9 @@ func (g *Gate) record(ctx context.Context, req ApprovalRequest, decision, source
 	}
 	_, err := g.DB.ExecContext(context.WithoutCancel(ctx),
 		`INSERT INTO approval_log(at, session_id, scope, kind, tool, server, tool_name, rule, class,
-			decision, source, answer, content_sha256, preview) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			decision, source, answer, content_sha256, preview, tool_call_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		time.Now().UnixMilli(), req.SessionID, scope, req.Kind, req.Tool, req.Server, req.ToolName,
-		req.PatternID, req.Class, decision, source, answer, sum, g.logPreview(req))
+		req.PatternID, req.Class, decision, source, answer, sum, g.logPreview(req), req.ToolCallID)
 	if err != nil {
 		g.logf(logInsertFailedText, "rule", req.PatternID, "err", err)
 	}

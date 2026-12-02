@@ -442,8 +442,9 @@ func TestCreateCleansStaleTmp(t *testing.T) {
 
 func TestCreateQuickCheckFails(t *testing.T) {
 	dir, _ := newDataDir(t)
+	old := checkCopy
 	checkCopy = func(ctx2 context.Context, d *db.DB) error { return errors.New("check state.db: bad page") }
-	t.Cleanup(func() { checkCopy = checkDB })
+	t.Cleanup(func() { checkCopy = old })
 	if _, err := Create(ctx, createOpts(dir)); err == nil || !strings.Contains(err.Error(), "bad page") {
 		t.Fatalf("err = %v", err)
 	}

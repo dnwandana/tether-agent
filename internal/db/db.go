@@ -32,6 +32,9 @@ var migrations embed.FS
 type DB struct {
 	*sql.DB
 	lock *os.File
+	// SnapshotWarning is set by Open when the copy of the file before a migration failed. The
+	// migration still ran. db has no logger, so each caller with a logger writes it.
+	SnapshotWarning string
 }
 
 // Close closes the database, then releases the shared lock on state.db.lock.
@@ -70,7 +73,7 @@ func Open(path string) (*DB, error) {
 	}
 	sdb.SetMaxOpenConns(1)
 	d := &DB{DB: sdb, lock: lock}
-	if err := d.migrate(context.Background()); err != nil {
+	if err := d.migrate(context.Background(), SnapshotsDir(filepath.Dir(path))); err != nil {
 		d.Close()
 		return nil, fmt.Errorf("db: open %s: %w", path, err)
 	}
@@ -197,8 +200,12 @@ func loadMigrations() ([]migration, error) {
 
 // migrate applies each migration that schema_version does not record. Each migration runs in
 // its own transaction. The version check is inside the transaction, so two processes that
-// open the same new file at the same time apply each migration only once.
-func (d *DB) migrate(ctx context.Context) error {
+// open the same new file at the same time apply each migration only once. When a migration
+// is pending and schema_version already has rows, migrate first copies the file into
+// snapDir as pre-<NNN>-<YYYYMMDD-HHMMSS>.db, where NNN is the first pending migration. A
+// failed copy sets SnapshotWarning, and the migrations still run, because each migration
+// is additive.
+func (d *DB) migrate(ctx context.Context, snapDir string) error {
 	if _, err := d.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_version (
 		version    INTEGER PRIMARY KEY,
 		name       TEXT NOT NULL,
@@ -210,10 +217,59 @@ func (d *DB) migrate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := d.copyBeforePending(ctx, ms, snapDir); err != nil {
+		return err
+	}
 	for _, m := range ms {
 		if err := d.apply(ctx, m); err != nil {
 			return fmt.Errorf("migration %s: %w", m.name, err)
 		}
+	}
+	return nil
+}
+
+// copyBeforePending copies the file when a migration is pending and the file has a schema.
+// It closes the rows of the version query before the copy, because the pool has one connection.
+func (d *DB) copyBeforePending(ctx context.Context, ms []migration, snapDir string) error {
+	rows, err := d.QueryContext(ctx, "SELECT version FROM schema_version")
+	if err != nil {
+		return fmt.Errorf("read schema_version: %w", err)
+	}
+	done := map[int]bool{}
+	for rows.Next() {
+		var v int
+		if err := rows.Scan(&v); err != nil {
+			rows.Close()
+			return fmt.Errorf("read schema_version: %w", err)
+		}
+		done[v] = true
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return fmt.Errorf("read schema_version: %w", err)
+	}
+	if len(done) == 0 {
+		return nil
+	}
+	var first *migration
+	for i := range ms {
+		if !done[ms[i].version] {
+			first = &ms[i]
+			break
+		}
+	}
+	if first == nil {
+		return nil
+	}
+	name := fmt.Sprintf("pre-%03d-%s.db", first.version, time.Now().Format("20060102-150405"))
+	if _, err := TakeSnapshot(ctx, d, snapDir, name); err != nil {
+		d.SnapshotWarning = fmt.Sprintf("cannot copy state.db to %s before migration %03d, so the migration runs with no copy: %v",
+			filepath.Join(snapDir, name), first.version, err)
+		return nil
+	}
+	if err := RotateSnapshots(snapDir, time.Now()); err != nil {
+		d.SnapshotWarning = "the rotation of the state.db snapshots failed: " + err.Error()
 	}
 	return nil
 }

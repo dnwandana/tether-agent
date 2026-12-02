@@ -41,7 +41,17 @@ type MessageMeta struct {
 	Outside []string
 	// Member is true when a member, not an owner, sent the user row.
 	Member bool
+	// IsError is the error flag of a tool row: true when the call failed. Nil writes NULL,
+	// for a row that is not a tool row and for a call that a stop cut.
+	IsError *bool
+	// DurationMS is the run time of a tool call in milliseconds, without the time of a file
+	// checkpoint. Nil writes NULL.
+	DurationMS *int64
 }
+
+// FinishRoundLimit is the finish reason of the last assistant row of a turn that used all
+// its tool rounds.
+const FinishRoundLimit = "round_limit"
 
 // StoredMessage is one row of the messages table.
 type StoredMessage struct {
@@ -207,16 +217,23 @@ func (s *Store) Append(ctx context.Context, sessionID string, m provider.Message
 	if meta.CostUSD != 0 {
 		cost = meta.CostUSD
 	}
+	var isErr, dur any
+	if meta.IsError != nil {
+		isErr = boolInt(*meta.IsError)
+	}
+	if meta.DurationMS != nil {
+		dur = *meta.DurationMS
+	}
 	now := time.Now().UnixMilli()
 	res, err := s.db.ExecContext(ctx, `INSERT INTO messages (session_id, role, content, tool_call_id,
 		tool_calls, tool_name, input_tokens, output_tokens, cache_read_tokens, latency_ms,
-		latency_first_ms, cost_usd, model, provider, finish_reason, observed, timestamp, reasoning, outside, member)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		latency_first_ms, cost_usd, model, provider, finish_reason, observed, timestamp, reasoning, outside, member, is_error, duration_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sessionID, string(m.Role), content, m.ToolCallID, toolCalls, m.ToolName,
 		meta.Usage.InputTokens, meta.Usage.OutputTokens, meta.Usage.CacheReadTokens,
 		meta.Usage.TotalMS, meta.Usage.FirstTokenMS, cost, meta.Model, meta.Provider,
 		meta.FinishReason, boolInt(meta.Observed), now, reasoning, strings.Join(meta.Outside, ","),
-		boolInt(meta.Member))
+		boolInt(meta.Member), isErr, dur)
 	if err != nil {
 		return 0, fmt.Errorf("sessions: append to %s: %w", sessionID, err)
 	}

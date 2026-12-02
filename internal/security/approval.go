@@ -123,6 +123,24 @@ type ApprovalRequest struct {
 	DraftOnly           bool
 	// Findings holds the sensitive data that the scan found in the arguments of an MCP send.
 	Findings []Finding
+	// ToolCallID is the id of the tool call that asked. The gate copies it from the context
+	// when it is empty. The log row keeps it, so the turn trace can join a decision to its
+	// call. "" means that no tool call asked, for example for a goal gate command.
+	ToolCallID string
+}
+
+// toolCallIDKey is the context key of the tool call id.
+type toolCallIDKey struct{}
+
+// WithToolCallID returns ctx with the id of the tool call that runs in it.
+func WithToolCallID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, toolCallIDKey{}, id)
+}
+
+// ToolCallIDFrom returns the tool call id of ctx, or "" when ctx has none.
+func ToolCallIDFrom(ctx context.Context) string {
+	id, _ := ctx.Value(toolCallIDKey{}).(string)
+	return id
 }
 
 // Prompter asks the user about one dangerous command. It is the UI of a

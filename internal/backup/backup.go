@@ -63,7 +63,7 @@ var testHookAfterPrepare func()
 var testHookBeforeFolders func()
 
 // checkCopy runs the integrity check on the DB copy. Tests replace it.
-var checkCopy = checkDB
+var checkCopy = func(ctx context.Context, d *db.DB) error { return d.Check(ctx) }
 
 // Create writes the allow-list state of opts.DataDir to one gzip tar archive with no known
 // secret in it.
@@ -167,7 +167,7 @@ func prepare(ctx context.Context, opts Options, live *db.DB, tmp string) (*Manif
 		return nil, nil, nil, err
 	}
 	dbCopy := filepath.Join(tmp, "state.db")
-	if err := snapshotDB(ctx, live, dbCopy); err != nil {
+	if err := live.SnapshotTo(ctx, dbCopy); err != nil {
 		return nil, nil, nil, err
 	}
 	// The cell scan and the file scan share one byte budget.

@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -132,6 +133,55 @@ func TestForkKeepsEffortAndReasoning(t *testing.T) {
 	ms, err := st.Messages(ctx, f.ID)
 	if err != nil || len(ms) != 2 || ms[0].Msg.Reasoning != nil || !reflect.DeepEqual(ms[1].Msg.Reasoning, r) {
 		t.Fatal(err, ms)
+	}
+}
+
+// The fork keeps the error flag and the duration of each tool row, so /trace in the fork shows
+// the tool times. A NULL stays NULL.
+func TestForkKeepsToolErrorAndDuration(t *testing.T) {
+	ctx := context.Background()
+	st, sess := newStoreSession(t)
+	failed, ms := true, int64(1234)
+	if _, err := st.Append(ctx, sess.ID, provider.Message{Role: provider.RoleUser, Content: "q"}, MessageMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Append(ctx, sess.ID, provider.Message{Role: provider.RoleTool, Content: "exit code 1", ToolCallID: "c1", ToolName: "terminal"},
+		MessageMeta{IsError: &failed, DurationMS: &ms}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := st.Fork(ctx, sess.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type row struct {
+		isErr, dur sql.NullInt64
+	}
+	read := func(id string) []row {
+		t.Helper()
+		rs, err := st.db.QueryContext(ctx, `SELECT is_error, duration_ms FROM messages WHERE session_id = ? ORDER BY id`, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rs.Close()
+		var out []row
+		for rs.Next() {
+			var r row
+			if err := rs.Scan(&r.isErr, &r.dur); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, r)
+		}
+		if err := rs.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	want := []row{{}, {sql.NullInt64{Int64: 1, Valid: true}, sql.NullInt64{Int64: 1234, Valid: true}}}
+	if got := read(sess.ID); !reflect.DeepEqual(got, want) {
+		t.Fatalf("original: %+v", got)
+	}
+	if got := read(f.ID); !reflect.DeepEqual(got, want) {
+		t.Fatalf("fork: got %+v, want %+v", got, want)
 	}
 }
 

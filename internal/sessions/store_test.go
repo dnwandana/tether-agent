@@ -3,6 +3,7 @@ package sessions
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -611,5 +612,52 @@ func TestCreateKeepsEffort(t *testing.T) {
 	page, _, err := st.ListPage(ctx, "k", ListQuery{})
 	if err != nil || len(page) != 1 || page[0].Effort != "low" {
 		t.Fatal(page, err)
+	}
+}
+
+// TestAppendToolResultColumns writes the error flag and the run time of a tool row. A nil
+// field writes NULL, for example for a call that a stop cut.
+func TestAppendToolResultColumns(t *testing.T) {
+	ctx := context.Background()
+	st, sess := newStoreSession(t)
+	yes, no := true, false
+	long, zero := int64(1234), int64(0)
+	type want struct {
+		isErr, dur sql.NullInt64
+	}
+	cases := []struct {
+		meta MessageMeta
+		want want
+	}{
+		{MessageMeta{IsError: &yes, DurationMS: &long}, want{sql.NullInt64{Int64: 1, Valid: true}, sql.NullInt64{Int64: 1234, Valid: true}}},
+		{MessageMeta{IsError: &no, DurationMS: &zero}, want{sql.NullInt64{Int64: 0, Valid: true}, sql.NullInt64{Int64: 0, Valid: true}}},
+		{MessageMeta{}, want{}},
+	}
+	for i, c := range cases {
+		id, err := st.Append(ctx, sess.ID, provider.Message{Role: provider.RoleTool, ToolCallID: fmt.Sprintf("c%d", i),
+			ToolName: "terminal", Content: "x"}, c.meta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got want
+		if err := st.db.QueryRowContext(ctx, `SELECT is_error, duration_ms FROM messages WHERE id = ?`, id).
+			Scan(&got.isErr, &got.dur); err != nil {
+			t.Fatal(err)
+		}
+		if got != c.want {
+			t.Fatalf("case %d: got %+v, want %+v", i, got, c.want)
+		}
+	}
+	// The stop text of a turn at the round limit keeps the finish reason.
+	id, err := st.Append(ctx, sess.ID, provider.Message{Role: provider.RoleAssistant, Content: "summary"},
+		MessageMeta{FinishReason: FinishRoundLimit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reason string
+	var isErr sql.NullInt64
+	if err := st.db.QueryRowContext(ctx, `SELECT finish_reason, is_error FROM messages WHERE id = ?`, id).
+		Scan(&reason, &isErr); err != nil || reason != "round_limit" || isErr.Valid {
+		t.Fatal(reason, isErr, err)
 	}
 }

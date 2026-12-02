@@ -817,7 +817,83 @@ func TestMemoryLearningTables(t *testing.T) {
 		WHERE name = 'member'`).Scan(&def, &notNull); err != nil || def != "0" || notNull != 1 {
 		t.Fatal(def, notNull, err)
 	}
-	if v, err := d.SchemaVersion(ctx); err != nil || v != 15 || LatestVersion() != 15 {
+	if v, err := d.SchemaVersion(ctx); err != nil || v != 16 || LatestVersion() != 16 {
 		t.Fatal(v, LatestVersion(), err)
+	}
+}
+
+// A database at schema version 15 gains the tool result columns of migration 016. An old
+// tool row reads NULL in is_error and duration_ms, and an old approval row reads an empty
+// tool_call_id.
+func TestMigrationToolResultsFrom015(t *testing.T) {
+	ctx := context.Background()
+	p := filepath.Join(t.TempDir(), "state.db")
+	sdb, err := sql.Open("sqlite", p+dsnParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sdb.SetMaxOpenConns(1)
+	old := &DB{DB: sdb}
+	if _, err := old.ExecContext(ctx, `CREATE TABLE schema_version (version INTEGER PRIMARY KEY,
+		name TEXT NOT NULL, applied_at INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	ms, err := loadMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range ms {
+		if m.version <= 15 {
+			if err := old.apply(ctx, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, q := range []string{
+		`INSERT INTO messages (session_id, role, content, tool_name) VALUES ('s1', 'tool', 'x', 'terminal')`,
+		`INSERT INTO approval_log (at, session_id, decision, source) VALUES (1, 's1', 'allowed', 'owner')`,
+	} {
+		if _, err := old.ExecContext(ctx, q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	old.Close()
+	d, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	var isErr, dur sql.NullInt64
+	if err := d.QueryRowContext(ctx, `SELECT is_error, duration_ms FROM messages WHERE session_id = 's1'`).
+		Scan(&isErr, &dur); err != nil || isErr.Valid || dur.Valid {
+		t.Fatal("an old tool row must read NULL:", isErr, dur, err)
+	}
+	var callID string
+	if err := d.QueryRowContext(ctx, `SELECT tool_call_id FROM approval_log WHERE session_id = 's1'`).
+		Scan(&callID); err != nil || callID != "" {
+		t.Fatal("an old approval row must read an empty tool_call_id:", callID, err)
+	}
+	for _, c := range []struct {
+		table, col, typ string
+		notNull         int
+		def             sql.NullString
+	}{
+		{"messages", "is_error", "INTEGER", 0, sql.NullString{}},
+		{"messages", "duration_ms", "INTEGER", 0, sql.NullString{}},
+		{"approval_log", "tool_call_id", "TEXT", 1, sql.NullString{String: "''", Valid: true}},
+	} {
+		var typ string
+		var notNull int
+		var def sql.NullString
+		if err := d.QueryRowContext(ctx, `SELECT type, "notnull", dflt_value FROM pragma_table_info(?)
+			WHERE name = ?`, c.table, c.col).Scan(&typ, &notNull, &def); err != nil {
+			t.Fatal(c.table, c.col, err)
+		}
+		if typ != c.typ || notNull != c.notNull || def != c.def {
+			t.Fatalf("%s.%s: %s %d %v", c.table, c.col, typ, notNull, def)
+		}
+	}
+	if v, err := d.SchemaVersion(ctx); err != nil || v != 16 {
+		t.Fatal(v, err)
 	}
 }

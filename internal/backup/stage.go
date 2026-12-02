@@ -238,8 +238,8 @@ func verifyStagedDB(ctx context.Context, dir string) (DBStats, error) {
 		return DBStats{}, fmt.Errorf("open state.db in the archive: %w", err)
 	}
 	stats, err := func() (DBStats, error) {
-		if err := checkDB(ctx, d); err != nil {
-			var ie *integrityError
+		if err := d.Check(ctx); err != nil {
+			var ie *db.IntegrityError
 			if errors.As(err, &ie) {
 				return DBStats{}, fmt.Errorf("state.db in the archive failed the integrity check: %s", ie.Line)
 			}

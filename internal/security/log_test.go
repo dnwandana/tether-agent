@@ -157,6 +157,53 @@ func TestDecisionLogRowFields(t *testing.T) {
 	}
 }
 
+// TestDecisionLogToolCallID writes the id of the tool call that asked. The id comes from the
+// context, a field of the request wins, and a decision with no tool call writes "".
+func TestDecisionLogToolCallID(t *testing.T) {
+	g := newGate(t, "manual", "deny")
+	if got := ToolCallIDFrom(ctx); got != "" {
+		t.Fatalf("a plain context has no id: %q", got)
+	}
+	cctx := WithToolCallID(ctx, "call_9")
+	if got := ToolCallIDFrom(cctx); got != "call_9" {
+		t.Fatal(got)
+	}
+	if err := g.Check(cctx, logReq("rm -rf build/"), alwaysApprove{}); err != nil {
+		t.Fatal(err)
+	}
+	req := logReq("rm -rf dist/")
+	req.ToolCallID = "call_own"
+	if err := g.Check(cctx, req, alwaysApprove{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Check(ctx, logReq("rm -rf out/"), alwaysApprove{}); err != nil {
+		t.Fatal(err)
+	}
+	g.RecordGateAdd(ctx, logScope, "go test ./...", DecisionAllowed)
+	rows, err := g.DB.QueryContext(ctx, `SELECT preview, tool_call_id FROM approval_log ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for rows.Next() {
+		var preview, id string
+		if err := rows.Scan(&preview, &id); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		got = append(got, preview+"="+id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		t.Fatal(err)
+	}
+	rows.Close()
+	want := []string{"rm -rf build/=call_9", "rm -rf dist/=call_own", "rm -rf out/=", "go test ./...="}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
 // TestDecisionLogStoppedRowAfterCancel: a /stop during a decision still writes the stopped row.
 func TestDecisionLogStoppedRowAfterCancel(t *testing.T) {
 	g := newGate(t, "manual", "deny")
