@@ -681,3 +681,205 @@ func TestUpdateSudoWithUserUnit(t *testing.T) {
 		})
 	}
 }
+
+// readProbation returns the probation file of the data dir.
+func readProbation(t *testing.T, dir string) (update.Probation, bool) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(update.StateDir(dir), "probation.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return update.Probation{}, false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p update.Probation
+	if err := json.Unmarshal(b, &p); err != nil {
+		t.Fatal(err)
+	}
+	return p, true
+}
+
+// A version on the skip list is not installed with no --tag, and --check names it too.
+func TestUpdateSkipsRolledBackVersion(t *testing.T) {
+	srv, paths := fakeReleaseServer(t, "0.9.0")
+	bin := writeFakeBinary(t)
+	useUpdater(t, srv, bin, "0.4.0")
+	dir := t.TempDir()
+	if err := update.AddSkipped(dir, "0.9.0"); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"update", "--data-dir", dir}, {"update", "--check", "--data-dir", dir}} {
+		var out, errb bytes.Buffer
+		if code := run(args, &out, &errb); code != 0 {
+			t.Fatalf("%v: exit %d: %s", args, code, errb.String())
+		}
+		if out.String() != "0.9.0 was rolled back. Run tether update --tag 0.9.0 to install it.\n" {
+			t.Fatalf("%v: %q", args, out.String())
+		}
+	}
+	for _, p := range *paths {
+		if strings.HasPrefix(p, "/dl/") {
+			t.Fatalf("a skipped version must not download: %s", p)
+		}
+	}
+	if b, _ := os.ReadFile(bin); string(b) != "old" {
+		t.Fatalf("binary changed: %q", b)
+	}
+	if _, ok := readProbation(t, dir); ok {
+		t.Fatal("a skipped version starts no probation")
+	}
+}
+
+// An explicit --tag installs a listed version, removes it from the list, and starts the
+// probation of the new binary.
+func TestUpdateTagInstallsSkippedVersion(t *testing.T) {
+	srv, _ := fakeReleaseServer(t, "0.9.0")
+	bin := writeFakeBinary(t)
+	useUpdater(t, srv, bin, "0.4.0")
+	dir := t.TempDir()
+	if err := update.AddSkipped(dir, "0.9.0"); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	before := time.Now().UnixMilli()
+	if code := run([]string{"update", "--tag", "0.9.0", "--data-dir", dir}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "updated tether 0.4.0 → 0.9.0 at "+bin+"\n") {
+		t.Fatal(out.String())
+	}
+	if skipped, err := update.ReadSkipped(dir); err != nil || len(skipped) != 0 {
+		t.Fatal(skipped, err)
+	}
+	p, ok := readProbation(t, dir)
+	if !ok || p.From != "0.4.0" || p.To != "0.9.0" || p.At < before {
+		t.Fatalf("%+v %v", p, ok)
+	}
+}
+
+// A plain update starts the probation too.
+func TestUpdateWritesProbation(t *testing.T) {
+	srv, _ := fakeReleaseServer(t, "0.9.0")
+	useUpdater(t, srv, writeFakeBinary(t), "0.4.0")
+	dir := t.TempDir()
+	var out, errb bytes.Buffer
+	if code := run([]string{"update", "--data-dir", dir}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	if p, ok := readProbation(t, dir); !ok || p.From != "0.4.0" || p.To != "0.9.0" {
+		t.Fatalf("%+v %v", p, ok)
+	}
+}
+
+// --rollback puts the previous binary back, keeps the failed one, adds this version to
+// the skip list, ends its probation, and restarts the gateway like an update.
+func TestUpdateRollback(t *testing.T) {
+	env := setupRestart(t, false, true, 1000)
+	oldVersion := version
+	version = "0.9.0"
+	t.Cleanup(func() { version = oldVersion })
+	bin := newUpdater(io.Discard, 0, 0).BinPath
+	prev := "#!/bin/sh\necho \"tether 0.4.0\"\n"
+	if err := os.WriteFile(update.PrevPath(bin), []byte(prev), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := update.WriteProbation(env.dir, update.Probation{From: "0.4.0", To: "0.9.0", At: 1}); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := env.update("--rollback", "--restart")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errs)
+	}
+	head := "rolled back tether 0.9.0 → 0.4.0 at " + bin + ". The failed binary is at " + bin + ".failed.\n"
+	if !strings.HasPrefix(out, head) || !strings.HasSuffix(out, "the gateway restarted with tether 0.4.0\n") {
+		t.Fatal(out)
+	}
+	if len(env.calls) != 1 || !slices.Equal(env.calls[0], []string{"--user", "restart", "tether"}) {
+		t.Fatalf("calls %v", env.calls)
+	}
+	if b, _ := os.ReadFile(bin); string(b) != prev {
+		t.Fatalf("bin %q", b)
+	}
+	if b, _ := os.ReadFile(bin + ".failed"); string(b) != "old" {
+		t.Fatalf("bin.failed %q", b)
+	}
+	if skipped, err := update.ReadSkipped(env.dir); err != nil || !slices.Equal(skipped, []string{"0.9.0"}) {
+		t.Fatal(skipped, err)
+	}
+	if _, ok := readProbation(t, env.dir); ok {
+		t.Fatal("the rollback must end the probation of the failed version")
+	}
+}
+
+// --rollback writes no state file when the data folder does not exist, because a write would
+// make the folder, as root under sudo. A dev build has no release version to skip, so it
+// writes no state file and prints no warning either.
+func TestUpdateRollbackSkipsTheStateFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name, version string
+		missing       bool
+	}{
+		{"no data folder", "0.9.0", true},
+		{"a dev build", "dev", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := fakeReleaseServer(t, "0.9.0")
+			bin := writeFakeBinary(t)
+			useUpdater(t, srv, bin, "0.4.0")
+			oldVersion := version
+			version = tc.version
+			t.Cleanup(func() { version = oldVersion })
+			prev := "#!/bin/sh\necho \"tether 0.4.0\"\n"
+			if err := os.WriteFile(update.PrevPath(bin), []byte(prev), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			if tc.missing {
+				dir = filepath.Join(dir, "missing")
+			}
+			var out, errb bytes.Buffer
+			if code := run([]string{"update", "--rollback", "--no-restart", "--data-dir", dir}, &out, &errb); code != 0 || errb.Len() != 0 {
+				t.Fatalf("exit %d: out %q, stderr %q", code, out.String(), errb.String())
+			}
+			if b, _ := os.ReadFile(bin); string(b) != prev {
+				t.Fatalf("bin %q", b)
+			}
+			check := update.StateDir(dir)
+			if tc.missing {
+				check = dir
+			}
+			if _, err := os.Stat(check); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the rollback must not make %s: %v", check, err)
+			}
+		})
+	}
+}
+
+func TestUpdateRollbackNoPrev(t *testing.T) {
+	srv, _ := fakeReleaseServer(t, "0.9.0")
+	bin := writeFakeBinary(t)
+	useUpdater(t, srv, bin, "0.4.0")
+	var out, errb bytes.Buffer
+	if code := run([]string{"update", "--rollback", "--data-dir", t.TempDir()}, &out, &errb); code != 1 {
+		t.Fatalf("exit %d: %s", code, out.String())
+	}
+	want := "update: No previous binary at " + bin + ".prev. Run tether update --tag <version> to install an older release.\n"
+	if errb.String() != want {
+		t.Fatalf("stderr %q", errb.String())
+	}
+	if b, _ := os.ReadFile(bin); string(b) != "old" {
+		t.Fatalf("binary changed: %q", b)
+	}
+}
+
+func TestUpdateRollbackBadUsage(t *testing.T) {
+	for _, extra := range []string{"--check", "--force", "--tag=v0.3.0"} {
+		var out, errb bytes.Buffer
+		if code := run([]string{"update", "--rollback", extra}, &out, &errb); code != 2 {
+			t.Fatalf("%s: exit %d", extra, code)
+		}
+		if !strings.HasPrefix(errb.String(), "update: --rollback cannot be used with --check, --tag, or --force\n") {
+			t.Fatalf("%s: stderr %q", extra, errb.String())
+		}
+	}
+}

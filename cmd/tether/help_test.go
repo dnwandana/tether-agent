@@ -312,7 +312,7 @@ func TestHelpTableMatchesSwitch(t *testing.T) {
 
 func TestUpdateHelpHasRestartFlags(t *testing.T) {
 	h := commandHelp("update")
-	for _, want := range []string{"--restart", "--no-restart"} {
+	for _, want := range []string{"--restart", "--no-restart", "--rollback"} {
 		if !strings.Contains(h, want) {
 			t.Fatalf("update help lacks %s:\n%s", want, h)
 		}

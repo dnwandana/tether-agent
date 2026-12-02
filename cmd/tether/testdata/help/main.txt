@@ -12,7 +12,7 @@ Run the agent:
   gateway     Run the Telegram channel and the cron scheduler.
 
 Manage data:
-  sessions    List the sessions, or export one as JSONL.
+  sessions    List the sessions, export one as JSONL, or trace one turn.
   skills      List, install, check, update, uninstall, and archive skills, and
               undo a skill change.
   pairing     Approve or revoke the Telegram users.

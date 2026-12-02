@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -73,7 +74,9 @@ func defaultUpdater(stdout io.Writer, download, api time.Duration) *update.Updat
 
 // runUpdate replaces this binary with a GitHub release. It reads config.yaml and .env of the
 // data folder only for the update time limits. A file that does not load gives a warning and
-// the default limits. It never reads state.db. It probes gateway.lock to find a running gateway.
+// the default limits. It never reads state.db. It reads and writes the files in <data>/update/: the
+// skip list of the rolled-back versions and the probation of a new release. It probes gateway.lock
+// to find a running gateway.
 func runUpdate(args []string, stdout, stderr io.Writer) int {
 	fl := flag.NewFlagSet("update", flag.ContinueOnError)
 	check := fl.Bool("check", false, "")
@@ -82,6 +85,7 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 	dir := fl.String("data-dir", "", "")
 	restart := fl.Bool("restart", false, "")
 	noRestart := fl.Bool("no-restart", false, "")
+	rollback := fl.Bool("rollback", false, "")
 	rest, code, ok := parseCommand(fl, args, stdout, stderr)
 	if !ok {
 		return code
@@ -92,8 +96,9 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 	if *restart && *noRestart {
 		return usageError(stderr, "update", "--restart and --no-restart cannot be used together")
 	}
-	// Updater.Run adds the v prefix to a tag without one.
-	opts := update.Options{Tag: *tag, Check: *check, Force: *force}
+	if *rollback && (*check || *tag != "" || *force) {
+		return usageError(stderr, "update", "--rollback cannot be used with --check, --tag, or --force")
+	}
 
 	data := sudoDataDir(*dir)
 	cfg := config.Default()
@@ -109,6 +114,19 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 	// An interrupt cancels the download, so the install does not start with a part file.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *rollback {
+		return runRollback(ctx, data, stdout, stderr, *restart, *noRestart)
+	}
+	var skipped []string
+	if *tag == "" {
+		var err error
+		if skipped, err = update.ReadSkipped(data); err != nil {
+			fmt.Fprintf(stderr, "Warning: cannot read the skip list (%v). The update skips no release.\n", err)
+			skipped = nil
+		}
+	}
+	// Updater.Run adds the v prefix to a tag without one.
+	opts := update.Options{Tag: *tag, Check: *check, Force: *force, Skip: skipped}
 	res, err := newUpdater(stdout, time.Duration(cfg.Update.DownloadTimeoutS)*time.Second,
 		time.Duration(cfg.Update.APITimeoutS)*time.Second).Run(ctx, opts)
 	if err != nil {
@@ -126,12 +144,24 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "tether %s is newer than the newest release, %s\n", res.Current, res.Available)
 	case update.StateDev:
 		fmt.Fprintf(stdout, "this is a dev build; the newest release is %s\n", res.Available)
+	case update.StateSkipped:
+		fmt.Fprintf(stdout, "%s was rolled back. Run tether update --tag %s to install it.\n", res.Available, res.Available)
 	case update.StateUpdated:
 		fmt.Fprintf(stdout, "updated tether %s → %s at %s\n", res.Current, res.Available, res.BinPath)
+		if *tag != "" {
+			if info, err := os.Stat(data); err == nil && info.IsDir() {
+				if err := update.RemoveSkipped(data, res.Available); err != nil {
+					fmt.Fprintf(stderr, "Warning: cannot update the skip list: %v\n", err)
+				}
+			}
+		}
+		if err := writeProbation(data, res); err != nil {
+			fmt.Fprintf(stderr, "Warning: cannot start the probation of the new release: %v\n", err)
+		}
 		// gatewaylock.Held opens the file read-only and never creates it. An error gives no hint.
 		held, err := gatewaylock.Held(filepath.Join(data, "gateway.lock"))
 		if err == nil && held {
-			return restartGateway(ctx, stdout, stderr, res.Available, *restart, *noRestart)
+			return restartGateway(ctx, stdout, stderr, "tether "+res.Available, *restart, *noRestart)
 		}
 	}
 	return 0
@@ -141,7 +171,8 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 // of the checks is: the gateway runs this command, --no-restart or a user unit under sudo,
 // --restart, a terminal that answers the question, and else the hint. Hermes restarts every gateway after an update with
 // no question. Here the owner chooses, because a restart ends the running turns.
-func restartGateway(ctx context.Context, stdout, stderr io.Writer, newVersion string, force, skip bool) int {
+// running names the version that runs after the restart, for example "tether 0.9.0".
+func restartGateway(ctx context.Context, stdout, stderr io.Writer, running string, force, skip bool) int {
 	if os.Getenv("TETHER_GATEWAY") == "1" {
 		fmt.Fprintln(stdout, "the gateway runs this command, so it cannot restart itself. Send /restart in the chat.")
 		return 0
@@ -189,8 +220,92 @@ func restartGateway(ctx context.Context, stdout, stderr io.Writer, newVersion st
 		fmt.Fprintf(stderr, "update: the binary is updated, but the restart failed: %v. Run: %s\n", err, command)
 		return 1
 	}
-	fmt.Fprintf(stdout, "the gateway restarted with tether %s\n", newVersion)
+	fmt.Fprintf(stdout, "the gateway restarted with %s\n", running)
 	return 0
+}
+
+// binVersion runs "<bin> version" and returns the version that it prints, or "" when the run
+// fails. Tests replace it.
+var binVersion = func(ctx context.Context, bin string) string {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "version").Output()
+	if err != nil {
+		return ""
+	}
+	v, ok := strings.CutPrefix(strings.TrimSpace(string(out)), "tether ")
+	if !ok {
+		return ""
+	}
+	return v
+}
+
+// writeProbation starts the probation of the release that res installed. While the file
+// exists, the start script of the unit counts the starts of the new binary. It writes
+// nothing when the data folder does not exist, because no gateway ran there.
+func writeProbation(data string, res update.Result) error {
+	if info, err := os.Stat(data); err != nil || !info.IsDir() {
+		return nil
+	}
+	p := update.Probation{From: res.Current, To: res.Available, At: time.Now().UnixMilli()}
+	if err := update.WriteProbation(data, p); err != nil {
+		return err
+	}
+	return giveToSudoUser(update.StateDir(data))
+}
+
+// runRollback puts <bin>.prev back, keeps the current binary as <bin>.failed, adds this
+// version to the skip list, and ends its probation. It skips the two state steps when
+// writeRollbackState is false. Then it restarts a running gateway with the flow of an update.
+func runRollback(ctx context.Context, data string, stdout, stderr io.Writer, restart, noRestart bool) int {
+	bin := newUpdater(io.Discard, 0, 0).BinPath
+	if bin == "" {
+		var err error
+		if bin, err = update.ExecutablePath(); err != nil {
+			fmt.Fprintf(stderr, "update: %v\n", err)
+			return 1
+		}
+	}
+	if err := update.Rollback(bin); err != nil {
+		if errors.Is(err, update.ErrNoPrev) {
+			fmt.Fprintf(stderr, "update: No previous binary at %s. Run tether update --tag <version> to install an older release.\n", update.PrevPath(bin))
+			return 1
+		}
+		fmt.Fprintf(stderr, "update: %v\n", err)
+		return 1
+	}
+	to := binVersion(ctx, bin)
+	label := "tether " + to
+	if to == "" {
+		to = "the previous binary"
+		label = to
+	}
+	fmt.Fprintf(stdout, "rolled back tether %s → %s at %s. The failed binary is at %s.failed.\n", version, to, bin, bin)
+	if writeRollbackState(data) {
+		if err := update.AddSkipped(data, version); err != nil {
+			fmt.Fprintf(stderr, "Warning: %v\n", err)
+		}
+		if _, err := update.EndProbation(data, version); err != nil {
+			fmt.Fprintf(stderr, "Warning: %v\n", err)
+		}
+		if err := giveToSudoUser(update.StateDir(data)); err != nil {
+			fmt.Fprintf(stderr, "Warning: %v\n", err)
+		}
+	}
+	held, err := gatewaylock.Held(filepath.Join(data, "gateway.lock"))
+	if err == nil && held {
+		return restartGateway(ctx, stdout, stderr, label, restart, noRestart)
+	}
+	return 0
+}
+
+// writeRollbackState reports whether runRollback writes the state files of the data folder.
+// Like writeProbation, it writes nothing when the data folder does not exist, because no
+// gateway ran there. Under sudo, a write would also make the folder as root. A dev build has
+// no release version to skip, so it writes nothing too.
+func writeRollbackState(data string) bool {
+	info, err := os.Stat(data)
+	return err == nil && info.IsDir() && update.ValidVersion(version)
 }
 
 // sudoUserUnit reports whether the process runs as root under sudo and the user unit of

@@ -28,6 +28,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/dnwandana/tether-agent/internal/agent"
 	"github.com/dnwandana/tether-agent/internal/app"
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/cron"
@@ -35,6 +36,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/db"
 	"github.com/dnwandana/tether-agent/internal/gateway"
 	"github.com/dnwandana/tether-agent/internal/gatewaylock"
+	"github.com/dnwandana/tether-agent/internal/issues"
 	"github.com/dnwandana/tether-agent/internal/learn"
 	"github.com/dnwandana/tether-agent/internal/obs"
 	"github.com/dnwandana/tether-agent/internal/security"
@@ -318,6 +320,10 @@ func runGateway(args []string, stdout, stderr io.Writer) int {
 	}
 	defer a.Close()
 	log := a.Log
+	// One doctor serves the dashboard and /doctor, so the limit of one run a minute covers
+	// both. Set it before AddTelegram, because the first call of a.Gateway copies a.Doctor.
+	doc := gatewayDoctor(a, dir)
+	a.Doctor = chatDoctor(doc)
 	if a.Cfg.Telegram.Enabled {
 		// AddTelegram also gives the cron deliverer its send function and the home channel.
 		if _, err := a.AddTelegram(ctx); err != nil {
@@ -332,7 +338,7 @@ func runGateway(args []string, stdout, stderr io.Writer) int {
 	// before BootNotice and Housekeeping, so resumed turns find the channel. A bad value
 	// or an error never stops the gateway.
 	if a.Cfg.Dashboard.Enabled {
-		if ch, err := a.AddDashboard(ctx, dashboardFuncs(a, dir)); err != nil {
+		if ch, err := a.AddDashboard(ctx, dashboardFuncs(a, dir, doc)); err != nil {
 			fmt.Fprintf(stderr, "gateway: %v\n", err)
 		} else {
 			ch.AddRoutes(dashboard.NewLogsAPI(ring, ch.Hub()))
@@ -368,6 +374,11 @@ func runGateway(args []string, stdout, stderr io.Writer) int {
 	}
 	a.Agent.Background = workCtx
 	// The restart line goes out before the replies of the resumed turns.
+	// A gateway of the new release ends the probation of an update. The time counts from
+	// the start of the process.
+	a.StartProbation(workCtx, version)
+	// Read the clean-stop record before Housekeeping writes the first heartbeat.
+	a.CheckUncleanStop(workCtx)
 	a.BootNotice(workCtx, version)
 	a.Housekeeping(workCtx)
 	a.Prices.Start(workCtx)
@@ -418,6 +429,7 @@ func runGateway(args []string, stdout, stderr io.Writer) int {
 		{name: "channels", wait: waitChan(channelsDone)},
 		{name: "cron", wait: waitChan(schedDone)},
 		{name: "background reviews", wait: a.Agent.WaitReviews},
+		{name: "checkpoint snapshots", wait: a.Agent.WaitCheckpointEnds},
 	}
 	if a.Batches != nil {
 		waits = append(waits, stopWait{name: "background delegations", wait: a.Batches.Wait})
@@ -464,6 +476,10 @@ func runGateway(args []string, stdout, stderr io.Writer) int {
 		},
 		log: log,
 	}.run()
+	// A clean stop of the new release also ends the probation.
+	a.EndProbation(version)
+	// The deferred a.Close closes the database after this write.
+	a.WriteCleanStop(base)
 	// The deferred a.Close closes MCP, Chrome, and the database last.
 	log.Info("gateway stopped")
 	return restartExitCode(reason, os.Getenv)
@@ -663,6 +679,15 @@ func doctorChecks(in []setup.Check) []dashboard.DoctorCheck {
 	return out
 }
 
+// doctorLines converts the doctor checks for /doctor. The status words are the same.
+func doctorLines(in []setup.Check) []gateway.DoctorLine {
+	out := make([]gateway.DoctorLine, 0, len(in))
+	for _, c := range in {
+		out = append(out, gateway.DoctorLine{Status: string(c.Status), Name: c.Name, Detail: c.Detail, Next: c.Next})
+	}
+	return out
+}
+
 // pairingRows converts the pairing rows for the dashboard. Since is ApprovedAt for an
 // approved user, else CreatedAt.
 func pairingRows(in []telegram.PairRow) []dashboard.PairingRow {
@@ -741,10 +766,25 @@ func setupSteps(cfg *config.Config, last []setup.Check) []dashboard.SetupStep {
 	return steps
 }
 
-// dashboardFuncs builds the functions of the dashboard that live in package main.
-func dashboardFuncs(a *app.App, dir string) app.DashboardFuncs {
-	doc := &setup.Doctor{DataDir: dir, HC: &http.Client{}, TelegramBase: telegramBaseURL, Version: version,
+// gatewayDoctor builds the in-process doctor of the gateway. The dashboard and /doctor share
+// it, so the limit of one run a minute covers both.
+func gatewayDoctor(a *app.App, dir string) *setup.Doctor {
+	return &setup.Doctor{DataDir: dir, HC: &http.Client{}, TelegramBase: telegramBaseURL, Version: version,
 		ReleaseAPI: doctorReleaseAPI, InProcess: true, Cfg: a.Cfg}
+}
+
+// chatDoctor returns the doctor function of /doctor. A call within a minute of the last run
+// gets the last result with cached true.
+func chatDoctor(doc *setup.Doctor) func(ctx context.Context) ([]gateway.DoctorLine, time.Time, bool) {
+	return func(ctx context.Context) ([]gateway.DoctorLine, time.Time, bool) {
+		checks, at, err := doc.RunLimited(ctx, time.Now())
+		return doctorLines(checks), at, err != nil
+	}
+}
+
+// dashboardFuncs builds the functions of the dashboard that live in package main. doc is the
+// shared in-process doctor of the gateway.
+func dashboardFuncs(a *app.App, dir string, doc *setup.Doctor) app.DashboardFuncs {
 	var mu sync.Mutex
 	var last []setup.Check
 	// With Telegram off, nobody can send /start, so the Access page shows pairing as off.
@@ -797,7 +837,8 @@ func dashboardFuncs(a *app.App, dir string) app.DashboardFuncs {
 			return doctorChecks(checks), at, err
 		},
 		UpdateCheck: func(ctx context.Context) (dashboard.UpdateInfo, error) {
-			res, err := updater.Run(ctx, update.Options{Check: true})
+			skipped, _ := update.ReadSkipped(dir)
+			res, err := updater.Run(ctx, update.Options{Check: true, Skip: skipped})
 			if err != nil {
 				return dashboard.UpdateInfo{}, err
 			}
@@ -815,7 +856,13 @@ func dashboardFuncs(a *app.App, dir string) app.DashboardFuncs {
 			if update.CheckWritable(path) != nil {
 				return notWritableError(path)
 			}
-			_, err = updater.Run(ctx, update.Options{})
+			skipped, _ := update.ReadSkipped(dir)
+			res, err := updater.Run(ctx, update.Options{Skip: skipped})
+			if err == nil && res.State == update.StateUpdated {
+				if perr := writeProbation(dir, res); perr != nil {
+					a.Log.Warn("update: cannot start the probation of the new release", "err", perr.Error())
+				}
+			}
 			return err
 		},
 		Pairing: pairing,
@@ -1624,12 +1671,13 @@ func runSessions(args []string, stdout, stderr io.Writer) int {
 	fl := flag.NewFlagSet("sessions", flag.ContinueOnError)
 	dataFlag := fl.String("data-dir", "", "data folder (default: TETHER_HOME, then ~/.tether)")
 	outFlag := fl.String("out", "", "export file (default: <data dir>/exports/<id>.jsonl)")
+	turnFlag := fl.Int("turn", 1, "trace only: the turn to show, counted back from the last finished turn")
 	rest, code, ok := parseCommand(fl, args, stdout, stderr)
 	if !ok {
 		return code
 	}
 	if len(rest) == 0 {
-		return usageError(stderr, "sessions", "a command is needed: list or export")
+		return usageError(stderr, "sessions", "a command is needed: list, export, or trace")
 	}
 	switch rest[0] {
 	case "list":
@@ -1643,8 +1691,27 @@ func runSessions(args []string, stdout, stderr io.Writer) int {
 		if len(rest) > 2 {
 			return usageError(stderr, "sessions", "unexpected argument: "+rest[2])
 		}
+	case "trace":
+		if len(rest) < 2 {
+			return usageError(stderr, "sessions", "trace needs a session id")
+		}
+		if len(rest) > 2 {
+			return usageError(stderr, "sessions", "unexpected argument: "+rest[2])
+		}
 	default:
 		return usageError(stderr, "sessions", "unknown command: "+rest[0])
+	}
+	turnSet := false
+	fl.Visit(func(f *flag.Flag) {
+		if f.Name == "turn" {
+			turnSet = true
+		}
+	})
+	if turnSet && rest[0] != "trace" {
+		return usageError(stderr, "sessions", "--turn needs trace")
+	}
+	if *turnFlag < 1 {
+		return usageError(stderr, "sessions", "--turn must be 1 or more")
 	}
 	dir := dataDir(*dataFlag)
 	dbPath := filepath.Join(dir, "state.db")
@@ -1662,6 +1729,9 @@ func runSessions(args []string, stdout, stderr io.Writer) int {
 	ctx := context.Background()
 	if rest[0] == "list" {
 		return sessionsList(ctx, st, stdout, stderr)
+	}
+	if rest[0] == "trace" {
+		return sessionsTrace(ctx, st, rest[1], *turnFlag, stdout, stderr)
 	}
 	dotenv, err := security.LoadDotEnv(filepath.Join(dir, ".env"))
 	if err != nil {
@@ -1694,6 +1764,112 @@ func sessionsList(ctx context.Context, st *sessions.Store, stdout, stderr io.Wri
 	for _, s := range list {
 		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%d\n", s.ID, s.Title, s.Kind,
 			s.LastActive.Local().Format(time.DateTime), s.MessageCount)
+	}
+	return 0
+}
+
+// sessionsTrace prints one finished turn of the session in tab-separated lines, with
+// each model call and each tool call. A turn that still runs is skipped.
+func sessionsTrace(ctx context.Context, st *sessions.Store, id string, back int, stdout, stderr io.Writer) int {
+	markers, err := st.Markers(ctx)
+	if err != nil {
+		fmt.Fprintf(stderr, "sessions trace: %v\n", err)
+		return 1
+	}
+	running := false
+	for _, m := range markers {
+		if m.SessionID == id {
+			running = true
+		}
+	}
+	tr, err := st.Trace(ctx, id, back, running)
+	switch {
+	case errors.Is(err, sessions.ErrNotFound):
+		return usageError(stderr, "sessions", err.Error())
+	case errors.Is(err, sessions.ErrNoTurn):
+		if back == 1 {
+			fmt.Fprintln(stdout, "No finished turn in this session yet.")
+			return 0
+		}
+		fmt.Fprintf(stderr, "sessions trace: the session has fewer than %d finished turns\n", back)
+		return 1
+	case err != nil:
+		fmt.Fprintf(stderr, "sessions trace: %v\n", err)
+		return 1
+	}
+	title := "New session"
+	if sess, err := st.Get(ctx, id); err == nil && sess.Title != "" {
+		title = sess.Title
+	}
+	text := agent.OwnerWords(tr.UserText)
+	if text == "" {
+		text = tr.UserText
+	}
+	text, _, _ = strings.Cut(strings.TrimSpace(text), "\n")
+	timeOr := func(d time.Duration) string {
+		if d == 0 {
+			return "—"
+		}
+		return obs.FormatElapsed(d)
+	}
+	w := func(format string, a ...any) { fmt.Fprintf(stdout, format, a...) }
+	w("session\t%s\n", tr.SessionID)
+	w("title\t%s\n", title)
+	w("turn\t%d from the end\n", back)
+	w("start\t%s\n", tr.Start.Local().Format(time.DateTime))
+	w("time\t%s\n", obs.FormatElapsed(tr.End.Sub(tr.Start)))
+	w("cost\t$%.2f\n", tr.Cost)
+	w("message\t%s\n", text)
+	w("\npart\tcount\ttime\tcost\n")
+	w("model\t%d\t%s\t$%.2f\n", tr.Model.Count, timeOr(tr.Model.Time), tr.Model.Cost)
+	if tr.Subagents.Count > 0 {
+		w("subagents\t%d\t%s\t$%.2f\n", tr.Subagents.Count, timeOr(tr.Subagents.Time), tr.Subagents.Cost)
+	}
+	if tr.Reviews.Count > 0 {
+		w("reviews\t%d\t%s\t$%.2f\n", tr.Reviews.Count, timeOr(tr.Reviews.Time), tr.Reviews.Cost)
+	}
+	if len(tr.Tools) > 0 {
+		w("\ntool\tcalls\terrors\ttime\n")
+		for _, t := range tr.Tools {
+			cell := timeOr(t.Time)
+			if tr.NoTimes {
+				cell = "no data"
+			}
+			w("%s\t%d\t%d\t%s\n", t.Name, t.Count, t.Errors, cell)
+		}
+	}
+	if len(tr.Approvals) > 0 {
+		sources := make([]string, 0, len(tr.Approvals))
+		for src := range tr.Approvals {
+			sources = append(sources, src)
+		}
+		slices.SortFunc(sources, func(a, b string) int {
+			if c := tr.Approvals[b] - tr.Approvals[a]; c != 0 {
+				return c
+			}
+			return strings.Compare(a, b)
+		})
+		w("\napproval\tcount\n")
+		for _, src := range sources {
+			w("%s\t%d\n", src, tr.Approvals[src])
+		}
+	}
+	w("\nat\tkind\tname\ttime\tcost\terror\n")
+	for _, c := range tr.Calls {
+		kind, name, cost := "tool", c.Name, ""
+		if c.Role == "assistant" {
+			kind, name, cost = "model", c.Model, fmt.Sprintf("$%.2f", c.Cost)
+		}
+		elapsed := "—"
+		if c.HasTime {
+			elapsed = obs.FormatElapsed(c.Time)
+		}
+		failed := ""
+		if c.IsError {
+			failed = "yes"
+		}
+		w("%s\t", c.At.Local().Format("15:04:05"))
+		fmt.Fprintln(stdout, strings.TrimRight(strings.Join([]string{kind, name, elapsed, cost, failed}, "\t"), "\t"))
 	}
 	return 0
 }
@@ -1913,12 +2089,25 @@ func runUsage(args []string, stdout, stderr io.Writer) int {
 func runDoctor(args []string, stdout, stderr io.Writer) int {
 	fl := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	dataFlag := fl.String("data-dir", "", "data folder (default: TETHER_HOME, then ~/.tether)")
+	issuesFlag := fl.Bool("issues", false, "show the failure report, not the checks")
+	daysFlag := fl.Int("days", 7, "--issues only: the number of days, 1 to 90")
 	rest, code, ok := parseCommand(fl, args, stdout, stderr)
 	if !ok {
 		return code
 	}
 	if len(rest) > 0 {
 		return usageError(stderr, "doctor", "unexpected argument: "+rest[0])
+	}
+	daysSet := false
+	fl.Visit(func(f *flag.Flag) { daysSet = daysSet || f.Name == "days" })
+	if daysSet && !*issuesFlag {
+		return usageError(stderr, "doctor", "--days needs --issues")
+	}
+	if *daysFlag < 1 || *daysFlag > 90 {
+		return usageError(stderr, "doctor", "--days must be 1 to 90")
+	}
+	if *issuesFlag {
+		return runIssues(dataDir(*dataFlag), *daysFlag, stdout, stderr)
 	}
 	d := &setup.Doctor{DataDir: dataDir(*dataFlag), HC: &http.Client{}, TelegramBase: telegramBaseURL,
 		Version: version, ReleaseAPI: doctorReleaseAPI}
@@ -1927,6 +2116,25 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 	if setup.HasFail(checks) {
 		return 1
 	}
+	return 0
+}
+
+// runIssues prints the failure report of the last days. It opens state.db
+// read-only, so it never migrates and works while the gateway runs. It always
+// returns 0, because it is a report.
+func runIssues(dir string, days int, stdout, stderr io.Writer) int {
+	d, err := db.OpenReadOnly(filepath.Join(dir, "state.db"))
+	if err != nil {
+		fmt.Fprintf(stderr, "doctor --issues: %v\n", err)
+		return 0
+	}
+	defer d.Close()
+	r, err := issues.Build(context.Background(), d, days, time.Now())
+	if err != nil {
+		fmt.Fprintf(stderr, "doctor --issues: %v\n", err)
+		return 0
+	}
+	fmt.Fprint(stdout, issues.Format(r))
 	return 0
 }
 

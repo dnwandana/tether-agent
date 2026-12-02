@@ -1,14 +1,25 @@
 usage: tether doctor [flags]
 
 Check the install. The checks are the config, .env, the providers, Telegram,
-state.db, the provider of the last answer, the host programs, the systemd unit,
-the MCP servers, the free disk space, and the newest release. Each line shows
-✓, ⚠, or ✗ and the next action. The exit code is 1 when a check fails. A
-running gateway does not stop the checks.
+the dashboard, state.db, the copies of state.db, the cron jobs, the last stop,
+the secrets, the data folder, the memory, the checkpoints, the provider of the
+last answer, the host programs, the systemd unit, the MCP servers, the ACP
+agents, the free disk space, and the newest release. Each line shows ✓, ⚠, or
+✗ and the next action. The exit code is 1 when a check fails. A running gateway
+does not stop the checks.
+
+With --issues, doctor runs no check. It shows the repeated tool failures, the
+stopped turns, and the turns over $5 of the last days, the most important
+first. It reads state.db only, also while the gateway runs. The exit code is
+then always 0.
 
 Flags:
   --data-dir DIR       The data folder. The default is TETHER_HOME, then
                        ~/.tether.
+  --issues             Show the failure report, not the checks.
+  --days N             --issues only: the number of days, 1 to 90. The default
+                       is 7.
 
 Examples:
   tether doctor
+  tether doctor --issues --days 30

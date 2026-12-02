@@ -2,20 +2,27 @@ usage: tether update [flags]
 
 Replace this binary with the newest release from GitHub. The command downloads
 the archive for this platform, checks its SHA-256 against checksums.txt, runs
-the new binary once, and then replaces the old file in one step. A running
-gateway keeps the old version until you restart it. On a terminal, the command
-asks if it should restart the running gateway with systemctl.
+the new binary once, and then replaces the old file in one step. It keeps the
+old file as tether.prev. A running gateway keeps the old version until you
+restart it. On a terminal, the command asks if it should restart the running
+gateway with systemctl.
+
+Under systemd, a new release that fails 3 starts goes back to tether.prev, and
+Telegram tells you. The update then skips that release until you install it
+with --tag.
 
 Flags:
   --check              Report a newer release. Do not download.
   --tag vX.Y.Z         Install this release instead of the newest one.
   --force              Install also when the version is the same or a dev build.
+  --rollback           Put tether.prev back. Keep this binary as tether.failed.
   --restart            Restart the running gateway with no question.
   --no-restart         Do not restart the gateway. Print the restart command.
-  --data-dir DIR       The data folder. Used only to find a running gateway.
+  --data-dir DIR       The data folder of the gateway and of the update files.
 
 Examples:
   tether update --check
   tether update
   tether update --tag v0.3.0 --force
+  tether update --rollback
   sudo tether update            # when the binary is in /usr/local/bin

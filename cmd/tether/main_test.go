@@ -28,6 +28,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/cron"
 	"github.com/dnwandana/tether-agent/internal/dashboard"
 	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/gateway"
 	"github.com/dnwandana/tether-agent/internal/learn"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/sessions"
@@ -268,6 +269,119 @@ func TestSessionsSubcommandErrors(t *testing.T) {
 	}
 	if run([]string{"sessions"}, &out, &errb) != 2 || run([]string{"sessions", "export"}, &out, &errb) != 2 || run([]string{"sessions", "frob"}, &out, &errb) != 2 {
 		t.Fatal("want exit 2")
+	}
+}
+
+func TestSessionsTrace(t *testing.T) {
+	t.Setenv("TETHER_HOME", t.TempDir())
+	dir := t.TempDir()
+	ctx := context.Background()
+	d, err := db.Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := sessions.New(d)
+	sess, err := st.Create(ctx, sessions.Session{Key: "cli:user", Source: "cli", Title: "deploy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	at := func(sec int) int64 { return t0.Add(time.Duration(sec) * time.Second).UnixMilli() }
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, 'user', 'fix the deploy script', ?)`, []any{sess.ID, at(0)}},
+		{`INSERT INTO messages (session_id, role, model, cost_usd, latency_ms, timestamp) VALUES (?, 'assistant', 'm1', 1.00, 6000, ?)`, []any{sess.ID, at(1)}},
+		{`INSERT INTO messages (session_id, role, content, tool_call_id, tool_name, is_error, duration_ms, timestamp)
+			VALUES (?, 'tool', 'boom', 'c2', 'terminal', 1, 9000, ?)`, []any{sess.ID, at(10)}},
+		{`INSERT INTO messages (session_id, role, model, cost_usd, latency_ms, timestamp) VALUES (?, 'assistant', 'm1', 0.50, 2000, ?)`, []any{sess.ID, at(20)}},
+		{`INSERT INTO sessions (id, parent_id, kind, started_at) VALUES ('k1', ?, 'subagent', ?)`, []any{sess.ID, at(5)}},
+		{`INSERT INTO messages (session_id, role, cost_usd, timestamp) VALUES ('k1', 'assistant', 5.00, ?)`, []any{at(60)}},
+		{`INSERT INTO approval_log (at, session_id, decision, source, tool_call_id) VALUES (?, ?, 'allowed', 'mode-full', 'c2')`, []any{at(10), sess.ID}},
+	} {
+		if _, err := d.ExecContext(ctx, q.sql, q.args...); err != nil {
+			t.Fatal(q.sql, err)
+		}
+	}
+	d.Close()
+
+	clock := func(sec int) string { return time.UnixMilli(at(sec)).Local().Format("15:04:05") }
+	want := "session\t" + sess.ID + "\n" +
+		"title\tdeploy\n" +
+		"turn\t1 from the end\n" +
+		"start\t" + time.UnixMilli(at(0)).Local().Format(time.DateTime) + "\n" +
+		"time\t20s\n" +
+		"cost\t$6.50\n" +
+		"message\tfix the deploy script\n" +
+		"\n" +
+		"part\tcount\ttime\tcost\n" +
+		"model\t2\t8s\t$1.50\n" +
+		"subagents\t1\t55s\t$5.00\n" +
+		"\n" +
+		"tool\tcalls\terrors\ttime\n" +
+		"terminal\t1\t1\t9s\n" +
+		"\n" +
+		"approval\tcount\n" +
+		"mode-full\t1\n" +
+		"\n" +
+		"at\tkind\tname\ttime\tcost\terror\n" +
+		clock(1) + "\tmodel\tm1\t6s\t$1.00\n" +
+		clock(10) + "\ttool\tterminal\t9s\t\tyes\n" +
+		clock(20) + "\tmodel\tm1\t2s\t$0.50\n"
+	var out, errb bytes.Buffer
+	if code := run([]string{"sessions", "trace", sess.ID, "--data-dir", dir}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	if out.String() != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out.String(), want)
+	}
+
+	// The session has one finished turn.
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"sessions", "trace", sess.ID, "--turn", "2", "--data-dir", dir}, &out, &errb); code != 1 ||
+		!strings.Contains(errb.String(), "sessions trace: the session has fewer than 2 finished turns") {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+
+	// An unknown id gives the usage error of sessions.
+	errb.Reset()
+	if code := run([]string{"sessions", "trace", "nope", "--data-dir", dir}, &out, &errb); code != 2 ||
+		!strings.Contains(errb.String(), "sessions: no session nope\nusage: tether sessions <command> [flags]\n") {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+
+	// A turn that still runs is skipped.
+	d, err = db.Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sessions.New(d).UpsertMarker(ctx, "cli:user", sess.ID, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	out.Reset()
+	if code := run([]string{"sessions", "trace", sess.ID, "--data-dir", dir}, &out, &errb); code != 0 ||
+		out.String() != "No finished turn in this session yet.\n" {
+		t.Fatalf("exit %d: %q", code, out.String())
+	}
+
+	// The usage errors.
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"sessions"}, "a command is needed: list, export, or trace"},
+		{[]string{"sessions", "trace"}, "trace needs a session id"},
+		{[]string{"sessions", "trace", "a", "b"}, "unexpected argument: b"},
+		{[]string{"sessions", "list", "--turn", "2"}, "--turn needs trace"},
+		{[]string{"sessions", "trace", "a", "--turn", "0"}, "--turn must be 1 or more"},
+	} {
+		errb.Reset()
+		if code := run(append(c.args, "--data-dir", dir), &out, &errb); code != 2 || !strings.Contains(errb.String(), c.want) {
+			t.Fatalf("%v: exit %d: %s", c.args, code, errb.String())
+		}
 	}
 }
 
@@ -1078,7 +1192,7 @@ func TestSubcommandBadUsage(t *testing.T) {
 		{[]string{"skills", "frob"}, "unknown command: frob"},
 		{[]string{"skills", "list", "x"}, "unexpected argument: x"},
 		{[]string{"skills", "reset", "a", "b"}, "unexpected argument: b"},
-		{[]string{"sessions"}, "a command is needed: list or export"},
+		{[]string{"sessions"}, "a command is needed: list, export, or trace"},
 		{[]string{"sessions", "export"}, "export needs a session id"},
 		{[]string{"sessions", "export", "a", "b"}, "unexpected argument: b"},
 		{[]string{"sessions", "frob"}, "unknown command: frob"},
@@ -1924,6 +2038,10 @@ func TestDashboardFuncMaps(t *testing.T) {
 	if !reflect.DeepEqual(got, []dashboard.DoctorCheck{{Status: "warn", Name: "ffmpeg", Detail: "not found", Next: "Install ffmpeg."}}) {
 		t.Fatalf("%+v", got)
 	}
+	lines := doctorLines([]setup.Check{{Name: "ffmpeg", Status: setup.StatusWarn, Detail: "not found", Next: "Install ffmpeg."}})
+	if !reflect.DeepEqual(lines, []gateway.DoctorLine{{Status: "warn", Name: "ffmpeg", Detail: "not found", Next: "Install ffmpeg."}}) {
+		t.Fatalf("%+v", lines)
+	}
 	at := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 	rows := pairingRows([]telegram.PairRow{
 		{Platform: "telegram", UserID: "42", UserName: "ann", Status: telegram.PairApproved, CreatedAt: at, ApprovedAt: at.Add(time.Hour)},
@@ -2038,9 +2156,36 @@ func TestDashboardFuncsPairingOffWithoutTelegram(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	f := dashboardFuncs(a, dir)
+	f := dashboardFuncs(a, dir, gatewayDoctor(a, dir))
 	if f.Pairing.List != nil || f.Pairing.Approve != nil || f.Pairing.Revoke != nil || f.Pairing.TriesLeft != nil || f.Pairing.ListRevoked != nil || f.Pairing.LockedUntil != nil {
 		t.Fatal("pairing funcs must be nil when Telegram is off")
+	}
+}
+
+// The dashboard and /doctor share one doctor, so a run of one is the cached result of the
+// other within a minute.
+func TestGatewayDoctorIsShared(t *testing.T) {
+	t.Setenv("TETHER_HOME", t.TempDir())
+	dir := t.TempDir()
+	writeChatConfig(t, dir, "http://127.0.0.1:1")
+	a, err := app.New(context.Background(), app.Options{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	doc := gatewayDoctor(a, dir)
+	a.Doctor = chatDoctor(doc)
+	f := dashboardFuncs(a, dir, doc)
+	checks, at, err := f.Doctor(context.Background())
+	if err != nil || len(checks) == 0 {
+		t.Fatal(checks, err)
+	}
+	lines, at2, cached := a.Doctor(context.Background())
+	if !cached || !at2.Equal(at) || len(lines) != len(checks) {
+		t.Fatalf("cached %v at %v/%v lines %d checks %d", cached, at, at2, len(lines), len(checks))
+	}
+	if lines[0].Name != checks[0].Name || lines[0].Status != checks[0].Status {
+		t.Fatalf("%+v %+v", lines[0], checks[0])
 	}
 }
 
@@ -2300,5 +2445,104 @@ func TestSkillsUndoUnknownCopy(t *testing.T) {
 	if code := run([]string{"skills", "undo", "999"}, &out, &errb); code != 1 ||
 		!strings.HasSuffix(errb.String(), "skills undo: no skill copy has the id 999. Run tether skills log.\n") {
 		t.Fatalf("exit %d, stderr %q", code, errb.String())
+	}
+}
+
+func TestDoctorIssues(t *testing.T) {
+	t.Setenv("TETHER_HOME", t.TempDir())
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "state.db")
+	var out, errb bytes.Buffer
+
+	// No state.db: the report names the file, exits 0, and creates no file.
+	if code := run([]string{"doctor", "--issues", "--data-dir", dir}, &out, &errb); code != 0 || !strings.Contains(errb.String(), "state.db") {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	if _, err := os.Stat(dbPath); err == nil {
+		t.Fatal("--issues must not create state.db")
+	}
+
+	// One turn with the same read_file error 3 times.
+	ctx := context.Background()
+	d, err := db.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms := time.Now().Add(-time.Hour).UnixMilli()
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO sessions (id, kind, started_at) VALUES ('s1', 'chat', ?)`, []any{ms}},
+		{`INSERT INTO messages (session_id, role, content, timestamp) VALUES ('s1', 'user', 'go', ?)`, []any{ms}},
+		{`INSERT INTO messages (session_id, role, content, tool_name, is_error, duration_ms, timestamp)
+			VALUES ('s1', 'tool', 'open /home/u/x.go: no such file', 'read_file', 1, 5, ?)`, []any{ms + 1}},
+		{`INSERT INTO messages (session_id, role, content, tool_name, is_error, duration_ms, timestamp)
+			VALUES ('s1', 'tool', 'open /home/u/y.go: no such file', 'read_file', 1, 5, ?)`, []any{ms + 2}},
+		{`INSERT INTO messages (session_id, role, content, tool_name, is_error, duration_ms, timestamp)
+			VALUES ('s1', 'tool', 'open /srv/z.go: no such file', 'read_file', 1, 5, ?)`, []any{ms + 3}},
+	} {
+		if _, err := d.ExecContext(ctx, q.sql, q.args...); err != nil {
+			t.Fatal(q.sql, err)
+		}
+	}
+	d.Close()
+
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"doctor", "--issues", "--days", "30", "--data-dir", dir}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	for _, want := range []string{
+		"Failures since ",
+		"(the first row with an error flag), last 30 days:\n\n",
+		"   3×  read_file      open <path>: no such file",
+		"   1×  repeat loop    read_file failed 3 or more times in one turn",
+		// Each line ends with the session of the newest case.
+		"  new  s1\n",
+		" one turn       s1\n",
+		"\nThe last column is the session of the newest case.\nRun tether sessions trace <id> for one turn.\n",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q in:\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "config") {
+		t.Fatalf("--issues runs no check:\n%s", out.String())
+	}
+
+	// A schema under 16 gives the no-data text, and the read-only open does not migrate.
+	d, err = db.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ExecContext(ctx, `DELETE FROM schema_version WHERE version = 16`); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	out.Reset()
+	if code := run([]string{"doctor", "--issues", "--data-dir", dir}, &out, &errb); code != 0 ||
+		out.String() != "No data yet. The error flag of tool calls starts with schema 16. Start the gateway of this release once.\n" {
+		t.Fatalf("exit %d: %q", code, out.String())
+	}
+	r, err := db.OpenReadOnly(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := r.SchemaVersion(ctx); err != nil || v != 15 {
+		t.Fatal("--issues must not migrate:", v, err)
+	}
+	r.Close()
+
+	// Bad flags are usage errors.
+	for _, args := range [][]string{
+		{"doctor", "--days", "7", "--data-dir", dir},
+		{"doctor", "--issues", "--days", "0", "--data-dir", dir},
+		{"doctor", "--issues", "--days", "91", "--data-dir", dir},
+	} {
+		errb.Reset()
+		if code := run(args, &out, &errb); code != 2 || !strings.Contains(errb.String(), "--days") {
+			t.Fatalf("%v: exit %d: %s", args, code, errb.String())
+		}
 	}
 }

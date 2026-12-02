@@ -67,17 +67,28 @@ Examples:
 		Summary: "Check the install. Each line shows ✓, ⚠, or ✗ and the next action.",
 		Usage:   "tether doctor [flags]",
 		Body: `Check the install. The checks are the config, .env, the providers, Telegram,
-state.db, the provider of the last answer, the host programs, the systemd unit,
-the MCP servers, the free disk space, and the newest release. Each line shows
-✓, ⚠, or ✗ and the next action. The exit code is 1 when a check fails. A
-running gateway does not stop the checks.
+the dashboard, state.db, the copies of state.db, the cron jobs, the last stop,
+the secrets, the data folder, the memory, the checkpoints, the provider of the
+last answer, the host programs, the systemd unit, the MCP servers, the ACP
+agents, the free disk space, and the newest release. Each line shows ✓, ⚠, or
+✗ and the next action. The exit code is 1 when a check fails. A running gateway
+does not stop the checks.
+
+With --issues, doctor runs no check. It shows the repeated tool failures, the
+stopped turns, and the turns over $5 of the last days, the most important
+first. It reads state.db only, also while the gateway runs. The exit code is
+then always 0.
 
 Flags:
   --data-dir DIR       The data folder. The default is TETHER_HOME, then
                        ~/.tether.
+  --issues             Show the failure report, not the checks.
+  --days N             --issues only: the number of days, 1 to 90. The default
+                       is 7.
 
 Examples:
   tether doctor
+  tether doctor --issues --days 30
 `,
 	},
 	{
@@ -135,23 +146,29 @@ Examples:
 	{
 		Name:    "sessions",
 		Group:   "Manage data",
-		Summary: "List the sessions, or export one as JSONL.",
+		Summary: "List the sessions, export one as JSONL, or trace one turn.",
 		Usage:   "tether sessions <command> [flags]",
-		Body: `Show the stored sessions, or export one. The command opens only state.db.
+		Body: `Show the stored sessions, export one, or trace one turn. The command opens only
+state.db.
 
 Commands:
   list                 Show the 50 newest sessions.
   export <id>          Write the messages of a session as JSONL.
+  trace <id>           Show the time, the cost, and each call of a finished
+                       turn of a session.
 
 Flags:
   --data-dir DIR       The data folder. The default is TETHER_HOME, then
                        ~/.tether.
   --out FILE           export only: the output file. The default is
                        <data dir>/exports/<id>.jsonl.
+  --turn N             trace only: the turn to show, counted back from the last
+                       finished turn. The default is 1.
 
 Examples:
   tether sessions list
   tether sessions export 0199e2f6a1b2c4f9a1d --out chat.jsonl
+  tether sessions trace 0199e2f6a1b2c4f9a1d --turn 2
 `,
 	},
 	{
@@ -349,22 +366,29 @@ Examples:
 		Usage:   "tether update [flags]",
 		Body: `Replace this binary with the newest release from GitHub. The command downloads
 the archive for this platform, checks its SHA-256 against checksums.txt, runs
-the new binary once, and then replaces the old file in one step. A running
-gateway keeps the old version until you restart it. On a terminal, the command
-asks if it should restart the running gateway with systemctl.
+the new binary once, and then replaces the old file in one step. It keeps the
+old file as tether.prev. A running gateway keeps the old version until you
+restart it. On a terminal, the command asks if it should restart the running
+gateway with systemctl.
+
+Under systemd, a new release that fails 3 starts goes back to tether.prev, and
+Telegram tells you. The update then skips that release until you install it
+with --tag.
 
 Flags:
   --check              Report a newer release. Do not download.
   --tag vX.Y.Z         Install this release instead of the newest one.
   --force              Install also when the version is the same or a dev build.
+  --rollback           Put tether.prev back. Keep this binary as tether.failed.
   --restart            Restart the running gateway with no question.
   --no-restart         Do not restart the gateway. Print the restart command.
-  --data-dir DIR       The data folder. Used only to find a running gateway.
+  --data-dir DIR       The data folder of the gateway and of the update files.
 
 Examples:
   tether update --check
   tether update
   tether update --tag v0.3.0 --force
+  tether update --rollback
   sudo tether update            # when the binary is in /usr/local/bin
 `,
 	},
