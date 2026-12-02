@@ -69,6 +69,9 @@ The unit runs `<binary> gateway --data-dir <dir> --log-stderr`. `<binary>` is th
 |---|---|
 | `ExecReload=/bin/kill -USR1 $MAINPID` | `systemctl reload tether` restarts the gateway after the running turns. |
 | `Restart=on-failure`, `RestartSec=5` | systemd starts the gateway again 5 seconds after a crash. |
+| `StartLimitIntervalSec=120`, `StartLimitBurst=5` | In the `[Unit]` section. systemd stops after 5 starts in 120 seconds, and the unit is `failed`. |
+| `ExecStartPre=-/bin/sh -c '<script>' tether-guard <binary> <data dir>` (3 lines) | The rollback guard. It counts the starts of a new version on probation, and at the 4th start it puts the previous binary back. In a system unit, only the second line uses the prefix `-+`, because the binary folder can belong to root. See [The rollback guard](#the-rollback-guard). |
+| `LimitCORE=0` | A crash writes no core dump, so a secret cannot go to the disk in a dump. |
 | `RestartForceExitStatus=75`, `SuccessExitStatus=75` | A `/restart` ends with exit code 75. systemd starts the gateway again and does not log a failure. |
 | `TimeoutStopSec=<n>` | The larger of 60 and `agent.restart_drain_timeout_s`, plus 30 seconds. The default is 210. |
 | `KillMode=mixed` | systemd sends `SIGTERM` only to the gateway, so the tool commands can finish during the drain. |
@@ -132,6 +135,15 @@ The stop and restart settings of the unit changed in v0.7.0. If you used an olde
 run `tether setup` again and answer yes at `Write the systemd unit?`. `tether doctor` and the
 gateway log give a warning when the unit is old.
 
+A unit from a release before the rollback guard has no `ExecStartPre` line and no
+`StartLimitBurst` line. `tether doctor` and the gateway log then show: "The unit has no
+rollback guard (ExecStartPre and StartLimitBurst), so a release that cannot start restarts
+forever." Run `tether setup` again and answer yes at `Write the systemd unit?`.
+
+A unit with the first form of the guard has one `tether-guard` line. `tether doctor` and the
+gateway log then show: "The unit has an old rollback guard. In a system unit, the old guard
+writes in the data folder as root." Write the unit again with the same steps.
+
 ## Stop and restart
 
 When the gateway stops, it tries to finish the running replies first. It does these steps:
@@ -173,6 +185,7 @@ systemd starts it again. Without systemd, the process starts itself again in pla
 
 After a `/restart`, the chat that sent it gets a message that the session continues. After an
 update to a new version, the home chat gets a message with the old and the new version.
+After a rollback, it gets the rollback message. See [The rollback guard](#the-rollback-guard).
 
 `SIGINT` and `SIGTERM` stop the gateway with the same drain steps.
 
@@ -193,6 +206,7 @@ context of the coding agent.
 tether update            # install the latest release
 tether update --check    # only show if a newer release exists
 tether update --tag v1.2.3   # install a specific release
+tether update --rollback     # put the previous binary back
 ```
 
 The command does these steps:
@@ -201,7 +215,10 @@ The command does these steps:
 2. It downloads `checksums.txt` and the archive for your platform.
 3. It checks the SHA-256 sum of the archive.
 4. It extracts the new binary and runs `<new binary> version` as a test.
-5. It replaces the old binary in one atomic rename. It follows a symlink to the real file.
+5. It keeps the old binary as `<binary>.prev`. It makes a hard link, or a copy when the file
+   system has no hard links.
+6. It replaces the old binary in one atomic rename. It follows a symlink to the real file.
+7. It writes `<data dir>/update/probation.json` with the old and the new version.
 
 The command checks that it can write the binary before the download. A binary in a system
 folder, for example `/usr/local/bin`, needs `sudo tether update`. With `sudo`, the command
@@ -227,7 +244,84 @@ ends. Wait for the task to end before you restart, if you want its result.
 > **Note:** if the agent runs `tether update` from inside the gateway, the command cannot
 > restart the gateway. Send `/restart` in the chat after the update.
 
-On macOS there is no service step. Stop the gateway and start it again after the update.
+### The rollback guard
+
+A new version is on probation until the gateway answers its first turn, runs for 120
+seconds, or stops cleanly. The systemd unit counts the starts of a version on probation.
+These rules apply:
+
+1. After 3 failed starts, the 4th start puts `<binary>.prev` back. It keeps the failed
+   binary as `<binary>.failed`.
+2. The gateway adds the failed version to the skip list `<data dir>/update/skipped.json`.
+   The home chat gets the rollback message.
+3. `tether update` and `tether update --check` skip a version on the list. They print
+   "<version> was rolled back. Run tether update --tag <version> to install it."
+4. `tether update --tag <version>` installs a skipped version and removes it from the list.
+5. When the previous binary also fails, systemd stops after 5 starts in 120 seconds.
+
+The guard has three `ExecStartPre` lines. Each line runs a fixed `sh` script before the
+gateway starts:
+
+1. The first line counts the starts in `<data dir>/update/probation.count`. At the 4th
+   start, when `<binary>.prev` exists, it renames `probation.json` to `probation.swap`.
+2. The second line puts `<binary>.prev` back when `probation.swap` exists. It renames only
+   `<binary>`, `<binary>.prev`, and `<binary>.failed`. It does nothing when one of these
+   paths is a symlink or a folder.
+3. The third line ends the swap. When the swap is done, it renames `probation.swap` to
+   `rolled-back.json`. When the swap failed, it renames `probation.swap` back to
+   `probation.json`, and the next start tries the swap again.
+
+In a system unit, only the second line runs as root (`-+`), because the binary folder can
+belong to root. It only tests for `probation.swap`. It never writes in the data dir, because
+the service user owns the data dir. The first and the third line run as the service user.
+
+The automatic swap needs write access to the binary folder:
+
+- A user unit runs all three lines as your user. Keep the binary in a folder that your user
+  can write, for example `~/.local/bin`. With a binary in a folder of root, for example
+  `/usr/local/bin`, the swap fails, and the failed release starts again.
+- A system unit swaps the binary as root. Keep the binary in a folder that only root can
+  write.
+
+A network fault is not a failed start. When the gateway cannot reach Telegram at the start,
+it tries again after 2 seconds, then after double the time, up to 60 seconds, with no end.
+It stops only when Telegram refuses the bot token.
+
+Each start counts toward the limit of 5 starts in 120 seconds: a crash, a `/restart`,
+`systemctl reload tether`, and `systemctl restart tether`. After the limit, systemd does not
+start the gateway, and the unit is `failed`. To start it again, do these steps:
+
+1. Clear the failed state:
+
+   ```sh
+   systemctl --user reset-failed tether
+   ```
+
+   For a system unit, run `sudo systemctl reset-failed tether`.
+
+2. Start the gateway:
+
+   ```sh
+   systemctl --user start tether
+   ```
+
+   For a system unit, run `sudo systemctl start tether`.
+
+To roll back by hand, run `tether update --rollback`. It puts `<binary>.prev` back, keeps
+the current binary as `<binary>.failed`, and adds the current version to the skip list.
+Then it restarts the gateway like an update. With no `<binary>.prev`, it stops with "No
+previous binary at <path>. Run tether update --tag <version> to install an older release."
+
+The guard has these limits:
+
+- The first update into this release has no guard. The old binary runs that update, so it
+  writes no `.prev` file and no probation file.
+- After a rollback to a release that is older than the guard, the chat gets no rollback
+  message. The old binary does not read the rollback file.
+- After a rollback to an older binary, `tether restore` of that binary refuses a backup
+  from a newer binary with the "schema too new" error.
+
+On macOS there is no service step. Stop the gateway and start it again after the update. The update also keeps `<binary>.prev`, and `tether update --rollback` works, but no start counts.
 
 ## Back up
 
@@ -260,6 +354,20 @@ your shell `PATH`, so give the full path of the binary:
 
 Each backup is a new file. Delete the old archives in `backups/` from time to time.
 
+### Automatic snapshots
+
+Tether Agent also copies `state.db` by itself into `<data dir>/snapshots/`:
+
+- `pre-<NNN>-<YYYYMMDD-HHMMSS>.db` before a migration of the database schema. `<NNN>` is
+  the first new migration. A new, empty database gets no copy.
+- `weekly-<YYYYMMDD>.db` each week. The gateway makes it when no turn runs.
+
+It keeps the 2 newest copies of each kind. It removes a `pre-` copy after 30 days, but it
+always keeps the newest one. Each copy has mode 0600, and the folder has mode 0700. It
+checks each copy with `PRAGMA quick_check` and removes a bad copy. `tether backup` does
+not include `snapshots/`. `tether doctor` shows the count, the age of the newest copy, and
+the size.
+
 ## Restore
 
 Stop the gateway and quit every `tether chat` before a restore. The restore refuses to run
@@ -282,6 +390,30 @@ The restore does these steps:
    `config.yaml`. It also has the key variable of each preset entry with no `api_key`, for
    example `OPENROUTER_API_KEY`. If a variable is missing, the list starts with
    `config.yaml needs these variables in .env:`.
+
+### Restore a snapshot
+
+No command restores a snapshot. Do these steps:
+
+1. Stop the gateway:
+
+   ```sh
+   systemctl --user stop tether
+   ```
+
+2. Quit each `tether chat`.
+3. Move `state.db`, `state.db-wal`, and `state.db-shm` out of the data dir.
+4. Copy the snapshot to `state.db`:
+
+   ```sh
+   cp ~/.tether/snapshots/weekly-<date>.db ~/.tether/state.db
+   ```
+
+5. Start the gateway:
+
+   ```sh
+   systemctl --user start tether
+   ```
 
 ### Move to a new host
 

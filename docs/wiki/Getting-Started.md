@@ -499,10 +499,13 @@ changes a different `state.db`.
 | `cache/` | Price data, long tool outputs, media, screenshots, the browser profile, and the MCP tool lists. |
 | `exports/` | The output of `tether sessions export`. |
 | `backups/` | The output of `tether backup`. |
+| `snapshots/` | The automatic copies of `state.db`. Refer to [Running as a Service](Running-as-a-Service#automatic-snapshots). |
+| `checkpoints/` | The file checkpoints of `/rollback`, when `checkpoints.enabled` is `true`. Refer to [Checkpoints](Checkpoints). |
+| `update/` | The files of the rollback guard of `tether update`. |
 | `.history` | The input history of `tether chat`. |
 
-The agent cannot write `.env`, `config.yaml`, `state.db`, `skills/`, `scripts/`, or
-`backups/` with its file tools. Refer to [Security](Security).
+The agent cannot write `.env`, `config.yaml`, `state.db`, `skills/`, `scripts/`,
+`backups/`, `snapshots/`, `checkpoints/`, or `update/` with its file tools. Refer to [Security](Security).
 
 ## Next steps
 

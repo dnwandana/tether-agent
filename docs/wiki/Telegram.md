@@ -68,6 +68,10 @@ The gateway reads the updates with the `getUpdates` long poll. It has these rule
 
 - It saves the update offset in `state.db` before it handles an update. Thus a restart does
   not handle an update a second time.
+- When Telegram starts the update IDs again at a lower number, for example after a long
+  time with no updates, the gateway handles the whole batch and saves the new offset. The
+  log then has the warning `telegram: update ids restarted (offset <old>, got <id>), taking
+  the batch`.
 - The messages of one chat go to the gateway one at a time, in their order.
 - The messages of different chats run in parallel.
 - A button tap does not wait for the messages of its chat.
@@ -241,6 +245,16 @@ with a restart. The chat that sent `/restart` gets "♻ The gateway restarted. Y
 continues." If you sent `/restart` from the home chat, that chat gets only this second
 message.
 
+When the service put the previous binary back after 3 failed starts of a new version, the
+home chat gets this message. It comes also when the version did not change since the last
+message:
+
+```text
+⚠️ Tether rolled back to <from>. Version <to> failed 3 starts. tether update skips <to> now. Run tether update --tag <to> to try it again.
+```
+
+See [The rollback guard](Running-as-a-Service#the-rollback-guard).
+
 ## Cron sends at night
 
 `cron.quiet_hours` sets a window, for example `22:00-07:00`. In the window, Telegram shows the
@@ -257,9 +271,10 @@ not to the home channel. See [Cron](Cron#jobs-and-status-from-the-chat).
 The gateway sets the bot command menu when it starts. The menu shows these commands, in this
 order:
 
-`/new`, `/sessions`, `/stop`, `/steer`, `/now`, `/goal`, `/todo`, `/model`, `/effort`, `/usage`,
-`/help`, `/rename`, `/fork`, `/compact`, `/prompt`, `/archive`, `/delete`, `/approve`, `/deny`,
-`/approvals`, `/mode`, `/secrets`, `/jobs`, `/brief`, `/memory`, `/skills`, `/sethome`, `/reload_mcp`, and `/restart`.
+`/new`, `/sessions`, `/stop`, `/steer`, `/now`, `/goal`, `/todo`, `/rollback`, `/model`,
+`/effort`, `/usage`, `/trace`, `/help`, `/rename`, `/fork`, `/compact`, `/prompt`, `/archive`,
+`/delete`, `/approve`, `/deny`, `/approvals`, `/mode`, `/secrets`, `/jobs`, `/brief`, `/doctor`,
+`/memory`, `/skills`, `/sethome`, `/reload_mcp`, and `/restart`.
 
 Telegram does not permit `-` in a command name, so the menu shows `/reload-mcp` as
 `/reload_mcp`. Both names work. `/start`, `/reset`, `/resume`, `/unarchive`, and `/subgoal` are not in the
@@ -268,7 +283,7 @@ menu, but they work. `/notice` is not in the menu, because the buttons of a chan
 After the built-in commands, the menu shows the skill commands in name order, with `_` in place
 of `-`. See [Skills](Skills#run-a-skill-with-a-slash-command). These rules apply:
 
-- The menu has a maximum of 60 entries (`telegram.menu_max_commands`, with the 29 built-in commands). Send `/help skills` to see all skill commands.
+- The menu has a maximum of 60 entries (`telegram.menu_max_commands`, with the 32 built-in commands). Send `/help skills` to see all skill commands.
 - A skill command with a name of more than 32 characters is not in the menu.
 - The gateway sets the menu when it starts. A new skill shows in the menu after the next
   start.
@@ -310,6 +325,21 @@ The status lines have these rules:
 - The bot edits the status message a maximum of one time every 1.5 seconds (`telegram.status_interval_s`).
 - After a streamed answer, the next tool line starts a new status message below the answer.
 - A status message that gets too long continues in a new message.
+- A `terminal` call of the main agent that runs for 10 seconds or more shows its run time
+  after its line, and the last 2 lines of its output under the line. The bot updates them
+  each 10 seconds in a private chat, and each 20 seconds in a group. When the call ends,
+  the time and the output lines go away.
+- The output lines are redacted, and each line has a maximum of 80 characters. A line that
+  can start in the middle of a secret, and a private key with no end line, do not show.
+  The end of a private key whose start line is not in the shown output also does not show.
+- A `terminal` call of a subagent shows only its run time. A call with `background: true`
+  and a call from an `execute_code` script show neither.
+
+```text
+💻 terminal: "go test ./..." · 4m10s
+  ok   internal/gateway  48.9s
+  === RUN TestStartupUnder100ms
+```
 
 `telegram.tool_progress` sets the detail:
 
@@ -319,6 +349,8 @@ The status lines have these rules:
 | `new` | A line when the tool changes. |
 | `all` | One line per tool, with a count. This is the default. |
 | `verbose` | Each call, with the argument names and the arguments as JSON on the next line. |
+
+With `off`, the run time and the output lines of a long `terminal` call do not show either.
 
 Set `telegram.cleanup_progress: true` to delete the status message after a successful run.
 

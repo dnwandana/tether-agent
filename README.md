@@ -4,7 +4,9 @@ Tether Agent is a personal AI agent in one static Go binary. It works from the C
 Telegram, from an optional web dashboard, and from cron jobs. It has tools for the shell, files,
 the web, a browser, memory, skills, a task list, delegation, MCP servers, and media. It can give
 coding tasks to Claude Code and Codex over the Agent Client Protocol (ACP). With `/goal`, the
-agent keeps working over several turns until a judge model says that the goal is done.
+agent keeps working over several turns until a judge model says that the goal is done. With the optional file checkpoints, `/rollback`
+puts the files of a project back to the state before a turn. `/trace` shows the time and the cost
+of the last turn.
 
 The agent uses little CPU and RAM when it is idle. Heavy parts start on the first call and
 stop when they are idle. These parts are the browser, the MCP servers, the media programs, and
@@ -61,9 +63,12 @@ The [wiki](https://github.com/dnwandana/tether-agent/wiki) has the full guide.
    ```
 
 6. Later, get the newest release with `tether update`. Run `tether update --check` to only see
-   if there is one. On a terminal, the command asks to restart the gateway. After the update to
-   v0.7.0, run `tether setup` once and answer yes at "Write the systemd unit?", so the gateway
-   gets the new stop settings.
+   if there is one. On a terminal, the command asks to restart the gateway. When a new release
+   cannot start 3 times in a row, the systemd unit puts the previous binary back, and
+   `tether update` skips that release. `tether update --rollback` puts the previous binary
+   back by hand. The automatic rollback needs the new unit. After the update, run `tether setup`
+   once and answer yes at "Write the systemd unit?". Then run `systemctl --user daemon-reload`.
+   The new unit also has the stop settings of v0.7.0.
 
    ```sh
    tether update
@@ -135,6 +140,10 @@ not read your shell `PATH`, so give the full path of the binary:
 ```
 
 Each backup is a new file. Delete the old archives in `~/.tether/backups/` from time to time.
+
+Tether Agent also copies `state.db` by itself into `~/.tether/snapshots/`, before each schema
+migration and each week. It keeps the 2 newest copies of each kind. `tether backup` does
+not include them.
 
 To move Tether Agent to a new host, do these steps:
 

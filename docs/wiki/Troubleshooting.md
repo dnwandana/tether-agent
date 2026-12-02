@@ -17,6 +17,9 @@ Each line shows one of three marks:
 | ⚠ | A warning. Tether Agent works, but a feature is lost or a change is recommended. |
 | ✗ | A failure. Tether Agent cannot work correctly until you fix it. The command exits with code 1. |
 
+The `/doctor` command in the chat runs the same checks. It shows ✅, ⚠️, and ❌ in place of ✓,
+⚠, and ✗. The examples on this page show the marks of `tether doctor`.
+
 The doctor runs the checks in this order:
 
 1. **config**: `config.yaml` loads with the values of `.env`. The check fails for each of these
@@ -64,7 +67,7 @@ The doctor runs the checks in this order:
     text to speech and speech to text commands. A missing program is a warning, and the line
     names the feature that is lost. A missing `ffmpeg` is OK when no feature needs it, for
     example when Telegram voice is off.
-12. **systemd unit**: a warning when the unit file is from an older release. The doctor
+12. **systemd unit**: a warning when the unit file is from an older release, or when it has no rollback guard or an old one. The doctor
     shows this line only when a unit file exists.
 13. **mcp** (one line for each server): the server starts and lists its tools.
 14. **acp** (only when `acp.enabled` is `true`): the doctor starts each enabled coding agent
@@ -83,11 +86,73 @@ The doctor runs the checks in this order:
 15. **disk**: a warning when less than 1 GiB is free (`doctor.min_free_bytes`).
 16. **release**: a warning when a newer release exists or when the check cannot go online.
 
+The doctor also shows these lines:
+
+- **telegram updates**: the count of the updates that wait at Telegram. A warning shows only
+  when 2 readings, 5 seconds apart, are both above 0 and the gateway ran in the last 2
+  minutes. Then the gateway does not take the updates. Look at the gateway log.
+- **snapshots**: the count of the automatic copies of `state.db`, the age of the newest
+  copy, and the size. A warning tells you that the newest copy is more than 14 days old
+  while a gateway uses this data dir. See
+  [Automatic snapshots](Running-as-a-Service#automatic-snapshots). A failed weekly copy waits
+  24 hours before the next try. The gateway writes a copy as `<name>.part` and then renames
+  it. After a crash, only a `.part` file stays, and the doctor does not count it.
+- **cron <job>**: a warning for each paused job and for each enabled job whose last runs
+  failed. The line has the last error. Send `/jobs` to see the job.
+- **last stop**: `⚠ last stop: the last run did not stop cleanly (<time>)`. The gateway stopped with
+  no clean stop, for example after a crash or a kill, in the last 7 days. Look at the log
+  of that time. The first start after a run of an older binary does not give this warning.
+- **checkpoints**: off, or on with the size of the store. With checkpoints on and no
+  usable `git`, the line is `⚠ checkpoints: on, but git 2.32 or later is not installed`.
+  Install git 2.32 or later, or set `checkpoints.enabled: false`. See
+  [Checkpoints](Checkpoints).
+
 When the config does not load, the doctor skips the provider, telegram, exec_secrets, outbound
 guard, mcp, and acp checks.
 
 The doctor does not need the gateway lock, so you can run it while the gateway runs. It masks
 the secrets in its output.
+
+## Repeated failures
+
+`tether doctor --issues` lists the failures that repeat in the last 7 days. `--days N`
+sets the range, at most 90. The command runs no doctor check, and it works while the
+gateway runs.
+
+```sh
+tether doctor --issues --days 30
+```
+
+Each line has the count, the tool or the case, and the failure text with no path and no
+value. A failure with no row before the range shows `new`. The last column is the session of
+the newest case. A tool name longer than 13 characters is cut with `…`. The command counts
+these cases:
+
+- a tool error;
+- the same tool error 3 or more times in one turn;
+- a turn that stopped at the round limit;
+- a turn that cost more than $5, with its subagents.
+
+For a tool that reads outside content, for example an MCP tool or `web_fetch`, the failure
+text is the error text. It does not include the tag and the notice that mark outside content.
+
+```
+Failures since 2026-12-10 (the first row with an error flag), last 30 days:
+
+  12×  terminal       exit code <n>: go test <path>                new  019ad3c1f2a0b7c4e15
+   4×  patch          old_string not found in <path>                    019ad3c1f2a0b7c4e15
+   3×  turn stopped   max tool rounds reached                           019ad2aa01b2c3d4e56
+   2×  turn over $5   session "Deploy plan", $7.40 with subagents       019ad3c1f2a0b7c4e15
+   2×  mcp_github_c…  MCP error -<n>: invalid params               new  019ad40011aa22bb337
+   1×  repeat loop    cronjob failed 3 or more times in one turn        019ad2aa01b2c3d4e56
+
+The last column is the session of the newest case.
+Run tether sessions trace <id> for one turn.
+```
+
+Run `tether sessions trace <id>` with the session of a line to see one turn. Before the first start of the gateway of
+this release, the command prints "No data yet. The error flag of tool calls starts with
+schema 16. Start the gateway of this release once."
 
 ## Problems and fixes
 
@@ -172,11 +237,24 @@ gateway in its `ExecStart=` line.
 
 ### The doctor warns that the systemd unit is old
 
-**Cause:** the unit file is from a release before v0.7.0. It does not have the current stop
-and restart settings.
+**Cause:** the unit file is from an older release. It has one of these problems:
 
-The doctor line names each old setting, for example
+- The unit is from a release before v0.7.0. It does not have the current stop and restart
+  settings.
+- The unit has no rollback guard: the `ExecStartPre` guard lines and `StartLimitBurst`. Then
+  a release that cannot start restarts forever, and no automatic rollback occurs.
+- The unit has an old rollback guard. In a system unit, the old guard writes in the data
+  folder as root. The current unit has three `tether-guard` `ExecStartPre` lines. Only the
+  second line runs as root in a system unit.
+
+The doctor line names each problem, for example
 `The unit has no KillMode=mixed, so systemd stops the running tool commands at the start of the drain.`
+or
+`The unit has no rollback guard (ExecStartPre and StartLimitBurst), so a release that cannot start restarts forever.`
+or
+`The unit has an old rollback guard. In a system unit, the old guard writes in the data folder as root.`
+
+To fix each problem, write the unit again with `tether setup`.
 
 **Fix:**
 

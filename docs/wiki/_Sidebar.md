@@ -15,6 +15,7 @@
 - [Skills](Skills)
 - [Cron](Cron)
 - [Goals](Goals)
+- [Checkpoints](Checkpoints)
 
 **Reference**
 

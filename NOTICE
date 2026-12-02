@@ -55,6 +55,10 @@ tools/skills_hub.py, tools/skills_guard.py, and hermes_cli/skills_hub.py).
   cron/scheduler_prompt.py and gateway/response_filters.py).
 - The untrusted tool result block (internal/security/untrusted.go, from
   agent/tool_dispatch_helpers.py).
+- The design of the file checkpoints: the shadow store, the triggers, the
+  project folder, the excludes, the restore checks, and the prune
+  (internal/checkpoint/, from agent/checkpoints/manager.py,
+  agent/checkpoints/maintenance.py, and agent/tool_dispatch_helpers.py).
 - Test cases from the Hermes Agent test suite.
 
 Comments in the source code that name "Hermes" point to the origin of a rule

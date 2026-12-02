@@ -76,6 +76,7 @@ To restart the gateway, send `/restart` in a chat, or run `systemctl --user relo
 | `exec_secrets` | The secrets that go only to the commands that you name, for example `twine upload`. See [Security](Security#bound-secrets). |
 | `code_execution` | The limits of `execute_code`. |
 | `files` | The line limits of `read_file` and the context lines of `patch`. |
+| `checkpoints` | The file checkpoints of `/rollback`: on or off, the count for each project, the size limits, and the age limit. See [Checkpoints](Checkpoints). |
 | `todo` | The item count and the item length of the todo list. |
 | `delegation` | The limits of `delegate_task` child runs. |
 | `approvals` | The approval mode for dangerous commands, in chats and in cron runs. |

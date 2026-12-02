@@ -279,6 +279,19 @@ See "The child environment" in [SECURITY.md](SECURITY.md).
 | `files.read_max_line_chars` | `2000` | `read_file` cuts a longer line to this number of characters. The minimum is 100. |
 | `files.patch_context_lines` | `3` | The number of unchanged lines around each change in the diff that the file tools return. The minimum is 1. |
 
+## checkpoints
+
+The file checkpoints of `/rollback`. They need `git` 2.32 or later. See
+[Checkpoints](https://github.com/dnwandana/tether-agent/wiki/Checkpoints).
+
+| Key | Default | Effect |
+|---|---|---|
+| `checkpoints.enabled` | `false` | Take a checkpoint of the project folder before the agent changes a file in it, once in each turn. `/rollback` restores one. The checkpoints need the `git` program, version 2.32 or later. With no usable `git`, the checkpoints stay off and `tether doctor` shows a warning. A change applies after a restart of the gateway. |
+| `checkpoints.max_snapshots` | `20` | The number of checkpoints that the store keeps for each project folder. A new checkpoint removes the oldest one over this number. The minimum is 1. |
+| `checkpoints.max_total_size_mb` | `500` | The size limit of the checkpoint store in `checkpoints/` of the data dir, in MB. Over the limit, the gateway removes the oldest checkpoints of all projects. The minimum is 1. |
+| `checkpoints.max_file_size_mb` | `10` | A file larger than this size, in MB, is not stored in a checkpoint. The minimum is 1. |
+| `checkpoints.retention_days` | `7` | The gateway removes all checkpoints of a project folder when the project got no new checkpoint for this number of days. The count starts at the last checkpoint of the project, not at the age of each checkpoint. The minimum is 1. The maximum is 36500. |
+
 ## todo
 
 | Key | Default | Effect |
@@ -448,7 +461,7 @@ the variable and the key, and the key gives the value.
 | `telegram.streaming.buffer_threshold` | `24` | An edit also occurs when this number of new characters is in the buffer. |
 | `telegram.streaming.cursor` | `" ▉"` | The text at the end of each edit while the answer streams. |
 | `telegram.streaming.fresh_final_after_s` | `60` | When the preview message is older than this number of seconds, the final answer goes out as a new message. |
-| `telegram.tool_progress` | `all` | The tool status lines: `off`, `new` (a line when the tool changes), `all` (one line per tool, with a count), or `verbose` (each call, with its arguments). With `off`, a goal turn still sends its goal line as one silent message. No plan message goes out. |
+| `telegram.tool_progress` | `all` | The tool status lines: `off`, `new` (a line when the tool changes), `all` (one line per tool, with a count), or `verbose` (each call, with its arguments). With `off`, a goal turn still sends its goal line as one silent message. No plan message goes out. A long `terminal` call also shows its run time and its last 2 output lines, except with `off`. |
 | `telegram.cleanup_progress` | `false` | When `true`, the bot deletes the status message after a successful run. The goal message and the plan messages go too, but the "Plan done" message stays. In `off` mode, the goal message stays. |
 | `telegram.api_timeout_s` | `60` | The time limit of one Bot API call, in seconds, when the call has no other limit. The minimum is 1. The maximum is 2592000. |
 | `telegram.upload_timeout_s` | `300` | The time limit of one upload or download, in seconds, when the call has no other limit. The minimum is 1. The maximum is 2592000. |
@@ -457,7 +470,7 @@ the variable and the key, and the key gives the value.
 | `telegram.inline_text_max_bytes` | `102400` | A `.md` or `.txt` file up to this size, in bytes, goes inline into the message text. The minimum is 1024. |
 | `telegram.sticker_describe_timeout_s` | `30` | The time limit of the vision call that describes a sticker, in seconds. The minimum is 1. The maximum is 2592000. |
 | `telegram.voice_convert_timeout_s` | `60` | The time limit of one voice conversion with `ffmpeg`, in seconds. The minimum is 1. The maximum is 2592000. |
-| `telegram.menu_max_commands` | `60` | The maximum number of entries in the bot menu. The count includes the 27 built-in commands. The minimum is 22. A value below 27 shows all built-in commands and no skill commands. The maximum is 100. |
+| `telegram.menu_max_commands` | `60` | The maximum number of entries in the bot menu. The count includes the 32 built-in commands. The minimum is 22. A value below 32 shows all built-in commands and no skill commands. The maximum is 100. |
 | `telegram.status_interval_s` | `1.5` | The minimum time between two edits of the tool status message, in seconds. The value must be above 0. The maximum is 2592000. |
 | `telegram.pairing_code_ttl_s` | `3600` | The time until a pairing code of the bot expires, in seconds. `tether pairing` and `tether setup` always use 3600. The minimum is 1. The maximum is 2592000. |
 

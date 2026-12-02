@@ -429,6 +429,7 @@ approval gate treats a shell write to them as dangerous.
 - `~/.tether/skills/` (only `skill_manage` can write there)
 - `~/.tether/scripts/` (only you put cron scripts there)
 - `~/.tether/backups/`
+- `~/.tether/snapshots/`, `~/.tether/checkpoints/`, and `~/.tether/update/`
 - the shell start files, the tool credential files, and the credential folders in the home
   folder, for example `~/.bashrc`, `~/.bash_aliases`, `~/.gitconfig`, `~/.aws/`, and `~/.gnupg/`
 
@@ -591,6 +592,8 @@ and in the text that goes to the model.
   the memory files and the memory notes, the skills, and the scripts.
 - `tether restore` lists the variables that `.env` must contain. The list has each `${NAME}` of
   `config.yaml`, and the key env of each preset entry with no `api_key`.
+- The automatic snapshots in `~/.tether/snapshots/` are copies of `state.db` with no masks.
+  They have the mode 0600. `tether backup` does not include them.
 
 Refer to [Running as a Service](Running-as-a-Service#back-up).
 

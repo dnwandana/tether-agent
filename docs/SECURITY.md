@@ -51,6 +51,10 @@ limits. Read the limits before you give the agent access to a machine that holds
 - The web dashboard is off by default. When it is on, each request needs a device session,
   also on loopback. A human tap in Telegram or on a signed-in page approves each new device.
   The operator limits who can reach the address. See [Dashboard](#dashboard).
+- File checkpoints are off by default. When they are on, the store holds copies of project
+  files, and `/rollback` writes files back. See [File checkpoints](#file-checkpoints).
+- The automatic snapshots of `state.db` hold the messages with no masks. See
+  [Backups](#backups).
 
 ## Approval gate for commands
 
@@ -85,7 +89,7 @@ model call. The gate is a port of the Hermes approval flow.
    then guesses the password. Set `SUDO_PASSWORD` in `.env` if the agent must use sudo.
 5. **Gateway self-stop.** In the gateway, the gate blocks a command that stops or restarts the
    gateway process itself. Examples are `systemctl restart tether`, `tether gateway stop`,
-   `pkill tether`, and `tether update --restart`. The stop would cut the turn that runs the
+   `pkill tether`, `tether update --restart`, and `tether update --rollback`. The stop would cut the turn that runs the
    command. A cron run does not get this check.
 6. **Human-only rules.** A command that matches a human-only rule needs the owner to tap
    ✅ Once each time. No mode, grant, or judge lowers this level. See
@@ -1171,6 +1175,13 @@ back in the data folder.
   data files.
 - `tether restore` keeps the replaced data in `<data>/pre-restore-<time>/`. This folder holds
   the data without masks.
+- Tether Agent copies `state.db` by itself into `<data>/snapshots/`: before a migration, and
+  each week in the gateway. These copies have no masks. Each copy has mode 0600, and the
+  folder has mode 0700.
+- The weekly copies rotate after about 2 weeks. A `pre-` copy stays up to 30 days, and the
+  newest `pre-` copy stays until the next one. So a message that the sessions prune removed
+  can stay in a copy until the rotation.
+- `tether backup` does not include `<data>/snapshots/`.
 
 ## Protected paths
 
@@ -1187,6 +1198,10 @@ default.
 - `<data>/skills/` (only `skill_manage` can write there)
 - `<data>/scripts/` (only the user can put cron scripts there)
 - `<data>/backups/` (an archive in it can install skills and scripts on restore)
+- `<data>/snapshots/` (the automatic copies of `state.db` hold every message)
+- `<data>/checkpoints/` (a change to the store can change the files of a later restore)
+- `<data>/update/` (a change to the probation file can put another binary in place at the
+  next start)
 - `<data>/state.db.lock`
 - the shell start files in the home folder: `~/.bashrc`, `~/.bash_profile`, `~/.bash_login`,
   `~/.bash_logout`, `~/.bash_aliases`, `~/.profile`, `~/.zshrc`, `~/.zshenv`, `~/.zprofile`,
@@ -1656,6 +1671,26 @@ In the gateway, Tether Agent deletes the files in `<data>/cache/media/` and
 7 days, and `0` keeps all files. The cleanup runs at start and then each 24 hours
 (`gateway.housekeeping_interval_s`). `tether chat` alone deletes no files.
 
+### Terminal progress in Telegram
+
+A `terminal` call of the main agent that runs for 10 seconds or more sends the last 2 lines
+of its output to the status message. This is a new path of tool output to Telegram. These
+rules keep a secret out of it:
+
+- Tether Agent reads only the last 4 KB of the output. When the 4 KB start in the middle of
+  the output, it drops the first line, because the line can start in the middle of a secret.
+- It removes ANSI codes and other control characters, and it makes the text valid UTF-8.
+- It runs the redactor on the whole text. Then it masks the value of each `NAME=value`
+  assignment as `NAME=***`.
+- It holds back the end of a line with no newline when the end can be the start of a known
+  secret.
+- It drops a `-----BEGIN ... PRIVATE KEY-----` line with no END line after it, and each line
+  after it.
+- It shows at most 2 lines of 80 characters. In a group or a topic, the group mask applies
+  too.
+- `telegram.tool_progress: off` sends no output lines. A subagent, a `background` call, and a
+  call from an `execute_code` script send none.
+
 ## Skill guard
 
 When `skills.guard` is `true` (the default), the skill guard scans skills before the agent uses
@@ -2115,6 +2150,43 @@ Other rules:
 - A signed-in device is the owner. Revoke a lost device at once.
 - A dashboard page can approve a pairing code. That person becomes an owner.
 
+## File checkpoints
+
+`checkpoints.enabled` is `false` by default. When it is `true`, Tether Agent copies the files
+of a project before `write_file`, `patch`, or a destructive `terminal` command changes them.
+
+- The store is one git repository at `<data>/checkpoints/store`, with mode 0700. The folder
+  is a protected path, so the agent tools cannot write it.
+- The store needs `git` 2.32 or later. With an older `git`, Tether Agent takes no checkpoint.
+- A `git` call starts from the child environment of the `terminal` tool, so no bound secret
+  reaches it. Then Tether Agent removes each `GIT_*` variable, and it sets `GIT_DIR`,
+  `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG_GLOBAL=/dev/null`,
+  `GIT_CONFIG_SYSTEM=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, and `GIT_LITERAL_PATHSPECS=1`.
+- Each call has `core.fsmonitor=false`, `core.hooksPath=/dev/null`,
+  `core.excludesFile=/dev/null`, and `core.attributesFile=/dev/null`. The store has an
+  `info/attributes` file that turns off each filter. So no hook, no filter, and no attribute
+  of the project runs.
+- A file list goes to `git` through stdin (`--pathspec-from-file=-`), never on the command line.
+- The store skips `.env*`, `*.pem`, `*.key`, `*.p12`, `*.db`, the SSH keys `id_rsa*`,
+  `id_dsa*`, `id_ecdsa*`, and `id_ed25519*`, `.netrc`, `.npmrc`, `.git-credentials`,
+  `*.tfstate`, and a file over `checkpoints.max_file_size_mb`. It skips the folders of the
+  Hermes list and each folder with a `CACHEDIR.TAG` file.
+- Tether Agent takes no checkpoint of `/`, the home folder, the data folder, the temp folder,
+  a protected path, or a folder that holds one of them.
+- A restore writes files. Before each write, it checks that the real path stays in the
+  project folder and is not a protected path. A file that fails the check is not written.
+- A restore runs only for the owner, and never while a turn, a background subagent, or a
+  cron agent run is active. In `tether chat`, it also never runs while a gateway runs on the same
+  data dir.
+- A restore never deletes a file that the checkpoint did not store: a file over the size limit,
+  or a file in a folder that was a nested git repository or had a `CACHEDIR.TAG` file. It also
+  does not touch a file that the "before rollback" point cannot store now. So the undo can
+  always reverse a restore. A checkpoint made before this rule has no skip list.
+- The file names in the note after a restore come from the disk. The note wraps them as
+  untrusted content.
+- The walk of a project tree stops at the 30-second limit of one checkpoint. A project with
+  more than 500,000 entries, with the excluded ones, gets no checkpoint.
+
 ## Self-update
 
 `tether update` replaces the binary with a release from GitHub.
@@ -2122,9 +2194,11 @@ Other rules:
 - The command downloads the archive from the GitHub release of the repository over HTTPS.
 - It checks the SHA-256 of the archive against `checksums.txt` from the same release.
 - It runs the new binary one time with `version` and compares the output.
-- It replaces the file with one rename in the folder of the binary.
+- It keeps the old binary as `<bin>.prev`, with a hard link or a copy with the same mode.
+  Then it replaces the file with one rename in the folder of the binary.
+- It writes `<data>/update/probation.json` with the old and the new version.
 - It reads `config.yaml` and `.env` only for the `update.*` time limits. A file that does not load
-  gives a warning and the defaults. It never reads `state.db`.
+  gives a warning and the defaults. It never reads `state.db`. It reads and writes the files in `<data>/update/`.
 - It needs write permission on the folder of the binary. A binary in `/usr/local/bin` needs
   `sudo tether update`.
 - A running gateway keeps the old code until a restart. In a terminal, the command asks
@@ -2133,3 +2207,30 @@ Other rules:
   restart the unit, it prints the restart command.
 - The checksum file comes from the same release. The check finds a cut-off or a corrupted
   download. It does not protect against a compromised GitHub account.
+- The systemd unit has three `ExecStartPre` lines with fixed `sh` scripts. During the
+  probation, they count the starts, and at the 4th start they put `<bin>.prev` back. Each
+  script always exits 0, and systemd ignores a fault in it.
+- The service user owns the data dir, so a symlink in `<data>/update/` can point to any file.
+  Thus only the first and the third line read and write the files in `<data>/update/`, and
+  they run as the service user. In a system unit, only the second line runs as root (`-+`),
+  because the folder of the binary can belong to root. It only tests for
+  `<data>/update/probation.swap`, and it never writes in the data dir. It renames only
+  `<bin>`, `<bin>.prev`, and `<bin>.failed`, and it does nothing when one of them is a
+  symlink or a folder. Keep the binary of a system unit in a folder that only root can write.
+- A user unit runs all three lines as the user. The automatic swap then needs a binary folder
+  that the user can write. With a binary in `/usr/local/bin`, the swap fails, and the third
+  line renames `probation.swap` back to `probation.json`. `tether update`, the end of the
+  probation, and `tether update --rollback` remove an old `probation.swap`, so a later start
+  cannot swap a good release back.
+- A unit with the first form of the guard ran one line as root that wrote in the data dir.
+  `tether doctor` and the gateway log warn about it: "The unit has an old rollback guard."
+  Run `tether setup` again to write the new unit.
+- `StartLimitIntervalSec=120` and `StartLimitBurst=5` stop a restart loop. Each start counts:
+  a crash, a `/restart`, `systemctl reload`, and a manual restart. After the limit, run
+  `systemctl --user reset-failed tether` (`sudo systemctl reset-failed tether` for a system
+  unit), and then start the unit again.
+- `LimitCORE=0` stops core dumps, so a crash cannot write a bound secret to the disk.
+- The gateway accepts the versions in `<data>/update/rolled-back.json` only when each is a
+  version string.
+- `tether update --rollback` restarts the gateway. The self-stop rule of the approval gate
+  matches it, like `tether update --restart`.

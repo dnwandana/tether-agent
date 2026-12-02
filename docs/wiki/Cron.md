@@ -207,7 +207,7 @@ zero tokens. Use it for checks that run often.
 The script has these rules:
 
 - The script must be in the `scripts/` folder of the data dir. A relative path starts in that
-  folder. A path outside that folder is refused, because a script job runs with no approval.
+  folder. A path outside that folder is refused, because a script job runs with no approval. Tether Agent resolves each symlink first. A script path that is a symlink, or under one, is refused when its real target is outside the folder. It is allowed when the target is inside the folder.
 - `.sh` and `.bash` files run with `bash`. Other files run with `python3`.
 - The timeout is 120 seconds. `cron.script_timeout_s` changes it.
 - The bot sends stdout word for word, up to 50,000 characters (`cron.script_output_max_chars`). A longer output is cut, and

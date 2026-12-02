@@ -41,10 +41,13 @@ go run ./cmd/tether gen-dashboard-hash       # writes internal/dashboard/dist/.s
 - `internal/app` is the composition root. `app.New` builds config, DB, providers, tools, MCP,
   and the agent. When `acp.enabled` is true, it also builds the ACP manager (`acp.Manager`) and
   its idle reaper, but it starts no adapter process. Only `Options.Gateway` builds the cron scheduler and the background
-  `delegate_task` batches. Only the gateway role runs the skill curator and the sweeps of held
-  memory writes and old notice cards. `App.sweepHeld` runs them in the tick of `cron.Scheduler`,
-  and the curator check runs at most once an hour. `app.New` does no work for them. Only the
-  gateway role polls Telegram.
+  `delegate_task` batches. When `checkpoints.enabled` is true, `app.New` also builds the
+  checkpoint manager (`checkpoint.New`), but it starts no process and makes no folder. Only the
+  gateway role runs the skill curator, the sweeps of held memory writes and old notice cards,
+  the weekly copy of `state.db`, and the prune of the file checkpoints. `App.sweepHeld` runs
+  them in the tick of `cron.Scheduler`. The curator check runs at most once an hour, and the
+  checkpoint prune at most once a day. `app.New` does no work for them. Only the gateway role
+  polls Telegram.
 - `internal/dashboard` is one more gateway channel, `dashboard`. It has its own `net/http`
   server, device sessions, an SSE event hub, and JSON routes. `App.AddDashboard` builds it only
   in the gateway role, and `runGateway` starts the listener.
@@ -79,7 +82,10 @@ go run ./cmd/tether gen-dashboard-hash       # writes internal/dashboard/dist/.s
      requests of the coding agent of `acp_delegate` go through `security.Gate.AskACP`. An MCP tool
      call that is not `read` goes through `security.Gate.CheckMCP` (through
      `tools.MCPApprover`). In read-only mode, `Registry.Dispatch` refuses each call that the
-     read-only allow list does not allow.
+     read-only allow list does not allow. After that check and before `Tool.Run`,
+     `Registry.Dispatch` calls the `tools.Checkpointer` when `checkpoints.enabled` is true. It
+     takes one checkpoint for each project in each turn (`tools.Env.CheckpointTurn`). A failed
+     checkpoint never stops the call.
   6. `provider` streams the answer (`openai`, `anthropic`, or `responses` wire format). Each
      model call goes through a `provider.Chain` from `provider.Set.ChainFor`. The chain order
      is the pinned entry, `primary`, and then `agent.fallback`. The chain goes to the next
@@ -98,6 +104,12 @@ go run ./cmd/tether gen-dashboard-hash       # writes internal/dashboard/dist/.s
   change cards. `skill_reads`, `skill_flags`, and `skill_copies` hold the skill reads, the curator
   flags, and the skill copies. `messages.outside` holds the outside sources of a message.
   `messages.member` is 1 when a member, not an owner, sent the user row.
+  `messages.is_error` and `messages.duration_ms` hold the error flag and the run time of a
+  tool row. Older rows have NULL there, and each reader treats NULL as no data.
+  `approval_log.tool_call_id` links a decision to its tool call. Before a migration of a file
+  that has a schema, `db.migrate` copies `state.db` to `snapshots/pre-<NNN>-<time>.db`. The
+  `kv` key `rollback_note:<session id>` holds the note of a `/rollback` restore until the
+  next turn of that session.
   `Gate.ModeOf` queries `chat_modes` at each decision, so close all rows first. The gateway holds a `flock` on `gateway.lock`.
 - Import rules: `tools` cannot import `agent` (`tools.ChildSpecLite` mirrors
   `agent.ChildSpec`), and `gateway` cannot import `app` (`app` builds `gateway.Deps`).
@@ -111,6 +123,10 @@ go run ./cmd/tether gen-dashboard-hash       # writes internal/dashboard/dist/.s
   `agent`. `app` gives them `memory.History`, `skills.CopyRecorder`, and `skills.CuratorStore`
   from `internal/learn`. `internal/learn` imports only `db`, `memory`, `skills`, `config`,
   `textmatch`, and the standard library. `tools` cannot import `learn`.
+  `internal/checkpoint` imports only `config`, `security`, and the standard library. `tools`
+  reaches it through `tools.Checkpointer`, `agent` through `agent.CheckpointTurns`, and
+  `gateway` through `gateway.CheckpointSource`. `app` sets all three. `internal/issues`
+  imports only `db`, `sessions`, and the standard library.
 - The browser, MCP servers, media programs, and ACP adapters (`claude-agent-acp`,
   `codex-acp`) start on the first call and stop when idle. `app.New` must not do network work, because `TestStartupUnder100ms` measures startup. For
   example, `provider.ModelCache` makes no call before the first `/model <entry>`.
@@ -119,7 +135,8 @@ go run ./cmd/tether gen-dashboard-hash       # writes internal/dashboard/dist/.s
 
 - Keep the system prompt of a session byte-stable. The provider prompt cache needs the same
   bytes. `agent.PromptCache` keys a prompt by session, model override, prompt override,
-  compaction count, MCP generation, and mode. Memory and skill edits do not change a prompt that already exists.
+  compaction count, MCP generation, and mode. Memory and skill edits do not change a prompt that already exists. The note after a `/rollback` restore goes in front of the next
+  user message, not into the system prompt.
 - A new tool implements `tools.Tool` and registers in `App.registerTools` (or
   `registerDelegation`). Then do these steps:
   1. Put the tool in a toolset from `internal/tools/toolsets.go`. A new set also goes into

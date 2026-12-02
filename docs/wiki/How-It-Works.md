@@ -727,6 +727,19 @@ in name order when the program opens the database:
 - `007_cron_runs.sql` adds the `cron_runs` table and `cron_jobs.fail_streak`.
 - `008_chat_modes_log.sql` adds the `chat_modes` and `approval_log` tables.
 - `009_approval_grants.sql` adds the `approval_grants` table. It removes the old Always table.
+- `010_secret_pins.sql` adds the `secret_pins` table.
+- `011_held_sends.sql` adds the `held_sends` table.
+- `012_cron_draft_only.sql` adds `cron_jobs.draft_only`.
+- `013_cron_attention.sql` adds the error, pause, watch, and cost columns of `cron_jobs` and
+  `cron_runs`.
+- `014_dashboard.sql` adds the `dashboard_sessions` and `dashboard_codes` tables.
+- `015_memory_learning.sql` adds the memory and skill learning tables, and
+  `messages.outside` and `messages.member`.
+- `016_tool_results.sql` adds `messages.is_error`, `messages.duration_ms`, and
+  `approval_log.tool_call_id`.
+
+Before it applies a migration to a database that has a schema, Tether Agent copies the file
+to `snapshots/pre-<NNN>-<time>.db` in the data dir.
 
 Do not run a second query while the rows of a query are open. The database has one connection,
 so the second query waits for ever.
@@ -734,21 +747,21 @@ so the second query waits for ever.
 | Table | Content |
 |---|---|
 | `sessions` | One row for each session: kind, key, title, model pin, prompt override, and reasoning effort. |
-| `messages` | Each message, with tool calls, reasoning, token counts, latency, cost, model, and provider entry. |
+| `messages` | Each message, with tool calls, reasoning, token counts, latency, cost, model, and provider entry. A tool row also has the error flag `is_error` and the run time `duration_ms`. Older rows have NULL there. |
 | `messages_fts` | The full text index for `session_search`. |
 | `compactions` | The summaries that replace ranges of messages. |
 | `cron_jobs` | The scheduled jobs. |
 | `cron_runs` | The last runs of each cron job. |
 | `approval_grants` | The Always answers of the approval gate: one rule, one command text, one workdir, and the same programs. |
 | `chat_modes` | The `/mode` value of each chat or topic. No row means guarded. |
-| `approval_log` | One row for each decision of the approval gate on a request that matched a rule. The gateway deletes old rows. |
+| `approval_log` | One row for each decision of the approval gate on a request that matched a rule, with the `tool_call_id` of the tool call. The gateway deletes old rows. |
 | `pairing` | Telegram pairing codes and approved users. |
 | `active_session` | The current session of each session key. |
 | `delegation_batches` | Background `delegate_task` batches. |
 | `turn_markers` | The running turns, so that a restart can continue them. |
 | `goals` | The goal of each session: the text, the status, the turns, the contract, the gates, and the wait. |
 | `acp_sessions` | The ACP session id of each session and coding agent, so that a later `acp_delegate` call can continue it. |
-| `kv` | Small values, for example the Telegram update offset, the home chat, and the names of the Telegram chats and topics. |
+| `kv` | Small values, for example the Telegram update offset, the home chat, the names of the Telegram chats and topics, the clean stop mark of the gateway, and the note after a `/rollback` restore. |
 
 ## Cost tracking
 
@@ -781,6 +794,7 @@ To see the usage, use one of these commands:
 
 - `tether usage [today|7d|30d|all]` in a terminal.
 - `/usage [today|7d|30d|all|session]` in a chat.
+- `/trace [N]` in a chat shows the time and the cost of one finished turn of the session.
 
 A range counts all chats and all groups. `all` counts all stored usage. `session` counts
 the current session and its hidden child sessions at each depth: the `delegate_task`
