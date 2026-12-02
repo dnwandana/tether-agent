@@ -183,6 +183,49 @@ func TestScriptOutsideScriptsDirRefused(t *testing.T) {
 	}
 }
 
+func TestScriptSymlinkOutsideNamesTarget(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "scripts")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(root, "evil.sh")
+	if err := os.WriteFile(outside, []byte("true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.sh")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	target, err := filepath.EvalSymlinks(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = ResolveScript("link.sh", dir)
+	want := "cron: script " + link + " is a symlink to " + target + ", which is outside the scripts folder " + dir +
+		". Put the script file itself in that folder"
+	if err == nil || err.Error() != want {
+		t.Fatalf("got %v\nwant %s", err, want)
+	}
+	// A path that is not a symlink keeps the text of today.
+	_, err = ResolveScript("../evil.sh", dir)
+	want = "cron: script " + outside + " is outside the scripts folder " + dir + ". Put the script in that folder"
+	if err == nil || err.Error() != want {
+		t.Fatalf("got %v\nwant %s", err, want)
+	}
+	// A symlink to a file in the folder is valid.
+	inside := filepath.Join(dir, "real.sh")
+	if err := os.WriteFile(inside, []byte("true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(inside, filepath.Join(dir, "ok.sh")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveScript("ok.sh", dir); err != nil {
+		t.Fatal("a symlink in the folder must stay valid:", err)
+	}
+}
+
 func TestEnvHasNoSecrets(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "sk-test-not-for-children")
 	t.Setenv("TETHER_TEST_PLAIN", "visible")

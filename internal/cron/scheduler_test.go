@@ -1227,3 +1227,70 @@ func TestRunEndAfterTheRecord(t *testing.T) {
 		s.TickOnce(ctx) // must not panic
 	})
 }
+
+func TestActiveRunsCountsAgentRuns(t *testing.T) {
+	s, clk := scheduler(t)
+	s.MaxParallel = 2
+	s.turn.gate = make(chan struct{})
+	s.turn.started = make(chan string, 4)
+	mustCreate(t, s.Store, Job{Name: "a", Schedule: "30m", Prompt: "x", Enabled: true})
+	mustCreate(t, s.Store, Job{Name: "b", Schedule: "30m", Prompt: "x", Enabled: true})
+	if n := s.ActiveRuns(); n != 0 {
+		t.Fatalf("an idle scheduler has %d active runs", n)
+	}
+	clk.t = clk.t.Add(31 * time.Minute)
+	done := make(chan struct{})
+	go func() { s.TickOnce(ctx); close(done) }()
+	<-s.turn.started
+	<-s.turn.started
+	if n := s.ActiveRuns(); n != 2 {
+		t.Fatalf("got %d active runs, want 2", n)
+	}
+	close(s.turn.gate)
+	<-done
+	if n := s.ActiveRuns(); n != 0 {
+		t.Fatalf("got %d active runs after the end, want 0", n)
+	}
+}
+
+func TestActiveRunsSkipsScriptOnlyJobs(t *testing.T) {
+	s, clk := scheduler(t)
+	tmp := t.TempDir()
+	mark, release := filepath.Join(tmp, "mark"), filepath.Join(tmp, "release")
+	script := "touch '" + mark + "'\nwhile [ ! -f '" + release + "' ]; do sleep 0.05; done\necho done\n"
+	if err := os.WriteFile(filepath.Join(s.Runner.ScriptsDir, "wait.sh"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mustCreate(t, s.Store, Job{Name: "w", Schedule: "30m", Script: "wait.sh", NoAgent: true, Enabled: true})
+	clk.t = clk.t.Add(31 * time.Minute)
+	done := make(chan struct{})
+	go func() { s.TickOnce(ctx); close(done) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(mark); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the script did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := s.ActiveRuns(); n != 0 {
+		t.Fatalf("a script-only run counts as %d active runs, want 0", n)
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+}
+
+func TestActiveRunsGoesDownAfterAPanic(t *testing.T) {
+	s, clk := scheduler(t)
+	s.Runner.Turn = func(context.Context, CronTurn) (TurnOutput, error) { panic("boom") }
+	mustCreate(t, s.Store, Job{Name: "p", Schedule: "30m", Prompt: "x", Enabled: true})
+	clk.t = clk.t.Add(31 * time.Minute)
+	s.TickOnce(ctx)
+	if n := s.ActiveRuns(); n != 0 {
+		t.Fatalf("got %d active runs after a panic, want 0", n)
+	}
+}

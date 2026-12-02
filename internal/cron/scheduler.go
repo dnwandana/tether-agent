@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -97,6 +98,9 @@ type Scheduler struct {
 	// two ticks that overlap start one check.
 	briefMu   sync.Mutex
 	briefBusy bool
+	// agentRuns is the number of runs with an agent turn that run now. /rollback reads it
+	// through ActiveRuns.
+	agentRuns atomic.Int64
 }
 
 // BriefKVKey is the kv key with the date of the window start of the last daily status.
@@ -577,6 +581,10 @@ func (s *Scheduler) noteMark(id string, err error) {
 // run calls Runner.Run. A panic becomes an error outcome, so one job cannot stop the
 // scheduler.
 func (s *Scheduler) run(ctx context.Context, j Job, manual bool) (o RunOutcome) {
+	if !j.NoAgent {
+		s.agentRuns.Add(1)
+		defer s.agentRuns.Add(-1)
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			s.log().Error("cron job panic", "job", j.ID, "panic", fmt.Sprint(r))
@@ -589,6 +597,12 @@ func (s *Scheduler) run(ctx context.Context, j Job, manual bool) (o RunOutcome) 
 			ErrKey: "no runner", Manual: manual}
 	}
 	return s.Runner.Run(ctx, j, manual)
+}
+
+// ActiveRuns returns the number of cron runs with an agent turn that run now. A script-only
+// job does not count.
+func (s *Scheduler) ActiveRuns() int {
+	return int(s.agentRuns.Load())
 }
 
 // applyMissed applies the missed-run rule to the jobs that came due while the process was

@@ -125,6 +125,11 @@ func ResolveScript(path, scriptsDir string) (string, error) {
 		return "", fmt.Errorf("cron: script %s: %w", p, err)
 	}
 	if rel, err := filepath.Rel(realDir, real); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		// A symlink in the folder hides its target, so the text names the target.
+		if li, err := os.Lstat(p); err == nil && li.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("cron: script %s is a symlink to %s, which is outside the scripts folder %s. "+
+				"Put the script file itself in that folder", p, real, dir)
+		}
 		return "", fmt.Errorf("cron: script %s is outside the scripts folder %s. Put the script in that folder", p, dir)
 	}
 	return p, nil
