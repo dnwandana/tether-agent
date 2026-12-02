@@ -447,6 +447,36 @@ func TestRunUsesTag(t *testing.T) {
 	binIs(t, bin, "newbin")
 }
 
+func TestRunSkipsAListedRelease(t *testing.T) {
+	srv, dl := fakeRelease(t, "0.5.0", []byte("newbin"), false)
+	bin := writeFakeBinary(t, "old")
+	for _, check := range []bool{false, true} {
+		res, err := newTestUpdater(srv, bin, "0.4.0", nil).Run(context.Background(), Options{Check: check, Skip: []string{"v0.5.0"}})
+		if err != nil || res.State != StateSkipped || res.Available != "0.5.0" {
+			t.Fatal(check, res, err)
+		}
+	}
+	if n := dl.Load(); n != 0 {
+		t.Fatalf("%d downloads, want 0", n)
+	}
+	binIs(t, bin, "old")
+	// A list without the release changes nothing.
+	res, err := newTestUpdater(srv, bin, "0.4.0", nil).Run(context.Background(), Options{Check: true, Skip: []string{"0.4.9"}})
+	if err != nil || res.State != StateNewer {
+		t.Fatal(res, err)
+	}
+	// An explicit tag installs a listed release.
+	res, err = newTestUpdater(srv, bin, "0.4.0", nil).Run(context.Background(), Options{Tag: "0.5.0", Skip: []string{"0.5.0"}})
+	if err != nil || res.State != StateUpdated {
+		t.Fatal(res, err)
+	}
+	binIs(t, bin, "newbin")
+	fileIsPrev := PrevPath(bin)
+	if b, err := os.ReadFile(fileIsPrev); err != nil || string(b) != "old" {
+		t.Fatalf(".prev = %q, %v", b, err)
+	}
+}
+
 func TestRunSendsUserAgent(t *testing.T) {
 	srv, _ := fakeRelease(t, "0.5.0", []byte("newbin"), false)
 	var mu sync.Mutex

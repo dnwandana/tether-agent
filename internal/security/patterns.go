@@ -201,7 +201,8 @@ var GatewaySelfPatterns = []Pattern{
 	newPattern("gateway_self_tether_gateway", "stop/restart own gateway via tether gateway", `\btether\s+gateway\s+(?:stop|restart)\b`),
 	newPattern("gateway_self_kill", "kill own gateway process",
 		`\b(?:pkill|killall)\b[^\n;&|]*\btether\b|\bkill\b[^\n]*(?:\$\(|`+"`"+`)\s*pgrep\b[^\n)`+"`"+`]*\btether\b`),
-	newPattern("gateway_self_update_restart", "tether update --restart inside the gateway", `\btether\s+update\b[^\n;&|]*\s--restart\b`),
+	newPattern("gateway_self_update_restart", "tether update --restart or --rollback inside the gateway",
+		`\btether\s+update\b[^\n;&|]*\s--(?:restart|rollback)\b`),
 }
 
 // MatchGatewaySelf returns the first self-kill rule that matches cmd.

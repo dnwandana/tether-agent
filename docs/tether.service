@@ -3,9 +3,16 @@
 [Unit]
 Description=tether gateway
 After=network-online.target
+# After 5 starts in 120 s, systemd stops the restarts and the unit is failed.
+StartLimitIntervalSec=120
+StartLimitBurst=5
 
 [Service]
 Type=simple
+# The rollback guard: after 3 failed starts of a new release, the next start puts the old binary back.
+ExecStartPre=-/bin/sh -c 'u="$$2/update"; [ -f "$$u/probation.json" ] || exit 0; n=$$(cat "$$u/probation.count" 2>/dev/null); case "$$n" in ""|*[!0-9]*) n=0;; esac; n=$$((n+1)); echo "$$n" > "$$u/probation.count"; if [ "$$n" -ge 4 ] && [ -f "$$1.prev" ]; then mv -f "$$u/probation.json" "$$u/probation.swap"; fi; exit 0' tether-guard /usr/local/bin/tether /home/YOUR_USER/.tether
+ExecStartPre=-/bin/sh -c 'b="$$1"; if [ ! -f "$$2/update/probation.swap" ] || [ ! -f "$$b.prev" ]; then exit 0; fi; for f in "$$b" "$$b.prev" "$$b.failed"; do if [ -L "$$f" ] || [ -d "$$f" ]; then exit 0; fi; done; mv -f "$$b" "$$b.failed" 2>/dev/null; mv -f "$$b.prev" "$$b"; exit 0' tether-guard /usr/local/bin/tether /home/YOUR_USER/.tether
+ExecStartPre=-/bin/sh -c 'u="$$2/update"; [ -f "$$u/probation.swap" ] || exit 0; if [ -f "$$1.prev" ]; then mv -f "$$u/probation.swap" "$$u/probation.json"; exit 0; fi; mv -f "$$u/probation.swap" "$$u/rolled-back.json"; rm -f "$$u/probation.count"; exit 0' tether-guard /usr/local/bin/tether /home/YOUR_USER/.tether
 ExecStart=/usr/local/bin/tether gateway --data-dir /home/YOUR_USER/.tether --log-stderr
 ExecReload=/bin/kill -USR1 $MAINPID
 Restart=on-failure
@@ -14,6 +21,8 @@ RestartForceExitStatus=75
 SuccessExitStatus=75
 TimeoutStopSec=210
 KillMode=mixed
+# No core dump, so a crash cannot write a secret to the disk.
+LimitCORE=0
 Environment=TZ=UTC
 
 [Install]

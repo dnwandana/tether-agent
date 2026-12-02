@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -12,8 +13,10 @@ import (
 const defaultStopTimeoutS = 90
 
 // UnitProblems returns one sentence for each part of the unit text that is too old for the
-// restart. The order is the stop timeout, ExecReload, exit status 75, and KillMode. The
-// result is empty for a current unit. drainS is the drain time in seconds.
+// restart or the rollback guard. The order is the stop timeout, ExecReload, exit status 75,
+// KillMode, and the rollback guard. A unit with no guard and a unit with an old guard get
+// different sentences. The result is empty for a current unit. drainS is the
+// drain time in seconds.
 func UnitProblems(text string, drainS int) []string {
 	svc := serviceKeys(text)
 	var out []string
@@ -34,6 +37,12 @@ func UnitProblems(text string, drainS int) []string {
 	}
 	if svc["KillMode"] != "mixed" {
 		out = append(out, "The unit has no KillMode=mixed, so systemd stops the running tool commands at the start of the drain.")
+	}
+	switch guardOf(text) {
+	case guardNone:
+		out = append(out, "The unit has no rollback guard (ExecStartPre and StartLimitBurst), so a release that cannot start restarts forever.")
+	case guardOld:
+		out = append(out, "The unit has an old rollback guard. In a system unit, the old guard writes in the data folder as root.")
 	}
 	return out
 }
@@ -133,22 +142,49 @@ func (d *Doctor) checkRoot() []Check {
 }
 
 // serviceKeys returns the Key=Value pairs of the [Service] section. The last value wins.
-func serviceKeys(text string) map[string]string {
+func serviceKeys(text string) map[string]string { return sectionKeys(text, "Service") }
+
+// sectionKeys returns the Key=Value pairs of one section, for example "Unit". The last
+// value wins.
+func sectionKeys(text, section string) map[string]string {
 	out := map[string]string{}
-	inService := false
+	eachKey(text, section, func(k, v string) { out[k] = v })
+	return out
+}
+
+// sectionValues returns each value of key in one section, in order. An empty value clears
+// the list, as in systemd.
+func sectionValues(text, section, key string) []string {
+	var out []string
+	eachKey(text, section, func(k, v string) {
+		if k != key {
+			return
+		}
+		if v == "" {
+			out = nil
+			return
+		}
+		out = append(out, v)
+	})
+	return out
+}
+
+// eachKey calls fn for each Key=Value line of the named section. A section can come more
+// than one time. A line that is empty or starts with # or ; is a comment.
+func eachKey(text, section string, fn func(k, v string)) {
+	in := false
 	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSpace(line)
 		switch {
 		case line == "" || line[0] == '#' || line[0] == ';':
 		case line[0] == '[':
-			inService = line == "[Service]"
-		case inService:
+			in = line == "["+section+"]"
+		case in:
 			if k, v, found := strings.Cut(line, "="); found {
-				out[strings.TrimSpace(k)] = strings.TrimSpace(v)
+				fn(strings.TrimSpace(k), strings.TrimSpace(v))
 			}
 		}
 	}
-	return out
 }
 
 // hasStatus75 reports whether a list of exit statuses holds 75.
@@ -159,6 +195,50 @@ func hasStatus75(v string) bool {
 		}
 	}
 	return false
+}
+
+// guardKind is the state of the rollback guard of a unit.
+type guardKind int
+
+const (
+	// guardNone is a unit with no StartLimitBurst in [Unit] or no tether-guard line.
+	guardNone guardKind = iota
+	// guardOld is a unit with tether-guard lines that are not the lines of unitText, for
+	// example the one guard line of an older release.
+	guardOld
+	// guardCurrent is a unit with the guard lines that unitText writes.
+	guardCurrent
+)
+
+// guardOf returns the state of the rollback guard of the unit. The guard is current when
+// the tether-guard lines of [Service] run the scripts of guardScripts, in that order, and
+// only the swap line can have the + prefix. A line with + runs as root, and only the swap
+// line is safe as root.
+func guardOf(text string) guardKind {
+	if sectionKeys(text, "Unit")["StartLimitBurst"] == "" {
+		return guardNone
+	}
+	var found []int
+	for _, v := range sectionValues(text, "Service", "ExecStartPre") {
+		if !slices.Contains(strings.Fields(v), "tether-guard") {
+			continue
+		}
+		idx := slices.IndexFunc(guardScripts[:], func(script string) bool {
+			return strings.Contains(v, "'"+strings.ReplaceAll(script, "$", "$$")+"'")
+		})
+		prefix := v[:len(v)-len(strings.TrimLeft(v, "-+!@:|"))]
+		if idx < 0 || idx != guardRoot && strings.Contains(prefix, "+") {
+			idx = -1
+		}
+		found = append(found, idx)
+	}
+	switch {
+	case len(found) == 0:
+		return guardNone
+	case slices.Equal(found, []int{0, 1, 2}):
+		return guardCurrent
+	}
+	return guardOld
 }
 
 // parseTimeSpan parses a systemd time span in seconds. The value is a plain number or a sum

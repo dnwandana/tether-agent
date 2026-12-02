@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,15 @@ func fixedTZ(t *testing.T, tz string) {
 	old := hostTZ
 	hostTZ = func() string { return tz }
 	t.Cleanup(func() { hostTZ = old })
+}
+
+// noSymlinks makes realBinPath return its argument, so the unit text does not depend on
+// the links of the test host.
+func noSymlinks(t *testing.T) {
+	t.Helper()
+	old := realBinPath
+	realBinPath = func(p string) string { return p }
+	t.Cleanup(func() { realBinPath = old })
 }
 
 func TestUnitText(t *testing.T) {
@@ -91,6 +101,7 @@ func TestEnableHint(t *testing.T) {
 
 func TestExampleUnitMatchesGenerator(t *testing.T) {
 	fixedTZ(t, exampleTZ)
+	noSymlinks(t)
 	b, err := os.ReadFile("../../docs/tether.service")
 	if err != nil {
 		t.Fatal(err)
@@ -147,6 +158,109 @@ func TestUnitTextRestartLines(t *testing.T) {
 		if !strings.Contains(u, want) {
 			t.Fatalf("no %q in\n%s", want, u)
 		}
+	}
+}
+
+// guardLinesFor returns the ExecStartPre lines of the guard for a binary and a data dir. swap is
+// the prefix of the swap line.
+func guardLinesFor(swap, bin, data string) string {
+	var out strings.Builder
+	for i, script := range []string{guardCount, guardSwap, guardFinish} {
+		prefix := "-"
+		if i == 1 {
+			prefix = swap
+		}
+		fmt.Fprintf(&out, "ExecStartPre=%s/bin/sh -c '%s' tether-guard %s %s\n",
+			prefix, strings.ReplaceAll(script, "$", "$$"), bin, data)
+	}
+	return out.String()
+}
+
+func TestUnitTextGuardLines(t *testing.T) {
+	fixedTZ(t, "UTC")
+	noSymlinks(t)
+	u := UnitText("/usr/local/bin/tether", "/home/user/.tether", 180)
+	for _, want := range []string{
+		"[Unit]\nDescription=tether gateway\nAfter=network-online.target\n" +
+			"# After 5 starts in 120 s, systemd stops the restarts and the unit is failed.\n" +
+			"StartLimitIntervalSec=120\nStartLimitBurst=5\n\n[Service]\nType=simple\n" +
+			"# The rollback guard: after 3 failed starts of a new release, the next start puts the old binary back.\n" +
+			guardLinesFor("-", "/usr/local/bin/tether", "/home/user/.tether") +
+			"ExecStart=/usr/local/bin/tether gateway --data-dir /home/user/.tether --log-stderr\n",
+		"KillMode=mixed\n# No core dump, so a crash cannot write a secret to the disk.\nLimitCORE=0\nEnvironment=TZ=UTC\n",
+	} {
+		if !strings.Contains(u, want) {
+			t.Fatalf("no %q in\n%s", want, u)
+		}
+	}
+	// systemd gives $$1 to sh as $1. A quote, a backslash, or a % would need more escapes.
+	for _, script := range guardScripts {
+		if !strings.Contains(u, "-c '"+strings.ReplaceAll(script, "$", "$$")+"'") || strings.ContainsAny(script, "'\\%`") {
+			t.Fatal(script)
+		}
+	}
+	if !strings.Contains(u, `-c 'u="$$2/update"; `) {
+		t.Fatal(u)
+	}
+	if strings.Contains(u, "-+/bin/sh") || strings.Contains(u, "runs as root") {
+		t.Fatal("a user unit must not get the + prefix")
+	}
+}
+
+// TestUnitTextGuardSystemUnit checks the + prefix: the bin folder can belong to root while
+// the service runs as the user. Only the swap line gets it, because the other lines write in
+// the data folder, which the user owns.
+func TestUnitTextGuardSystemUnit(t *testing.T) {
+	noSymlinks(t)
+	u := unitText("/usr/local/bin/tether", "/d", "UTC", "tether", 180)
+	want := "User=tether\n" +
+		"# The rollback guard: after 3 failed starts of a new release, the next start puts the old binary back.\n" +
+		"# Only the second line runs as root. It changes only the binary files, not the data folder.\n" +
+		guardLinesFor("-+", "/usr/local/bin/tether", "/d") +
+		"ExecStart="
+	if !strings.Contains(u, want) {
+		t.Fatalf("no %q in\n%s", want, u)
+	}
+	if n := strings.Count(u, "-+/bin/sh"); n != 1 {
+		t.Fatalf("%d lines run as root, want 1", n)
+	}
+}
+
+// TestUnitTextGuardRealPath checks that the guard gets the real path of a linked binary, with
+// the escapes of systemdArg, and that ExecStart keeps the given path.
+func TestUnitTextGuardRealPath(t *testing.T) {
+	fixedTZ(t, "UTC")
+	dir := t.TempDir()
+	real := filepath.Join(dir, "my tools", "tether")
+	if err := os.MkdirAll(filepath.Dir(real), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(real, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "tether")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := filepath.EvalSymlinks(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := UnitText(link, "/home/user/100%/data", 180)
+	for _, want := range []string{
+		guardLinesFor("-", systemdArg(resolved), "/home/user/100%%/data"),
+		"ExecStart=" + systemdArg(link) + " gateway --data-dir /home/user/100%%/data --log-stderr\n",
+	} {
+		if !strings.Contains(u, want) {
+			t.Fatalf("no %q in\n%s", want, u)
+		}
+	}
+	if !strings.Contains(guardLinesFor("-", systemdArg(resolved), "d"), `tether-guard "`) {
+		t.Fatal("a path with a space must go in double quotes")
+	}
+	// A path that does not exist stays as it is.
+	if u := UnitText("/missing/tether", "/d", 180); strings.Count(u, "' tether-guard /missing/tether /d\n") != 3 {
+		t.Fatal(u)
 	}
 }
 

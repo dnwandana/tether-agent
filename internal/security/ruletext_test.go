@@ -19,6 +19,7 @@ func TestRuleText(t *testing.T) {
 		{"recursive_delete_home_directory", "recursive delete of home directory", true},
 		{"human_only_password_change", "password change", true},
 		{"gateway_self_kill", "kill own gateway process", true},
+		{"gateway_self_update_restart", "tether update --restart or --rollback inside the gateway", true},
 		{"protected_path_write_srv_x_env", "write to protected path /srv/x/.env", true},
 		{"old_rule_x", "", false},
 		{"", "", false},

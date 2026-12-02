@@ -610,6 +610,9 @@ func TestGatewaySelfPatterns(t *testing.T) {
 		"kill $(pgrep tether)":                              "gateway_self_kill",
 		"kill `pgrep -f tether`":                            "gateway_self_kill",
 		"tether update --restart":                           "gateway_self_update_restart",
+		"tether update --rollback":                          "gateway_self_update_restart",
+		"sudo tether update --data-dir /srv/t --rollback":   "gateway_self_update_restart",
+		"tether update --rollback --no-restart":             "gateway_self_update_restart",
 	}
 	for cmd, id := range hit {
 		if p, ok := MatchGatewaySelf(cmd); !ok || p.ID != id {
@@ -618,12 +621,15 @@ func TestGatewaySelfPatterns(t *testing.T) {
 	}
 	for _, cmd := range []string{
 		"systemctl --user reload tether", "systemctl restart nginx", "systemctl --user restart tether-backup",
-		"tether update", "tether update --no-restart", "systemctl --user status tether",
+		"tether update", "tether update --no-restart", "tether update --check", "tether update --tag v0.27.0", "systemctl --user status tether",
 		`bash -c "systemctl --user reload tether"`, `systemctl --user restart "tether-backup"`,
 	} {
 		if p, ok := MatchGatewaySelf(cmd); ok {
 			t.Fatalf("%q matched %s", cmd, p.ID)
 		}
+	}
+	if p, ok := MatchDangerous("tether update --rollback"); !ok || p.ID != "tether_update" {
+		t.Fatalf("the dangerous rule must match --rollback: %v %v", p.ID, ok)
 	}
 }
 

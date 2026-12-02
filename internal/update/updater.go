@@ -22,6 +22,7 @@ const (
 	StateSame                     // the versions are equal
 	StateAhead                    // this binary is newer than the release
 	StateDev                      // a dev build with --check
+	StateSkipped                  // the newest release is on the skip list; nothing was installed
 )
 
 // versionTimeout is the longest time that "<candidate> version" can run.
@@ -52,6 +53,9 @@ type Options struct {
 	Tag   string // "" means the newest release
 	Check bool   // report only; never download
 	Force bool   // install also when the versions are equal or Current is dev
+	// Skip lists the versions that were rolled back. With no Tag, a listed release gives
+	// StateSkipped and installs nothing. An explicit Tag installs a listed release.
+	Skip []string
 }
 
 // Result is the outcome of Updater.Run.
@@ -88,6 +92,10 @@ func (u *Updater) Run(ctx context.Context, o Options) (Result, error) {
 	state, err := compareRelease(u.Current, rel.Version)
 	if err != nil {
 		return res, err
+	}
+	if o.Tag == "" && state == StateNewer && listed(o.Skip, rel.Version) {
+		res.State = StateSkipped
+		return res, nil
 	}
 	if o.Check {
 		res.State = state
@@ -189,6 +197,17 @@ func (u *Updater) fetch(ctx context.Context, tag string) (Release, error) {
 		tag = "v" + tag
 	}
 	return c.Tag(ctx, tag)
+}
+
+// listed reports whether a version of list equals v. A version that does not parse
+// matches nothing.
+func listed(list []string, v string) bool {
+	for _, s := range list {
+		if n, err := Compare(s, v); err == nil && n == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // compareRelease gives the state of the current version against the release version.
