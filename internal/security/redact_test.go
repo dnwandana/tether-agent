@@ -145,6 +145,15 @@ func TestHermesKnownPrefixes(t *testing.T) {
 	})
 }
 
+func TestRedactOpenCodeKey(t *testing.T) {
+	runRedactCases(t, []redactCase{
+		{name: "bare", in: "key oc_sk_1a2b3c4d5e6f7a8b9c0d here", gone: []string{"1a2b3c4d5e6f7a8b"}, kept: []string{"oc_sk_", " here"}, hasMask: true},
+		{name: "yaml api_key", in: "api_key: oc_sk_1a2b3c4d5e6f7a8b9c0d", gone: []string{"1a2b3c4d5e6f7a8b"}},
+		{name: "inside a word", in: "the doc_sk_abcdefghijklmnop file", same: true},
+		{name: "too short", in: "oc_sk_abc is short", same: true},
+	})
+}
+
 func TestPrefixBoundaries(t *testing.T) {
 	runRedactCases(t, []redactCase{
 		// A prefix inside a longer word is not a key.

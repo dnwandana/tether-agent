@@ -75,6 +75,7 @@ var prefixPatterns = []string{
 	`mem0_[A-Za-z0-9]{10,}`,        // Mem0 Platform API key
 	`brv_[A-Za-z0-9]{10,}`,         // ByteRover API key
 	`xai-[A-Za-z0-9]{30,}`,         // xAI (Grok) API key
+	`oc_sk_[A-Za-z0-9_-]{10,}`,     // OpenCode Console key (not in Hermes)
 }
 
 var (
