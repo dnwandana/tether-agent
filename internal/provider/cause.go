@@ -3,6 +3,7 @@ package provider
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -48,6 +49,12 @@ func RejectsEffort(err error) bool {
 		}
 	}
 	return false
+}
+
+// isStatus returns true when err wraps an HTTPStatusError whose code is one of codes.
+func isStatus(err error, codes ...int) bool {
+	var se *HTTPStatusError
+	return errors.As(err, &se) && slices.Contains(codes, se.Code)
 }
 
 // ShortCause returns a short cause for err: "HTTP <code>", "no

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -175,5 +176,67 @@ func TestWithNotify(t *testing.T) {
 	}
 	if notifyFrom(WithNotify(nctx, nil)) != nil {
 		t.Fatal("a nil function does not clear")
+	}
+}
+
+// The OpenCode bodies have their own classes. The match ignores case.
+func TestClassifyOpenCode(t *testing.T) {
+	const (
+		goLimit  = `{"type":"error","error":{"type":"GoUsageLimitError","message":"Go usage limit exceeded"},"metadata":{"limitName":"5 hour"}}`
+		budget   = `{"type":"error","error":{"type":"BudgetLimitError","message":"A budget policy for this model has been reached"},"metadata":{"coverage":"%s","resetsAt":"2026-12-05T15:00:00Z"}}`
+		credit   = `{"type":"error","error":{"type":"CreditLimitExceeded","message":"No credits left"}}`
+		upstream = `{"type":"error","error":{"type":"server_error","message":"Upstream request failed: Rate limit exceeded."}}`
+	)
+	cases := []struct {
+		name string
+		err  error
+		want Class
+	}{
+		{"go limit, no retry-after", apiErr(429, goLimit, "", 0), ClassQuota},
+		{"go limit, retry-after 30 s", apiErr(429, goLimit, "", 30*time.Second), ClassQuota},
+		{"go limit, lower case", apiErr(429, strings.ToLower(goLimit), "", 0), ClassQuota},
+		{"budget, coverage all", apiErr(429, fmt.Sprintf(budget, "all"), "", 0), ClassQuota},
+		{"budget, upper case", apiErr(429, strings.ToUpper(fmt.Sprintf(budget, "all")), "", 0), ClassQuota},
+		{"budget, coverage all with spaces", apiErr(429, `{"error":{"type":"BudgetLimitError"},"metadata": {"coverage": "all"}}`, "", 0), ClassQuota},
+		{"budget, coverage models", apiErr(429, fmt.Sprintf(budget, "models"), "", 0), ClassNextEntry},
+		{"credit limit", apiErr(402, credit, "", 0), ClassQuota},
+		{"credit limit, upper case", apiErr(402, strings.ToUpper(credit), "", 0), ClassQuota},
+		{"upstream throttle", apiErr(429, upstream, "", 45*time.Second), ClassRetry},
+		{"go token on 400", fmt.Errorf("provider p: %w", &HTTPStatusError{Code: 400, Body: goLimit}), ClassStop},
+		{"402 with another body", apiErr(402, `{"error":"payment required"}`, "", 0), ClassNextEntry},
+	}
+	for _, c := range cases {
+		if got := Classify(c.err, false); got != c.want {
+			t.Errorf("%s: got %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+func TestQuotaOf(t *testing.T) {
+	reset := time.Unix(10000, 0)
+	quota := &ClassedError{Entry: "primary", Class: ClassQuota, ResetAt: reset, Err: apiErr(429, "limit", "", 0)}
+	noReset := &ClassedError{Entry: "primary", Class: ClassQuota, Err: apiErr(429, "limit", "", 0)}
+	retry := &ClassedError{Entry: "fallback", Class: ClassRetry, Err: apiErr(503, "down", "", 0)}
+	wrap := func(err error) error { return fmt.Errorf("agent: the model call to primary failed: %w", err) }
+	cases := []struct {
+		name  string
+		err   error
+		entry string
+		reset time.Time
+		ok    bool
+	}{
+		{"quota with reset", wrap(errors.Join(quota)), "primary", reset, true},
+		{"quota with no reset", wrap(noReset), "primary", time.Time{}, true},
+		{"quota and another entry", wrap(errors.Join(quota, retry)), "", time.Time{}, false},
+		{"two quota errors", errors.Join(quota, noReset), "", time.Time{}, false},
+		{"not a quota", wrap(errors.Join(retry)), "", time.Time{}, false},
+		{"no classed error", apiErr(429, "limit", "", 0), "", time.Time{}, false},
+		{"nil", nil, "", time.Time{}, false},
+	}
+	for _, c := range cases {
+		entry, at, ok := QuotaOf(c.err)
+		if entry != c.entry || !at.Equal(c.reset) || ok != c.ok {
+			t.Errorf("%s: got %q %v %v", c.name, entry, at, ok)
+		}
 	}
 }

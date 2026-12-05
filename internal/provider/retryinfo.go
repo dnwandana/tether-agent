@@ -32,6 +32,9 @@ var codeRE = regexp.MustCompile(`"code"\s*:\s*"?(\d{4})(?:[^\d]|$)`)
 // resetRE finds the text that comes after "reset at" or "resets at".
 var resetRE = regexp.MustCompile(`(?i)resets? at\s+`)
 
+// resetsAtRE finds the "resetsAt" field of an OpenCode budget error body.
+var resetsAtRE = regexp.MustCompile(`(?i)"resetsAt"\s*:\s*"([^"]+)"`)
+
 // utc8 is the zone of a reset time that has no zone.
 var utc8 = time.FixedZone("UTC+8", 8*60*60)
 
@@ -161,8 +164,13 @@ func isDigits(s string) bool {
 // the zero time. It also returns the zero time for a time that is not after
 // now or is more than 8 days after now. A "2006-01-02 15:04:05" time uses the
 // zone that follows it, else UTC+8. A zone name that it cannot read gives the
-// zero time.
+// zero time. It also reads the RFC 3339 time of a "resetsAt" JSON field.
 func parseResetAt(msg string, now time.Time) time.Time {
+	if m := resetsAtRE.FindStringSubmatch(msg); m != nil {
+		if t, err := time.Parse(time.RFC3339, m[1]); err == nil && t.After(now) && t.Sub(now) <= maxResetAhead {
+			return t
+		}
+	}
 	loc := resetRE.FindStringIndex(msg)
 	if loc == nil {
 		return time.Time{}

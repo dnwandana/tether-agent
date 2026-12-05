@@ -257,3 +257,76 @@ func TestQuotaFromLongRetryAfter(t *testing.T) {
 		t.Fatalf("%+v", rows)
 	}
 }
+
+// The reset of a quota is any Retry-After over 0, or the resetsAt time of the body.
+func TestRecordQuotaReset(t *testing.T) {
+	clk := &clock{t: time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)}
+	goBody := `{"type":"error","error":{"type":"GoUsageLimitError","message":"Go usage limit exceeded"},"metadata":{"limitName":"5 hour"}}`
+	budgetBody := `{"type":"error","error":{"type":"BudgetLimitError","message":"A budget policy for this model has been reached"},"metadata":{"coverage":"all","resetsAt":"2026-12-05T15:00:00Z"}}`
+	cases := []struct {
+		name string
+		se   *HTTPStatusError
+		want time.Time
+	}{
+		{"retry-after 30 s", &HTTPStatusError{Code: 429, Body: goBody, RetryAfter: 30 * time.Second}, clk.now().Add(30 * time.Second)},
+		{"resetsAt", &HTTPStatusError{Code: 429, Body: budgetBody, ResetAt: parseResetAt(budgetBody, clk.now())},
+			time.Date(2026, 12, 5, 15, 0, 0, 0, time.UTC)},
+	}
+	for _, c := range cases {
+		h := quotaHealth(clk.now)
+		a := &quotaFake{name: "primary", err: fmt.Errorf("provider primary: %w: %w", ErrBeforeFirstByte, c.se)}
+		var got []Notice
+		nctx := WithNotify(ctx, func(n Notice) { got = append(got, n) })
+		s, err := chainOf(h, a, &stub{name: "openrouter"}).Stream(nctx, Request{})
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		_, _ = Collect(s, nil)
+		if !h.inQuota("primary") || len(got) != 1 || !got[0].ResetAt.Equal(c.want) {
+			t.Fatalf("%s: %+v", c.name, got)
+		}
+	}
+}
+
+// The quota error of a chain with one entry carries the reset time. The stored error that the
+// chain returns during the skip carries it too.
+func TestQuotaErrorCarriesReset(t *testing.T) {
+	clk := &clock{t: time.Unix(1000, 0)}
+	h := quotaHealth(clk.now)
+	goBody := `{"type":"error","error":{"type":"GoUsageLimitError","message":"Go usage limit exceeded"},"metadata":{"limitName":"5 hour"}}`
+	a := &quotaFake{name: "primary", err: fmt.Errorf("provider primary: %w: %w", ErrBeforeFirstByte,
+		&HTTPStatusError{Code: 429, Body: goBody, RetryAfter: 9000 * time.Second})}
+	want := time.Unix(1000+9000, 0) // 2.5 hours, under the cap of 4 hours
+	_, err := chainOf(h, a).Stream(ctx, Request{})
+	if entry, at, ok := QuotaOf(err); !ok || entry != "primary" || !at.Equal(want) {
+		t.Fatalf("%q %v %v: %v", entry, at, ok, err)
+	}
+	eq(t, a.calls.Load(), int32(1))
+	// In the skip, the chain makes no call and returns the stored error with the same reset.
+	clk.add(time.Hour)
+	_, err = chainOf(h, a).Stream(ctx, Request{})
+	if entry, at, ok := QuotaOf(err); !ok || entry != "primary" || !at.Equal(want) {
+		t.Fatalf("%q %v %v: %v", entry, at, ok, err)
+	}
+	eq(t, a.calls.Load(), int32(1))
+	// A quota of one entry and a failure of a second entry is not a quota failure.
+	h2 := quotaHealth(clk.now)
+	b := &quotaFake{name: "primary", err: a.err}
+	_, err = chainOf(h2, b, &failing{name: "openrouter", code: 503}).Stream(ctx, Request{})
+	if _, _, ok := QuotaOf(err); ok || err == nil {
+		t.Fatal(err)
+	}
+}
+
+// A second quota error in the skip with no reset time keeps the known reset on the stored error.
+func TestQuotaErrorKeepsResetInSkip(t *testing.T) {
+	clk := &clock{t: time.Unix(1000, 0)}
+	h := quotaHealth(clk.now)
+	reset := time.Unix(1000+3600, 0)
+	h.failQuota("primary", "m", &ClassedError{Entry: "primary", Class: ClassQuota, ResetAt: reset, Err: errors.New("first")}, reset)
+	clk.add(time.Minute)
+	h.failQuota("primary", "m", &ClassedError{Entry: "primary", Class: ClassQuota, Err: errors.New("second")}, time.Time{})
+	if _, at, ok := QuotaOf(h.quotaErr("primary")); !ok || !at.Equal(reset) {
+		t.Fatalf("%v %v: the stored error must keep the reset %v", at, ok, reset)
+	}
+}

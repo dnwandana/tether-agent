@@ -226,6 +226,11 @@ func (h *Health) failQuota(name, model string, err error, resetAt time.Time) (ep
 	if !resetAt.IsZero() || !inSkip {
 		q.resetAt = resetAt
 	}
+	// A second quota error in the skip with no reset time keeps the known reset on the stored
+	// error, so the quota reply of a later turn still shows the reset time.
+	if ce, ok := err.(*ClassedError); ok && inSkip && resetAt.IsZero() {
+		ce.ResetAt = q.resetAt
+	}
 	q.at, q.cause, q.model, q.err = now, ShortCause(err), model, err
 	h.quota[name] = q
 	return episode

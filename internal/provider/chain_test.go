@@ -406,3 +406,55 @@ func TestHealthSnapshot(t *testing.T) {
 		t.Fatalf("a success clears the row: %+v", got)
 	}
 }
+
+// reject422 records req.Effort and answers HTTP 422 with no effort word while the effort is
+// not empty. With always, it answers 422 also with no effort.
+type reject422 struct {
+	name    string
+	always  bool
+	efforts []string
+}
+
+func (p *reject422) Name() string  { return p.name }
+func (p *reject422) Model() string { return p.name + "-model" }
+func (p *reject422) Stream(_ context.Context, req Request) (<-chan Event, error) {
+	p.efforts = append(p.efforts, req.Effort)
+	if p.always || req.Effort != "" {
+		return nil, fmt.Errorf("provider %s: %w: invalid request", p.name,
+			&HTTPStatusError{Code: 422, Body: `{"error":{"message":"Invalid value for parameter"}}`})
+	}
+	return (&stub{name: p.name}).Stream(ctx, req)
+}
+
+func TestEffortResendRouted(t *testing.T) {
+	// A routed entry: a 422 with no effort word gets one resend with no effort. The resend
+	// works, so the entry sends no effort for the model from now on.
+	h := NewHealth(nil)
+	p := &reject422{name: "primary"}
+	ch := NewChain([]ChainEntry{{Name: "primary", P: p, AnyEffortReject: true}}, h, slog.New(slog.DiscardHandler))
+	r := mustCollect(t, ch, Request{Effort: "medium"})
+	eq(t, r.Provider, "primary")
+	eq(t, strings.Join(p.efforts, ","), "medium,")
+	if !h.RejectsEffort("primary", "primary-model") {
+		t.Fatal("a resend that works must record the rejection")
+	}
+
+	// The resend fails too: the chain returns that error and records nothing.
+	h2 := NewHealth(nil)
+	a := &reject422{name: "primary", always: true}
+	if _, err := NewChain([]ChainEntry{{Name: "primary", P: a, AnyEffortReject: true}}, h2, nil).Stream(ctx, Request{Effort: "medium"}); err == nil {
+		t.Fatal("want the second 422")
+	}
+	eq(t, strings.Join(a.efforts, ","), "medium,")
+	if h2.RejectsEffort("primary", "primary-model") {
+		t.Fatal("a 422 with another cause must not turn off the effort")
+	}
+
+	// An entry with no routes: the same 422 gets no resend.
+	h3 := NewHealth(nil)
+	n := &reject422{name: "primary"}
+	if _, err := NewChain([]ChainEntry{{Name: "primary", P: n}}, h3, nil).Stream(ctx, Request{Effort: "medium"}); err == nil {
+		t.Fatal("want the 422")
+	}
+	eq(t, strings.Join(n.efforts, ","), "medium")
+}

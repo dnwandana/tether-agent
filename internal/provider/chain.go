@@ -48,6 +48,9 @@ type ChainEntry struct {
 	// entry is a Z.AI Coding Plan entry, which gets the 1305 ladder on a chain with one entry.
 	ZAI        bool
 	CodingPlan bool
+	// AnyEffortReject tells whether any HTTP 400 or 422 starts the resend with no effort. It
+	// is true when the preset of the entry picks the format of each model (config.RoutesOf).
+	AnyEffortReject bool
 }
 
 // model returns the model of the entry: the pin, else the model of P.
@@ -202,9 +205,9 @@ func (c *Chain) Stream(ctx context.Context, req Request) (<-chan Event, error) {
 }
 
 // recordQuota records the used-up quota of entry name in Health. The reset time is the one
-// that the error carries. Else it is now plus a Retry-After value over 60 s, at most 4
-// hours. Else it is not known. The first quota of an episode with no known reset time logs
-// the body.
+// that the error carries. Else it is now plus the Retry-After value, at most 4 hours. Else
+// it is not known. It also sets the reset time on the *ClassedError. The first quota of an
+// episode with no known reset time logs the body.
 func (c *Chain) recordQuota(name, model string, err error) {
 	var reset time.Time
 	body := ""
@@ -213,9 +216,12 @@ func (c *Chain) recordQuota(name, model string, err error) {
 		switch {
 		case !se.ResetAt.IsZero():
 			reset = se.ResetAt
-		case se.RetryAfter > 60*time.Second:
+		case se.RetryAfter > 0:
 			reset = c.health.now().Add(min(se.RetryAfter, 4*time.Hour))
 		}
+	}
+	if ce, ok := err.(*ClassedError); ok {
+		ce.ResetAt = reset
 	}
 	if c.health.failQuota(name, model, err, reset) && reset.IsZero() {
 		c.log.Warn("provider quota reset time not known", "entry", name, "model", model, "body", body)
@@ -344,7 +350,7 @@ func retryAfterSkip(err error, now time.Time) time.Time {
 // the effort of req, else the effort of the entry, and none when the entry
 // rejects effort. An entry with no vision gets the messages with no images;
 // the "[image: <path>]" text stays. When the entry rejects a non-empty
-// effort with an HTTP 400, call sends the call one more time with no
+// effort with an HTTP 400, or an entry with AnyEffortReject gets any HTTP 400 or 422, call sends the call one more time with no
 // effort. Only a retry that works records the rejection, because the 400
 // can have another cause. That retry marks no failure.
 func (c *Chain) call(ctx context.Context, i int, model string, req Request) (<-chan Event, error) {
@@ -360,7 +366,8 @@ func (c *Chain) call(ctx context.Context, i int, model string, req Request) (<-c
 		req.Messages = withoutImages(req.Messages)
 	}
 	ch, err := e.P.Stream(ctx, req)
-	if err == nil || req.Effort == "" || ctx.Err() != nil || !RejectsEffort(err) {
+	if err == nil || req.Effort == "" || ctx.Err() != nil ||
+		!(RejectsEffort(err) || (e.AnyEffortReject && isStatus(err, 400, 422))) {
 		return ch, err
 	}
 	level := req.Effort

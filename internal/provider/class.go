@@ -43,8 +43,32 @@ var (
 	}
 )
 
+// openCodeClass returns the class of an OpenCode quota or budget error. Only OpenCode sends
+// these body tokens, so the rules need no flag of the entry. ok is false for another error.
+func openCodeClass(se *HTTPStatusError) (c Class, ok bool) {
+	low := strings.ToLower(se.Body)
+	switch se.Code {
+	case 429:
+		if strings.Contains(low, "gousagelimiterror") {
+			return ClassQuota, true
+		}
+		if strings.Contains(low, "budgetlimiterror") {
+			if strings.Contains(strings.ReplaceAll(low, " ", ""), `"coverage":"all"`) {
+				return ClassQuota, true
+			}
+			return ClassNextEntry, true
+		}
+	case 402:
+		if strings.Contains(low, "creditlimitexceeded") {
+			return ClassQuota, true
+		}
+	}
+	return ClassStop, false
+}
+
 // Classify returns the class of the error of one try of one entry. zai is true when the
-// entry is a Z.AI entry. Only then does the business code of the body count.
+// entry is a Z.AI entry. Only then does the business code of the body count. The OpenCode
+// quota and budget bodies have their own rules (openCodeClass).
 func Classify(err error, zai bool) Class {
 	if err == nil {
 		return ClassStop
@@ -56,6 +80,11 @@ func Classify(err error, zai bool) Class {
 		return ClassTimeout
 	}
 	se, hasStatus := errors.AsType[*HTTPStatusError](err)
+	if hasStatus {
+		if c, ok := openCodeClass(se); ok {
+			return c
+		}
+	}
 	code := ""
 	if hasStatus && zai && (se.Code == 429 || (se.Code >= 500 && se.Code <= 599)) {
 		code = se.ProviderCode
@@ -96,6 +125,9 @@ type ClassedError struct {
 	Entry string
 	Class Class
 	Err   error
+	// ResetAt is the reset time of a ClassQuota error. It is the zero time when the time is
+	// not known.
+	ResetAt time.Time
 }
 
 // Error returns the text of the wrapped error.
@@ -103,6 +135,32 @@ func (e *ClassedError) Error() string { return e.Err.Error() }
 
 // Unwrap returns the wrapped error.
 func (e *ClassedError) Unwrap() error { return e.Err }
+
+// QuotaOf returns the entry and the reset time when err is the used-up quota of one entry.
+// ok is true only when err holds exactly one *ClassedError and its class is ClassQuota. A
+// failure that joins the quota of one entry with the error of another entry gives false.
+func QuotaOf(err error) (entry string, resetAt time.Time, ok bool) {
+	var found []*ClassedError
+	var walk func(error)
+	walk = func(e error) {
+		switch x := e.(type) {
+		case nil:
+		case *ClassedError:
+			found = append(found, x)
+		case interface{ Unwrap() []error }:
+			for _, m := range x.Unwrap() {
+				walk(m)
+			}
+		case interface{ Unwrap() error }:
+			walk(x.Unwrap())
+		}
+	}
+	walk(err)
+	if len(found) != 1 || found[0].Class != ClassQuota {
+		return "", time.Time{}, false
+	}
+	return found[0].Entry, found[0].ResetAt, true
+}
 
 // ErrorClass returns the class of any error of Chain.Stream. It walks only to a
 // ClassedError, so the multi-%w error of postJSON counts as one error.
