@@ -103,8 +103,18 @@ func isStamp(s string) bool {
 	return true
 }
 
+// modelSlow reports whether the form of /model can call the model list of a provider over the network.
+func modelSlow(args string) bool {
+	a, ok := parseModelArgs(args)
+	if !ok {
+		return false
+	}
+	return a.Action == modelList || a.Action == modelRefresh || a.Action == modelUse
+}
+
 // cmdModel shows or changes the model of the current session. Only the forms config, use,
-// <entry>:<model>, and clear change the stored override.
+// <entry>:<model>, and clear change the stored override. The list forms are slow commands,
+// and a stopped form sets nothing.
 func cmdModel(ctx context.Context, c *CommandCtx, args string) error {
 	s, err := c.current(ctx)
 	if err != nil {
@@ -187,6 +197,9 @@ func cmdModelUse(ctx context.Context, c *CommandCtx, s *sessions.Session, a mode
 		r := c.modelListReply(ctx, s, a.Entry, 1, "")
 		r.Edit = true
 		c.send(r)
+		return nil
+	}
+	if !c.kept() {
 		return nil
 	}
 	// The stamp check comes before the range check, so a changed list never selects a model.

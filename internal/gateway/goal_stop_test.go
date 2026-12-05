@@ -13,12 +13,13 @@ import (
 )
 
 // goalBusyGateway returns a gateway with an active goal on key "k" and a turn that runs
-// for 2 s. The debounce window is short.
+// until the test calls release on the fake provider. The debounce window is short.
 func goalBusyGateway(t *testing.T) (*Gateway, *fakeProv, *sessions.Session) {
 	t.Helper()
 	ctx := context.Background()
-	fp := &fakeProv{delay: 2 * time.Second}
+	fp := &fakeProv{}
 	g := &Gateway{Deps: goalDeps(t, fp, fixedJudge{reply: doneVerdict})}
+	fp.withGate(t, g)
 	g.debounce = NewDebouncer(time.Millisecond, 10*time.Millisecond)
 	sess, err := g.Deps.Store.ActiveOrCreate(ctx, "k", sessions.Session{Source: "telegram", ChatID: "1", Kind: "chat"})
 	if err != nil {
@@ -32,6 +33,7 @@ func goalBusyGateway(t *testing.T) (*Gateway, *fakeProv, *sessions.Session) {
 		if rs, ok := g.Running("k"); ok {
 			rs.Cancel()
 		}
+		fp.openGate()
 		<-done
 		g.Wait(5 * time.Second)
 	})
@@ -99,9 +101,6 @@ func TestStopPausesTheGoal(t *testing.T) {
 
 func TestStopKeepPausesTheGoalAndKeepsTheQueue(t *testing.T) {
 	g, fp, sess := goalBusyGateway(t)
-	fp.mu.Lock()
-	fp.delay = 0
-	fp.mu.Unlock()
 	go func() { _ = g.Handle(context.Background(), media("k"), (&recFactory{}).new) }()
 	waitFor(t, func() bool { return g.queueLen("k") == 1 })
 	r := command(g, "/stop keep")
@@ -146,7 +145,7 @@ func TestStopOnAnIdleKeyPausesAParkedGoal(t *testing.T) {
 }
 
 func TestBusyReplyNamesTheGoal(t *testing.T) {
-	g, _, _ := goalBusyGateway(t)
+	g, fp, _ := goalBusyGateway(t)
 	r := command(g, "/model")
 	want := Reply{
 		Text:    fmt.Sprintf(BusyCommandReply, "model") + "\n" + GoalBusyLine,
@@ -156,6 +155,8 @@ func TestBusyReplyNamesTheGoal(t *testing.T) {
 		t.Fatalf("%+v", r.replies)
 	}
 	command(g, "/goal pause")
+	// A pause does not stop the turn, so the turn ends with a release.
+	fp.release()
 	// The turn ends, and a paused goal starts no continuation, so the key goes free.
 	waitFor(t, func() bool {
 		g.mu.Lock()

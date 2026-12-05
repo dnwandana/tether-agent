@@ -622,10 +622,15 @@ func (g *Gateway) takeOver(key string, turn, msgID int) (took bool, waiting int,
 	if rs != nil {
 		rs.stopped = true
 	}
+	// A slow command holds the key with no agent run. Its cancel frees the key at once.
+	workCancel := cur.cancel
 	// The next queued turn writes the marker again when it starts.
 	op := g.markerRemoveOp(ks, key)
 	g.mu.Unlock()
 	g.sendMarker(op)
+	if workCancel != nil {
+		workCancel()
+	}
 	if rs != nil {
 		rs.Cancel()
 	}

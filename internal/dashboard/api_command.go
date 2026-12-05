@@ -141,9 +141,10 @@ func (a *commandAPI) command(w http.ResponseWriter, r *http.Request) {
 	in.ButtonMsgID = req.Button
 	work := ch.WorkCtx()
 	go func() {
-		gw.Submit(work, in, func() gateway.Renderer { return tap.wrap(ch.NewRenderer(id)) }, nil)
-		// A command can change the active session, its title, or its model.
-		ch.refreshSession(context.Background())
+		// A command can change the active session, its title, or its model. A slow command
+		// ends after Submit returns, so the refresh runs when the command ends.
+		gw.Submit(work, in, func() gateway.Renderer { return tap.wrap(ch.NewRenderer(id)) },
+			func(error) { ch.refreshSession(context.Background()) })
 	}()
 	timer := time.NewTimer(firstReplyWait)
 	defer timer.Stop()

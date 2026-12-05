@@ -124,13 +124,16 @@ func TestOneTurnPerKeyAtATime(t *testing.T) {
 
 func TestDifferentKeysRunInParallel(t *testing.T) {
 	ctx := context.Background()
-	g, fp := gatewayWithSlowProvider(t, 200*time.Millisecond)
+	g, fp := gatewayWithGatedProvider(t)
 	f := &recFactory{}
 	var wg sync.WaitGroup
 	for _, k := range []string{"k1", "k2"} {
 		wg.Add(1)
 		go func() { defer wg.Done(); _ = g.Handle(ctx, inb(k, "hi"), f.new) }()
 	}
+	waitFor(t, func() bool { return fp.activeCount() == 2 })
+	fp.release()
+	fp.release()
 	wg.Wait()
 	if fp.max() != 2 {
 		t.Fatal("two keys must run at the same time:", fp.max())
@@ -139,7 +142,7 @@ func TestDifferentKeysRunInParallel(t *testing.T) {
 
 func TestCommandsBypassAndRouteToCommandTable(t *testing.T) {
 	ctx := context.Background()
-	g, _ := gatewayWithSlowProvider(t, 300*time.Millisecond)
+	g, fp := gatewayWithGatedProvider(t)
 	f := &recFactory{}
 	go func() { _ = g.Handle(ctx, inb("k1", "hi"), f.new) }()
 	waitFor(t, func() bool { _, ok := g.Running("k1"); return ok })
@@ -157,7 +160,9 @@ func TestCommandsBypassAndRouteToCommandTable(t *testing.T) {
 	if _, ok := g.Running("k1"); !ok {
 		t.Fatal("the turn must go on")
 	}
-	// An unknown command is text for the agent.
+	// An unknown command is text for the agent. One release is for each of the two turns.
+	fp.release()
+	fp.release()
 	r2 := &recRenderer{}
 	_ = g.Handle(ctx, inb("k2", "/frobnicate now"), func() Renderer { return r2 })
 	if !r2.done || r2.final != "ok" {
@@ -167,7 +172,7 @@ func TestCommandsBypassAndRouteToCommandTable(t *testing.T) {
 
 func TestStopHookCancelsTheRun(t *testing.T) {
 	ctx := context.Background()
-	g, _ := gatewayWithSlowProvider(t, 2*time.Second)
+	g, _ := gatewayWithGatedProvider(t)
 	Register(Command{Name: "teststop", WhileBusy: true, Run: func(_ context.Context, c *CommandCtx, _ string) error { c.Hooks.Stop(); return nil }})
 	r := &recRenderer{}
 	done := make(chan struct{})
@@ -186,7 +191,7 @@ func TestStopHookCancelsTheRun(t *testing.T) {
 
 func TestEnqueueRunsAfterCurrentTurn(t *testing.T) {
 	ctx := context.Background()
-	g, fp := gatewayWithSlowProvider(t, 100*time.Millisecond)
+	g, fp := gatewayWithGatedProvider(t)
 	f := &recFactory{}
 	done := make(chan struct{})
 	go func() { _ = g.Handle(ctx, inb("k1", "first"), f.new); close(done) }()
@@ -194,6 +199,9 @@ func TestEnqueueRunsAfterCurrentTurn(t *testing.T) {
 	if err := g.Enqueue(ctx, "k1", "[background task done]"); err != nil {
 		t.Fatal(err)
 	}
+	// One release is for each of the two turns.
+	fp.release()
+	fp.release()
 	<-done
 	waitFor(t, func() bool { return len(f.finals()) == 2 })
 	if got := fp.lastUserTexts(); len(got) != 2 || got[0] != "first" || got[1] != "[background task done]" {
@@ -231,7 +239,7 @@ func TestEnqueueUnknownKeyUsesSessionChannel(t *testing.T) {
 
 func TestPendingSteerBecomesNextTurn(t *testing.T) {
 	ctx := context.Background()
-	g, fp := gatewayWithSlowProvider(t, 150*time.Millisecond)
+	g, fp := gatewayWithGatedProvider(t)
 	f := &recFactory{}
 	done := make(chan struct{})
 	go func() { _ = g.Handle(ctx, inb("k1", "first"), f.new); close(done) }()
@@ -240,6 +248,9 @@ func TestPendingSteerBecomesNextTurn(t *testing.T) {
 	if !rs.Steer.Push("x") {
 		t.Fatal("push")
 	}
+	// One release is for each of the two turns.
+	fp.release()
+	fp.release()
 	<-done
 	waitFor(t, func() bool { return len(f.finals()) == 2 })
 	if got := fp.lastUserTexts(); len(got) != 2 || got[1] != "x" {
@@ -279,7 +290,7 @@ func (c *recChannel) Send(_ context.Context, to Target, m Outbound) error {
 
 func TestSubmitReturnsBeforeTheTurnEnds(t *testing.T) {
 	ctx := context.Background()
-	g, _ := gatewayWithSlowProvider(t, 300*time.Millisecond)
+	g, fp := gatewayWithGatedProvider(t)
 	f := &recFactory{}
 	res := make(chan error, 1)
 	start := time.Now()
@@ -294,6 +305,7 @@ func TestSubmitReturnsBeforeTheTurnEnds(t *testing.T) {
 	if !busy {
 		t.Fatal("the key must be busy when Submit returns")
 	}
+	fp.release()
 	select {
 	case err := <-res:
 		if err != nil {
@@ -309,7 +321,7 @@ func TestSubmitReturnsBeforeTheTurnEnds(t *testing.T) {
 
 func TestSubmitKeepsTheOrderOfOneKey(t *testing.T) {
 	ctx := context.Background()
-	g, fp := gatewayWithSlowProvider(t, 30*time.Millisecond)
+	g, fp := gatewayWithGatedProvider(t)
 	f := &recFactory{}
 	var wg sync.WaitGroup
 	for _, text := range []string{"one", "two", "three", "four"} {
@@ -317,6 +329,7 @@ func TestSubmitKeepsTheOrderOfOneKey(t *testing.T) {
 		in.IsText = false // not a steer: each message is a turn
 		wg.Add(1)
 		g.Submit(ctx, in, f.new, func(error) { wg.Done() })
+		fp.release()
 	}
 	wg.Wait()
 	if got := strings.Join(fp.lastUserTexts(), " "); got != "one two three four" {
@@ -329,13 +342,14 @@ func TestSubmitKeepsTheOrderOfOneKey(t *testing.T) {
 
 func TestSubmitSteerCommandOnIdleKeyDoesNotWait(t *testing.T) {
 	ctx := context.Background()
-	g, fp := gatewayWithSlowProvider(t, 300*time.Millisecond)
+	g, fp := gatewayWithGatedProvider(t)
 	res := make(chan error, 1)
 	start := time.Now()
 	g.Submit(ctx, inb("k1", "/steer x"), func() Renderer { return &recRenderer{} }, func(err error) { res <- err })
 	if time.Since(start) > 150*time.Millisecond {
 		t.Fatal("Submit must not wait for the turn of /steer:", time.Since(start))
 	}
+	fp.release()
 	<-res
 	if got := fp.lastUserTexts(); len(got) != 1 || got[0] != "x" {
 		t.Fatal(got)
@@ -627,7 +641,7 @@ func TestSenderIDReachesNewTurnEnv(t *testing.T) {
 func leftoverSteerUsers(t *testing.T, texts ...Inbound) []string {
 	t.Helper()
 	ctx := context.Background()
-	g, fp := gatewayWithSlowProvider(t, 300*time.Millisecond)
+	g, fp := gatewayWithGatedProvider(t)
 	// The window is long enough to merge the texts into one steer.
 	g.debounce = NewDebouncer(50*time.Millisecond, time.Second)
 	users := recordTurnUsers(g)
@@ -640,6 +654,9 @@ func leftoverSteerUsers(t *testing.T, texts ...Inbound) []string {
 		_ = g.Handle(ctx, in, f.new)
 	}
 	waitFor(t, func() bool { return rs.Steer.Pending() != "" })
+	// One release is for each of the two turns.
+	fp.release()
+	fp.release()
 	<-done
 	if !g.Wait(5 * time.Second) {
 		t.Fatal("the turns did not end")

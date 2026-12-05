@@ -55,7 +55,7 @@ func busyGateway(t *testing.T) (g *Gateway, f *recFactory, clk *fakeClock, done 
 // busyGatewayProv is busyGateway, and it also returns the fake provider.
 func busyGatewayProv(t *testing.T) (g *Gateway, f *recFactory, clk *fakeClock, done chan struct{}, fp *fakeProv) {
 	t.Helper()
-	g, fp = gatewayWithSlowProvider(t, 2*time.Second)
+	g, fp = gatewayWithGatedProvider(t)
 	clk = &fakeClock{t: time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)}
 	g.now = clk.now
 	g.debounce = NewDebouncer(time.Millisecond, 10*time.Millisecond)
@@ -70,6 +70,7 @@ func busyGatewayProv(t *testing.T) (g *Gateway, f *recFactory, clk *fakeClock, d
 		if rs, ok := g.Running("k"); ok {
 			rs.Cancel()
 		}
+		fp.openGate()
 		<-done
 		g.Wait(5 * time.Second)
 	})
@@ -409,7 +410,7 @@ func TestDebounceDrop(t *testing.T) {
 }
 
 func TestMediaWhileBusyIsQueuedNotSteered(t *testing.T) {
-	g, f, _, _ := busyGateway(t)
+	g, f, _, _, fp := busyGatewayProv(t)
 	returned := make(chan struct{})
 	go func() { _ = g.Handle(context.Background(), media("k"), f.new); close(returned) }()
 	waitFor(t, func() bool { return g.queueLen("k") == 1 })
@@ -423,6 +424,7 @@ func TestMediaWhileBusyIsQueuedNotSteered(t *testing.T) {
 	}
 	// The media message runs as its own turn after the current one.
 	rs.Cancel()
+	fp.release()
 	select {
 	case <-returned:
 	case <-time.After(5 * time.Second):
@@ -616,6 +618,7 @@ func TestQueuedSlashCommandDiscarded(t *testing.T) {
 	fp := g.Deps.Agent.Prov.(*fakeProv)
 	g.mustRun(t, "k").Cancel()
 	<-done
+	fp.release() // the turn of "after"
 	waitFor(t, func() bool { return len(f.finals()) == 2 })
 	if !g.Wait(5 * time.Second) {
 		t.Fatal("wait")
@@ -653,18 +656,24 @@ func TestSteerReachesRunAfterToolCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	args, _ := json.Marshal(map[string]string{"path": p})
-	fp := &fakeProv{delay: 300 * time.Millisecond, script: []step{
+	fp := &fakeProv{script: []step{
 		{calls: []provider.ToolCall{{ID: "c1", Name: "read_file", Args: string(args)}}},
 		{text: "done"},
 	}}
 	d := testDeps(t, fp)
 	g := &Gateway{Deps: d}
+	fp.withGate(t, g)
 	g.debounce = NewDebouncer(time.Millisecond, 10*time.Millisecond)
 	f := &recFactory{}
 	done := make(chan struct{})
 	go func() { _ = g.Handle(context.Background(), inb("k", "read it"), f.new); close(done) }()
 	waitFor(t, func() bool { _, ok := g.Running("k"); return ok })
 	_ = g.Handle(context.Background(), inb("k", "also count lines"), f.new)
+	rs, _ := g.Running("k")
+	waitFor(t, func() bool { return strings.Contains(rs.Steer.Pending(), "also count lines") })
+	// One release is for each of the two model calls.
+	fp.release()
+	fp.release()
 	<-done
 	if !g.Wait(5 * time.Second) {
 		t.Fatal("wait")
@@ -973,13 +982,14 @@ func TestNowTakesTheDebouncedText(t *testing.T) {
 }
 
 func TestNowLateTapDoesNotStop(t *testing.T) {
-	g, fp := gatewayWithSlowProvider(t, 300*time.Millisecond)
+	g, fp := gatewayWithGatedProvider(t)
 	f := &recFactory{}
 	done := make(chan struct{})
 	go func() { _ = g.Handle(context.Background(), inb("k", "first"), f.new); close(done) }()
 	waitFor(t, func() bool { _, ok := g.Running("k"); return ok })
 	g.mustRun(t, "k").Steer.Push("x")
 	// The text answer ends, and the steer runs as its own turn.
+	fp.release()
 	waitFor(t, func() bool { return len(fp.lastUserTexts()) == 2 })
 	if got := fp.lastUserTexts(); got[1] != "x" {
 		t.Fatal(got)
@@ -990,6 +1000,7 @@ func TestNowLateTapDoesNotStop(t *testing.T) {
 		t.Fatal("a late tap must not stop the turn")
 	}
 	waitClosed(t, done, "the first turn must end")
+	fp.release()
 	if !g.Wait(5 * time.Second) {
 		t.Fatal("wait")
 	}
@@ -1179,8 +1190,8 @@ func TestNowCountsAResumedText(t *testing.T) {
 }
 
 func TestOldNowButtonDoesNothing(t *testing.T) {
-	// Each answer takes 600 ms, so turn 2 still runs when the taps come.
-	g, fp := gatewayWithSlowProvider(t, 600*time.Millisecond)
+	// Turn 2 gets no release, so it still runs when the taps come.
+	g, fp := gatewayWithGatedProvider(t)
 	g.debounce = NewDebouncer(time.Millisecond, 10*time.Millisecond)
 	f := &recFactory{}
 	done := make(chan struct{})
@@ -1191,6 +1202,7 @@ func TestOldNowButtonDoesNothing(t *testing.T) {
 	waitFor(t, func() bool { return len(rf.replies()) == 1 })
 	wantBusyReply(t, rf.replies()[0], SteerAck, []Button{{Text: "⚡ Do this now", Data: "/now 1"}})
 	// The text answer ends, and the steer runs as turn 2.
+	fp.release()
 	waitFor(t, func() bool { return len(fp.lastUserTexts()) == 2 })
 	waitClosed(t, done, "the first turn must end")
 	rs2 := g.mustRun(t, "k")
@@ -1352,7 +1364,7 @@ func TestDebounceKeepsOneSender(t *testing.T) {
 func nowMovedUser(t *testing.T, steers, late []Inbound) string {
 	t.Helper()
 	ctx := context.Background()
-	g, fp := gatewayWithSlowProvider(t, 2*time.Second)
+	g, fp := gatewayWithGatedProvider(t)
 	g.debounce = NewDebouncer(time.Millisecond, 10*time.Millisecond)
 	users := recordTurnUsers(g)
 	done := make(chan struct{})

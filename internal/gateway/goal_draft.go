@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"runtime/debug"
 	"strconv"
 	"strings"
 
@@ -23,8 +22,9 @@ func init() {
 	registerGoalVerb(goals.VerbDraft, goalDraftVerb)
 }
 
-// goalDraftVerb runs /goal draft in the command itself. The CLI uses it, because the CLI
-// has no update loop.
+// goalDraftVerb runs /goal draft in the command itself. The gateway runs /goal draft through
+// slowRest. The CLI and a direct call of the command run goalDraftVerb, because they have no
+// update loop.
 func goalDraftVerb(ctx context.Context, c *CommandCtx, sess *sessions.Session, cmd goals.Command) (Reply, error) {
 	c.reply(draftingReply)
 	return draftGoal(ctx, c, sess, cmd.Text, nil)
@@ -109,72 +109,6 @@ func draftGoal(ctx context.Context, c *CommandCtx, sess *sessions.Session, objec
 			"free-form goal. The per-turn judge still applies.")
 	}
 	return Reply{Text: strings.Join(lines, "\n")}, nil
-}
-
-// goalDraftRest takes the key for the draft of objective and returns the rest of the
-// command, which makes the draft call. The key stays busy until the call ends, and then
-// the queue of the key goes on.
-func (g *Gateway) goalDraftRest(ctx context.Context, in Inbound, c *CommandCtx, r Renderer, objective string) (rest func() error) {
-	g.mu.Lock()
-	if g.stopping.Load() {
-		g.mu.Unlock()
-		return func() error { return ErrStopping }
-	}
-	ks := g.key(in.Key)
-	if ks.busy {
-		g.mu.Unlock()
-		ackReply(r, Reply{Text: goalRunningReply})
-		return func() error { return nil }
-	}
-	// /stop cancels dctx, so the key does not wait for the end of the model call.
-	dctx, cancel := context.WithCancel(ctx)
-	p := &pendingTurn{in: in, newRenderer: func() Renderer { return r }, cancel: cancel}
-	ks.busy = true
-	ks.take(p)
-	// The draft counts as active from now, so Wait does not miss it.
-	g.active.Add(1)
-	g.mu.Unlock()
-	r.Ack(draftingReply)
-	return func() (err error) {
-		defer g.active.Add(-1)
-		defer cancel()
-		// next runs the kick turn and the messages that came during the call, in queue
-		// order. A panic in the call also frees the key.
-		defer func() {
-			g.mu.Lock()
-			g.next(ctx, in.Key, g.key(in.Key))
-		}()
-		defer func() {
-			if v := recover(); v != nil {
-				g.logger().Error("gateway: the goal draft panicked", "key", in.Key, "panic", fmt.Sprint(v), "stack", string(debug.Stack()))
-				err = errors.New("internal error in the goal draft")
-				// The user saw the drafting line, so the user must also see the end.
-				ackReply(r, draftErrorReply(err))
-			}
-		}()
-		// A /stop during the call drops the result. A stop of the gateway drops it too,
-		// because no turn starts while the gateway stops.
-		keep := func() bool {
-			g.mu.Lock()
-			defer g.mu.Unlock()
-			return !p.discard && !g.stopping.Load()
-		}
-		rep, err := draftGoal(dctx, c, c.Session, objective, keep)
-		if err != nil && !keep() {
-			// The /stop cancel can fail the database work after the last keep check. The
-			// user stopped the draft, so no error goes out.
-			return nil
-		}
-		if err != nil {
-			g.logger().Error("gateway: the goal draft failed", "key", in.Key, "err", err.Error())
-			ackReply(r, draftErrorReply(err))
-			return err
-		}
-		if rep.Text != "" {
-			c.send(rep)
-		}
-		return nil
-	}
 }
 
 // draftErrorReply returns the reply of a draft that failed with err.

@@ -43,6 +43,9 @@ type CommandCtx struct {
 	// Confirm asks the caller a yes or no question. Nil means that the channel cannot ask.
 	Confirm func(prompt string) bool
 	Hooks   CommandHooks
+	// Keep reports whether the result of a slow command is still wanted. It is false after
+	// /stop, /now, or /new, and while the gateway stops. Nil means always.
+	Keep func() bool
 }
 
 // Reply is one command reply with optional buttons.
@@ -101,6 +104,10 @@ type Command struct {
 	// BusyOK lets the command run while the key is busy when it returns true for the
 	// arguments. c.Session is the session of the running turn. Nil means never.
 	BusyOK func(c *CommandCtx, args string) bool
+	// Slow makes the command take its key and run in the rest of Submit, when it returns
+	// true for the arguments. The poll worker of the chat is then free at once. Nil means
+	// never slow.
+	Slow func(args string) bool
 	// MemberOK lets a member run the command. A command without it is owner-only.
 	MemberOK bool
 	// MemberOwnSession lets a member run the command only in a session of its own, not in a
@@ -123,11 +130,11 @@ func init() {
 		{Name: "archive", Help: "Hide the current session from /sessions", Run: cmdArchive, BusyOK: busyOtherSession},
 		{Name: "unarchive", Help: "Show an archived session in /sessions again: /unarchive [<id>]", Run: cmdUnarchive, WhileBusy: true},
 		{Name: "delete", Help: "Delete a session", Run: cmdDelete},
-		{Name: "model", Help: "Change the model of this session: /model [<provider>[:<model>] | <provider> config | clear]", Run: cmdModel},
+		{Name: "model", Help: "Change the model of this session: /model [<provider>[:<model>] | <provider> config | clear]", Run: cmdModel, Slow: modelSlow},
 		{Name: "effort", Help: "Set the reasoning effort of this session: /effort <level> | default", Run: cmdEffort},
 		{Name: "prompt", Help: "Set the base prompt of this session: /prompt set <text> | show | clear", Run: cmdPrompt},
 		{Name: "fork", Help: "Copy the current session and switch to the copy: /fork [title]", Run: cmdFork},
-		{Name: "compact", Help: "Replace the older messages of this session with a summary now", Run: cmdCompact},
+		{Name: "compact", Help: "Replace the older messages of this session with a summary now", Run: cmdCompact, Slow: func(string) bool { return true }},
 		ReloadMCPCommand(nil),
 		{Name: "usage", Help: "Show the token use, the cache use, and the cost of each model: /usage [today|7d|30d|all|session]", Run: cmdUsage, WhileBusy: true, MemberOK: true},
 		{Name: "help", Help: "Show all commands: /help [skills]", Run: cmdHelp, WhileBusy: true, MemberOK: true},
@@ -197,8 +204,12 @@ func IsCommand(text string) (name, args string, ok bool) {
 // store returns the session store of the command.
 func (c *CommandCtx) store() *sessions.Store { return c.Deps.Store }
 
+// kept reports whether the result of the command is still wanted. It is true when Keep is nil.
+func (c *CommandCtx) kept() bool { return c.Keep == nil || c.Keep() }
+
+// reply sends a formatted text to the caller. It sends nothing when the result is not kept.
 func (c *CommandCtx) reply(format string, args ...any) {
-	if c.Reply != nil {
+	if c.Reply != nil && c.kept() {
 		c.Reply(fmt.Sprintf(format, args...))
 	}
 }
@@ -218,8 +229,12 @@ func (c *CommandCtx) channel() string {
 	return "cli"
 }
 
-// send sends r with its buttons. A text-only channel gets r.Text only.
+// send sends r with its buttons. A text-only channel gets r.Text only. It sends nothing when
+// the result is not kept.
 func (c *CommandCtx) send(r Reply) {
+	if !c.kept() {
+		return
+	}
 	switch {
 	case c.Send != nil:
 		c.Send(r)
@@ -1182,12 +1197,18 @@ func skillHelpLines(cmds []SkillCommand, menuNames bool) []string {
 
 // ReloadMCPCommand returns the /reload-mcp command for the MCP manager m. The app
 // registers it with Register after it makes the manager. A nil m replies that no MCP
-// server is configured.
+// server is configured. The command is slow in all forms, and /stop does not cancel it.
 func ReloadMCPCommand(m *mcp.Manager) Command {
 	return Command{
 		Name: "reload-mcp",
 		Help: "Reload the MCP servers and their tool lists. The next request has no prompt cache",
+		Slow: func(string) bool { return true },
 		Run: func(ctx context.Context, c *CommandCtx, _ string) error {
+			// /stop does not cancel the reload. The old servers already stopped, and a
+			// cancelled relist leaves no MCP tools. For the same reason, /now and a stop of
+			// the gateway do not end it: the key stays busy, and Gateway.Wait waits, until the
+			// connect timeouts of the servers end.
+			ctx = context.WithoutCancel(ctx)
 			if m == nil {
 				c.send(Reply{Text: "🔌 **No MCP servers**\nAdd a server under `mcp.servers` in config.yaml."})
 				return nil

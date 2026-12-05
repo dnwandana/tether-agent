@@ -21,7 +21,7 @@ import (
 func TestMarkerKeepsTheOwnerFlagOfAQueuedText(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	g, fp := gatewayWithSlowProvider(t, 5*time.Second)
+	g, fp := gatewayWithGatedProvider(t)
 	f := &recFactory{}
 	g.Submit(ctx, sharedInb("k", "7", "first"), f.new, nil)
 	waitFor(t, func() bool { return requests(fp) == 1 })
@@ -348,7 +348,7 @@ func TestEnqueueOwnerFlag(t *testing.T) {
 // A goal turn after a member message is an owner turn.
 func TestGoalTurnIsOwnerTurn(t *testing.T) {
 	ctx := t.Context()
-	g, fp := gatewayWithSlowProvider(t, 2*time.Second)
+	g, fp := gatewayWithGatedProvider(t)
 	f := &recFactory{}
 	g.Submit(ctx, sharedMember("k", "8", "first"), f.new, nil)
 	waitFor(t, func() bool { return requests(fp) == 1 })
@@ -414,7 +414,7 @@ func TestDebouncerOwnerIsTheANDOfTheParts(t *testing.T) {
 func mergedTurnOwners(t *testing.T, first Inbound, texts ...Inbound) []bool {
 	t.Helper()
 	ctx := context.Background()
-	g, fp := gatewayWithSlowProvider(t, 300*time.Millisecond)
+	g, fp := gatewayWithGatedProvider(t)
 	g.debounce = NewDebouncer(50*time.Millisecond, time.Second)
 	owners := recordTurnOwners(g)
 	f := &recFactory{}
@@ -425,6 +425,9 @@ func mergedTurnOwners(t *testing.T, first Inbound, texts ...Inbound) []bool {
 		_ = g.Handle(ctx, in, f.new)
 	}
 	waitFor(t, func() bool { return !g.debouncer().Pending() })
+	// One release is for each of the two turns.
+	fp.release()
+	fp.release()
 	<-done
 	if !g.Wait(5 * time.Second) {
 		t.Fatal("the turns did not end")
@@ -457,7 +460,7 @@ func TestLeftoverOwnerSteerIsOwnerTurn(t *testing.T) {
 func nowMovedOwner(t *testing.T, steers, late []Inbound) bool {
 	t.Helper()
 	ctx := context.Background()
-	g, fp := gatewayWithSlowProvider(t, 2*time.Second)
+	g, fp := gatewayWithGatedProvider(t)
 	g.debounce = NewDebouncer(time.Millisecond, 10*time.Millisecond)
 	owners := recordTurnOwners(g)
 	done := make(chan struct{})
@@ -498,7 +501,7 @@ func TestNowMoveOfMemberTextIsMemberTurn(t *testing.T) {
 func TestBeginStoppingKeepsTheOwnerFlagOfTheMergedText(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	g, fp := gatewayWithSlowProvider(t, 5*time.Second)
+	g, fp := gatewayWithGatedProvider(t)
 	g.debounce = NewDebouncer(time.Hour, time.Hour)
 	f := &recFactory{}
 	g.Submit(ctx, sharedInb("k", "7", "first"), f.new, nil)
@@ -515,7 +518,7 @@ func TestBeginStoppingKeepsTheOwnerFlagOfTheMergedText(t *testing.T) {
 // the factory, the owner recorder, and the run state.
 func memberSteerRun(t *testing.T, first, next Inbound) (*Gateway, *fakeProv, *recFactory, func() []bool, *RunState) {
 	t.Helper()
-	g, fp := gatewayWithSlowProvider(t, 300*time.Millisecond)
+	g, fp := gatewayWithGatedProvider(t)
 	g.debounce = NewDebouncer(time.Millisecond, 10*time.Millisecond)
 	owners := recordTurnOwners(g)
 	f := &recFactory{}
@@ -526,6 +529,7 @@ func memberSteerRun(t *testing.T, first, next Inbound) (*Gateway, *fakeProv, *re
 	rs := g.mustRun(t, "k")
 	_ = g.Handle(ctx, next, f.new)
 	t.Cleanup(func() {
+		fp.openGate()
 		<-done
 		g.Wait(5 * time.Second)
 	})
@@ -541,13 +545,15 @@ func TestRunStateKeepsOwnerFlag(t *testing.T) {
 		{sharedInb("k", "7", "first"), true},
 		{sharedMember("k", "8", "first"), false},
 	} {
-		g, _, _, _, rs := memberSteerRun(t, tc.first, sharedInb("k", "7", "b"))
+		g, fp, _, _, rs := memberSteerRun(t, tc.first, sharedInb("k", "7", "b"))
 		g.mu.Lock()
 		got := rs.owner
 		g.mu.Unlock()
 		if got != tc.want {
 			t.Fatalf("owner = %v, want %v", got, tc.want)
 		}
+		fp.release()
+		fp.release()
 		g.Wait(5 * time.Second)
 	}
 }
@@ -559,6 +565,8 @@ func TestMemberTextWaitsBehindOwnerTurn(t *testing.T) {
 	if p := rs.Steer.Pending(); p != "" {
 		t.Fatalf("steer = %q", p)
 	}
+	fp.release()
+	fp.release()
 	g.Wait(5 * time.Second)
 	if got := fp.lastUserTexts(); !slices.Equal(got, []string{"first", "b"}) {
 		t.Fatal(got)
@@ -575,6 +583,8 @@ func TestMemberSteerCommandWaitsBehindOwnerTurn(t *testing.T) {
 	if slices.Contains(f.acks(), SteerAck) || rs.Steer.Pending() != "" {
 		t.Fatal(f.acks(), rs.Steer.Pending())
 	}
+	fp.release()
+	fp.release()
 	g.Wait(5 * time.Second)
 	if got := fp.lastUserTexts(); !slices.Equal(got, []string{"first", "b"}) {
 		t.Fatal(got)
@@ -606,7 +616,7 @@ func TestMemberTextSteersOwnTurn(t *testing.T) {
 // does not grow with each burst.
 func TestRefusedMemberSteersMergeIntoOneQueuedTurn(t *testing.T) {
 	ctx := t.Context()
-	g, fp := gatewayWithSlowProvider(t, 2*time.Second)
+	g, fp := gatewayWithGatedProvider(t)
 	f := &recFactory{}
 	g.Submit(ctx, sharedInb("k", "7", "first"), f.new, nil)
 	waitFor(t, func() bool { return requests(fp) == 1 })
@@ -627,13 +637,14 @@ func TestRefusedMemberSteersMergeIntoOneQueuedTurn(t *testing.T) {
 		t.Fatalf("queue = %d, text = %q", n, text)
 	}
 	g.mustRun(t, "k").Cancel()
+	fp.openGate()
 	g.Wait(5 * time.Second)
 }
 
 // A refused member steer that cannot merge obeys the queue limit.
 func TestRefusedMemberSteerObeysQueueLimit(t *testing.T) {
 	ctx := t.Context()
-	g, fp := gatewayWithSlowProvider(t, 2*time.Second)
+	g, fp := gatewayWithGatedProvider(t)
 	f := &recFactory{}
 	g.Submit(ctx, sharedInb("k", "7", "first"), f.new, nil)
 	waitFor(t, func() bool { return requests(fp) == 1 })
@@ -651,5 +662,6 @@ func TestRefusedMemberSteerObeysQueueLimit(t *testing.T) {
 		t.Fatal(f.acks())
 	}
 	g.mustRun(t, "k").Cancel()
+	fp.openGate()
 	g.Wait(5 * time.Second)
 }

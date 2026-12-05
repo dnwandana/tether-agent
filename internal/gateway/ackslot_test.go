@@ -223,37 +223,43 @@ func TestSteerEndText(t *testing.T) {
 // readGateway starts a turn on key "k". The first answer of the model calls read_file, and
 // each answer takes 300 ms. A note that comes during the first answer reaches the agent with
 // the tool result. done is closed when the turn ends.
-func readGateway(t *testing.T) (g *Gateway, done chan struct{}) {
+func readGateway(t *testing.T) (g *Gateway, fp *fakeProv, done chan struct{}) {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "notes.txt")
 	if err := os.WriteFile(p, []byte("data\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	args, _ := json.Marshal(map[string]string{"path": p})
-	fp := &fakeProv{delay: 300 * time.Millisecond, script: []step{
+	fp = &fakeProv{script: []step{
 		{calls: []provider.ToolCall{{ID: "c1", Name: "read_file", Args: string(args)}}},
 		{text: "done"},
 	}}
 	g = &Gateway{Deps: testDeps(t, fp)}
+	fp.withGate(t, g)
 	g.debounce = NewDebouncer(time.Millisecond, 10*time.Millisecond)
 	done = make(chan struct{})
 	go func() { _ = g.Handle(context.Background(), inb("k", "read it"), (&recFactory{}).new); close(done) }()
 	waitFor(t, func() bool { return len(fp.lastUserTexts()) == 1 })
-	t.Cleanup(func() { <-done; g.Wait(5 * time.Second) })
-	return g, done
+	t.Cleanup(func() { fp.openGate(); <-done; g.Wait(5 * time.Second) })
+	return g, fp, done
 }
 
 func TestSteerAckReadByAgent(t *testing.T) {
-	g, done := readGateway(t)
+	g, fp, done := readGateway(t)
 	f := &handleFactory{}
 	_ = g.Handle(context.Background(), inb("k", "also count lines"), f.new)
 	waitFor(t, func() bool { return f.count() == 1 })
+	rs := g.mustRun(t, "k")
+	waitFor(t, func() bool { return rs.Steer.Pending() != "" })
+	// One release is for each of the two model calls.
+	fp.release()
+	fp.release()
 	waitClosed(t, done, "the turn must end")
 	wantCloses(t, f.handle(0), SteerReadAck)
 }
 
 func TestSteerAckRunEndsFirst(t *testing.T) {
-	g, fp := gatewayWithSlowProvider(t, 300*time.Millisecond)
+	g, fp := gatewayWithGatedProvider(t)
 	g.debounce = NewDebouncer(time.Millisecond, 10*time.Millisecond)
 	done := make(chan struct{})
 	go func() { _ = g.Handle(context.Background(), inb("k", "first"), (&recFactory{}).new); close(done) }()
@@ -261,10 +267,14 @@ func TestSteerAckRunEndsFirst(t *testing.T) {
 	f := &handleFactory{}
 	_ = g.Handle(context.Background(), inb("k", "note"), f.new)
 	waitFor(t, func() bool { return f.count() == 1 })
+	rs := g.mustRun(t, "k")
+	waitFor(t, func() bool { return rs.Steer.Pending() != "" })
+	fp.release()
 	waitClosed(t, done, "the turn must end")
 	wantCloses(t, f.handle(0), SteerLaterAck)
 	// The note runs as the next turn.
 	waitFor(t, func() bool { got := fp.lastUserTexts(); return len(got) == 2 && got[1] == "note" })
+	fp.release()
 	if !g.Wait(5 * time.Second) {
 		t.Fatal("wait")
 	}

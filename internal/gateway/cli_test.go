@@ -21,6 +21,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/agent"
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
@@ -33,12 +34,7 @@ const fixtureText = "Hello, world."
 // openTestDB opens a new state.db in a temporary folder. The test closes it at the end.
 func openTestDB(t *testing.T) *db.DB {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
-	return d
+	return dbtest.Open(t)
 }
 
 // fixtureSSE starts a fake provider that answers each request with the SSE file at path.
@@ -178,6 +174,9 @@ type step struct {
 // answers "ok". Each answer waits delay first. It counts the streams that run at once.
 type fakeProv struct {
 	delay time.Duration
+	// gate holds each answer until release. Nil answers after delay only.
+	gate     chan struct{}
+	gateOnce sync.Once
 
 	mu        sync.Mutex
 	script    []step
@@ -206,6 +205,14 @@ func (f *fakeProv) Stream(ctx context.Context, req provider.Request) (<-chan pro
 		if f.delay > 0 {
 			select {
 			case <-time.After(f.delay):
+			case <-ctx.Done():
+				ch <- provider.Event{Type: provider.EventError, Err: ctx.Err()}
+				return
+			}
+		}
+		if f.gate != nil {
+			select {
+			case <-f.gate:
 			case <-ctx.Done():
 				ch <- provider.Event{Type: provider.EventError, Err: ctx.Err()}
 				return

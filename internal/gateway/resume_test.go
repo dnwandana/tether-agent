@@ -76,7 +76,8 @@ func noTurn(t *testing.T, g *Gateway, fp *fakeProv) {
 
 func TestResumeRunsNoteThenQueuedTexts(t *testing.T) {
 	ctx := context.Background()
-	g, fp, _, _, sess := resumeGateway(t, 100*time.Millisecond)
+	g, fp, _, _, sess := resumeGateway(t, 0)
+	fp.withGate(t, g)
 	putMarker(t, g.Deps.Store, "k", sess.ID, []sessions.QueuedText{
 		{Text: "steer me"}, {Text: "look", Lost: 1}, {Text: "", Lost: 2},
 	}, time.Now(), 0)
@@ -86,6 +87,10 @@ func TestResumeRunsNoteThenQueuedTexts(t *testing.T) {
 	waitFor(t, func() bool { _, ok := g.Running("k"); return ok })
 	if m := markerOf(t, g.Deps.Store, "k"); m == nil || m.Resumes != 1 {
 		t.Fatalf("during the first turn the marker must have one resume: %+v", m)
+	}
+	// One release is for each of the four turns.
+	for range 4 {
+		fp.release()
 	}
 	waitFor(t, func() bool { return len(fp.lastUserTexts()) == 4 })
 	if !g.Wait(5 * time.Second) {

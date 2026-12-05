@@ -282,7 +282,8 @@ func (g *Gateway) currentTurn(key string) int {
 
 // Handle routes one inbound message. A slash command from the command table runs at once.
 // While the key is busy, only a command with WhileBusy runs; another command gets
-// BusyCommandReply (Hermes). Its replies go to Renderer.Ack. Other text runs one agent
+// BusyCommandReply (Hermes). A slow command takes its key, and its rest runs the command.
+// Its replies go to Renderer.Ack. Other text runs one agent
 // turn. When the key is busy, a text goes into the running turn as a steer,
 // and other messages wait for their turn. Handle returns when the turn of this message
 // ends, or at once for a steer. Channels call it from their own goroutine.
@@ -291,12 +292,13 @@ func (g *Gateway) Handle(ctx context.Context, in Inbound, newRenderer func() Ren
 }
 
 // Submit routes in like Handle, but it does not wait for the turn. It returns when the
-// gateway has taken the message: the command ran, the text went to the steer debouncer,
-// the message is in the queue of the key, or its turn owns the key. The wait in the queue
-// and the turn go on in a new goroutine, and then done (when not nil) gets the result of
-// Handle. A channel that calls Submit for the messages of one chat one after the other
-// keeps their order, and a long turn does not block the next message. While the gateway
-// stops, done gets ErrStopping at once.
+// gateway has taken the message: the command ran, a slow command took its key, the text
+// went to the steer debouncer, the message is in the queue of the key, or its turn owns the
+// key. The wait in the queue, the work of a slow command, and the turn go on in a new
+// goroutine, and then done (when not nil) gets the result of Handle. A channel that calls
+// Submit for the messages of one chat one after the other keeps their order, and a long
+// turn does not block the next message. While the gateway stops, done gets ErrStopping at
+// once.
 func (g *Gateway) Submit(ctx context.Context, in Inbound, newRenderer func() Renderer, done func(error)) {
 	if g.stopping.Load() {
 		if done != nil {
@@ -395,7 +397,7 @@ func (g *Gateway) acceptMessage(ctx context.Context, in Inbound, newRenderer fun
 			g.mu.Lock()
 			for i, q := range ks.queue {
 				if q == p {
-					ks.queue = append(ks.queue[:i], ks.queue[i+1:]...)
+					ks.queue = slices.Delete(ks.queue, i, i+1)
 					g.queueChangedLocked(in.Key)
 					// While the gateway stops, BeginStopping owns the ack.
 					var left ackClose
@@ -698,9 +700,9 @@ func senderOf(in Inbound) string {
 }
 
 // routeOf returns in with no text, images, or files. A keyState keeps it as the newest
-// message of the key, and the users of that message use only the route of the message:
-// they set their own text, and no images or files. Thus the key does not keep the image
-// data of an old message.
+// message of the key, and the card closure of Gateway.turn keeps it for the cards of a turn.
+// These users need only the route of the message: they set their own text, and no images
+// or files. Thus the key and the turn do not keep the image data of an old message.
 func routeOf(in Inbound) Inbound {
 	in.Text, in.Images, in.Files = "", nil, nil
 	return in
@@ -820,6 +822,8 @@ func (g *Gateway) next(ctx context.Context, key string, ks *keyState) {
 	}
 	for len(ks.queue) > 0 {
 		nx := ks.queue[0]
+		// Clear the slot, so the old backing array does not keep the turn and its images.
+		ks.queue[0] = nil
 		ks.queue = ks.queue[1:]
 		g.queueChangedLocked(key)
 		if isCommandText(nx.in) {
@@ -940,8 +944,10 @@ func (g *Gateway) turn(ctx context.Context, p *pendingTurn) (end turnEnd) {
 		turnUser = ""
 	}
 	notify, release := agent.HoldNotices(r.Ack)
+	// The card closure keeps the route only: sendCard reads no text, image, or file.
+	cardIn := routeOf(p.in)
 	card, releaseCards := agent.HoldCards(func(n agent.Notice) {
-		g.sendCard(context.WithoutCancel(tctx), p.in, r, turnUser, n)
+		g.sendCard(context.WithoutCancel(tctx), cardIn, r, turnUser, n)
 	})
 	if p.goalLine != "" {
 		if gl, ok := r.(GoalLineRenderer); ok {
@@ -1168,8 +1174,41 @@ func (g *Gateway) runCommand(ctx context.Context, in Inbound, newRenderer func()
 	// first, so a draft on a busy key does not come here.
 	if cmd.Name == "goal" && g.Deps.Goals != nil {
 		if gc, id, err := goalArgs(args); err == nil && id == "" && gc.Verb == goals.VerbDraft && gc.Usage == "" {
-			return g.goalDraftRest(ctx, in, c, r, gc.Text)
+			return g.slowRest(ctx, in, r, slowOpts{
+				BusyReply: Reply{Text: goalRunningReply},
+				FirstAck:  draftingReply,
+				ErrorReply: func(err error) Reply {
+					if errors.Is(err, errSlowPanic) {
+						err = errors.New("internal error in the goal draft")
+					}
+					return draftErrorReply(err)
+				},
+				Run: func(ctx context.Context, keep func() bool) error {
+					c.Keep = keep
+					rep, err := draftGoal(ctx, c, c.Session, gc.Text, keep)
+					if err != nil {
+						return err
+					}
+					if rep.Text != "" {
+						c.send(rep)
+					}
+					return nil
+				},
+			})
 		}
+	}
+	// A slow command takes its key and runs in the rest, so the poll worker is free at once.
+	if cmd.Slow != nil && cmd.Slow(args) {
+		return g.slowRest(ctx, in, r, slowOpts{
+			BusyReply: Reply{Text: fmt.Sprintf(BusyCommandReply, cmd.Name), Buttons: [][]Button{stopButton}},
+			ErrorReply: func(err error) Reply {
+				return Reply{Text: fmt.Sprintf(commandErrorReply, cmd.Name, EscapeMarkdown(strings.TrimSuffix(err.Error(), ".")))}
+			},
+			Run: func(ctx context.Context, keep func() bool) error {
+				c.Keep = keep
+				return cmd.Run(ctx, c, args)
+			},
+		})
 	}
 	if err := cmd.Run(ctx, c, args); err != nil {
 		g.logger().Error("gateway: the command failed", "command", cmd.Name, "key", in.Key, "err", err.Error())
@@ -1177,6 +1216,89 @@ func (g *Gateway) runCommand(ctx context.Context, in Inbound, newRenderer func()
 		return func() error { return err }
 	}
 	return rest
+}
+
+// errSlowPanic is the error of a slow command that panicked.
+var errSlowPanic = errors.New("internal error in the command")
+
+// slowOpts describes one slow command for slowRest.
+type slowOpts struct {
+	// BusyReply is the reply when the key is busy.
+	BusyReply Reply
+	// FirstAck is the first line for the user. Empty means none.
+	FirstAck string
+	// ErrorReply returns the reply for an error of Run, or errSlowPanic after a panic.
+	ErrorReply func(error) Reply
+	// Run does the work. keep is false after /stop, /now, or /new, and while the gateway stops.
+	Run func(ctx context.Context, keep func() bool) error
+}
+
+// slowRest takes the key for a slow command and returns the rest of the command, which
+// runs o.Run. The key stays busy until Run ends, and then the queue of the key goes on.
+func (g *Gateway) slowRest(ctx context.Context, in Inbound, r Renderer, o slowOpts) (rest func() error) {
+	g.mu.Lock()
+	if g.stopping.Load() {
+		g.mu.Unlock()
+		return func() error { return ErrStopping }
+	}
+	ks := g.key(in.Key)
+	if ks.busy {
+		g.mu.Unlock()
+		ackReply(r, o.BusyReply)
+		return func() error { return nil }
+	}
+	// /stop cancels sctx, so the key does not wait for the end of the work.
+	sctx, cancel := context.WithCancel(ctx)
+	p := &pendingTurn{in: in, newRenderer: func() Renderer { return r }, cancel: cancel}
+	ks.busy = true
+	ks.take(p)
+	// The command counts as active from now, so Wait does not miss it.
+	g.active.Add(1)
+	g.mu.Unlock()
+	if o.FirstAck != "" {
+		r.Ack(o.FirstAck)
+	}
+	return func() (err error) {
+		defer g.active.Add(-1)
+		defer cancel()
+		// A /stop during the work drops the result. A stop of the gateway drops it too,
+		// because no turn starts while the gateway stops. A cancel of ctx also drops it,
+		// because the caller does not wait for the result.
+		keep := func() bool {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			return !p.discard && !g.stopping.Load() && sctx.Err() == nil
+		}
+		// next runs the queue of the key in order. A panic in Run also frees the key.
+		defer func() {
+			g.mu.Lock()
+			g.next(ctx, in.Key, g.key(in.Key))
+		}()
+		defer func() {
+			if v := recover(); v != nil {
+				name, _, _ := IsCommand(in.Text)
+				g.logger().Error("gateway: the slow command panicked", "command", name, "key", in.Key, "panic", fmt.Sprint(v), "stack", string(debug.Stack()))
+				err = errSlowPanic
+				// The user may have seen a first line, so the user must also see the end. A
+				// stopped command sends nothing, as on the error path.
+				if keep() {
+					ackReply(r, o.ErrorReply(err))
+				}
+			}
+		}()
+		if err := o.Run(sctx, keep); err != nil {
+			if !keep() {
+				// The /stop cancel can fail the work after the last keep check. The user
+				// stopped the command, so no error goes out.
+				return nil
+			}
+			name, _, _ := IsCommand(in.Text)
+			g.logger().Error("gateway: the slow command failed", "command", name, "key", in.Key, "err", err.Error())
+			ackReply(r, o.ErrorReply(err))
+			return err
+		}
+		return nil
+	}
 }
 
 // busyGoalActive reports whether the session of a busy key has an active goal. sessionID

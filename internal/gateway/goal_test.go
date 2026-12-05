@@ -269,7 +269,9 @@ func TestGoalControlVerbIgnoresMoreWords(t *testing.T) {
 
 func TestGoalTextRefusedWhileBusy(t *testing.T) {
 	ctx := context.Background()
-	g := &Gateway{Deps: goalDeps(t, &fakeProv{delay: 2 * time.Second}, fixedJudge{reply: doneVerdict})}
+	fp := &fakeProv{}
+	g := &Gateway{Deps: goalDeps(t, fp, fixedJudge{reply: doneVerdict})}
+	fp.withGate(t, g)
 	sess, err := g.Deps.Store.ActiveOrCreate(ctx, "k", sessions.Session{Source: "telegram", ChatID: "1", Kind: "chat"})
 	if err != nil {
 		t.Fatal(err)

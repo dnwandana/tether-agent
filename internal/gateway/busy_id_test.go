@@ -13,7 +13,7 @@ import (
 // session of the running turn.
 func busyDashboard(t *testing.T) (*Gateway, string) {
 	t.Helper()
-	g, fp := gatewayWithSlowProvider(t, 2*time.Second)
+	g, fp := gatewayWithGatedProvider(t)
 	f := &recFactory{}
 	in := Inbound{Key: "dashboard:owner", Source: "dashboard", ChatID: "owner", SenderID: "owner",
 		Text: "first", IsText: true, Owner: true}
@@ -25,6 +25,7 @@ func busyDashboard(t *testing.T) (*Gateway, string) {
 		if rs, ok := g.Running("dashboard:owner"); ok {
 			rs.Cancel()
 		}
+		fp.openGate()
 		<-done
 		g.Wait(5 * time.Second)
 	})

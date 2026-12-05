@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/dnwandana/tether-agent/internal/provider"
 )
@@ -31,7 +30,7 @@ func queueCalls(g *Gateway) (calls func() []string) {
 
 func TestQueueViewAndHook(t *testing.T) {
 	ctx := context.Background()
-	g, _ := gatewayWithSlowProvider(t, 500*time.Millisecond)
+	g, fp := gatewayWithGatedProvider(t)
 	calls := queueCalls(g)
 	if q := g.Queue("k1"); q != nil {
 		t.Fatalf("an unknown key has no queue: %+v", q)
@@ -57,6 +56,10 @@ func TestQueueViewAndHook(t *testing.T) {
 	if got := g.Queue("k1"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
 	}
+	// One release is for each of the four turns.
+	for range 4 {
+		fp.release()
+	}
 	waitFor(t, func() bool { return len(f.finals()) == 4 })
 	if q := g.Queue("k1"); len(q) != 0 {
 		t.Fatalf("%+v", q)
@@ -72,7 +75,7 @@ func TestQueueViewAndHook(t *testing.T) {
 
 func TestQueueHookOnStop(t *testing.T) {
 	ctx := context.Background()
-	g, _ := gatewayWithSlowProvider(t, 2*time.Second)
+	g, _ := gatewayWithGatedProvider(t)
 	calls := queueCalls(g)
 	f := &recFactory{}
 	g.Submit(ctx, inb("k1", "hi"), f.new, nil)

@@ -53,7 +53,7 @@ func (r *holdRenderer) Done(final string, err error) {
 
 func TestMarkerWhileBusyAndGoneWhenFree(t *testing.T) {
 	ctx := context.Background()
-	g, _ := gatewayWithSlowProvider(t, 200*time.Millisecond)
+	g, fp := gatewayWithGatedProvider(t)
 	f := &recFactory{}
 	g.Submit(ctx, inb("k", "hi"), f.new, nil)
 	waitFor(t, func() bool {
@@ -64,6 +64,7 @@ func TestMarkerWhileBusyAndGoneWhenFree(t *testing.T) {
 		sess, err := g.Deps.Store.Active(ctx, "k")
 		return err == nil && sess != nil && m.SessionID == sess.ID && m.Resumes == 0
 	})
+	fp.release()
 	if !g.Wait(5 * time.Second) {
 		t.Fatal("the turn did not end")
 	}
@@ -75,7 +76,7 @@ func TestMarkerWhileBusyAndGoneWhenFree(t *testing.T) {
 
 func TestMarkerQueuedFollowsTheQueue(t *testing.T) {
 	ctx := context.Background()
-	g, _ := gatewayWithSlowProvider(t, time.Second)
+	g, fp := gatewayWithGatedProvider(t)
 	g.debounce = NewDebouncer(5*time.Millisecond, 20*time.Millisecond)
 	f := &recFactory{}
 	g.Submit(ctx, inb("k", "hi"), f.new, nil)
@@ -109,6 +110,10 @@ func TestMarkerQueuedFollowsTheQueue(t *testing.T) {
 		m := markerOf(t, g.Deps.Store, "k")
 		return m != nil && reflect.DeepEqual(m.Queued, want)
 	})
+	// One release is for each of the four turns: hi, the photo, /nosuch, and the steer text.
+	for range 4 {
+		fp.release()
+	}
 	if !g.Wait(10 * time.Second) {
 		t.Fatal("the turns did not end")
 	}
@@ -120,7 +125,7 @@ func TestMarkerQueuedFollowsTheQueue(t *testing.T) {
 
 func TestMarkerEnqueueFollowsTheQueue(t *testing.T) {
 	ctx := context.Background()
-	g, _ := gatewayWithSlowProvider(t, 500*time.Millisecond)
+	g, fp := gatewayWithGatedProvider(t)
 	f := &recFactory{}
 	g.Submit(ctx, inb("k", "hi"), f.new, nil)
 	waitFor(t, func() bool { _, ok := g.Running("k"); return ok })
@@ -132,6 +137,9 @@ func TestMarkerEnqueueFollowsTheQueue(t *testing.T) {
 	if m := markerOf(t, g.Deps.Store, "k"); m == nil || !reflect.DeepEqual(m.Queued, want) {
 		t.Fatalf("%+v", m)
 	}
+	// One release is for each of the two turns.
+	fp.release()
+	fp.release()
 	if !g.Wait(10 * time.Second) {
 		t.Fatal("the turns did not end")
 	}
@@ -145,7 +153,7 @@ func TestMarkerRemovedByStopAndNew(t *testing.T) {
 	for _, cmd := range []string{"/stop", "/stop keep", "/new"} {
 		t.Run(cmd, func(t *testing.T) {
 			ctx := context.Background()
-			g, _ := gatewayWithSlowProvider(t, 5*time.Second)
+			g, _ := gatewayWithGatedProvider(t)
 			g.Deps.BeforeNew = func(context.Context, *sessions.Session) {}
 			hold := &holdRenderer{release: make(chan struct{})}
 			g.Submit(ctx, inb("k", "hi"), func() Renderer { return hold }, nil)

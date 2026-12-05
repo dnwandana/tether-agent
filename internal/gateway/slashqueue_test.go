@@ -19,7 +19,7 @@ const arxivHeader = `[IMPORTANT: The user has invoked the "arxiv" skill`
 // starts. loads counts the calls of Deps.Skills.
 func busySkillGateway(t *testing.T) (g *Gateway, f *recFactory, done chan struct{}, fp *fakeProv, loads *atomic.Int32) {
 	t.Helper()
-	g, fp = gatewayWithSlowProvider(t, 2*time.Second)
+	g, fp = gatewayWithGatedProvider(t)
 	addTurnSkill(t, g.Deps, "arxiv", "", "Search arXiv.\n")
 	load := g.Deps.Skills
 	loads = &atomic.Int32{}
@@ -37,6 +37,7 @@ func busySkillGateway(t *testing.T) (g *Gateway, f *recFactory, done chan struct
 		if rs, ok := g.Running("k"); ok {
 			rs.Cancel()
 		}
+		fp.openGate()
 		<-done
 		g.Wait(5 * time.Second)
 	})
@@ -185,7 +186,7 @@ func TestSlashMarkResetOnCopies(t *testing.T) {
 // keep the mark, so the steer text does not run as a skill command.
 func TestLeftoverSteerOfSkillTurnIsNotASkillCommand(t *testing.T) {
 	ctx := context.Background()
-	g, fp := gatewayWithSlowProvider(t, 2*time.Second)
+	g, fp := gatewayWithGatedProvider(t)
 	addTurnSkill(t, g.Deps, "arxiv", "", "Search arXiv.\n")
 	f := &recFactory{}
 	done := make(chan struct{})
@@ -203,6 +204,7 @@ func TestLeftoverSteerOfSkillTurnIsNotASkillCommand(t *testing.T) {
 		}
 		g.Wait(5 * time.Second)
 	})
+	fp.release() // the turn of the steer text
 	if !g.Wait(5 * time.Second) {
 		t.Fatal("wait")
 	}

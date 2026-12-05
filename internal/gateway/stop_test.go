@@ -64,7 +64,7 @@ func (c *failFirstChannel) Send(_ context.Context, to Target, _ Outbound) error 
 
 func TestNotifyStoppingOnlyBusyKeys(t *testing.T) {
 	ctx := context.Background()
-	g, _ := gatewayWithSlowProvider(t, 300*time.Millisecond)
+	g, fp := gatewayWithGatedProvider(t)
 	ch := &recChannel{sent: make(chan Outbound, 4)}
 	g.Channels = map[string]Channel{"telegram": ch}
 	f := &recFactory{}
@@ -95,12 +95,14 @@ func TestNotifyStoppingOnlyBusyKeys(t *testing.T) {
 		t.Fatal("one notice only:", m)
 	default:
 	}
+	fp.release()
+	fp.release()
 	waitFor(t, func() bool { return len(g.BusyKeys()) == 0 })
 }
 
 func TestNotifyStoppingContinuesAfterSendError(t *testing.T) {
 	ctx := context.Background()
-	g, _ := gatewayWithSlowProvider(t, 300*time.Millisecond)
+	g, fp := gatewayWithGatedProvider(t)
 	ch := &failFirstChannel{}
 	g.Channels = map[string]Channel{"telegram": ch}
 	f := &recFactory{}
@@ -118,6 +120,8 @@ func TestNotifyStoppingContinuesAfterSendError(t *testing.T) {
 	if calls != 2 || !ok {
 		t.Fatal(calls, ch.to)
 	}
+	fp.release()
+	fp.release()
 	waitFor(t, func() bool { return len(g.BusyKeys()) == 0 })
 }
 
@@ -194,7 +198,7 @@ func (r *doneGate) Done(final string, err error) {
 func TestBeginStoppingKeepsTheCutWork(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	g, fp := gatewayWithSlowProvider(t, 5*time.Second)
+	g, fp := gatewayWithGatedProvider(t)
 	f := &recFactory{}
 	g.Submit(ctx, inb("k", "first"), f.new, nil)
 	waitFor(t, func() bool { return requests(fp) == 1 })
@@ -219,7 +223,7 @@ func TestBeginStoppingKeepsTheCutWork(t *testing.T) {
 func TestBeginStoppingTakesTheDebouncedText(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	g, fp := gatewayWithSlowProvider(t, 5*time.Second)
+	g, fp := gatewayWithGatedProvider(t)
 	g.debounce = NewDebouncer(time.Hour, time.Hour)
 	f := &recFactory{}
 	g.Submit(ctx, inb("k", "first"), f.new, nil)
@@ -241,7 +245,7 @@ func TestBeginStoppingPutsTheSteerBeforeTheDebouncedText(t *testing.T) {
 	// The debouncer holds the newest texts. A steer text went through it before.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	g, fp := gatewayWithSlowProvider(t, 5*time.Second)
+	g, fp := gatewayWithGatedProvider(t)
 	g.debounce = NewDebouncer(time.Hour, time.Hour)
 	f := &recFactory{}
 	g.Submit(ctx, inb("k", "first"), f.new, nil)
@@ -301,7 +305,7 @@ type prepChannel struct {
 func (c *prepChannel) Inflight() int { return int(c.n.Load()) }
 
 func TestWaitWaitsForTheMessagesThatAChannelPrepares(t *testing.T) {
-	g, fp := gatewayWithSlowProvider(t, 200*time.Millisecond)
+	g, fp := gatewayWithGatedProvider(t)
 	ch := &prepChannel{}
 	g.Channels = map[string]Channel{"telegram": ch}
 	ch.n.Add(1)
@@ -314,6 +318,7 @@ func TestWaitWaitsForTheMessagesThatAChannelPrepares(t *testing.T) {
 	go func() {
 		time.Sleep(50 * time.Millisecond)
 		g.Submit(context.Background(), inb("k", "hi"), f.new, nil)
+		fp.release()
 		ch.n.Add(-1)
 	}()
 	if !g.Wait(5 * time.Second) {
@@ -327,7 +332,7 @@ func TestWaitWaitsForTheMessagesThatAChannelPrepares(t *testing.T) {
 func TestQueuedWaiterLeavingDoesNotEraseTheMarker(t *testing.T) {
 	// The turn ends by itself after the stop. next does not give the key to the waiter,
 	// and the waiter leaves at the end of its context.
-	g, fp := gatewayWithSlowProvider(t, 300*time.Millisecond)
+	g, fp := gatewayWithGatedProvider(t)
 	f := &recFactory{}
 	g.Submit(context.Background(), inb("k", "first"), f.new, nil)
 	waitFor(t, func() bool { return requests(fp) == 1 })
@@ -338,6 +343,7 @@ func TestQueuedWaiterLeavingDoesNotEraseTheMarker(t *testing.T) {
 	g.BeginStopping(stopCtx(t))
 	want := []sessions.QueuedText{{Text: "look", Lost: 1, Owner: new(true)}}
 	wantMarker(t, g, "k", want)
+	fp.release()
 	waitFor(t, func() bool { return len(f.finals()) == 1 })
 	wcancel()
 	select {
@@ -362,13 +368,14 @@ func TestBeginStoppingKeepsAHandedMessage(t *testing.T) {
 	// The first turn ends and gives the key to the queued photo. The stop comes before
 	// the turn of the photo starts its agent, so the photo is in the marker and runs no
 	// agent.
-	g, fp := gatewayWithSlowProvider(t, 300*time.Millisecond)
+	g, fp := gatewayWithGatedProvider(t)
 	f := &recFactory{}
 	g.Submit(context.Background(), inb("k", "first"), f.new, nil)
 	waitFor(t, func() bool { return requests(fp) == 1 })
 	// The first call is the queue ack, and the second call starts the turn of the photo.
 	pf := newGateFactory(2)
 	g.Submit(context.Background(), photoIn("k", "look"), pf.new, nil)
+	fp.release() // the first turn ends, and the key goes to the photo
 	<-pf.entered
 	g.BeginStopping(stopCtx(t))
 	want := []sessions.QueuedText{{Text: "look", Lost: 1, Owner: new(true)}}
@@ -408,12 +415,13 @@ func TestBeginStoppingKeepsAFirstMessageWithNoSession(t *testing.T) {
 func TestBeginStoppingKeepsTheUndeliveredSteer(t *testing.T) {
 	// The turn ended with a steer that it did not deliver, and its answer is still on the
 	// way. The stop saves the steer.
-	g, fp := gatewayWithSlowProvider(t, 300*time.Millisecond)
+	g, fp := gatewayWithGatedProvider(t)
 	r := &doneGate{entered: make(chan struct{}), release: make(chan struct{})}
 	g.Submit(context.Background(), inb("k", "first"), func() Renderer { return r }, nil)
 	waitFor(t, func() bool { return requests(fp) == 1 })
 	rs, _ := g.Running("k")
 	rs.Steer.Push("steer me")
+	fp.release()
 	<-r.entered
 	g.BeginStopping(stopCtx(t))
 	want := []sessions.QueuedText{{Text: "steer me"}}
@@ -431,7 +439,7 @@ func TestBeginStoppingKeepsTheUndeliveredSteer(t *testing.T) {
 
 func TestStopStillDropsTheSteer(t *testing.T) {
 	ctx := context.Background()
-	g, fp := gatewayWithSlowProvider(t, 5*time.Second)
+	g, fp := gatewayWithGatedProvider(t)
 	f := &recFactory{}
 	g.Submit(ctx, inb("k", "first"), f.new, nil)
 	waitFor(t, func() bool { return requests(fp) == 1 })
@@ -454,7 +462,7 @@ func TestStopStillDropsTheSteer(t *testing.T) {
 
 func TestStopStartedTouchesBusyMarkers(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	g, fp := gatewayWithSlowProvider(t, 5*time.Second)
+	g, fp := gatewayWithGatedProvider(t)
 	f := &recFactory{}
 	g.Submit(ctx, inb("k", "first"), f.new, nil)
 	waitFor(t, func() bool { return requests(fp) == 1 })
@@ -565,7 +573,7 @@ type turnCtxRenderer struct {
 func (r *turnCtxRenderer) TurnContext(ctx context.Context) { r.got <- ctx }
 
 func TestRendererGetsTheTurnContext(t *testing.T) {
-	g, _ := gatewayWithSlowProvider(t, 2*time.Second)
+	g, _ := gatewayWithGatedProvider(t)
 	r := &turnCtxRenderer{got: make(chan context.Context, 1)}
 	done := make(chan struct{})
 	go func() {
