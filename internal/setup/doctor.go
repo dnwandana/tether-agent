@@ -327,7 +327,8 @@ func (d *Doctor) checkConfig(dotenv map[string]string, envCheck Check) (*config.
 	c := Check{Name: "config", Status: StatusOK}
 	cfg, err := config.Load(path, security.EnvLookup(dotenv))
 	if err != nil {
-		c.Status, c.Detail = StatusFail, err.Error()
+		// The check name is config, so the line drops the config: prefix of the error.
+		c.Status, c.Detail = StatusFail, strings.TrimPrefix(err.Error(), "config: ")
 		switch {
 		case envCheck.Status == StatusFail:
 			c.Next = "correct .env first (see the .env check), then run tether doctor again"

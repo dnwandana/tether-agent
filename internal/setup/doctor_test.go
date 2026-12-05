@@ -1445,6 +1445,21 @@ func TestDoctorApprovalsNoticeAndLatch(t *testing.T) {
 	}
 }
 
+// The line of a config error names config one time.
+func TestDoctorConfigErrorHasOnePrefix(t *testing.T) {
+	prov := okProvider(t)
+	dir := writeDataDir(t, prov.URL, "")
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("providers:\n  primary:\n    preset: nope\n    model: m\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := &Doctor{DataDir: dir, ConfigPath: filepath.Join(dir, "config.yaml"), HC: prov.Client(), LookPath: allPrograms,
+		Getenv: func(string) string { return "" }, UnitPaths: []string{filepath.Join(dir, "no-unit.service")}}
+	out := Format(d.Run(ctx))
+	if strings.Contains(out, "config: config:") || !strings.Contains(out, `✗ config: providers.primary.preset "nope" is not known.`) {
+		t.Fatal(out)
+	}
+}
+
 func TestDoctorConfigChecksHumanOnly(t *testing.T) {
 	prov := okProvider(t)
 	dir := writeDataDir(t, prov.URL, "approvals:\n  human_only: [no_such_rule]\n")
