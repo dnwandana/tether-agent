@@ -73,6 +73,9 @@ The gateway reads the updates with the `getUpdates` long poll. It has these rule
   log then has the warning `telegram: update ids restarted (offset <old>, got <id>), taking
   the batch`.
 - The messages of one chat go to the gateway one at a time, in their order.
+- A slow command (`/compact`, `/reload-mcp`, and `/model` when it loads the model list) runs
+  after the gateway takes it, so the other topics of the chat do not wait for it. In its own
+  topic, it works like a task.
 - The messages of different chats run in parallel.
 - A button tap does not wait for the messages of its chat.
 - An edited message counts as a new message.

@@ -235,11 +235,25 @@ make test-release   # runs cross and the release checks
 make fuzz           # runs each fuzz target for FUZZTIME (default 30s)
 make startup-check  # checks that the startup takes less than 100 ms
 make soak           # runs the soak test for SOAK_MINUTES (default 5)
+make bench-compare  # runs the benchmarks on bfbab0e and on the working tree
+make bench-report   # writes docs/BENCHMARKS.md
+make bench-profiles # shows the benchmark profiles
 make web            # rebuilds internal/dashboard/dist/ from web/ (needs Node)
 make web-test       # runs the frontend tests (needs Node)
 make web-lint       # runs oxlint and the Prettier check on web/ (needs Node)
 make web-format     # formats web/ with Prettier (needs Node)
 ```
+
+`make bench-compare` needs the snapshot of `db.go` and `terminal.go` that `make bench-harness`
+saved on this machine before the speed changes. The compare stops when the snapshot is missing.
+For a short compare, set fewer runs: `BENCH_RUNS=5 BENCH_SUITE_RUNS=1 make bench-compare`.
+
+`BENCH_PROFILE` sets the limits of a benchmark run. The default is `vps-2c4g`.
+`make bench-profiles` shows the profiles. A `vps-*` profile limits the cores and the RAM of
+your PC. It is not a real VPS: the CPU model, the disk, and the kernel stay the values of your
+PC. A `vps-*` profile needs Linux with `taskset` and a running `systemd --user`. Set
+`BENCH_PROFILE=host` to run with no limit. See the
+[Benchmarks](https://github.com/dnwandana/tether-agent/wiki/Benchmarks) page of the wiki.
 
 ## Documentation
 

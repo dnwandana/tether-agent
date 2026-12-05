@@ -71,6 +71,7 @@ The full steps are in [Getting Started](Getting-Started).
 | [Goals](Goals) | Keep the agent at work toward a goal, and follow its task list. |
 | [Security](Security) | Learn the approval gate, protected paths, secret redaction, and the rules for provider keys. |
 | [Running as a Service](Running-as-a-Service) | Run the gateway with systemd, update the binary, and back up your data. |
+| [Benchmarks](Benchmarks) | Measure the speed and the memory with the limits of a small VPS. |
 | [Troubleshooting](Troubleshooting) | Fix common problems with the help of `tether doctor`. |
 
 ## License

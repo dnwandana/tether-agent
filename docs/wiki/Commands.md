@@ -293,6 +293,8 @@ new reply at once.
 - A command with "yes" in the Busy column runs at once.
 - Another command gets the reply "⏳ **Busy** `/x` cannot run during a task. Wait for the
   answer, or stop the task." with a **⏹ Stop the task** button.
+- `/compact`, `/reload-mcp`, and `/model` when it loads the model list count as a task in
+  their topic.
 - A slash text that is not a command, for example a skill command, waits in the queue like a
   normal message. The bot replies "⏳ Queued. I'll answer after the current task."
 

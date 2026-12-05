@@ -23,6 +23,10 @@ make lint                                    # gofmt -l, go vet, staticcheck
 CGO_ENABLED=0 go test ./internal/agent/ -run '^TestName$' -v   # one test
 go test -short ./...                         # skips the startup test, which builds a binary
 make fuzz FUZZTIME=30s                       # the targets in FUZZ_TARGETS of the Makefile
+make bench BENCH_OUT=<dir>                   # runs the benchmarks of the working tree into <dir>
+make bench-compare                           # runs the benchmarks on bfbab0e and on the working tree
+make bench-report                            # writes docs/BENCHMARKS.md
+make bench-profiles                          # shows the benchmark profiles
 go run ./cmd/tether gen-tools-doc > docs/TOOLS.md
 make web                                     # builds web/ into internal/dashboard/dist/ (needs Node)
 make web-test                                # the Vitest tests of web/
@@ -32,12 +36,24 @@ go run ./cmd/tether gen-dashboard-types      # writes web/src/api/types.gen.ts
 go run ./cmd/tether gen-dashboard-hash       # writes internal/dashboard/dist/.source-hash (make web runs it)
 ```
 
+`make bench-compare` needs the snapshot of `db.go` and `terminal.go` that `make bench-harness`
+saved on this machine before the speed changes. The compare stops when the snapshot is missing.
+For a short compare, set fewer runs: `BENCH_RUNS=5 BENCH_SUITE_RUNS=1 make bench-compare`.
+
+`BENCH_PROFILE` sets the limits of a benchmark run. The default is `vps-2c4g`.
+`make bench-profiles` shows the profiles. A `vps-*` profile limits the cores and the RAM of
+your PC. It is not a real VPS: the CPU model, the disk, and the kernel stay the values of your
+PC. A `vps-*` profile needs Linux with `taskset` and a running `systemd --user`. Set
+`BENCH_PROFILE=host` to run with no limit. See the
+[Benchmarks](https://github.com/dnwandana/tether-agent/wiki/Benchmarks) page of the wiki.
+
 ## Architecture
 
 - `cmd/tether/main.go`: `run()` returns an exit code and never calls `os.Exit`, so tests
   call it directly. The subcommands are `chat`, `gateway`, `setup`, `doctor`, `skills`,
   `sessions`, `pairing`, `dashboard`, `usage`, `backup`, `restore`, `update`, `version`, `help`, and the
-  hidden `gen-tools-doc`, `gen-dashboard-types`, and `gen-dashboard-hash`.
+  hidden `gen-tools-doc`, `gen-dashboard-types`, and `gen-dashboard-hash`. Each subcommand has
+  its own file in `cmd/tether`.
 - `internal/app` is the composition root. `app.New` builds config, DB, providers, tools, MCP,
   and the agent. When `acp.enabled` is true, it also builds the ACP manager (`acp.Manager`) and
   its idle reaper, but it starts no adapter process. Only `Options.Gateway` builds the cron scheduler and the background
@@ -67,8 +83,12 @@ go run ./cmd/tether gen-dashboard-hash       # writes internal/dashboard/dist/.s
   1. `telegram.Channel` or `gateway.CLI` receives the message.
   2. `gateway.Gateway` runs one turn per session key. On a busy key, a plain text goes into
      the running turn as a steer (`agent.SteerQueue`), and other messages wait in the queue.
+     A slow command (`Command.Slow`: `/compact`, `/reload-mcp`, and the network forms of
+     `/model`) takes its key and runs in its own goroutine. The poll worker of the chat is free
+     at once. The key is busy until the command ends.
   3. `agent.Agent.RunTurn` runs the loop. It saves each message as soon as the message exists.
-     The `memory` and `skill_manage` tools put the ids of their changes into the env
+     The first round reads the full history. Each later round reads only the new rows
+     (`turnHistory`). The `memory` and `skill_manage` tools put the ids of their changes into the env
      (`tools.AddEdit`). The agent turns them into one silent line (`agent.Notice` with `Line`),
      or, for a command or a held write, a `notices` row and a card, and the gateway adds the
      buttons. `memory.notifications` controls the line. A memory write after outside content
@@ -126,7 +146,8 @@ go run ./cmd/tether gen-dashboard-hash       # writes internal/dashboard/dist/.s
   `internal/checkpoint` imports only `config`, `security`, and the standard library. `tools`
   reaches it through `tools.Checkpointer`, `agent` through `agent.CheckpointTurns`, and
   `gateway` through `gateway.CheckpointSource`. `app` sets all three. `internal/issues`
-  imports only `db`, `sessions`, and the standard library.
+  imports only `db`, `sessions`, and the standard library. `TestImportRules` in
+  `internal/archtest` checks these rules. Only test files import `internal/dbtest`.
 - The browser, MCP servers, media programs, and ACP adapters (`claude-agent-acp`,
   `codex-acp`) start on the first call and stop when idle. `app.New` must not do network work, because `TestStartupUnder100ms` measures startup. For
   example, `provider.ModelCache` makes no call before the first `/model <entry>`.
@@ -195,7 +216,7 @@ go run ./cmd/tether gen-dashboard-hash       # writes internal/dashboard/dist/.s
   Markdown. Do these steps:
   1. Escape user text, for example a title, a model name, or an error, with
      `gateway.EscapeMarkdown`. Keep `markdownEscapes` in `internal/gateway/markdown.go` and
-     `mdEscapes` in `internal/telegram/format.go` the same.
+     `mdEscapes` in `internal/telegram/format.go` the same. `TestEscapeListsMatch` checks it.
   2. Check `c.interactive()`. The CLI shows no buttons, so give it a line with the command to
      send.
   3. Keep a button action short. Telegram callback data has a limit of 64 bytes, and
@@ -223,6 +244,11 @@ go run ./cmd/tether gen-dashboard-hash       # writes internal/dashboard/dist/.s
   `gateway.pickTip` and `gateway.nowFunc`.
 - `internal/skills/testdata/guard_golden.json` is the output of the Hermes threat patterns.
   No tool regenerates it.
+- A test that needs `state.db` uses `dbtest.Open`. A speed change adds or updates a `Benchmark*`
+  function. `make bench-report` writes `docs/BENCHMARKS.md`.
+- No code changes or deletes a stored row of a running session, because `turnHistory` reads only
+  the new rows. The steer update and the retention delete are the only writers.
+  `TestMessageWriters` fails on a new one.
 
 ## Docs to sync
 

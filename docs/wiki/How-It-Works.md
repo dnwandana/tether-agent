@@ -104,7 +104,8 @@ the queue, so your waiting messages run first. See [Goals](Goals).
 4. **Run the rounds.** Each round does these steps:
    1. Add any steer text that waits.
    2. Compact the context if it is too large. See [Compaction](#compaction).
-   3. Build the request from the stored messages and stream the model call. The request
+   3. Build the request from the stored messages and stream the model call. The first
+      round reads all stored messages. Each later round reads only the new rows. The request
       carries the reasoning effort of the session and the entry that served the last call.
       When the stream sends no event for 300 seconds, the agent stops the call.
    4. Save the assistant message with its reasoning, its token counts, and its cost.
@@ -737,6 +738,8 @@ in name order when the program opens the database:
   `messages.outside` and `messages.member`.
 - `016_tool_results.sql` adds `messages.is_error`, `messages.duration_ms`, and
   `approval_log.tool_call_id`.
+- `017_read_indexes.sql` adds an index on the time of the assistant rows and an index on
+  `sessions.parent_id`.
 
 Before it applies a migration to a database that has a schema, Tether Agent copies the file
 to `snapshots/pre-<NNN>-<time>.db` in the data dir.

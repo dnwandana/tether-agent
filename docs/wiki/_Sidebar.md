@@ -22,6 +22,7 @@
 - [How It Works](How-It-Works)
 - [Security](Security)
 - [Running as a Service](Running-as-a-Service)
+- [Benchmarks](Benchmarks)
 - [Troubleshooting](Troubleshooting)
 
 **Project**
