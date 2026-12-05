@@ -1096,6 +1096,7 @@ run output that `state.db` keeps.
 - The redactor masks the password in the user part of an `http` or `https` URL, for example
   `https://user:pass@host`. The password becomes `***`.
 - The redactor masks the value of `Authorization: Basic`. The value becomes `***`.
+- The redactor masks OpenCode Console keys (`oc_sk_…`), also a key that is not in `.env`.
 - The redactor masks the value of `--password` and `--token`, in the forms `--password x` and
   `--password=x`. A quoted value counts as one value. The value becomes `***`.
 - The redactor also masks the exact values from `.env` and the values of the secret names in
@@ -1108,13 +1109,23 @@ run output that `state.db` keeps.
 
 - The wizard writes each provider key to `.env`, not to `config.yaml`.
 - An entry with a `preset` reads the key env of the preset only when its `base_url` is the URL
-  of the preset. The key of a preset never goes to another host.
+  of the preset. The key of a preset never goes to another host. The routes of the
+  `opencode-zen` and `opencode-go` presets
+  add only fixed paths, for example `/anthropic/v1`, on the same host.
+- The provider clients refuse a redirect to another host, and a redirect from `https` to
+  `http`. Thus a redirect cannot send a key to another host. The error is
+  `provider: a redirect to <host> is refused. Set base_url to the final URL`.
 - The provider client removes the API key from the error text of a failed call. It keeps at
   most 512 bytes of the error body.
 - When the chain moves a call to another entry, that provider gets the full conversation. The
   conversation includes the tool output and the memory in the system prompt.
 - The `openrouter` preset on the preset URL also sends the attribution headers `HTTP-Referer`
   and `X-Title`.
+- Each provider call sends `User-Agent: tether-agent/<version>`. The header holds only the
+  version.
+- Each call to `opencode.ai` sends the session id in the `x-opencode-session` header. A call
+  with no session sends a new random id. The session id holds a time stamp and random hex,
+  with no chat id and no user name.
 
 These actions send a model list call to an entry:
 
@@ -1129,6 +1140,9 @@ A model list call is a GET with the API key of the entry. These rules apply:
 - The call sends the same auth headers as a chat call.
 - The key goes only to the base URL of the entry.
 - The `openrouter` preset on the preset URL gets two list calls.
+- The `opencode-zen` and `opencode-go` presets on the preset URL use `<base_url>/v1/models`,
+  for example `https://opencode.ai/inference/go/v1/models`. The call also sends a new random
+  `x-opencode-session`.
 - In the wizard, a search text goes to OpenRouter as `/models?q=<text>`.
 - Each call stops after 10 seconds (`provider.model_list_timeout_s`).
 - A failed call shows only a short cause, for example `HTTP 401` or `no connection`. The reply

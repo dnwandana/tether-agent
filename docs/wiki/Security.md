@@ -580,6 +580,7 @@ and in the text that goes to the model.
   provider key.
 - An exact value becomes its label, for example `«PYPI_TOKEN»`. A read of `.env` shows
   `PYPI_TOKEN=«PYPI_TOKEN»`.
+- The redactor masks OpenCode Console keys (`oc_sk_…`), also a key that is not in `.env`.
 
 ### Backups
 
@@ -653,7 +654,10 @@ These rules protect the keys of the provider entries:
 - **A key goes only to its own host.** A preset entry reads the key env of its preset only when
   its `base_url` is the URL of the preset. An entry that moves a preset to another host needs its
   own `api_key`. The quirks of a preset, for example extra headers, also stay on the URL of the
-  preset.
+  preset. The routes of the `opencode-zen` and `opencode-go` presets
+  add only fixed paths on the same host.
+- **No redirect to another host.** The provider clients refuse a redirect to another host, and
+  a redirect from `https` to `http`. Set `base_url` to the final URL.
 - **Errors carry no key.** The adapter removes the API key from the error text and from the
   error body. It keeps only the first 512 bytes of the body.
 - **Chat replies carry no detail.** The fallback state in `/new` and `/model` shows only a short
@@ -671,6 +675,11 @@ These rules protect the keys of the provider entries:
 
 The `openrouter` preset sends the headers `HTTP-Referer` and `X-Title` with the name of Tether
 Agent. OpenRouter shows this name on its activity page. The headers hold no data about you.
+
+Each provider call sends `User-Agent: tether-agent/<version>`. Each call to `opencode.ai`
+sends the session id in the `x-opencode-session` header, or a new random id for a call with
+no session. The session id holds a time stamp and random hex, with no chat id and no user
+name.
 
 ## Telegram access
 

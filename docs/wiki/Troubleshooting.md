@@ -480,6 +480,21 @@ config does not load.
 
 Refer to [Local models](Providers#local-models) for a local server.
 
+### `config: providers.<name>.format cannot be set on preset <id>`
+
+The full text is
+`config: providers.<name>.format cannot be set on preset <id>, because the preset picks the format of each model. Remove the format line, or also set base_url to the full API URL`.
+
+**Cause:** the entry uses the preset `opencode-zen` or `opencode-go` on the preset URL, and it
+has a `format` line other than `openai`. These presets pick the wire format of each model, so
+a `format` line has no effect. The config does not load.
+
+**Fix:** do one of these steps in `config.yaml`:
+
+- Remove the `format` line. The preset then picks the format of each model.
+- Keep the `format` line, and set `base_url` to the full API URL of that format. Refer to
+  [Notes for some providers](Providers#notes-for-some-providers) for the URLs.
+
 ### `config: ${NAME} is not set (key providers.<name>.api_key)`
 
 **Cause:** `config.yaml` refers to a variable that is not in `.env` or in the environment.
@@ -539,7 +554,21 @@ For an HTTP 401 or an HTTP 404, also read the test call sections above.
 
 **Cause:** the wire format is not `openai`, `anthropic`, or `responses`.
 
-**Fix:** correct `providers.<name>.format`. An entry with a preset needs no `format`.
+**Fix:** correct `providers.<name>.format`. An entry with a preset needs no `format`. On the
+presets `opencode-zen` and `opencode-go`, a `format` line is an error, unless the entry also
+sets `base_url`.
+
+### `provider: a redirect to <host> is refused`
+
+The full text is
+`provider: a redirect to <host> is refused. Set base_url to the final URL`.
+
+**Cause:** the provider answered with a redirect to another host, or from `https` to `http`.
+The provider clients do not follow such a redirect, because the request carries the API key of
+the entry.
+
+**Fix:** set `providers.<name>.base_url` to the final URL of the provider. The final URL is the
+URL in the error, with the path of the API.
 
 ### `config: agent.fallback ...`
 
@@ -599,6 +628,15 @@ does not warn when that entry answers.
 When all entries fail, the answer ends with `error:` and the error of each entry. The fallback
 state lives in memory. A restart of the gateway clears it.
 
+When the only entry of the chain has a used-up quota, the reply is one of these texts. Telegram
+and the dashboard put `error: ` in front of it:
+
+- ``⚠️ The quota of `<entry>` is used up. It resets at <time>. Add a fallback entry to keep working until then.``
+- ``⚠️ The quota of `<entry>` is used up. The reset time is not known. Add a fallback entry to keep working until then.``
+
+The log keeps the error text of the provider. Add an entry to `agent.fallback`, or wait for
+the reset time.
+
 ### `Unknown effort` after `/effort`
 
 **Cause:** the level is not known. The reply lists the permitted levels:
@@ -635,7 +673,8 @@ the record of the rejection.
 
 **Cause:** some models always think. On the presets `zai`, `zai-coding`, `moonshot`, `xai`, and
 `anthropic`, `none` gives the lowest level of the provider. The `minimax` preset does the same
-with `MiniMax-M3.1-Flash`. The agent does not send
+with `MiniMax-M3.1-Flash`, and the presets `opencode-zen` and `opencode-go` do the same with
+their GLM, Kimi, Claude, and Grok models. The agent does not send
 `thinking: {"type":"disabled"}`, because these models reject it.
 
 **Fix:** no fix is possible on these presets. To get answers with no thinking, use a model that

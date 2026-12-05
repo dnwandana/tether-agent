@@ -13,9 +13,10 @@ and other pages describe them.
 
   There is no release for Intel macOS and no release for Windows.
 - **An API key for a model provider.** The setup wizard has a preset for each of these
-  providers: xAI, OpenRouter, OpenAI, Anthropic, Z.AI, DeepSeek, Moonshot, Alibaba, MiniMax,
-  and Ollama. The Ollama preset is Ollama Cloud. For another endpoint, for example a local
-  model server, use a custom entry with one of the three wire formats:
+  providers: Alibaba, Anthropic, DeepSeek, MiniMax, Moonshot, Ollama, OpenAI, OpenCode Go,
+  OpenCode Zen, OpenRouter, xAI, and Z.AI. The Ollama preset is Ollama Cloud. For another
+  endpoint, for example a local model server, use a custom entry with one of the three wire
+  formats:
   - `openai`: the OpenAI Chat Completions API. Many endpoints are compatible with it.
   - `anthropic`: the Anthropic Messages API.
   - `responses`: the OpenAI Responses API.
@@ -117,20 +118,23 @@ Rules for the answers:
 
 ### Step 1: the primary provider
 
-The wizard shows `Step 1 of 5: the primary provider` and the preset menu:
+The wizard shows `Step 1 of 5: the primary provider` and the preset menu. The presets are in
+alphabetical order, and Custom is the last item:
 
 ```text
-   1) xAI
-   2) OpenRouter
-   3) OpenAI
-   4) Anthropic
-   5) Z.AI
-   6) DeepSeek
-   7) Moonshot
-   8) Alibaba
-   9) MiniMax
-  10) Ollama
-  11) Custom
+   1) Alibaba
+   2) Anthropic
+   3) DeepSeek
+   4) MiniMax
+   5) Moonshot
+   6) Ollama
+   7) OpenAI
+   8) OpenCode Go
+   9) OpenCode Zen
+  10) OpenRouter
+  11) xAI
+  12) Z.AI
+  13) Custom
 Provider [1]:
 ```
 
@@ -141,7 +145,7 @@ One item of the menu asks a second question:
 | Z.AI | `Plan [1]:` | `1) Pay as you go` (preset `zai`), `2) Coding Plan` (preset `zai-coding`) |
 
 On a second run, the default is the current preset. If the entry has no preset, the default
-is `11) Custom`.
+is `13) Custom`.
 
 #### A preset
 
@@ -154,16 +158,21 @@ asks only two questions:
 
 | Item | Key variable |
 |---|---|
-| xAI | `XAI_API_KEY` |
-| OpenRouter | `OPENROUTER_API_KEY` |
-| OpenAI | `OPENAI_API_KEY` |
-| Anthropic | `ANTHROPIC_API_KEY` |
-| Z.AI (both plans) | `ZAI_API_KEY` |
-| DeepSeek | `DEEPSEEK_API_KEY` |
-| Moonshot | `MOONSHOT_API_KEY` |
 | Alibaba | `DASHSCOPE_API_KEY` |
+| Anthropic | `ANTHROPIC_API_KEY` |
+| DeepSeek | `DEEPSEEK_API_KEY` |
 | MiniMax | `MINIMAX_API_KEY` |
+| Moonshot | `MOONSHOT_API_KEY` |
 | Ollama (Ollama Cloud) | `OLLAMA_API_KEY` |
+| OpenAI | `OPENAI_API_KEY` |
+| OpenCode Go | `OPENCODE_GO_API_KEY` |
+| OpenCode Zen | `OPENCODE_ZEN_API_KEY` |
+| OpenRouter | `OPENROUTER_API_KEY` |
+| xAI | `XAI_API_KEY` |
+| Z.AI (both plans) | `ZAI_API_KEY` |
+
+For OpenCode, create a Console key with the permission `Restricted` and only
+`Models: Request`. Set an expiry if you can.
 
 If the key variable already has a value in the environment or in `.env`, the question gets
 `[Enter keeps the current key]`. In a terminal, the question then ends with
@@ -175,6 +184,8 @@ Some providers need one more step:
   server, use `Custom`.
 - **Moonshot.** The K3 models unlock only after a top-up of at least $1.
 - **Z.AI.** The standard API and the Coding Plan use different API keys.
+- **OpenCode Go.** The key must come from a workspace with an active Go plan. Else Go
+  answers HTTP 403.
 
 Refer to [Providers](Providers#notes-for-some-providers) and
 [Local models](Providers#local-models) for the details.

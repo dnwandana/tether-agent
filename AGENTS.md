@@ -106,8 +106,9 @@ PC. A `vps-*` profile needs Linux with `taskset` and a running `systemd --user`.
      `Registry.Dispatch` calls the `tools.Checkpointer` when `checkpoints.enabled` is true. It
      takes one checkpoint for each project in each turn (`tools.Env.CheckpointTurn`). A failed
      checkpoint never stops the call.
-  6. `provider` streams the answer (`openai`, `anthropic`, or `responses` wire format). Each
-     model call goes through a `provider.Chain` from `provider.Set.ChainFor`. The chain order
+  6. `provider` streams the answer (`openai`, `anthropic`, or `responses` wire format). An
+     OpenCode preset picks the wire format for each model (`provider.routed`). Each model
+     call goes through a `provider.Chain` from `provider.Set.ChainFor`. The chain order
      is the pinned entry, `primary`, and then `agent.fallback`. The chain goes to the next
      entry only on an error that wraps `provider.ErrBeforeFirstByte`. `provider.Health` keeps
      the failures and skips a failed entry for `provider.failure_skip_s` (default 60 s). Before
@@ -225,11 +226,19 @@ PC. A `vps-*` profile needs Linux with `taskset` and a running `systemd --user`.
      A tap runs the action as a typed command through `Gateway.Submit`.
 - A new provider preset needs these steps:
   1. Add a row to `presets` in `internal/config/presets.go`. The table order is the wizard
-     order.
-  2. Add a row to the preset table in `docs/CONFIG.md`. No test checks that table.
+     order. Put the row in its place in ascending order of the ID. `TestPresetsSorted` fails
+     on a row out of order.
+  2. Add a row to the preset table in `docs/CONFIG.md`, in the same order. No test checks that
+     table.
   3. Add the ID to the two ID lists of `TestPresetTable` in `internal/config/presets_test.go`.
-  4. Give the row an `EffortStyle` that `mapEffort` in `internal/provider/effort.go` handles.
+  4. Change the menu numbers in the wizard tests and in the menu lists of
+     `docs/wiki/Getting-Started.md` and `docs/wiki/Providers.md`. Custom is always the last
+     item.
+  5. Give the row an `EffortStyle` that `mapEffort` in `internal/provider/effort.go` handles.
      `mapEffort` maps an unknown style like `chat`.
+  6. A preset with `Routes` ends with a default route, with no `Models` and no `Prefixes`.
+     Give each route an `EffortStyle` that `mapEffort` handles.
+     `TestPresetRoutesEndWithDefault` and `TestPresetRouteStyles` check the routes.
 - All Telegram sends and edits of one chat share one budget, `telegram.ChatPace`. A new send
   or edit goes through a typed method of `telegram.Client` that has the chat id.
   `Client.Call` gives no chat, so its calls skip the budget. Select the class of the call:
@@ -240,8 +249,8 @@ PC. A `vps-*` profile needs Linux with `taskset` and a running `systemd --user`.
   3. A status or preview message uses `queueClient` or `interimClient`. A full budget gives a
      `*paceHold` at once. A hold is not a flood and not a try.
 - Tests reset global state: `security.AddProtectedPathPatterns(nil)`, `security.SetHumanOnlyRules(nil)`,
-  `security.SetBoundSecretNames(nil)`, the command table of `gateway.Register`, and
-  `gateway.pickTip` and `gateway.nowFunc`.
+  `security.SetBoundSecretNames(nil)`, `provider.SetUserAgent("")`, the command table of
+  `gateway.Register`, and `gateway.pickTip` and `gateway.nowFunc`.
 - `internal/skills/testdata/guard_golden.json` is the output of the Hermes threat patterns.
   No tool regenerates it.
 - A test that needs `state.db` uses `dbtest.Open`. A speed change adds or updates a `Benchmark*`

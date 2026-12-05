@@ -15,7 +15,7 @@ adapters of the coding agents.
 | **One file** | One static binary (`CGO_ENABLED=0`). There is no runtime to install: no Python, no Node.js. |
 | **Fast start** | Startup takes less than 100 ms. A test in the test suite enforces this limit. |
 | **Near-zero idle cost** | A feature that you configure but do not use costs almost nothing. It starts on demand. |
-| **Any model** | 11 presets for known providers, and any endpoint with the `openai`, `anthropic`, or `responses` wire format. See [Providers](Providers). |
+| **Any model** | 13 presets for known providers, and any endpoint with the `openai`, `anthropic`, or `responses` wire format. See [Providers](Providers). |
 | **Fallback chain** | When a provider entry fails before the first byte and its retries also fail, the next entry of the chain takes the call. The order is the entry of the `/model` pin, if the session has a pin, then `primary`, then the entries of `agent.fallback`. See [The fallback chain](Providers#the-fallback-chain). |
 | **Reasoning effort** | One scale from `none` to `max`. Set a default for each provider entry, or use `/effort` in a session. |
 | **You own the data** | The memory is plain Markdown. All state is in one SQLite file. |
@@ -26,9 +26,9 @@ adapters of the coding agents.
 - Chat with you in the terminal (`tether chat`), in Telegram, or in the optional web dashboard,
   with streamed answers and buttons. The gateway serves the dashboard when `dashboard.enabled`
   is true. See [Dashboard](Dashboard).
-- Use a model from xAI, OpenAI, Anthropic, OpenRouter, Z.AI, DeepSeek, Moonshot, Alibaba,
-  MiniMax, or Ollama Cloud through a preset. A custom entry connects to any compatible
-  endpoint, for example a local model server.
+- Use a model from Alibaba, Anthropic, DeepSeek, MiniMax, Moonshot, Ollama Cloud, OpenAI,
+  OpenCode Go, OpenCode Zen, OpenRouter, xAI, or Z.AI through a preset. A custom entry
+  connects to any compatible endpoint, for example a local model server.
 - Run shell commands, read and edit files, search and fetch web pages, and drive headless Chrome.
 - Run scheduled jobs. A script job sends its output to Telegram and uses no model tokens.
 - Remember facts about you and your work between sessions.

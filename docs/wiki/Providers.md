@@ -72,21 +72,26 @@ A preset is a known endpoint. An entry with `preset` needs only a `model`. These
 
 | Wizard item | Preset | Wire format | Base URL | Key env |
 |---|---|---|---|---|
-| xAI | `xai` | `responses` | `https://api.x.ai/v1` | `XAI_API_KEY` |
-| OpenRouter | `openrouter` | `openai` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
-| OpenAI | `openai` | `responses` | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
+| Alibaba | `alibaba` | `openai` | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` |
 | Anthropic | `anthropic` | `anthropic` | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` |
+| DeepSeek | `deepseek` | `openai` | `https://api.deepseek.com/v1` | `DEEPSEEK_API_KEY` |
+| MiniMax | `minimax` | `anthropic` | `https://api.minimax.io/anthropic` | `MINIMAX_API_KEY` |
+| Moonshot | `moonshot` | `openai` | `https://api.moonshot.ai/v1` | `MOONSHOT_API_KEY` |
+| Ollama | `ollama-cloud` | `openai` | `https://ollama.com/v1` | `OLLAMA_API_KEY` |
+| OpenAI | `openai` | `responses` | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
+| OpenCode Go | `opencode-go` | by model | `https://opencode.ai/inference/go` | `OPENCODE_GO_API_KEY` |
+| OpenCode Zen | `opencode-zen` | by model | `https://opencode.ai/inference` | `OPENCODE_ZEN_API_KEY` |
+| OpenRouter | `openrouter` | `openai` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
+| xAI | `xai` | `responses` | `https://api.x.ai/v1` | `XAI_API_KEY` |
 | Z.AI, Pay as you go | `zai` | `openai` | `https://api.z.ai/api/paas/v4` | `ZAI_API_KEY` |
 | Z.AI, Coding Plan | `zai-coding` | `openai` | `https://api.z.ai/api/coding/paas/v4` | `ZAI_API_KEY` |
-| DeepSeek | `deepseek` | `openai` | `https://api.deepseek.com/v1` | `DEEPSEEK_API_KEY` |
-| Moonshot | `moonshot` | `openai` | `https://api.moonshot.ai/v1` | `MOONSHOT_API_KEY` |
-| Alibaba | `alibaba` | `openai` | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` |
-| MiniMax | `minimax` | `anthropic` | `https://api.minimax.io/anthropic` | `MINIMAX_API_KEY` |
-| Ollama | `ollama-cloud` | `openai` | `https://ollama.com/v1` | `OLLAMA_API_KEY` |
 
 The Ollama preset is Ollama Cloud. The old preset `ollama` for a local server is removed, and a
 config that uses it does not load. For a local server, use a custom entry. Refer to
 [Local models](#local-models).
+
+The OpenCode presets pick the wire format of each model. Refer to
+[Notes for some providers](#notes-for-some-providers).
 
 ### Quirks
 
@@ -94,12 +99,14 @@ Some presets change the request a little. These changes are the quirks:
 
 | Quirk | Presets | Effect |
 |---|---|---|
-| `prompt_cache_key` | `xai`, `openai` | The request has `prompt_cache_key` with the session id, so the provider can reuse its prompt cache. |
+| `prompt_cache_key` | `xai`, `openai`, `opencode-zen` and `opencode-go` (some models) | The request has `prompt_cache_key` with the session id, so the provider can reuse its prompt cache. |
 | `conv_id_header` | `xai` | The request has the `x-grok-conv-id` header with the session id. |
 | `openrouter_headers` | `openrouter` | The request has the `HTTP-Referer` and `X-Title` headers that name Tether Agent. |
-| `reasoning_content` | `zai`, `zai-coding`, `deepseek`, `moonshot`, `alibaba` | The agent reads the `reasoning_content` of the answer and sends it back with the assistant messages. |
+| `reasoning_content` | `zai`, `zai-coding`, `deepseek`, `moonshot`, `alibaba`, `opencode-zen` and `opencode-go` (some models) | The agent reads the `reasoning_content` of the answer and sends it back with the assistant messages. |
 | `keep_thinking` | `zai` | The request asks Z.AI to keep the thinking of the earlier turns. |
-| `bearer_auth` | `minimax` | The key goes in an `Authorization: Bearer` header, not in `x-api-key`. |
+| `bearer_auth` | `minimax`, `opencode-zen` and `opencode-go` (some models) | The key goes in an `Authorization: Bearer` header, not in `x-api-key`. |
+| `opencode_session` | `opencode-zen`, `opencode-go`, and each entry on `opencode.ai` | The request has the `x-opencode-session` header with the session id. A call with no session, for example the test call of `tether doctor` or a model list call, sends a new random id. OpenCode Go needs the header to route a conversation and to reuse its prompt cache. |
+| `no_encrypted_reasoning` | `opencode-zen`, `opencode-go` (GPT and Grok) | The Responses call does not ask for the encrypted reasoning and sends no stored reasoning back. OpenCode refuses encrypted reasoning that another upstream account issued. |
 
 ### Notes for some providers
 
@@ -162,6 +169,61 @@ sends `thinking: {"type":"adaptive"}`. `MiniMax-M3.1-Flash` always thinks.
 reasoning back in `reasoning_content`, as Alibaba requires. Qwen3.8 accepts the levels `low`,
 `medium`, and `xhigh`.
 
+**OpenCode Zen and OpenCode Go.** OpenCode has two plans. Each plan has its own base URL and
+its own key env:
+
+- OpenCode Zen is pay as you go. The preset `opencode-zen` reads `OPENCODE_ZEN_API_KEY`. Use
+  a key from a workspace with credits.
+- OpenCode Go is a subscription. The preset `opencode-go` reads `OPENCODE_GO_API_KEY`. Use a
+  key from a workspace with an active Go plan. Else Go answers HTTP 403.
+
+Create a Console key (`oc_sk_…`) with the permission `Restricted` and only
+`Models: Request`. Set an expiry if you can.
+
+One entry reaches models of all three wire formats. The preset picks the wire format, the
+path, the effort style, and the quirks of each model from a route table. The first row that
+matches the model ID gives the route. The match ignores case:
+
+| Model ID | Plan | Wire format | Path | Effort as for | Quirks of the route |
+|---|---|---|---|---|---|
+| `qwen3.8-max` | Zen | `openai` | `/openai/v1` | `alibaba` | `reasoning_content` |
+| `minimax-m3` | Go | `anthropic` | `/anthropic/v1` | `minimax` | `bearer_auth` |
+| `hy4-flash`, `minimax-…`, `mimo-…`, `longcat-…`, `step-…`, `beam-…` | Go | `openai` | `/openai/v1` | custom `openai` | `reasoning_content` |
+| `claude-…` | both | `anthropic` | `/anthropic/v1` | `anthropic` | `bearer_auth` |
+| `qwen…` | both | `anthropic` | `/anthropic/v1` | custom `anthropic` | `bearer_auth` |
+| `gpt-…`, `muse-…` | both | `responses` | `/openai/v1` | `openai` | `prompt_cache_key`, `no_encrypted_reasoning` |
+| `grok-…` | both | `responses` | `/openai/v1` | `xai` | `prompt_cache_key`, `no_encrypted_reasoning` |
+| `glm-…`, `kimi-…` | both | `openai` | `/openai/v1` | `zai` | `reasoning_content` |
+| `deepseek-…` | both | `openai` | `/openai/v1` | `deepseek` | `reasoning_content` |
+| `minimax-…` | Zen | `openai` | `/openai/v1` | custom `openai` | `reasoning_content` |
+| Each other model, for example Mistral, `hy3`, and `hy4` | both | `openai` | `/openai/v1` | custom `openai` | none |
+
+These rules apply to an OpenCode entry:
+
+- The path goes after the base URL of the entry. For example, `claude-haiku-5-5` on Go goes
+  to `https://opencode.ai/inference/go/anthropic/v1/messages`.
+- The routes apply only on the preset URL. An entry with another `base_url` has one wire
+  format, as a custom entry, and needs its own `api_key`. On the preset URL, a `format`
+  other than `openai` stops the load.
+- The free models and the Gemini models are not supported. OpenCode gives HTTP 403 for a
+  free model outside OpenCode. Tether Agent has no adapter for the Google format.
+- GPT and Grok do not get their reasoning of earlier turns back (`no_encrypted_reasoning`).
+- `vision` is a setting of the entry. One entry serves models with and without image input.
+  Set `vision` for the configured model. A `/model` switch to a text-only model with
+  `vision: true` can give HTTP 400.
+- Go has a 5-hour limit, a weekly limit, and a monthly limit. All paid Go models share one
+  allowance. A used-up limit is a quota, so the chain skips the whole entry until the reset.
+  With Extra Usage on, OpenCode moves a used-up Go limit to the balance of the workspace.
+  You turn on Extra Usage in OpenCode, not in Tether Agent.
+- Go asks each client for its own user agent and a stable session id. Each call sends
+  `User-Agent: tether-agent/<version>`, and the session id in `x-opencode-session`.
+
+Privacy: GPT, Claude, and Grok keep requests for 30 days. Most open models keep none. The Go
+"Contributor" models train on the conversation. The workspace blocks them until the owner
+turns them on. LongCat runs in China. Source:
+[OpenCode Go](https://opencode.ai/docs/console/go/) and
+[Console models](https://opencode.ai/docs/console/models/).
+
 ## Wire formats
 
 Tether Agent has no vendor SDKs. It speaks three wire formats over plain HTTP with server-sent
@@ -172,6 +234,10 @@ events. Each request streams.
 | `openai` | `POST {base_url}/chat/completions` | Each endpoint that is compatible with the OpenAI Chat Completions API. Examples are OpenRouter, Z.AI, DeepSeek, Groq, Mistral, Ollama, and local servers. |
 | `anthropic` | `POST {base_url}/v1/messages` | The Anthropic Messages API, and endpoints that copy it, for example MiniMax. |
 | `responses` | `POST {base_url}/responses` | The OpenAI Responses API. The presets `openai` and `xai` use it. |
+
+The `opencode-zen` and `opencode-go` presets use all three wire formats in one entry. The
+preset picks the wire format of each model from its route table. Refer to
+[Notes for some providers](#notes-for-some-providers).
 
 These details apply to each wire format:
 
@@ -184,6 +250,8 @@ These details apply to each wire format:
 - **`responses`** sends `Authorization: Bearer <key>`. It sends `store: false`, so the provider
   keeps no copy of the conversation. It asks for the encrypted reasoning, so that the next call
   can send it back.
+- **Each wire format** sends `User-Agent: tether-agent/<version>`. The model list call
+  sends it too.
 
 ### Reasoning replay
 
@@ -218,19 +286,22 @@ output.
 ## Set up a provider with the wizard
 
 `tether setup` asks for the primary provider in step 1, and for the fallback list in step 2.
-See [Getting Started](Getting-Started). The provider menu has these items:
+See [Getting Started](Getting-Started). The provider menu has these items. The presets are in
+alphabetical order, and Custom is the last item:
 
-1. xAI
-2. OpenRouter
-3. OpenAI
-4. Anthropic
-5. Z.AI. A second question, `Plan`, gives `Pay as you go` or `Coding Plan`.
-6. DeepSeek
-7. Moonshot
-8. Alibaba
-9. MiniMax
-10. Ollama. This preset is Ollama Cloud, and it needs `OLLAMA_API_KEY`.
-11. Custom
+1. Alibaba
+2. Anthropic
+3. DeepSeek
+4. MiniMax
+5. Moonshot
+6. Ollama. This preset is Ollama Cloud, and it needs `OLLAMA_API_KEY`.
+7. OpenAI
+8. OpenCode Go. It needs `OPENCODE_GO_API_KEY`.
+9. OpenCode Zen. It needs `OPENCODE_ZEN_API_KEY`.
+10. OpenRouter
+11. xAI
+12. Z.AI. A second question, `Plan`, gives `Pay as you go` or `Coding Plan`.
+13. Custom
 
 For a preset, the wizard asks for the API key and the model. Before the model question, the
 wizard shows the model list of the provider. Refer to [The model list](#the-model-list). For a
@@ -297,6 +368,34 @@ only models with tool support:
 The list does not show an ID that ends in `:batch`. At the model question of the wizard, a text
 searches the full OpenRouter catalog. Another OpenRouter entry, for example on a proxy URL, uses
 the usual list.
+
+### OpenCode
+
+An entry with the `opencode-zen` or `opencode-go` preset on the URL of the preset gets its
+list from `<base_url>/v1/models`:
+
+- `https://opencode.ai/inference/v1/models` for OpenCode Zen
+- `https://opencode.ai/inference/go/v1/models` for OpenCode Go
+
+The call sends `Authorization: Bearer <key>` and a new random `x-opencode-session`. With a
+key, the list has only the models of the workspace. The list shows a model only when all of
+these are true:
+
+1. Its `type` is `chat`, or the item has no `type`.
+2. Its `api` has `chat-completions`, `responses`, or `messages`. This removes the Gemini
+   models and the embedding models. When the item has no `api`, the ID does not start with
+   `gemini-`.
+3. Its `cost` has an input price or an output price above 0. This removes the free models.
+   When the item has no `cost`, the ID does not end in `-free` and is not `big-pickle`.
+4. The ID is not a model that cannot chat. Refer to
+   [Models that cannot chat](#models-that-cannot-chat).
+
+When the `api` of a model does not have the wire format of its route, the list does not
+show the model. The log then shows one warning for each list call:
+`provider <name>: the route table sends <id> to <format>, but OpenCode lists <api keys>`.
+The warning tells that OpenCode changed the API of a model. The list keeps the order of
+OpenCode, in one group. Another OpenCode entry, for example on a proxy URL, uses the usual
+list.
 
 ### Models that cannot chat
 
@@ -378,8 +477,8 @@ row that matches gives the action.
 |---|---|---|
 | Stop | A cancel, for example `/stop`, or the end of the time limit of the call. | The error goes to you at once. |
 | Timeout | No response headers in 300 seconds. | At most 2 tries on one entry. No retry when a next entry exists. |
-| Quota | On a Z.AI entry: HTTP 429 or 5xx with the code 1308, 1310, or 1316 to 1321. On each entry: a `Retry-After` over 60 seconds. | No retry. The chain goes to the next entry at once, and it skips the entry until the reset time. |
-| Next entry | HTTP 401, 402, or 403. An HTTP 400 or 429 with a billing text. On a Z.AI entry: the codes 1113, 1309, 1311, and 1313 to 1315. | No retry. The chain goes to the next entry at once. The entry waits for 60 seconds (`provider.failure_skip_s`). |
+| Quota | On a Z.AI entry: HTTP 429 or 5xx with the code 1308, 1310, or 1316 to 1321. On each entry: HTTP 429 with `GoUsageLimitError`, HTTP 429 with `BudgetLimitError` and `"coverage":"all"`, HTTP 402 with `CreditLimitExceeded`, or a `Retry-After` over 60 seconds. | No retry. The chain goes to the next entry at once, and it skips the entry until the reset time. |
+| Next entry | HTTP 401, 402, or 403. An HTTP 400 or 429 with a billing text. HTTP 429 with `BudgetLimitError` and another coverage. On a Z.AI entry: the codes 1113, 1309, 1311, and 1313 to 1315. | No retry. The chain goes to the next entry at once. The entry waits for 60 seconds (`provider.failure_skip_s`). |
 | Retry | A connection error. HTTP 408, 429, or 500 to 599. On a Z.AI entry: the codes 1302, 1305, 1234, 1200, and 1230. | The chain tries the same entry again. |
 | Next entry | An unusable entry, or an entry with no vision for an image. | The chain goes to the next entry at once. |
 | Stop | Each other error, for example a 400 for a bad request. | The error goes to you at once. |
@@ -392,8 +491,10 @@ The schedule of the Retry class follows Hermes Agent:
 - A `Retry-After` or `retry-after-ms` header of 10 seconds or less replaces the wait.
 - A `Retry-After` from 10 to 60 seconds sends the call to the next entry, with no retry. The
   chain skips the entry for that time. When no next entry exists, the header replaces the wait.
-- A `Retry-After` over 60 seconds is the Quota class. The reset time is now plus the
-  `Retry-After`, at most 4 hours.
+- A `Retry-After` over 60 seconds is the Quota class. For each Quota error, the reset time
+  is now plus the `Retry-After`, at most 4 hours. This also applies to a `Retry-After` of
+  60 seconds or less. A reset time in the body wins, for example a `reset at` text or the
+  `"resetsAt":"<RFC 3339 time>"` of OpenCode.
 - Before each wait, the chain reads the deadline of the call. When the wait plus 5 seconds ends
   after the deadline, the chain makes no retry. It goes to the next entry at once. Thus the
   outbound guard (20 seconds), the `smart` approval judge (30 seconds), and the goal judge (30
@@ -417,6 +518,13 @@ entry has the preset `zai` or `zai-coding`, or a `base_url` with the host `api.z
 that starts with `/api/coding/paas/v4`. On another entry, for example OpenRouter with a Z.AI
 model, a Z.AI code in the body has no effect. The codes come from the
 [Z.AI error codes](https://docs.z.ai/api-reference/api-code).
+
+**OpenCode errors.** The OpenCode texts count on each entry, because only OpenCode sends
+them. The match ignores case. `GoUsageLimitError` is a used-up Go limit.
+`BudgetLimitError` is a budget policy of the workspace: the coverage `all` stops all models
+until `resetsAt`, and another coverage stops one model. `CreditLimitExceeded` is an empty
+Zen balance. A 429 with `Upstream request failed` stays in the Retry class. A 403
+`EntitlementError` (no Go plan) goes to the next entry.
 
 **What you see.** A wait of more than 10 seconds shows one notice in a chat turn of the owner:
 ``⏳ `<entry>` is busy (<cause>). The next try is in <N> s.`` A shorter retry shows nothing. The
@@ -449,8 +557,13 @@ These failures do not go to the next entry:
 
 - An entry that fails gets a wait time of 60 seconds (`provider.failure_skip_s`) for its model. In
   that time, the chain skips it.
-- A used-up plan quota skips the entry until its reset time, and you get one notice with that
-  time. A `Retry-After` over 60 seconds sets the wait time, up to 4 hours.
+- A used-up plan quota skips the entry until its reset time, and you get one notice with
+  that time. The `Retry-After` of a quota sets the wait time, up to 4 hours.
+- When the chain has no next entry and the turn fails on a used-up quota, the reply is a
+  short text in place of the raw error:
+  ``⚠️ The quota of `<entry>` is used up. It resets at <time>. Add a fallback entry to keep working until then.``
+  With no known reset time, the text says `The reset time is not known.` in place of the
+  reset time. The log keeps the raw error.
 - When all entries wait, the chain tries all of them, except an entry in a quota skip.
 - All sessions share the wait times. They are in memory, so a restart clears them.
 - One turn stays on one entry. The next call of the turn starts at the entry that answered.
@@ -515,6 +628,7 @@ accepts:
 | `alibaba` preset | `enable_thinking` and `reasoning_effort` | `none` sends `enable_thinking: false`. Each other level sends `enable_thinking: true` and a level: `minimal` and `low` become `low`, `medium` stays `medium`, and `high`, `xhigh`, and `max` become `xhigh`. |
 | `minimax` preset | `output_config.effort` and `thinking` | `none` sends only the effort `low`. Each other level also sends `thinking: {"type":"adaptive"}`. `minimal` becomes `low`, and each other level goes as it is. |
 | `ollama-cloud` preset, custom `openai` | `reasoning_effort` | Each level as it is. |
+| `opencode-zen`, `opencode-go` presets | The field of the route | The row of the vendor of the model: Claude as `anthropic`, GPT as `openai`, Grok as `xai`, GLM and Kimi as `zai`, DeepSeek as `deepseek`, Qwen on Chat as `alibaba`, Qwen on Messages as custom `anthropic`, and `minimax-m3` on Go as `minimax`. Each other model as custom `openai`. |
 
 A preset entry with a different `base_url` uses the row of its custom wire format.
 
@@ -528,6 +642,7 @@ of the provider. These presets are:
 - `minimax` with `MiniMax-M3.1-Flash`. This model returns HTTP 400 for
   `thinking: {"type":"disabled"}`.
 - `xai` and `anthropic`. The effort field of these APIs has no "off" level.
+- The GLM, Kimi, Claude, and Grok models of `opencode-zen` and `opencode-go`.
 
 The agent never sends `thinking: {"type":"disabled"}` to these presets. On the `deepseek` and
 `alibaba` presets, `none` turns off the thinking. On the `minimax` preset with `MiniMax-M3`,
@@ -543,6 +658,11 @@ call works, these things occur:
 - The agent logs a warning.
 - The later calls to that entry and model send no level, until a restart.
 - `/effort` shows that the model rejects the level, and that the provider default applies.
+
+On an `opencode-zen` or `opencode-go` entry on the preset URL, each HTTP 400 or 422 of a call
+with a level gets the resend, also with no effort word in the body. Many OpenCode models accept
+fewer levels than the API of their vendor. The agent records the model only when the resend
+works.
 
 ## Named entries for other jobs
 

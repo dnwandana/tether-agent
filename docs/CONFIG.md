@@ -59,17 +59,19 @@ ignores the key, and `tether doctor` gives a warning for it.
 
 | Wizard item | Preset | Format | Base URL | Key env | Quirks |
 |---|---|---|---|---|---|
-| xAI | `xai` | `responses` | `https://api.x.ai/v1` | `XAI_API_KEY` | `conv_id_header`, `prompt_cache_key` |
-| OpenRouter | `openrouter` | `openai` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `openrouter_headers` |
-| OpenAI | `openai` | `responses` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | `prompt_cache_key` |
+| Alibaba | `alibaba` | `openai` | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` | `reasoning_content` |
 | Anthropic | `anthropic` | `anthropic` | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` | none |
+| DeepSeek | `deepseek` | `openai` | `https://api.deepseek.com/v1` | `DEEPSEEK_API_KEY` | `reasoning_content` |
+| MiniMax | `minimax` | `anthropic` | `https://api.minimax.io/anthropic` | `MINIMAX_API_KEY` | `bearer_auth` |
+| Moonshot | `moonshot` | `openai` | `https://api.moonshot.ai/v1` | `MOONSHOT_API_KEY` | `reasoning_content` |
+| Ollama | `ollama-cloud` | `openai` | `https://ollama.com/v1` | `OLLAMA_API_KEY` | none |
+| OpenAI | `openai` | `responses` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | `prompt_cache_key` |
+| OpenCode Go | `opencode-go` | by model (see Providers) | `https://opencode.ai/inference/go` | `OPENCODE_GO_API_KEY` | `opencode_session` |
+| OpenCode Zen | `opencode-zen` | by model (see Providers) | `https://opencode.ai/inference` | `OPENCODE_ZEN_API_KEY` | `opencode_session` |
+| OpenRouter | `openrouter` | `openai` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `openrouter_headers` |
+| xAI | `xai` | `responses` | `https://api.x.ai/v1` | `XAI_API_KEY` | `conv_id_header`, `prompt_cache_key` |
 | Z.AI, Pay as you go | `zai` | `openai` | `https://api.z.ai/api/paas/v4` | `ZAI_API_KEY` | `reasoning_content`, `keep_thinking` |
 | Z.AI, Coding Plan | `zai-coding` | `openai` | `https://api.z.ai/api/coding/paas/v4` | `ZAI_API_KEY` | `reasoning_content` |
-| DeepSeek | `deepseek` | `openai` | `https://api.deepseek.com/v1` | `DEEPSEEK_API_KEY` | `reasoning_content` |
-| Moonshot | `moonshot` | `openai` | `https://api.moonshot.ai/v1` | `MOONSHOT_API_KEY` | `reasoning_content` |
-| Alibaba | `alibaba` | `openai` | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` | `reasoning_content` |
-| MiniMax | `minimax` | `anthropic` | `https://api.minimax.io/anthropic` | `MINIMAX_API_KEY` | `bearer_auth` |
-| Ollama | `ollama-cloud` | `openai` | `https://ollama.com/v1` | `OLLAMA_API_KEY` | none |
 
 The quirks change the requests to one provider:
 
@@ -85,6 +87,18 @@ The quirks change the requests to one provider:
   thinking of earlier turns.
 - `bearer_auth`: the calls of the `anthropic` format send the key as `Authorization: Bearer
   <key>`, not as `x-api-key`.
+- `opencode_session`: each call sends the session id in the `x-opencode-session` header.
+  A call with no session, for example the doctor test call or a model list call, sends a
+  new random id. OpenCode Go needs the header to route a conversation and to reuse its
+  prompt cache. An entry on the host `opencode.ai` gets the quirk with no preset.
+- `no_encrypted_reasoning`: the Responses call does not ask for the encrypted reasoning
+  and sends no stored reasoning back. OpenCode refuses encrypted reasoning that another
+  upstream account issued.
+
+The `opencode-zen` and `opencode-go` presets pick the wire format, the effort style, and
+more quirks for each model from a route table. Some routes add `reasoning_content`,
+`bearer_auth`, `prompt_cache_key`, or `no_encrypted_reasoning`. Refer to
+[Providers](https://github.com/dnwandana/tether-agent/wiki/Providers#notes-for-some-providers).
 
 The Ollama preset is Ollama Cloud. For a local model server, for example Ollama, LM Studio, or
 llama.cpp, use an entry with no preset: set `format: openai` and a `base_url` such as
@@ -94,7 +108,7 @@ not load. The error tells what to set in its place.
 | Key | Default | Effect |
 |---|---|---|
 | `providers.<name>.preset` | `""` | The id of a preset from the table above. It fills `format`, `base_url`, the key env, and the quirks. `""` is an entry with no preset. An unknown id stops the load, and the error gives the known ids. |
-| `providers.<name>.format` | `""` | The wire format of the endpoint: `openai`, `anthropic`, or `responses`. It is necessary only for an entry with no preset. |
+| `providers.<name>.format` | `""` | The wire format of the endpoint: `openai`, `anthropic`, or `responses`. It is necessary only for an entry with no preset. The `opencode-zen` and `opencode-go` presets pick the format of each model. On these presets, a `format` other than `openai` needs a `base_url` with the full API URL, for example `https://opencode.ai/inference/go/anthropic/v1`. Else the load stops. |
 | `providers.<name>.base_url` | `""` | The base URL of the API, for example `https://openrouter.ai/api/v1`. With `format: anthropic`, the chat call goes to `<base_url>/v1/messages`, or to `<base_url>/messages` when the URL ends in `/v1`. The model list call uses the same rule. |
 | `providers.<name>.api_key` | `""` | The API key. Use `${VAR}` and keep the value in `.env`. |
 | `providers.<name>.model` | `""` | The model name that the agent sends to the endpoint. |

@@ -159,6 +159,11 @@ entry first:
 | `anthropic` | `anthropic.go` | `POST {base_url}/v1/messages` | The `thinking` and `redacted_thinking` blocks. |
 | `responses` | `responses.go` | `POST {base_url}/responses` | All output items of the response, with the encrypted reasoning. |
 
+An entry with the `opencode-zen` or `opencode-go` preset on the URL of the preset
+gets a routed adapter (`route.go`). The routed adapter holds one adapter of the table above
+for each route of the preset. Its base URL is the base URL of the entry plus the path of the
+route, for example `/anthropic/v1`. Each call goes to the adapter of the route of its model.
+
 The **primary provider** is the entry `primary`. An entry is not complete in two cases:
 
 - It has no `model`.
@@ -264,8 +269,13 @@ next entry answers:
 
 `<time>` is the reset time in the local time zone, for example `18:40 WIB`. A reset on another
 day adds the date, for example `Wed 26 Nov 18:40 WIB`. A quota episode ends when the entry
-answers again. A restart starts a new episode. With no next entry, the turn fails with the
-error text of the provider, which holds the reset time.
+answers again. A restart starts a new episode. With no next entry, the turn fails, and the
+reply is one of these texts:
+
+- ``⚠️ The quota of `<entry>` is used up. It resets at <time>. Add a fallback entry to keep working until then.``
+- ``⚠️ The quota of `<entry>` is used up. The reset time is not known. Add a fallback entry to keep working until then.``
+
+The log keeps the error text of the provider.
 
 **Wait time.** An entry that fails gets a wait time of 60 seconds (`provider.failure_skip_s`) for
 its model. A timeout gets a wait time of 60 seconds that doubles for each timeout in a row, up to
@@ -448,6 +458,9 @@ The adapters also help the provider prompt cache:
   prompt and the tools are part of the cached prefix of each marker.
 - The `responses` adapter sends the session id as `prompt_cache_key` on the `openai` and `xai`
   presets. The `xai` preset also sends it in the `x-grok-conv-id` header.
+- On the `opencode-zen` and `opencode-go` presets, each adapter sends the session id in the
+  `x-opencode-session` header. OpenCode Go uses it to route a conversation and to reuse its
+  prompt cache.
 - The request body of each adapter has a fixed field order, so the same history gives the same
   bytes.
 
