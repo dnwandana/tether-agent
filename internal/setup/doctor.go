@@ -599,7 +599,7 @@ func (d *Doctor) checkDashboard(ctx context.Context, cfg *config.Config, sdb *db
 		c.Detail = fmt.Sprintf("https on %s, %s", dc.Listen, signed)
 		if na.Sub(now) < 14*24*time.Hour {
 			c.Status = StatusWarn
-			c.Detail = fmt.Sprintf("https on %s, certificate expires %s, %s", dc.Listen, na.Format("2006-01-02"), signed)
+			c.Detail = fmt.Sprintf("https on %s, certificate expires %s, %s", dc.Listen, na.Local().Format("2006-01-02"), signed)
 			c.Next = "Renew the certificate, for example with tailscale cert."
 		}
 		return c
