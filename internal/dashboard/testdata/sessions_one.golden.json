@@ -1,0 +1,46 @@
+{
+  "id": "S-dash",
+  "title": "Deploy ***",
+  "kind": "chat",
+  "parent_id": "",
+  "source": "dashboard",
+  "source_label": "Dashboard",
+  "last_active": "2026-11-01T22:00:00Z",
+  "started": "2026-11-01T12:00:00Z",
+  "messages": 5,
+  "cost_usd": 0.25,
+  "archived": false,
+  "read_only": false,
+  "children": [
+    {
+      "id": "S-sub",
+      "title": "Child ***",
+      "kind": "subagent",
+      "parent_id": "S-dash",
+      "source": "dashboard",
+      "source_label": "Dashboard",
+      "last_active": "2026-11-01T19:00:00Z",
+      "started": "2026-11-01T12:03:00Z",
+      "messages": 1,
+      "cost_usd": 0.5,
+      "archived": false,
+      "read_only": true,
+      "children": []
+    },
+    {
+      "id": "S-rev",
+      "title": "Review",
+      "kind": "review",
+      "parent_id": "S-dash",
+      "source": "dashboard",
+      "source_label": "Dashboard",
+      "last_active": "2026-11-01T18:00:00Z",
+      "started": "2026-11-01T12:04:00Z",
+      "messages": 0,
+      "cost_usd": 0,
+      "archived": false,
+      "read_only": true,
+      "children": []
+    }
+  ]
+}

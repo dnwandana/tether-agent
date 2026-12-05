@@ -112,6 +112,11 @@ func (a *App) dashboardSession(ctx context.Context) dashboard.SessionView {
 	return v
 }
 
+// dashboardSpendQuery reads the spend of the last 24 hours. The term role='assistant' lets
+// SQLite use the partial index messages_assistant_at.
+const dashboardSpendQuery = "SELECT COUNT(*), COUNT(cost_usd), COALESCE(SUM(cost_usd), 0) " +
+	"FROM messages WHERE role='assistant' AND model != '' AND timestamp >= ?"
+
 // dashboardStatus returns the status bar of the dashboard.
 func (a *App) dashboardStatus(ctx context.Context) dashboard.Status {
 	sess, _ := a.Store.Active(ctx, dashboard.SessionKey)
@@ -146,8 +151,7 @@ func (a *App) dashboardStatus(ctx context.Context) dashboard.Status {
 	since := time.Now().Add(-24 * time.Hour).UnixMilli()
 	var calls, priced int
 	var usd float64
-	err := a.DB.QueryRowContext(ctx, "SELECT COUNT(*), COUNT(cost_usd), COALESCE(SUM(cost_usd), 0) "+
-		"FROM messages WHERE role='assistant' AND model != '' AND timestamp >= ?", since).Scan(&calls, &priced, &usd)
+	err := a.DB.QueryRowContext(ctx, dashboardSpendQuery, since).Scan(&calls, &priced, &usd)
 	if err != nil {
 		a.Log.Warn("dashboard: cannot read the spend of 24 hours", "err", err.Error())
 		return st

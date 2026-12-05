@@ -159,34 +159,19 @@ func (a *SessionsAPI) fail(w http.ResponseWriter, err error) {
 	authError(w, http.StatusInternalServerError, "The request failed.")
 }
 
-// row converts one summary to a SessionRow. It reads the cost and, when kids is true, the children.
-func (a *SessionsAPI) row(ctx context.Context, s sessions.SessionSummary, kids bool) (SessionRow, error) {
+// row converts one row and its children to a SessionRow. It reads nothing.
+func (a *SessionsAPI) row(s sessions.ListRow, kids []sessions.ListRow) SessionRow {
 	r := SessionRow{
 		ID: s.ID, Title: a.red(s.Title), Kind: s.Kind, ParentID: s.ParentID, Source: s.Source, SourceLabel: a.sourceLabel(s.Session),
 		LastActive: s.LastActive, Started: s.StartedAt, Messages: s.MessageCount, Archived: s.Archived,
 		ReadOnly: s.Key != SessionKey || slices.Contains(sessions.HiddenChildKinds, s.Kind),
+		CostUSD:  s.CostUSD,
 		Children: []SessionRow{},
 	}
-	usd, _, err := a.D.Sessions.CostSum(ctx, s.ID)
-	if err != nil {
-		return r, err
+	for _, k := range kids {
+		r.Children = append(r.Children, a.row(k, nil))
 	}
-	r.CostUSD = usd
-	if !kids {
-		return r, nil
-	}
-	children, err := a.D.Sessions.Children(ctx, s.ID)
-	if err != nil {
-		return r, err
-	}
-	for _, c := range children {
-		cr, err := a.row(ctx, c, false)
-		if err != nil {
-			return r, err
-		}
-		r.Children = append(r.Children, cr)
-	}
-	return r, nil
+	return r
 }
 
 // sourceLabel returns the label of the source column of the sessions page.
@@ -229,19 +214,23 @@ func (a *SessionsAPI) list(w http.ResponseWriter, r *http.Request) {
 		limit = sessListDefault
 	}
 	lq.Limit, lq.Offset = int(min(limit, sessListMax)), int(offset)
-	list, total, err := a.D.Sessions.ListAll(r.Context(), lq)
+	list, total, err := a.D.Sessions.ListAllRows(r.Context(), lq)
 	if err != nil {
 		a.fail(w, err)
 		return
 	}
 	page := SessionPage{Rows: make([]SessionRow, 0, len(list)), Total: total}
+	ids := make([]string, 0, len(list))
 	for _, s := range list {
-		row, err := a.row(r.Context(), s, true)
-		if err != nil {
-			a.fail(w, err)
-			return
-		}
-		page.Rows = append(page.Rows, row)
+		ids = append(ids, s.ID)
+	}
+	kids, err := a.D.Sessions.ChildrenOf(r.Context(), ids)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	for _, s := range list {
+		page.Rows = append(page.Rows, a.row(s, kids[s.ID]))
 	}
 	writeJSON(w, page)
 }
@@ -258,12 +247,32 @@ func (a *SessionsAPI) one(w http.ResponseWriter, r *http.Request) {
 	if n, err := a.countMessages(r.Context(), id); err == nil {
 		sum.MessageCount = n
 	}
-	row, err := a.row(r.Context(), sum, true)
+	ctx := r.Context()
+	// listRow adds the cost of one session by the rule of CostSum.
+	listRow := func(s sessions.SessionSummary) (sessions.ListRow, error) {
+		usd, unpriced, err := a.D.Sessions.CostSum(ctx, s.ID)
+		return sessions.ListRow{SessionSummary: s, CostUSD: usd, Unpriced: unpriced}, err
+	}
+	self, err := listRow(sum)
 	if err != nil {
 		a.fail(w, err)
 		return
 	}
-	writeJSON(w, row)
+	children, err := a.D.Sessions.Children(ctx, id)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	kids := make([]sessions.ListRow, 0, len(children))
+	for _, c := range children {
+		k, err := listRow(c)
+		if err != nil {
+			a.fail(w, err)
+			return
+		}
+		kids = append(kids, k)
+	}
+	writeJSON(w, a.row(self, kids))
 }
 
 // countMessages returns the number of messages of the session.

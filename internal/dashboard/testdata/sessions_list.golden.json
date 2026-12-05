@@ -1,0 +1,81 @@
+{
+  "rows": [
+    {
+      "id": "S-dash",
+      "title": "Deploy ***",
+      "kind": "chat",
+      "parent_id": "",
+      "source": "dashboard",
+      "source_label": "Dashboard",
+      "last_active": "2026-11-01T22:00:00Z",
+      "started": "2026-11-01T12:00:00Z",
+      "messages": 5,
+      "cost_usd": 0.25,
+      "archived": false,
+      "read_only": false,
+      "children": [
+        {
+          "id": "S-sub",
+          "title": "Child ***",
+          "kind": "subagent",
+          "parent_id": "S-dash",
+          "source": "dashboard",
+          "source_label": "Dashboard",
+          "last_active": "2026-11-01T19:00:00Z",
+          "started": "2026-11-01T12:03:00Z",
+          "messages": 1,
+          "cost_usd": 0.5,
+          "archived": false,
+          "read_only": true,
+          "children": []
+        },
+        {
+          "id": "S-rev",
+          "title": "Review",
+          "kind": "review",
+          "parent_id": "S-dash",
+          "source": "dashboard",
+          "source_label": "Dashboard",
+          "last_active": "2026-11-01T18:00:00Z",
+          "started": "2026-11-01T12:04:00Z",
+          "messages": 0,
+          "cost_usd": 0,
+          "archived": false,
+          "read_only": true,
+          "children": []
+        }
+      ]
+    },
+    {
+      "id": "S-tg",
+      "title": "ops",
+      "kind": "chat",
+      "parent_id": "",
+      "source": "telegram",
+      "source_label": "Telegram › Ops › Alerts",
+      "last_active": "2026-11-01T21:00:00Z",
+      "started": "2026-11-01T12:01:00Z",
+      "messages": 1,
+      "cost_usd": 1.5,
+      "archived": false,
+      "read_only": true,
+      "children": []
+    },
+    {
+      "id": "S-cli",
+      "title": "notes",
+      "kind": "chat",
+      "parent_id": "",
+      "source": "cli",
+      "source_label": "CLI",
+      "last_active": "2026-11-01T20:00:00Z",
+      "started": "2026-11-01T12:02:00Z",
+      "messages": 0,
+      "cost_usd": 0,
+      "archived": false,
+      "read_only": true,
+      "children": []
+    }
+  ],
+  "total": 3
+}
