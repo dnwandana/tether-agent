@@ -102,15 +102,11 @@ func (l *AuxLog) auxID(ctx context.Context, parent string, tmpl Session) (string
 		}
 	}
 	if id == "" {
-		q := `SELECT id FROM sessions WHERE kind = ? AND parent_id = ?`
 		args := []any{KindAux, parent}
 		if parent == "" {
-			// /delete clears parent_id of the aux child of a chat, so that child also has no
-			// parent. Only the aux session with no parent has no chat ID and the orphan source.
-			q += ` AND session_key = '' AND title = ? AND chat_id = '' AND source = ?`
 			args = append(args, auxTitle, auxOrphanSource)
 		}
-		q += ` ORDER BY started_at DESC LIMIT 1`
+		q := auxIDQuery(parent == "")
 		err := l.Store.db.QueryRowContext(ctx, q, args...).Scan(&id)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return "", err
@@ -127,4 +123,16 @@ func (l *AuxLog) auxID(ctx context.Context, parent string, tmpl Session) (string
 	}
 	l.ids[parent] = id
 	return id, nil
+}
+
+// auxIDQuery returns the select of the aux session of one parent. It searches the index
+// sessions_parent. /delete clears parent_id of the aux child of a chat, so that child also has no
+// parent. Only the aux session with no parent has no chat ID and the orphan source, and the
+// orphan form adds those conditions.
+func auxIDQuery(orphan bool) string {
+	q := `SELECT id FROM sessions WHERE kind = ? AND parent_id = ?`
+	if orphan {
+		q += ` AND session_key = '' AND title = ? AND chat_id = '' AND source = ?`
+	}
+	return q + ` ORDER BY started_at DESC LIMIT 1`
 }

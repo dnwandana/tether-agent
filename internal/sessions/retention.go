@@ -109,7 +109,7 @@ func deleteSessions(ctx context.Context, tx *sql.Tx, ids []string) error {
 		idArgs[i] = id
 	}
 	for _, q := range []string{
-		`UPDATE sessions SET parent_id = '' WHERE parent_id IN (` + in + `)`,
+		clearParentsQuery(len(ids)),
 		`DELETE FROM messages WHERE session_id IN (` + in + `)`,
 		`DELETE FROM compactions WHERE session_id IN (` + in + `)`,
 		`DELETE FROM active_session WHERE session_id IN (` + in + `)`,
@@ -149,4 +149,10 @@ func queryStrings(ctx context.Context, q querier, query string, args ...any) ([]
 		out = append(out, v)
 	}
 	return out, rows.Err()
+}
+
+// clearParentsQuery returns the statement that clears parent_id of the children of n sessions.
+// It searches the index sessions_parent.
+func clearParentsQuery(n int) string {
+	return "UPDATE sessions SET parent_id = '' WHERE parent_id IN (" + placeholders(n) + ")"
 }

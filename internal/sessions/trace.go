@@ -66,6 +66,14 @@ type TraceCall struct {
 	IsError bool
 }
 
+// traceChildrenQuery reads the child sessions of one turn. It searches the index sessions_parent.
+const traceChildrenQuery = `SELECT c.kind, COALESCE(SUM(m.cost_usd), 0), c.started_at,
+			COALESCE(MAX(m.timestamp), c.started_at)
+		FROM sessions c LEFT JOIN messages m ON m.session_id = c.id AND m.role = 'assistant'
+		WHERE c.parent_id = ? AND c.kind IN ('subagent', 'review') AND c.started_at >= ?
+			AND (? = 0 OR c.started_at < ?)
+		GROUP BY c.id`
+
 // Trace returns one finished turn of the session. A turn starts at a user row with observed = 0
 // and ends before the next such row. A steer goes into a tool row, so it does not start a turn.
 // Compacted rows count. Back 1 is the last finished turn. A true running skips the newest turn.
@@ -188,12 +196,7 @@ func (s *Store) Trace(ctx context.Context, sessionID string, back int, running b
 		return a.Name < b.Name
 	})
 
-	rows, err = s.db.QueryContext(ctx, `SELECT c.kind, COALESCE(SUM(m.cost_usd), 0), c.started_at,
-			COALESCE(MAX(m.timestamp), c.started_at)
-		FROM sessions c LEFT JOIN messages m ON m.session_id = c.id AND m.role = 'assistant'
-		WHERE c.parent_id = ? AND c.kind IN ('subagent', 'review') AND c.started_at >= ?
-			AND (? = 0 OR c.started_at < ?)
-		GROUP BY c.id`, sessionID, turn.at, nextAt, nextAt)
+	rows, err = s.db.QueryContext(ctx, traceChildrenQuery, sessionID, turn.at, nextAt, nextAt)
 	if err != nil {
 		return Trace{}, fmt.Errorf("sessions: trace children: %w", err)
 	}

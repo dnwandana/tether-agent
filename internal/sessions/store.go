@@ -186,7 +186,10 @@ func (s *Store) ActiveOrCreate(ctx context.Context, key string, tmpl Session) (*
 }
 
 // Append writes one message and updates last_active of the session. It returns the message
-// id. Each message is one INSERT with no buffer, so a crash does not lose a written message.
+// id. The INSERT and the last_active update run in one transaction, and each message is one
+// commit with no buffer, so a crash does not lose a written message. An error rolls back
+// both writes and returns 0, so no message row stays without its last_active change. The
+// pool has one connection, so the transaction uses only tx: a call on s.db would wait forever.
 // Image bytes are not stored. The content gets an "[image: <path>]" marker for each image.
 // m.Reasoning goes into the reasoning column as JSON. A nil Reasoning writes NULL.
 func (s *Store) Append(ctx context.Context, sessionID string, m provider.Message, meta MessageMeta) (int64, error) {
@@ -225,7 +228,11 @@ func (s *Store) Append(ctx context.Context, sessionID string, m provider.Message
 		dur = *meta.DurationMS
 	}
 	now := time.Now().UnixMilli()
-	res, err := s.db.ExecContext(ctx, `INSERT INTO messages (session_id, role, content, tool_call_id,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("sessions: append to %s: %w", sessionID, err)
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO messages (session_id, role, content, tool_call_id,
 		tool_calls, tool_name, input_tokens, output_tokens, cache_read_tokens, latency_ms,
 		latency_first_ms, cost_usd, model, provider, finish_reason, observed, timestamp, reasoning, outside, member, is_error, duration_ms)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -235,14 +242,20 @@ func (s *Store) Append(ctx context.Context, sessionID string, m provider.Message
 		meta.FinishReason, boolInt(meta.Observed), now, reasoning, strings.Join(meta.Outside, ","),
 		boolInt(meta.Member), isErr, dur)
 	if err != nil {
+		_ = tx.Rollback()
 		return 0, fmt.Errorf("sessions: append to %s: %w", sessionID, err)
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
+		_ = tx.Rollback()
 		return 0, fmt.Errorf("sessions: append to %s: %w", sessionID, err)
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE sessions SET last_active = ? WHERE id = ?`, now, sessionID); err != nil {
-		return id, fmt.Errorf("sessions: update last_active of %s: %w", sessionID, err)
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET last_active = ? WHERE id = ?`, now, sessionID); err != nil {
+		_ = tx.Rollback()
+		return 0, fmt.Errorf("sessions: update last_active of %s: %w", sessionID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("sessions: append to %s: %w", sessionID, err)
 	}
 	return id, nil
 }
@@ -459,6 +472,18 @@ func (s *Store) Messages(ctx context.Context, sessionID string) ([]StoredMessage
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("sessions: messages of %s: %w", sessionID, err)
+	}
+	return out, nil
+}
+
+// MessagesAfter returns the messages of the session with an id above afterID, in id order.
+// The turn loop reads only the new rows with it in each round after the first. It closes
+// its rows before it returns, because the pool has one connection.
+func (s *Store) MessagesAfter(ctx context.Context, sessionID string, afterID int64) ([]StoredMessage, error) {
+	out, err := s.queryMessages(ctx, `SELECT `+messageCols+` FROM messages
+		WHERE session_id = ? AND id > ? ORDER BY id`, sessionID, afterID)
+	if err != nil {
+		return nil, fmt.Errorf("sessions: messages of %s after %d: %w", sessionID, afterID, err)
 	}
 	return out, nil
 }

@@ -94,8 +94,10 @@ func scopeFilter(col string, sc Scope) (string, []any) {
 	if len(conds) == 0 {
 		return " AND 0", nil
 	}
+	// The + stops SQLite from using the key index for c.session_key, so the walk searches
+	// sessions_parent.
 	return " AND " + col + ` IN (WITH RECURSIVE scoped(id) AS (
 		SELECT id FROM sessions WHERE session_key != '' AND (` + strings.Join(conds, " OR ") + `)
-		UNION SELECT c.id FROM sessions c JOIN scoped ON c.parent_id = scoped.id AND c.session_key = '')
+		UNION SELECT c.id FROM sessions c JOIN scoped ON c.parent_id = scoped.id AND +c.session_key = '')
 		SELECT id FROM scoped)`, args
 }

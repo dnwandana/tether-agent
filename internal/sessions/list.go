@@ -22,9 +22,39 @@ const (
 	pageMax     = 200
 )
 
+// ListRow is one row of the dashboard sessions list: a session, its message count, and its cost
+// by the rule of CostSum.
+type ListRow struct {
+	SessionSummary
+	CostUSD  float64
+	Unpriced bool
+}
+
+// costColumns are two subqueries on the index messages_session_id. They give the cost and the
+// number of unpriced rows by the rule of CostSum. The alias s is the session row.
+const costColumns = `,
+		(SELECT COALESCE(SUM(a.cost_usd), 0) FROM messages a WHERE a.session_id = s.id
+			AND a.role = 'assistant' AND a.model != '' AND a.timestamp >= s.started_at),
+		(SELECT COUNT(*) - COUNT(a.cost_usd) FROM messages a WHERE a.session_id = s.id
+			AND a.role = 'assistant' AND a.model != '' AND a.timestamp >= s.started_at)`
+
 // ListAll returns one page of the sessions of all keys, most recently active first, and the
 // number of matches on all pages.
 func (s *Store) ListAll(ctx context.Context, q ListAllQuery) ([]SessionSummary, int, error) {
+	rows, total, err := s.ListAllRows(ctx, q)
+	if err != nil {
+		return nil, 0, err
+	}
+	var out []SessionSummary
+	for _, r := range rows {
+		out = append(out, r.SessionSummary)
+	}
+	return out, total, nil
+}
+
+// ListAllRows returns one page of the sessions of all keys, most recently active first, with the
+// message count and the cost of each row, and the number of matches on all pages.
+func (s *Store) ListAllRows(ctx context.Context, q ListAllQuery) ([]ListRow, int, error) {
 	where := `s.archived = ? AND s.kind != ?`
 	args := []any{boolInt(q.Archived), KindAux}
 	if q.Kind == "" {
@@ -55,8 +85,8 @@ func (s *Store) ListAll(ctx context.Context, q ListAllQuery) ([]SessionSummary, 
 	if limit <= 0 {
 		limit = -1 // SQLite reads a negative LIMIT as no limit.
 	}
-	page, err := s.querySummaries(ctx, `SELECT `+prefixCols("s.")+`,
-		(SELECT count(*) FROM messages m WHERE m.session_id = s.id)
+	page, err := s.queryListRows(ctx, `SELECT `+prefixCols("s.")+`,
+		(SELECT count(*) FROM messages m WHERE m.session_id = s.id)`+costColumns+`
 		FROM sessions s WHERE `+where+`
 		ORDER BY s.last_active DESC, s.id DESC LIMIT ? OFFSET ?`, append(args, limit, q.Offset)...)
 	if err != nil {
@@ -65,13 +95,72 @@ func (s *Store) ListAll(ctx context.Context, q ListAllQuery) ([]SessionSummary, 
 	return page, total, nil
 }
 
+// childrenQuery selects the hidden children of one parent, oldest first. It searches the index
+// sessions_parent.
+var childrenQuery = `SELECT ` + prefixCols("s.") + `,
+		(SELECT count(*) FROM messages m WHERE m.session_id = s.id)
+		FROM sessions s WHERE s.parent_id = ? AND s.kind IN (?, ?, ?, ?)
+		ORDER BY s.started_at, s.id`
+
+// childrenOfQuery selects the hidden children of n parents with the cost of each child. It
+// searches the index sessions_parent.
+func childrenOfQuery(n int) string {
+	return `SELECT ` + prefixCols("s.") + `,
+		(SELECT count(*) FROM messages m WHERE m.session_id = s.id)` + costColumns + `
+		FROM sessions s WHERE s.parent_id IN (` + placeholders(n) + `) AND s.kind IN (?, ?, ?, ?)
+		ORDER BY s.parent_id, s.started_at, s.id`
+}
+
 // Children returns the hidden child sessions (subagent, review, goal_judge, tidy) of the parent,
 // oldest first.
 func (s *Store) Children(ctx context.Context, parentID string) ([]SessionSummary, error) {
-	return s.querySummaries(ctx, `SELECT `+prefixCols("s.")+`,
-		(SELECT count(*) FROM messages m WHERE m.session_id = s.id)
-		FROM sessions s WHERE s.parent_id = ? AND s.kind IN (?, ?, ?, ?)
-		ORDER BY s.started_at, s.id`, parentID, KindSubagent, KindReview, KindGoalJudge, KindTidy)
+	return s.querySummaries(ctx, childrenQuery, parentID, KindSubagent, KindReview, KindGoalJudge, KindTidy)
+}
+
+// ChildrenOf returns the hidden children of each parent in one query, oldest first, with the
+// message count and the cost of each child. An empty list of ids runs no query.
+func (s *Store) ChildrenOf(ctx context.Context, parentIDs []string) (map[string][]ListRow, error) {
+	out := map[string][]ListRow{}
+	if len(parentIDs) == 0 {
+		return out, nil
+	}
+	args := make([]any, 0, len(parentIDs)+4)
+	for _, id := range parentIDs {
+		args = append(args, id)
+	}
+	args = append(args, KindSubagent, KindReview, KindGoalJudge, KindTidy)
+	rows, err := s.queryListRows(ctx, childrenOfQuery(len(parentIDs)), args...)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.ParentID] = append(out[r.ParentID], r)
+	}
+	return out, nil
+}
+
+// queryListRows runs a query that selects the session columns, a message count, the cost, and
+// the number of unpriced rows. It reads all rows and closes them before it returns.
+func (s *Store) queryListRows(ctx context.Context, query string, args ...any) ([]ListRow, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("sessions: list all: %w", err)
+	}
+	defer rows.Close()
+	var out []ListRow
+	for rows.Next() {
+		var count, missing int
+		var cost float64
+		sess, err := scanSession(rows, &count, &cost, &missing)
+		if err != nil {
+			return nil, fmt.Errorf("sessions: list all: %w", err)
+		}
+		out = append(out, ListRow{SessionSummary: SessionSummary{Session: *sess, MessageCount: count}, CostUSD: cost, Unpriced: missing > 0})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("sessions: list all: %w", err)
+	}
+	return out, nil
 }
 
 // querySummaries runs a query that selects the session columns and a message count. It reads
