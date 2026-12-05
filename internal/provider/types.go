@@ -115,7 +115,8 @@ type Request struct {
 	Model     string
 	MaxTokens int
 	// CacheKey is the session id. The Responses adapter sends it as the
-	// prompt cache key. The other adapters ignore it.
+	// prompt cache key. An endpoint with the quirk opencode_session sends it
+	// in the x-opencode-session header.
 	CacheKey string
 	// Effort is the reasoning effort level. The empty value sends no
 	// effort field.

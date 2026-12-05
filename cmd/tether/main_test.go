@@ -37,6 +37,26 @@ import (
 	"github.com/dnwandana/tether-agent/internal/update"
 )
 
+// run sets the user agent of the provider calls before it starts a command. The value is
+// the string of the updater.
+func TestRunSetsUserAgent(t *testing.T) {
+	t.Cleanup(func() { provider.SetUserAgent("") })
+	var ua string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ua = r.Header.Get("User-Agent")
+		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5"}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	if code := run([]string{"version"}, io.Discard, io.Discard); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	_, _ = provider.ListModels(context.Background(), "p",
+		config.Provider{Format: "openai", BaseURL: srv.URL + "/v1", APIKey: "k"}, srv.Client())
+	if want := "tether-agent/" + version; ua != want {
+		t.Fatalf("User-Agent %q, want %q", ua, want)
+	}
+}
+
 func TestVersionSubcommand(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run([]string{"version"}, &out, &errb)
@@ -833,7 +853,7 @@ func TestSetupSubcommand(t *testing.T) {
 	}))
 	defer srv.Close()
 	dir := t.TempDir()
-	stdin = strings.NewReader("11\nopenai\n" + srv.URL + "\nsk-setup-key-123\nm\nn\nn\nn\n")
+	stdin = strings.NewReader("13\nopenai\n" + srv.URL + "\nsk-setup-key-123\nm\nn\nn\nn\n")
 	defer func() { stdin = os.Stdin }()
 	var out, errb bytes.Buffer
 	if code := run([]string{"setup", "--data-dir", dir}, &out, &errb); code != 0 {

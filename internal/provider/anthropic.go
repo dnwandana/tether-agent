@@ -171,6 +171,7 @@ func (p *anthropic) Stream(ctx context.Context, req Request) (<-chan Event, erro
 	default:
 		h.Set("x-api-key", p.apiKey)
 	}
+	p.setSession(h, req.CacheKey)
 	base := strings.TrimRight(p.baseURL, "/")
 	url := base + "/v1/messages"
 	if strings.HasSuffix(base, "/v1") {

@@ -9,8 +9,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/dnwandana/tether-agent/internal/config"
 )
 
 // bodyServer starts a fake server that answers each request with code and
@@ -184,6 +187,11 @@ func TestParseResetAt(t *testing.T) {
 		{"Resets at 2026-11-25 08:00:00", time.Time{}}, // in the past
 		{"Resets at 2026-12-10 00:00:00", time.Time{}}, // more than 8 days ahead
 		{"Rate limit reached", time.Time{}},
+		{`{"type":"error","error":{"type":"BudgetLimitError","message":"A budget policy for this model has been reached"},"metadata":{"coverage":"all","resetsAt":"2026-11-25T12:00:00Z"}}`,
+			time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)},
+		{`{"metadata": {"resetsAt": "2026-11-25T20:00:00+08:00"}}`, time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)},
+		{`{"metadata":{"resetsAt":"2026-11-25T08:00:00Z"}}`, time.Time{}}, // in the past
+		{`{"metadata":{"resetsAt":"soon"}}`, time.Time{}},
 	}
 	for _, c := range cases {
 		if got := parseResetAt(c.msg, retryNow); !got.Equal(c.want) {
@@ -258,4 +266,40 @@ func TestHeaderTimeout(t *testing.T) {
 	if _, err := NewOpenAI("p", srv.URL, "k", "m", slow).Stream(cctx, Request{}); errors.Is(err, ErrHeaderTimeout) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
+}
+
+// TestUserAgent checks that a chat call (postJSON) and a list call (getJSON) send the user
+// agent of the package: tether-agent by default, and the value of SetUserAgent after a set.
+func TestUserAgent(t *testing.T) {
+	t.Cleanup(func() { SetUserAgent("") })
+	var mu sync.Mutex
+	got := map[string]string{} // the request path to the User-Agent header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		got[r.URL.Path] = r.Header.Get("User-Agent")
+		mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, "/models") {
+			_, _ = io.WriteString(w, `{"data":[{"id":"gpt-5"}]}`)
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	t.Cleanup(srv.Close)
+	check := func(want string) {
+		t.Helper()
+		_, _ = NewOpenAI("p", srv.URL+"/v1", "k", "m", srv.Client()).Stream(ctx, Request{})
+		_, _ = ListModels(ctx, "p", config.Provider{Format: "openai", BaseURL: srv.URL + "/v1", APIKey: "k"}, srv.Client())
+		mu.Lock()
+		defer mu.Unlock()
+		for _, path := range []string{"/v1/chat/completions", "/v1/models"} {
+			if got[path] != want {
+				t.Errorf("%s: User-Agent %q, want %q", path, got[path], want)
+			}
+		}
+	}
+	check("tether-agent")
+	SetUserAgent("tether-agent/1.2.3")
+	check("tether-agent/1.2.3")
+	SetUserAgent("")
+	check("tether-agent")
 }

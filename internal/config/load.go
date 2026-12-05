@@ -100,7 +100,8 @@ func Load(path string, env func(string) (string, bool)) (*Config, error) {
 // that p sets wins. The preset key env applies only when the base URL of p is
 // the URL of the preset, so a preset key never goes to another host.
 //
-// ResolvePreset returns an error only for an unknown or a removed preset id. It sets
+// ResolvePreset returns an error for an unknown or a removed preset id, and for a format
+// line on a preset with routes on the preset URL. It sets
 // Unusable and UnusableCause when the entry has no API key or no model. env is the
 // lookup for the key env, and an env var with an empty value counts as not set.
 func ResolvePreset(name string, p Provider, env func(string) (string, bool)) (Provider, error) {
@@ -120,6 +121,10 @@ func ResolvePreset(name string, p Provider, env func(string) (string, bool)) (Pr
 		}
 		if p.BaseURL == "" {
 			p.BaseURL = pre.BaseURL
+		}
+		if len(pre.Routes) > 0 && p.Format != pre.Format && sameURL(p.BaseURL, pre.BaseURL) {
+			return p, fmt.Errorf("config: providers.%s.format cannot be set on preset %s, because the preset picks the format of each model. "+
+				"Remove the format line, or also set base_url to the full API URL", name, pre.ID)
 		}
 		if p.APIKey == "" {
 			onPreset := sameURL(p.BaseURL, pre.BaseURL)
@@ -156,6 +161,35 @@ func presetOnURL(p Provider) (Preset, bool) {
 		return Preset{}, false
 	}
 	return pre, true
+}
+
+// RoutesOf returns a copy of the routes of the preset of p when p is on the preset URL.
+// Else it returns nil, so an entry with another base_url gets one adapter of its format.
+func RoutesOf(p Provider) []Route {
+	if pre, ok := presetOnURL(p); ok && len(pre.Routes) > 0 {
+		return pre.Routes
+	}
+	return nil
+}
+
+// RouteOf returns the route of model and its index in RoutesOf(p). It makes one pass in
+// table order and compares in lower case. The first route that holds the model or a prefix
+// of the model wins. When no route matches, it returns the last (default) route. ok is
+// false when p has no routes.
+func RouteOf(p Provider, model string) (Route, int, bool) {
+	routes := RoutesOf(p)
+	if len(routes) == 0 {
+		return Route{}, -1, false
+	}
+	id := strings.ToLower(model)
+	for i, r := range routes {
+		if slices.Contains(r.Models, id) ||
+			slices.ContainsFunc(r.Prefixes, func(pre string) bool { return strings.HasPrefix(id, pre) }) {
+			return r, i, true
+		}
+	}
+	last := len(routes) - 1
+	return routes[last], last, true
 }
 
 // QuirksOf returns the quirk flags of the preset of p. It returns nil when p

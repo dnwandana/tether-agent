@@ -46,7 +46,8 @@ type endpoint struct {
 }
 
 // newEndpoint returns the endpoint of the config entry p. The quirks and
-// the effort style come from the preset of p.
+// the effort style come from the preset of p. An endpoint on the host
+// opencode.ai also gets the quirk opencode_session.
 func newEndpoint(name string, p config.Provider, hc *http.Client) endpoint {
 	e := endpoint{
 		name: name, format: p.Format, baseURL: p.BaseURL, apiKey: p.APIKey, model: p.Model,
@@ -57,6 +58,12 @@ func newEndpoint(name string, p config.Provider, hc *http.Client) endpoint {
 		for _, k := range q {
 			e.quirks[k] = true
 		}
+	}
+	if isOpenCodeHost(p.BaseURL) {
+		if e.quirks == nil {
+			e.quirks = map[string]bool{}
+		}
+		e.quirks["opencode_session"] = true
 	}
 	return e
 }
@@ -96,10 +103,14 @@ func New(name string, p config.Provider, hc *http.Client) (Provider, error) {
 // NewWith returns the adapter for one config entry. An entry with Unusable
 // set gets an adapter that fails each call. A nil hc uses http.DefaultClient.
 // anthropicMaxTokens is max_tokens of an Anthropic call that sets none. A
-// value of 0 or less uses 8192.
+// value of 0 or less uses 8192. An entry whose preset has routes, on the preset
+// URL, gets a routed adapter with one adapter for each route.
 func NewWith(name string, p config.Provider, hc *http.Client, anthropicMaxTokens int) (Provider, error) {
 	if p.Unusable != "" {
 		return &unusable{name: name, model: p.Model, reason: p.Unusable}, nil
+	}
+	if routes := config.RoutesOf(p); len(routes) > 0 {
+		return newRouted(name, p, hc, anthropicMaxTokens, routes), nil
 	}
 	switch p.Format {
 	case "openai":
@@ -129,6 +140,7 @@ type Set struct {
 	vision          map[string]bool
 	effort          map[string]string
 	zai, codingPlan map[string]bool
+	routed          map[string]bool
 }
 
 // FromConfig builds the adapter of every entry of cfg.Providers, one Health,
@@ -150,6 +162,7 @@ func FromConfig(cfg *config.Config, hc *http.Client, log *slog.Logger) (*Set, er
 		effort:     make(map[string]string, len(cfg.Providers)),
 		zai:        make(map[string]bool, len(cfg.Providers)),
 		codingPlan: make(map[string]bool, len(cfg.Providers)),
+		routed:     make(map[string]bool, len(cfg.Providers)),
 	}
 	for name, pc := range cfg.Providers {
 		p, err := NewWith(name, pc, hc, cfg.Provider.AnthropicMaxTokens)
@@ -159,6 +172,7 @@ func FromConfig(cfg *config.Config, hc *http.Client, log *slog.Logger) (*Set, er
 		s.Raw[name] = p
 		s.vision[name], s.effort[name] = pc.Vision, pc.Effort
 		s.zai[name], s.codingPlan[name] = ZAIFlags(pc)
+		s.routed[name] = len(config.RoutesOf(pc)) > 0
 	}
 	s.Default = s.ChainFor("primary", "")
 	s.All = make(map[string]Provider, len(s.Raw))
@@ -191,7 +205,7 @@ func (s *Set) ChainFor(first, model string) *Chain {
 			continue
 		}
 		e := ChainEntry{Name: name, P: p, Vision: s.vision[name], Effort: s.effort[name],
-			ZAI: s.zai[name], CodingPlan: s.codingPlan[name]}
+			ZAI: s.zai[name], CodingPlan: s.codingPlan[name], AnyEffortReject: s.routed[name]}
 		if name == first {
 			e.Model = model
 		}

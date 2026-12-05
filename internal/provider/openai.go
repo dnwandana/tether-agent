@@ -156,6 +156,7 @@ func (p *openAI) Stream(ctx context.Context, req Request) (<-chan Event, error) 
 		h.Set("HTTP-Referer", openRouterReferer)
 		h.Set("X-Title", openRouterTitle)
 	}
+	p.setSession(h, req.CacheKey)
 	resp, err := postJSON(ctx, p.hc, p.name, joinURL(p.baseURL, "/chat/completions"), h, body, p.apiKey)
 	if err != nil {
 		return nil, err

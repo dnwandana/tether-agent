@@ -222,3 +222,44 @@ func TestResponsesStreamEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestResponsesNoEncryptedReasoning(t *testing.T) {
+	var raw []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+	}))
+	t.Cleanup(srv.Close)
+	reasoning := json.RawMessage(`{"type":"reasoning","id":"rs_1","encrypted_content":"ENC"}`)
+	call := json.RawMessage(`{"type":"function_call","id":"fc_1","call_id":"c1","name":"t","arguments":"{}"}`)
+	send := func(quirks map[string]bool) string {
+		e := endpoint{name: "primary", format: "responses", baseURL: srv.URL, model: "gpt-5.5", hc: srv.Client(), quirks: quirks}
+		own := &Reasoning{Issuer: e.issuer(""), Output: []json.RawMessage{reasoning, call}}
+		req := Request{Messages: []Message{
+			{Role: RoleUser, Content: "q"},
+			{Role: RoleAssistant, ToolCalls: []ToolCall{{ID: "c1", Name: "t", Args: "{}"}}, Reasoning: own},
+			{Role: RoleTool, ToolCallID: "c1", Content: "out"},
+		}}
+		if ch, err := newResponses(e).Stream(ctx, req); err == nil {
+			_, _ = Collect(ch, nil)
+		}
+		return string(raw)
+	}
+
+	s := send(map[string]bool{"no_encrypted_reasoning": true})
+	for _, bad := range []string{`"include"`, "reasoning.encrypted_content", "ENC", "rs_1", "fc_1"} {
+		if strings.Contains(s, bad) {
+			t.Errorf("with the quirk, the body has %s: %s", bad, s)
+		}
+	}
+	if !strings.Contains(s, `{"type":"function_call","call_id":"c1","name":"t","arguments":"{}"}`) {
+		t.Errorf("with the quirk, the tool call must be built from the message: %s", s)
+	}
+
+	// Without the quirk, the behavior does not change.
+	s = send(nil)
+	if !strings.Contains(s, `"include":["reasoning.encrypted_content"]`) ||
+		!strings.Contains(s, `{"type":"reasoning","id":"rs_1","encrypted_content":"ENC"},{"type":"function_call","id":"fc_1"`) {
+		t.Errorf("without the quirk: %s", s)
+	}
+}

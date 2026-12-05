@@ -189,3 +189,29 @@ func TestChainForZAIFlags(t *testing.T) {
 		t.Fatalf("%+v", e)
 	}
 }
+
+// An entry on the URL of a preset with routes gets AnyEffortReject. The same preset with
+// another base_url has no routes, so it does not.
+func TestChainForAnyEffortReject(t *testing.T) {
+	c := setConfig("")
+	c.Providers["go"] = config.Provider{Preset: "opencode-go", Format: "openai", BaseURL: "https://opencode.ai/inference/go", APIKey: "k", Model: "glm-5.3"}
+	c.Providers["proxy"] = config.Provider{Preset: "opencode-go", Format: "openai", BaseURL: "https://proxy.example/v1", APIKey: "k", Model: "glm-5.3"}
+	s, err := FromConfig(c, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		want bool
+	}{{"go", true}, {"proxy", false}, {"primary", false}} {
+		if e := s.ChainFor(tc.name, "").entries[0]; e.Name != tc.name || e.AnyEffortReject != tc.want {
+			t.Fatalf("%+v", e)
+		}
+	}
+	// A fallback entry gets the flag too.
+	c.Agent.Fallback = []string{"go"}
+	s, _ = FromConfig(c, nil, nil)
+	if e := s.Default.entries[1]; e.Name != "go" || !e.AnyEffortReject {
+		t.Fatalf("%+v", e)
+	}
+}

@@ -1,14 +1,57 @@
 package config
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 )
 
+// wantZenRoutes is the route table of opencode-zen.
+var wantZenRoutes = []Route{
+	{Models: []string{"qwen3.8-max"}, Format: "openai", Path: "/openai/v1", EffortStyle: "qwen", Quirks: []string{"reasoning_content"}},
+	{Prefixes: []string{"claude-"}, Format: "anthropic", Path: "/anthropic/v1", EffortStyle: "anthropic", Quirks: []string{"bearer_auth"}},
+	{Prefixes: []string{"qwen"}, Format: "anthropic", Path: "/anthropic/v1", EffortStyle: "anthropic-std", Quirks: []string{"bearer_auth"}},
+	{Prefixes: []string{"gpt-", "muse-"}, Format: "responses", Path: "/openai/v1", EffortStyle: "responses", Quirks: []string{"prompt_cache_key", "no_encrypted_reasoning"}},
+	{Prefixes: []string{"grok-"}, Format: "responses", Path: "/openai/v1", EffortStyle: "xai", Quirks: []string{"prompt_cache_key", "no_encrypted_reasoning"}},
+	{Prefixes: []string{"glm-", "kimi-"}, Format: "openai", Path: "/openai/v1", EffortStyle: "glm-think", Quirks: []string{"reasoning_content"}},
+	{Prefixes: []string{"deepseek-"}, Format: "openai", Path: "/openai/v1", EffortStyle: "glm", Quirks: []string{"reasoning_content"}},
+	{Prefixes: []string{"minimax-"}, Format: "openai", Path: "/openai/v1", EffortStyle: "chat", Quirks: []string{"reasoning_content"}},
+	{Format: "openai", Path: "/openai/v1", EffortStyle: "chat"},
+}
+
+// wantGoRoutes is the route table of opencode-go. Row 1 comes before row 2,
+// because minimax-m3 also has the prefix minimax-.
+var wantGoRoutes = []Route{
+	{Models: []string{"minimax-m3"}, Format: "anthropic", Path: "/anthropic/v1", EffortStyle: "minimax", Quirks: []string{"bearer_auth"}},
+	{Models: []string{"hy4-flash"}, Prefixes: []string{"minimax-", "mimo-", "longcat-", "step-", "beam-"}, Format: "openai", Path: "/openai/v1", EffortStyle: "chat", Quirks: []string{"reasoning_content"}},
+	{Prefixes: []string{"claude-"}, Format: "anthropic", Path: "/anthropic/v1", EffortStyle: "anthropic", Quirks: []string{"bearer_auth"}},
+	{Prefixes: []string{"qwen"}, Format: "anthropic", Path: "/anthropic/v1", EffortStyle: "anthropic-std", Quirks: []string{"bearer_auth"}},
+	{Prefixes: []string{"gpt-", "muse-"}, Format: "responses", Path: "/openai/v1", EffortStyle: "responses", Quirks: []string{"prompt_cache_key", "no_encrypted_reasoning"}},
+	{Prefixes: []string{"grok-"}, Format: "responses", Path: "/openai/v1", EffortStyle: "xai", Quirks: []string{"prompt_cache_key", "no_encrypted_reasoning"}},
+	{Prefixes: []string{"glm-", "kimi-"}, Format: "openai", Path: "/openai/v1", EffortStyle: "glm-think", Quirks: []string{"reasoning_content"}},
+	{Prefixes: []string{"deepseek-"}, Format: "openai", Path: "/openai/v1", EffortStyle: "glm", Quirks: []string{"reasoning_content"}},
+	{Format: "openai", Path: "/openai/v1", EffortStyle: "chat"},
+}
+
+// TestPresetsSorted checks that the table is in ascending order of the ID and of the group, so
+// the wizard menu is in alphabetical order. A new preset goes into its sorted place.
+func TestPresetsSorted(t *testing.T) {
+	ps := Presets()
+	for i := 1; i < len(ps); i++ {
+		a, b := ps[i-1], ps[i]
+		if a.ID >= b.ID {
+			t.Errorf("preset %q comes before %q", a.ID, b.ID)
+		}
+		if strings.ToLower(a.Group) > strings.ToLower(b.Group) {
+			t.Errorf("group %q comes before %q", a.Group, b.Group)
+		}
+	}
+}
+
 func TestPresetTable(t *testing.T) {
-	want := []string{"xai", "openrouter", "openai", "anthropic", "zai", "zai-coding",
-		"deepseek", "moonshot", "alibaba", "minimax", "ollama-cloud"}
+	want := []string{"alibaba", "anthropic", "deepseek", "minimax", "moonshot", "ollama-cloud",
+		"openai", "opencode-go", "opencode-zen", "openrouter", "xai", "zai", "zai-coding"}
 	got := Presets()
 	if len(got) != len(want) {
 		t.Fatalf("len %d", len(got))
@@ -31,6 +74,8 @@ func TestPresetTable(t *testing.T) {
 		{"alibaba", "openai", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "DASHSCOPE_API_KEY", "qwen", []string{"reasoning_content"}},
 		{"minimax", "anthropic", "https://api.minimax.io/anthropic", "MINIMAX_API_KEY", "minimax", []string{"bearer_auth"}},
 		{"ollama-cloud", "openai", "https://ollama.com/v1", "OLLAMA_API_KEY", "ollama", nil},
+		{"opencode-zen", "openai", "https://opencode.ai/inference", "OPENCODE_ZEN_API_KEY", "chat", []string{"opencode_session"}},
+		{"opencode-go", "openai", "https://opencode.ai/inference/go", "OPENCODE_GO_API_KEY", "chat", []string{"opencode_session"}},
 	}
 	for _, c := range cases {
 		p, ok := PresetByID(c.id)
@@ -39,35 +84,95 @@ func TestPresetTable(t *testing.T) {
 			t.Errorf("%s: %+v", c.id, p)
 		}
 	}
+	routes := map[string][]Route{"opencode-zen": wantZenRoutes, "opencode-go": wantGoRoutes}
+	for _, p := range Presets() {
+		if !reflect.DeepEqual(p.Routes, routes[p.ID]) {
+			t.Errorf("%s routes:\n got %+v\nwant %+v", p.ID, p.Routes, routes[p.ID])
+		}
+	}
 	for _, id := range []string{"alibaba-coding", "ollama"} {
 		if _, ok := PresetByID(id); ok {
 			t.Fatalf("%s must not exist", id)
 		}
 	}
-	eq(t, strings.Join(PresetIDs(), ","), "alibaba,anthropic,deepseek,minimax,moonshot,ollama-cloud,openai,openrouter,xai,zai,zai-coding")
+	eq(t, strings.Join(PresetIDs(), ","),
+		"alibaba,anthropic,deepseek,minimax,moonshot,ollama-cloud,openai,opencode-go,opencode-zen,openrouter,xai,zai,zai-coding")
 }
 
 func TestPresetGroups(t *testing.T) {
-	// The wizard shows one item for Z.AI with a second question. Ollama has one row, so it
-	// asks no second question.
+	// The wizard shows one item for Z.AI with a second question. Ollama and the two
+	// OpenCode plans have one row each, so they ask no second question.
 	z, _ := PresetByID("zai")
 	zc, _ := PresetByID("zai-coding")
 	eq(t, z.Group, "Z.AI")
 	eq(t, z.Choice, "Pay as you go")
 	eq(t, zc.Group, "Z.AI")
 	eq(t, zc.Choice, "Coding Plan")
-	oc, _ := PresetByID("ollama-cloud")
-	eq(t, oc.Group, "Ollama")
-	eq(t, oc.Choice, "")
+	for id, group := range map[string]string{"ollama-cloud": "Ollama", "opencode-zen": "OpenCode Zen", "opencode-go": "OpenCode Go"} {
+		p, _ := PresetByID(id)
+		eq(t, p.Group, group)
+		eq(t, p.Choice, "")
+	}
 }
 
 func TestPresetsReturnsACopy(t *testing.T) {
 	p := Presets()
 	p[0].ID = "changed"
 	p[0].Quirks[0] = "changed"
-	q, _ := PresetByID("xai")
-	eq(t, q.ID, "xai")
-	eq(t, q.Quirks[0], "conv_id_header")
+	q, _ := PresetByID("alibaba")
+	eq(t, q.ID, "alibaba")
+	eq(t, q.Quirks[0], "reasoning_content")
+
+	// A change of a route of Presets() or of PresetByID does not reach the table.
+	for _, change := range []func() Preset{
+		func() Preset { return Presets()[7] },
+		func() Preset { g, _ := PresetByID("opencode-go"); return g },
+	} {
+		g := change()
+		eq(t, g.ID, "opencode-go")
+		g.Routes[0].Format = "changed"
+		g.Routes[0].Models[0] = "changed"
+		g.Routes[0].Quirks[0] = "changed"
+		g.Routes[1].Prefixes[0] = "changed"
+		g.Routes = append(g.Routes[:1], g.Routes[2:]...)
+		again, _ := PresetByID("opencode-go")
+		if !reflect.DeepEqual(again.Routes, wantGoRoutes) {
+			t.Fatalf("the table changed: %+v", again.Routes)
+		}
+	}
+}
+
+// TestPresetRoutesEndWithDefault checks the shape of each route table. The default route is
+// last, and its format and style are those of the preset row.
+func TestPresetRoutesEndWithDefault(t *testing.T) {
+	formats := []string{"openai", "anthropic", "responses"}
+	n := 0
+	for _, p := range Presets() {
+		if len(p.Routes) == 0 {
+			continue
+		}
+		n++
+		last := p.Routes[len(p.Routes)-1]
+		if len(last.Models) != 0 || len(last.Prefixes) != 0 {
+			t.Errorf("%s: the last route is not the default: %+v", p.ID, last)
+		}
+		if last.Format != p.Format || last.EffortStyle != p.EffortStyle {
+			t.Errorf("%s: the default route %s/%s differs from the preset %s/%s",
+				p.ID, last.Format, last.EffortStyle, p.Format, p.EffortStyle)
+		}
+		for i, r := range p.Routes {
+			if !slices.Contains(formats, r.Format) {
+				t.Errorf("%s route %d: format %q", p.ID, i, r.Format)
+			}
+			if !strings.HasPrefix(r.Path, "/") || r.EffortStyle == "" {
+				t.Errorf("%s route %d: path %q, style %q", p.ID, i, r.Path, r.EffortStyle)
+			}
+			if i < len(p.Routes)-1 && len(r.Models) == 0 && len(r.Prefixes) == 0 {
+				t.Errorf("%s route %d: only the last route can match all models", p.ID, i)
+			}
+		}
+	}
+	eq(t, n, 2)
 }
 
 func TestNewConfigDefaults(t *testing.T) {

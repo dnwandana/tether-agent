@@ -2,6 +2,7 @@ package provider
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/dnwandana/tether-agent/internal/config"
@@ -69,6 +70,7 @@ func TestMapEffort(t *testing.T) {
 
 // TestPresetsKeepThinkingOn checks the presets whose models always think. These
 // models return HTTP 400 for thinking disabled, so no effort level can send it.
+// The GLM and Kimi models of the OpenCode presets are the same models.
 func TestPresetsKeepThinkingOn(t *testing.T) {
 	for _, id := range []string{"zai", "zai-coding", "moonshot", "minimax"} {
 		pre, ok := config.PresetByID(id)
@@ -78,6 +80,37 @@ func TestPresetsKeepThinkingOn(t *testing.T) {
 		for _, level := range config.EffortLevels {
 			if f := mapEffort(pre.EffortStyle, level); f.ThinkingDisabled {
 				t.Errorf("%s %s: thinking disabled", id, level)
+			}
+		}
+	}
+	for _, id := range []string{"opencode-zen", "opencode-go"} {
+		for _, model := range []string{"glm-5.3", "kimi-k3"} {
+			r, _, ok := config.RouteOf(config.Provider{Preset: id}, model)
+			if !ok || r.EffortStyle != "glm-think" {
+				t.Fatalf("%s %s: route %+v ok %v", id, model, r, ok)
+			}
+			for _, level := range config.EffortLevels {
+				if f := mapEffort(r.EffortStyle, level); f.ThinkingDisabled {
+					t.Errorf("%s %s %s: thinking disabled", id, model, level)
+				}
+			}
+		}
+	}
+}
+
+// TestPresetRouteStyles checks that each route of each preset has a style that mapEffort
+// handles. The test is in provider, because config cannot import provider, and mapEffort
+// maps an unknown style like chat with no error.
+func TestPresetRouteStyles(t *testing.T) {
+	known := []string{"responses", "openrouter", "xai", "anthropic", "anthropic-std",
+		"glm", "glm-think", "qwen", "minimax", "chat", "ollama"}
+	for _, p := range config.Presets() {
+		if !slices.Contains(known, p.EffortStyle) {
+			t.Errorf("%s: style %q", p.ID, p.EffortStyle)
+		}
+		for i, r := range p.Routes {
+			if !slices.Contains(known, r.EffortStyle) {
+				t.Errorf("%s route %d: style %q", p.ID, i, r.EffortStyle)
 			}
 		}
 	}

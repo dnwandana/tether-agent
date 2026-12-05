@@ -264,7 +264,7 @@ func TestPresetOtherHostGetsNoKeyAndNoQuirks(t *testing.T) {
 func TestUnknownPresetListsIDs(t *testing.T) {
 	path := writeTemp(t, "providers:\n  primary:\n    preset: nope\n    model: m\n")
 	_, err := Load(path, mapEnv(nil))
-	want := `config: providers.primary.preset "nope" is not known. Use one of: alibaba, anthropic, deepseek, minimax, moonshot, ollama-cloud, openai, openrouter, xai, zai, zai-coding`
+	want := `config: providers.primary.preset "nope" is not known. Use one of: alibaba, anthropic, deepseek, minimax, moonshot, ollama-cloud, openai, opencode-go, opencode-zen, openrouter, xai, zai, zai-coding`
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatal(err)
 	}
@@ -1026,5 +1026,115 @@ func TestValidateCompactAtTokens(t *testing.T) {
 		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("context.compact_at_tokens = %d: got %v, want %q", v, err, want)
 		}
+	}
+}
+
+func TestRoutesOf(t *testing.T) {
+	cases := []struct {
+		name string
+		p    Provider
+		n    int
+	}{
+		{"go, empty base_url", Provider{Preset: "opencode-go"}, 9},
+		{"go, preset URL", Provider{Preset: "opencode-go", BaseURL: "https://opencode.ai/inference/go"}, 9},
+		{"go, trailing slash", Provider{Preset: "opencode-go", BaseURL: "https://opencode.ai/inference/go/"}, 9},
+		{"zen, preset URL", Provider{Preset: "opencode-zen", BaseURL: "https://opencode.ai/inference"}, 9},
+		{"go, other base_url", Provider{Preset: "opencode-go", BaseURL: "https://my-proxy/v1"}, 0},
+		{"go, full API URL", Provider{Preset: "opencode-go", BaseURL: "https://opencode.ai/inference/go/openai/v1"}, 0},
+		{"preset with no routes", Provider{Preset: "zai"}, 0},
+		{"no preset", Provider{Format: "openai", BaseURL: "https://opencode.ai/inference/go/openai/v1"}, 0},
+	}
+	for _, c := range cases {
+		got := RoutesOf(c.p)
+		if len(got) != c.n || (c.n == 0 && got != nil) {
+			t.Errorf("%s: %d routes, nil %v", c.name, len(got), got == nil)
+		}
+	}
+	p := Provider{Preset: "opencode-go"}
+	r := RoutesOf(p)
+	r[0].Models[0] = "changed"
+	eq(t, RoutesOf(p)[0].Models[0], "minimax-m3")
+	// The shared quirks and the style are those of the preset row (the default route).
+	eq(t, strings.Join(QuirksOf(p), ","), "opencode_session")
+	eq(t, EffortStyleOf(p), "chat")
+}
+
+func TestRouteOf(t *testing.T) {
+	zen := Provider{Preset: "opencode-zen"}
+	goPlan := Provider{Preset: "opencode-go", BaseURL: "https://opencode.ai/inference/go/"}
+	cases := []struct {
+		p           Provider
+		model       string
+		i           int
+		format, sty string
+	}{
+		{zen, "qwen3.8-max", 0, "openai", "qwen"},
+		{zen, "claude-sonnet-4-5", 1, "anthropic", "anthropic"},
+		{zen, "qwen3.6-plus", 2, "anthropic", "anthropic-std"},
+		{zen, "gpt-5.5-pro", 3, "responses", "responses"},
+		{zen, "muse-ember", 3, "responses", "responses"},
+		{zen, "grok-build-0.1", 4, "responses", "xai"},
+		{zen, "kimi-k3", 5, "openai", "glm-think"},
+		{zen, "deepseek-v4-pro", 6, "openai", "glm"},
+		{zen, "minimax-m3", 7, "openai", "chat"},
+		{zen, "mistral-large", 8, "openai", "chat"},
+		{goPlan, "minimax-m3", 0, "anthropic", "minimax"},
+		{goPlan, "MiniMax-M3", 0, "anthropic", "minimax"},
+		{goPlan, "minimax-m3.1-flash", 1, "openai", "chat"},
+		{goPlan, "minimax-m4", 1, "openai", "chat"},
+		{goPlan, "mimo-v2.6-pro", 1, "openai", "chat"},
+		{goPlan, "hy4-flash", 1, "openai", "chat"},
+		{goPlan, "claude-haiku-5-5", 2, "anthropic", "anthropic"},
+		{goPlan, "Claude-Haiku-5-5", 2, "anthropic", "anthropic"},
+		{goPlan, "qwen3.8-max", 3, "anthropic", "anthropic-std"},
+		{goPlan, "glm-5.3", 6, "openai", "glm-think"},
+		{goPlan, "deepseek-v4-pro", 7, "openai", "glm"},
+		{goPlan, "hy4", 8, "openai", "chat"},
+		{goPlan, "", 8, "openai", "chat"},
+	}
+	for _, c := range cases {
+		r, i, ok := RouteOf(c.p, c.model)
+		if !ok || i != c.i || r.Format != c.format || r.EffortStyle != c.sty {
+			t.Errorf("%s %q: route %d %s/%s ok %v, want %d %s/%s", c.p.Preset, c.model, i, r.Format, r.EffortStyle, ok, c.i, c.format, c.sty)
+		}
+	}
+	for _, p := range []Provider{
+		{Preset: "zai"},
+		{Preset: "opencode-go", BaseURL: "https://my-proxy/v1"},
+		{Format: "openai", BaseURL: "https://opencode.ai/inference/go/openai/v1"},
+	} {
+		if _, _, ok := RouteOf(p, "claude-haiku-5-5"); ok {
+			t.Errorf("%+v: ok must be false", p)
+		}
+	}
+}
+
+func TestResolvePresetRefusesRoutedFormat(t *testing.T) {
+	want := "config: providers.primary.format cannot be set on preset opencode-go, because the preset picks the format of each model. " +
+		"Remove the format line, or also set base_url to the full API URL"
+	for _, base := range []string{"", "https://opencode.ai/inference/go", "https://opencode.ai/inference/go/"} {
+		_, err := ResolvePreset("primary", Provider{Preset: "opencode-go", Format: "anthropic", BaseURL: base, APIKey: "k", Model: "m"}, nil)
+		if err == nil || err.Error() != want {
+			t.Fatalf("base %q: %v", base, err)
+		}
+	}
+	p, err := ResolvePreset("primary", Provider{Preset: "opencode-go", Format: "openai", APIKey: "k", Model: "m"}, nil)
+	if err != nil || p.Format != "openai" || p.BaseURL != "https://opencode.ai/inference/go" {
+		t.Fatalf("format openai: %+v %v", p, err)
+	}
+	p, err = ResolvePreset("primary", Provider{Preset: "opencode-go", Format: "anthropic",
+		BaseURL: "https://opencode.ai/inference/go/anthropic/v1", APIKey: "k", Model: "m"}, nil)
+	if err != nil || p.Format != "anthropic" {
+		t.Fatalf("format anthropic with base_url: %+v %v", p, err)
+	}
+	// A preset with no routes keeps the old rule: the format of the entry wins.
+	if _, err := ResolvePreset("primary", Provider{Preset: "zai", Format: "anthropic", APIKey: "k", Model: "m"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Load reports the same error.
+	_, err = Load(writeTemp(t, "providers:\n  primary:\n    preset: opencode-go\n    format: anthropic\n    model: m\n"),
+		mapEnv(map[string]string{"OPENCODE_GO_API_KEY": "k"}))
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatal(err)
 	}
 }

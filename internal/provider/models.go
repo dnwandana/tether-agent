@@ -112,7 +112,8 @@ func (m modelItem) unixTime() int64 {
 // model. The newest model is first when the items have a time. The list
 // has no model that cannot chat. When no model stays, the error is
 // ErrNoChatModels. An OpenRouter entry on the preset URL gets two groups
-// from the server sort. It uses a time limit of 10 seconds.
+// from the server sort. An OpenCode entry on the preset URL gets one group
+// with the models that Tether Agent can call. It uses a time limit of 10 seconds.
 func ListModels(ctx context.Context, name string, p config.Provider, hc *http.Client) (ModelList, error) {
 	return ListModelsWithin(ctx, name, p, hc, 0)
 }
@@ -125,6 +126,9 @@ func ListModelsWithin(ctx context.Context, name string, p config.Provider, hc *h
 	}
 	if isOpenRouter(p) {
 		return listOpenRouter(ctx, name, p, hc, timeout)
+	}
+	if isOpenCode(p) {
+		return listOpenCode(ctx, name, p, hc, timeout)
 	}
 	e := newEndpoint(name, p, hc)
 	ctx, cancel := context.WithTimeout(ctx, timeout)

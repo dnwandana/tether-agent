@@ -46,7 +46,7 @@ type (
 		Tools           []rsTool     `json:"tools,omitempty"`
 		Stream          bool         `json:"stream"`
 		Store           bool         `json:"store"`
-		Include         []string     `json:"include"`
+		Include         []string     `json:"include,omitempty"`
 		MaxOutputTokens int          `json:"max_output_tokens,omitempty"`
 		PromptCacheKey  string       `json:"prompt_cache_key,omitempty"`
 		Reasoning       *rsReasoning `json:"reasoning,omitempty"`
@@ -92,6 +92,7 @@ func (p *responses) Stream(ctx context.Context, req Request) (<-chan Event, erro
 	if req.CacheKey != "" && p.has("conv_id_header") {
 		h.Set("x-grok-conv-id", req.CacheKey)
 	}
+	p.setSession(h, req.CacheKey)
 	resp, err := postJSON(ctx, p.hc, p.name, joinURL(p.baseURL, "/responses"), h, body, p.apiKey)
 	if err != nil {
 		return nil, err
@@ -120,10 +121,14 @@ func (p *responses) buildRequest(req Request) (*rsRequest, error) {
 		Input:        []any{},
 		Stream:       true,
 		Store:        false,
-		// include goes on each request, also to a model with no reasoning.
-		// OpenAI calls the field legacy, but it accepts it. If a model with
-		// no reasoning rejects it, send it only to a model that can reason.
-		Include: []string{"reasoning.encrypted_content"},
+	}
+	// include goes on each request, also to a model with no reasoning.
+	// OpenAI calls the field legacy, but it accepts it. If a model with
+	// no reasoning rejects it, send it only to a model that can reason.
+	// The quirk no_encrypted_reasoning sends no include, because OpenCode
+	// refuses encrypted reasoning that another upstream account issued.
+	if !p.has("no_encrypted_reasoning") {
+		out.Include = []string{"reasoning.encrypted_content"}
 	}
 	if req.MaxTokens > 0 {
 		out.MaxOutputTokens = max(req.MaxTokens, minOutputTokens)
@@ -199,9 +204,11 @@ func (p *responses) items(m Message, model string) ([]any, error) {
 // when this endpoint issued them for model. OpenAI and xAI want the items
 // back untouched and in order. A last reasoning item with no item after it
 // is dropped, because the API rejects it with missing_following_item.
+// With the quirk no_encrypted_reasoning, no stored item goes back, so the
+// caller builds the message from its text and its tool calls.
 func (p *responses) replayItems(m Message, model string) []any {
 	r := m.Reasoning
-	if r == nil || len(r.Output) == 0 || r.Issuer != p.issuer(model) {
+	if p.has("no_encrypted_reasoning") || r == nil || len(r.Output) == 0 || r.Issuer != p.issuer(model) {
 		return nil
 	}
 	items := r.Output

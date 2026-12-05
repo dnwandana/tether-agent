@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -32,8 +33,33 @@ const finalSendWait = 2 * time.Second
 // The match is without regard to case.
 var billingTexts = []string{"credit balance", "spend limit", "insufficient balance", "insufficient_quota", "arrearage"}
 
+// defaultUserAgent is the user agent of a provider call when cmd/tether sets no version.
+const defaultUserAgent = "tether-agent"
+
+// agentValue holds the value of SetUserAgent. An atomic pointer keeps a test that sets the
+// value while other tests stream free of data races.
+var agentValue atomic.Pointer[string]
+
+// SetUserAgent sets the User-Agent of each provider call and each model-list call. An empty
+// value restores tether-agent.
+func SetUserAgent(v string) {
+	if v == "" {
+		agentValue.Store(nil)
+		return
+	}
+	agentValue.Store(&v)
+}
+
+// userAgent returns the User-Agent of each provider call.
+func userAgent() string {
+	if p := agentValue.Load(); p != nil {
+		return *p
+	}
+	return defaultUserAgent
+}
+
 // postJSON sends body as JSON to url and returns the response when the
-// status is 2xx. These failures wrap ErrBeforeFirstByte, so that the
+// status is 2xx. It sends the User-Agent of the package. These failures wrap ErrBeforeFirstByte, so that the
 // caller can try the next provider:
 //   - a connection error, which also wraps ErrConnection
 //   - an HTTP 5xx, 429, 401, 402, 403, or 408
@@ -65,6 +91,7 @@ func postJSON(ctx context.Context, hc *http.Client, name, url string, header htt
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("User-Agent", userAgent())
 
 	resp, err := hc.Do(req)
 	if err != nil {
@@ -99,7 +126,7 @@ func postJSON(ctx context.Context, hc *http.Client, name, url string, header htt
 // getJSON sends a GET to url and decodes the 2xx JSON body into out. A
 // connection error wraps ErrBeforeFirstByte. A status that is not 2xx gives
 // an error that wraps an HTTPStatusError with the short body. apiKey is
-// removed from the error text and from the body.
+// removed from the error text and from the body. It sends the User-Agent of the package.
 func getJSON(ctx context.Context, hc *http.Client, name, url string, header http.Header, apiKey string, out any) error {
 	if hc == nil {
 		hc = http.DefaultClient
@@ -112,6 +139,7 @@ func getJSON(ctx context.Context, hc *http.Client, name, url string, header http
 		req.Header[k] = v
 	}
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", userAgent())
 
 	resp, err := hc.Do(req)
 	if err != nil {

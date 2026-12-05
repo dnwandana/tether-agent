@@ -16,6 +16,7 @@ import (
 
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/dashboard"
+	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/setup"
 	"github.com/dnwandana/tether-agent/internal/tools"
@@ -70,6 +71,9 @@ func execSelf() error {
 // run executes the subcommand in args and returns the process exit code. Bare tether prints
 // the main help. It does not call os.Exit, so tests can call it.
 func run(args []string, stdout, stderr io.Writer) int {
+	// Each provider call names Tether Agent and its version. OpenCode Go asks each client to
+	// send its own user agent. The updater sends the same string.
+	provider.SetUserAgent("tether-agent/" + version)
 	// "tether help" goes to runHelp in the switch, because "tether help X" needs it.
 	if len(args) == 0 || args[0] == "-h" || args[0] == "-help" || args[0] == "--help" {
 		fmt.Fprint(stdout, mainHelp(dataDir("")))

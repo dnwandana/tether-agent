@@ -570,6 +570,12 @@ func (w *Wizard) askCustom(ctx context.Context, name, keyVar string, a providerA
 		// another host, so the key default is the variable of the entry.
 		pre, _ := config.PresetByID(a.preset)
 		a.format, a.baseURL = pre.Format, pre.BaseURL
+		if n := len(pre.Routes); n > 0 {
+			// A preset with routes has no API at its bare URL. Start from the URL of the
+			// default route, else a user who takes the defaults gets HTTP 404.
+			def := pre.Routes[n-1]
+			a.format, a.baseURL = def.Format, strings.TrimRight(pre.BaseURL, "/")+def.Path
+		}
 		a.preset = ""
 		a.keyRef, a.keyFromUser = keyVar, false
 		a.key, _ = w.lookup(keyVar)
