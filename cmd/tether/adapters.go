@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -100,7 +99,7 @@ func setupSteps(cfg *config.Config, last []setup.Check) []dashboard.SetupStep {
 // gatewayDoctor builds the in-process doctor of the gateway. The dashboard and /doctor share
 // it, so the limit of one run a minute covers both.
 func gatewayDoctor(a *app.App, dir string) *setup.Doctor {
-	return &setup.Doctor{DataDir: dir, HC: &http.Client{}, TelegramBase: telegramBaseURL, Version: version,
+	return &setup.Doctor{DataDir: dir, HC: newCLIClient(), TelegramBase: telegramBaseURL, Version: version,
 		ReleaseAPI: doctorReleaseAPI, InProcess: true, Cfg: a.Cfg}
 }
 

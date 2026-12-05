@@ -128,7 +128,7 @@ func (b *builder) openDB(_ context.Context) (err error) {
 func (b *builder) providers(_ context.Context) (err error) {
 	a := b.a
 	a.HTTP = &http.Client{}
-	a.Models = provider.NewModelCache(a.HTTP)
+	a.Models = provider.NewModelCache(newKeyClient())
 	a.Models.TTL = time.Duration(a.Cfg.Provider.ModelCacheTTLS) * time.Second
 	a.Models.ListTimeout = time.Duration(a.Cfg.Provider.ModelListTimeoutS) * time.Second
 	a.provHTTP = newProviderClient()

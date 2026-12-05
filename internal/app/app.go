@@ -984,7 +984,7 @@ func (a *App) registerTools(gatewayRole bool) {
 		Cfg:       cfg.Media,
 		Providers: cfg.Providers,
 		Dir:       filepath.Join(a.DataDir, "cache", "media"),
-		HC:        a.HTTP,
+		HC:        newKeyClient(),
 		// An image URL in an endpoint response comes from the network, so the client is guarded.
 		Download:  tools.GuardedClient(true, imageWait, 3),
 		Env:       security.ChildEnv(os.Environ(), a.DotEnv.Snapshot(), cfg.Terminal.EnvPassthrough),
@@ -1620,9 +1620,17 @@ func NewNamedRedactor(dotenv map[string]string) *security.Redactor {
 
 // newProviderClient returns the client of the provider adapters. Its transport is a clone of
 // http.DefaultTransport with the header timeout, so a server that never sends headers does
-// not block a turn. The clone makes no network call.
+// not block a turn. The clone makes no network call. It refuses a redirect to another host or
+// from https to http, so the API key stays on the host of the entry.
 func newProviderClient() *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.ResponseHeaderTimeout = provider.HeaderTimeout
-	return &http.Client{Transport: tr}
+	return &http.Client{Transport: tr, CheckRedirect: provider.CheckRedirect}
+}
+
+// newKeyClient returns the client of the model list calls and the media endpoints. These calls
+// send the API key of an entry, so the client refuses a redirect to another host or from https
+// to http. It has no header timeout, because each caller sets its own time limit.
+func newKeyClient() *http.Client {
+	return &http.Client{CheckRedirect: provider.CheckRedirect}
 }

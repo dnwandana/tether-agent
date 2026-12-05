@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"syscall"
 
+	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/setup"
 )
 
@@ -67,7 +68,7 @@ func runSetup(args []string, stdout, stderr io.Writer) int {
 		In:           bufio.NewReader(stdin),
 		Out:          stdout,
 		DataDir:      dir,
-		HC:           &http.Client{},
+		HC:           newCLIClient(),
 		TelegramBase: telegramBaseURL,
 		BinPath:      bin,
 		System:       *system,
@@ -82,4 +83,10 @@ func runSetup(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// newCLIClient returns the HTTP client of setup and doctor. It refuses a redirect to another
+// host or from https to http, so the API key of an entry stays on the host of the entry.
+func newCLIClient() *http.Client {
+	return &http.Client{CheckRedirect: provider.CheckRedirect}
 }

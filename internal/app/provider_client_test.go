@@ -22,3 +22,35 @@ func TestProviderClientHasHeaderTimeout(t *testing.T) {
 		t.Fatal("the clone changed http.DefaultTransport:", d)
 	}
 }
+
+// The provider client refuses a redirect to another host, so a redirect cannot send the
+// API key of an entry to another server.
+func TestProviderClientRefusesOtherHost(t *testing.T) {
+	c := newProviderClient()
+	if c.CheckRedirect == nil {
+		t.Fatal("the provider client must set CheckRedirect")
+	}
+	from, _ := http.NewRequest(http.MethodGet, "https://opencode.ai/inference/v1/models", nil)
+	to, _ := http.NewRequest(http.MethodGet, "https://evil.example/v1/models", nil)
+	if err := c.CheckRedirect(to, []*http.Request{from}); err == nil {
+		t.Fatal("a redirect to another host must be refused")
+	}
+}
+
+// The client of the model list calls and the media endpoints refuses a redirect to another
+// host, because these calls send the API key of the entry.
+func TestKeyClientRefusesOtherHost(t *testing.T) {
+	a := newApp(t)
+	if a.Media == nil || a.Media.HC == nil || a.Media.HC.CheckRedirect == nil {
+		t.Fatal("the media client must set CheckRedirect")
+	}
+	c := newKeyClient()
+	if c.CheckRedirect == nil {
+		t.Fatal("the key client must set CheckRedirect")
+	}
+	from, _ := http.NewRequest(http.MethodGet, "https://api.anthropic.com/v1/models", nil)
+	to, _ := http.NewRequest(http.MethodGet, "https://evil.example/v1/models", nil)
+	if err := c.CheckRedirect(to, []*http.Request{from}); err == nil {
+		t.Fatal("a redirect to another host must be refused")
+	}
+}

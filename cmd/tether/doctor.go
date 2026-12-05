@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"path/filepath"
 	"time"
 
@@ -38,7 +37,7 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 	if *issuesFlag {
 		return runIssues(dataDir(*dataFlag), *daysFlag, stdout, stderr)
 	}
-	d := &setup.Doctor{DataDir: dataDir(*dataFlag), HC: &http.Client{}, TelegramBase: telegramBaseURL,
+	d := &setup.Doctor{DataDir: dataDir(*dataFlag), HC: newCLIClient(), TelegramBase: telegramBaseURL,
 		Version: version, ReleaseAPI: doctorReleaseAPI}
 	checks := d.Run(context.Background())
 	fmt.Fprint(stdout, setup.Format(checks))
