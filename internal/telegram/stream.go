@@ -105,12 +105,12 @@ type Streamer struct {
 	held bool
 
 	// The current segment.
-	acc        string    // the raw text of the segment
-	committed  string    // the clean text in closed messages of the segment
-	msgID      int       // the open message, 0 before its first send
-	msgCreated time.Time // when the open message appeared
-	lastSent   string    // the text that the open message or draft shows
-	pending    int       // new characters since the last flush
+	acc        strings.Builder // the raw text of the segment
+	committed  string          // the clean text in closed messages of the segment
+	msgID      int             // the open message, 0 before its first send
+	msgCreated time.Time       // when the open message appeared
+	lastSent   string          // the text that the open message or draft shows
+	pending    int             // new characters since the last flush
 	lastEdit   time.Time
 	drained    bool // BeforeNewMessage ran for the segment
 	// parts are the numbered preview parts that did not go out yet. They
@@ -139,7 +139,7 @@ func (s *Streamer) Delta(ctx context.Context, text string) {
 	if s.finished {
 		return
 	}
-	s.acc += text
+	s.acc.WriteString(text)
 	s.pending += utf8.RuneCountInString(text)
 	if s.editsOff {
 		return
@@ -194,7 +194,8 @@ func (s *Streamer) Finish(ctx context.Context, final string) error {
 	s.flushAll = true
 	s.stopTimer()
 	if final != "" {
-		s.acc = final
+		s.acc.Reset()
+		s.acc.WriteString(final)
 	}
 	return s.finalize(ctx)
 }
@@ -220,7 +221,7 @@ func (s *Streamer) init(ctx context.Context) {
 // masks the open segment and holds back a tail that can still grow into a
 // match, until the segment ends.
 func (s *Streamer) view() string {
-	full := media.CleanForDisplay(s.acc)
+	full := media.CleanForDisplay(s.acc.String())
 	if s.Mask != nil {
 		return s.maskedView(full)
 	}
@@ -274,7 +275,7 @@ func (s *Streamer) commit(n int) {
 	if s.Mask != nil {
 		n = rawOffset(s.lastFindings, n)
 	}
-	full := media.CleanForDisplay(s.acc)
+	full := media.CleanForDisplay(s.acc.String())
 	rest := full[len(s.committed):]
 	lead := len(rest) - len(strings.TrimLeft(rest, "\n"))
 	s.committed = full[:len(s.committed)+lead+n]
@@ -363,7 +364,7 @@ func (s *Streamer) streamFlush(ctx context.Context) {
 		if s.msgID == 0 {
 			// No message to edit: send numbered parts now (Hermes).
 			chunks := s.splitView(v, safe-numberRoom)
-			base, pos := s.viewStart(media.CleanForDisplay(s.acc)), 0
+			base, pos := s.viewStart(media.CleanForDisplay(s.acc.String())), 0
 			for i, text := range NumberParts(chunks, false) {
 				pos += len(chunks[i])
 				s.parts = append(s.parts, previewPart{text: text, end: base + s.rawAt(pos)})
@@ -402,7 +403,7 @@ func (s *Streamer) sendParts(ctx context.Context) {
 		s.parts = s.parts[1:]
 		// The end of the part is a raw offset already. A new view can have other
 		// findings, so do not map it again.
-		if full := media.CleanForDisplay(s.acc); p.end <= len(full) {
+		if full := media.CleanForDisplay(s.acc.String()); p.end <= len(full) {
 			s.committed = full[:p.end]
 		}
 		s.msgID, s.lastSent, s.msgCreated = 0, "", time.Time{}
@@ -946,7 +947,8 @@ func (s *Streamer) opened(id int, text string) {
 }
 
 func (s *Streamer) resetSegment() {
-	s.acc, s.committed, s.lastSent = "", "", ""
+	s.acc.Reset()
+	s.committed, s.lastSent = "", ""
 	s.msgID, s.msgCreated, s.pending = 0, time.Time{}, 0
 	s.drained = false
 	s.parts = nil
