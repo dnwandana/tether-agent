@@ -4,10 +4,12 @@ package db
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"embed"
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -15,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite" // registers the "sqlite" driver
+	sqlite "modernc.org/sqlite" // registers the "sqlite" driver
 )
 
 //go:embed migrations/*.sql
@@ -53,9 +55,23 @@ func (d *DB) Close() error {
 // process commits between its read and its write.
 const dsnParams = "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_txlock=immediate"
 
+// Options changes how OpenWith opens the database. Wrap wraps the connector of the pool.
+// Pragmas adds _pragma values after the default pragmas of dsnParams, for example
+// "synchronous(OFF)". Only internal/db and internal/dbtest call OpenWith.
+type Options struct {
+	Wrap    func(driver.Connector) driver.Connector
+	Pragmas []string
+}
+
 // Open opens or creates the database at path and applies the embedded migrations in name order.
 // It takes the shared lock first, so it does not create the database while a restore runs.
 func Open(path string) (*DB, error) {
+	return OpenWith(path, Options{})
+}
+
+// OpenWith does the work of Open with the changes in o. A zero Options gives the same result
+// as Open.
+func OpenWith(path string, o Options) (*DB, error) {
 	if strings.ContainsRune(path, '?') {
 		return nil, fmt.Errorf("db: open %s: the path must not contain '?'", path)
 	}
@@ -66,11 +82,22 @@ func Open(path string) (*DB, error) {
 		}
 		return nil, err
 	}
-	sdb, err := sql.Open("sqlite", path+dsnParams)
+	var dsn strings.Builder
+	dsn.WriteString(path)
+	dsn.WriteString(dsnParams)
+	for _, p := range o.Pragmas {
+		dsn.WriteString("&_pragma=")
+		dsn.WriteString(url.QueryEscape(p))
+	}
+	conn, err := sqlite.NewConnector(dsn.String())
 	if err != nil {
 		unlock(lock)
 		return nil, fmt.Errorf("db: open %s: %w", path, err)
 	}
+	if o.Wrap != nil {
+		conn = o.Wrap(conn)
+	}
+	sdb := sql.OpenDB(conn)
 	sdb.SetMaxOpenConns(1)
 	d := &DB{DB: sdb, lock: lock}
 	if err := d.migrate(context.Background(), SnapshotsDir(filepath.Dir(path))); err != nil {
