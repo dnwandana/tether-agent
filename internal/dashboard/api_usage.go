@@ -378,7 +378,13 @@ func (a *UsageAPI) models(w http.ResponseWriter, r *http.Request) {
 				u = pr.BaseURL
 			}
 		}
-		row := ModelEntryRow{Name: name, Preset: p.Preset, Format: p.Format, Model: p.Model, BaseURL: a.d.Redact(u), Vision: p.Vision,
+		format := p.Format
+		if r, _, ok := config.RouteOf(p, p.Model); ok {
+			// A preset with routes picks the format for each model. Show the format of
+			// the configured model.
+			format = r.Format
+		}
+		row := ModelEntryRow{Name: name, Preset: p.Preset, Format: format, Model: p.Model, BaseURL: a.d.Redact(u), Vision: p.Vision,
 			ContextWindow: p.ContextWindow, Effort: p.Effort, Status: "ok"}
 		if a.d.ContextWindow != nil {
 			row.ContextWindow = a.d.ContextWindow(name, p)

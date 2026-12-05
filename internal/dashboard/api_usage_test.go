@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -216,6 +217,36 @@ func TestUsageAPIModels(t *testing.T) {
 	}
 	if !usable["delegation"] || !usable["goal_judge"] || !usable["tts"] || usable["outbound_guard"] {
 		t.Fatalf("only the role on the unusable entry local is not usable: %v", usable)
+	}
+}
+
+func TestUsageAPIModelsRouteFormat(t *testing.T) {
+	f := newUsageFixture(t)
+	cfg := config.Default()
+	cfg.Providers = map[string]config.Provider{
+		// On the preset URL: the format is the format of the route of the model.
+		"primary": {Preset: "opencode-go", Format: "openai", BaseURL: "https://opencode.ai/inference/go", APIKey: "k", Model: "claude-haiku-5-5"},
+		// An empty base_url counts as the preset URL. glm- takes the Chat route.
+		"zen": {Preset: "opencode-zen", Format: "openai", APIKey: "k", Model: "glm-5.3"},
+		// Another base_url turns the routes off: the format of the entry stays.
+		"proxy": {Preset: "opencode-go", Format: "openai", BaseURL: "https://proxy.example/v1", APIKey: "k", Model: "claude-haiku-5-5"},
+	}
+	cfg.Agent.Fallback = []string{"zen", "proxy"}
+	mux := http.NewServeMux()
+	NewUsageAPI(UsageDeps{DB: f.d, Sessions: f.sess, Cron: f.cron, Cfg: &cfg, Now: time.Now}).Register(mux)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/models", nil))
+	var mv ModelsView
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &mv) != nil {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	got := map[string]string{}
+	for _, e := range mv.Entries {
+		got[e.Name] = e.Preset + " · " + e.Format
+	}
+	want := map[string]string{"primary": "opencode-go · anthropic", "zen": "opencode-zen · openai", "proxy": "opencode-go · openai"}
+	if !maps.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }
 
