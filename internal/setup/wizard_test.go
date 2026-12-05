@@ -69,10 +69,14 @@ func newFakeProviderWith(t *testing.T, models []string) *fakeProvider {
 			p.lastQuery.Store(r.URL.RawQuery)
 			// A search call gets only the IDs that contain the text, as the OpenRouter search.
 			q := strings.ToLower(r.URL.Query().Get("q"))
-			items := []map[string]string{}
+			items := []map[string]any{}
 			for _, id := range models {
 				if strings.Contains(strings.ToLower(id), q) {
-					items = append(items, map[string]string{"id": id})
+					item := map[string]any{"id": id}
+					if id == "glm-5.3" {
+						item["cost"] = map[string]any{"text": map[string]any{"input": map[string]any{"price": 1}, "output": map[string]any{"price": 2}}}
+					}
+					items = append(items, item)
 				}
 			}
 			list, err := json.Marshal(map[string]any{"data": items})
@@ -175,7 +179,7 @@ func loadCfg(t *testing.T, dir string) *config.Config {
 func TestProviderStepWritesEnvAndConfig(t *testing.T) {
 	dir := t.TempDir()
 	prov := newFakeProvider(t)
-	w, out := wizard(t, dir, answers("13", "openai", prov.URL+"/v1", "sk-test-123", "glm-4.7", "n", "n"))
+	w, out := wizard(t, dir, answers("12", "openai", prov.URL+"/v1", "sk-test-123", "glm-4.7", "n", "n"))
 	if err := w.Run(ctx); err != nil {
 		t.Fatal(err, out.String())
 	}
@@ -211,8 +215,8 @@ func TestProviderStepWritesEnvAndConfig(t *testing.T) {
 func TestFallbackStepCustomEntry(t *testing.T) {
 	dir := t.TempDir()
 	prov := newFakeProvider(t)
-	w, out := wizard(t, dir, answers("13", "openai", prov.URL, "sk-one-111", "m1",
-		"y", "y", "13", "fallback", "openai", prov.URL, "sk-two-222", "m2", "n", "n"))
+	w, out := wizard(t, dir, answers("12", "openai", prov.URL, "sk-one-111", "m1",
+		"y", "y", "12", "fallback", "openai", prov.URL, "sk-two-222", "m2", "n", "n"))
 	if err := w.Run(ctx); err != nil {
 		t.Fatal(err, out.String())
 	}
@@ -236,9 +240,9 @@ func TestFallbackStepBuildsList(t *testing.T) {
 	// Step 1: OpenRouter primary. Step 2: change? y; add OpenRouter (name default openrouter-2,
 	// own key), add DeepSeek (name default deepseek), then stop.
 	w, out := wizard(t, dir, answers(
-		"10", "or-1", "z-ai/glm-5.3",
+		"9", "or-1", "z-ai/glm-5.3",
 		"y",
-		"y", "10", "", "or-2", "z-ai/glm-5.3",
+		"y", "9", "", "or-2", "z-ai/glm-5.3",
 		"y", "3", "", "dk-1", "deepseek-v4-pro",
 		"n",
 		"n", "n"))
@@ -305,7 +309,7 @@ func TestFallbackStepOldEntry(t *testing.T) {
 	}
 
 	// The user adds the old entry again under its name. Its values are the defaults.
-	w, out = wizard(t, dir, answers("", "", "", "", "", "y", "y", "13", "fallback", "", "", "", "", "n", "n", "n"))
+	w, out = wizard(t, dir, answers("", "", "", "", "", "y", "y", "12", "fallback", "", "", "", "", "n", "n", "n"))
 	if err := w.Run(ctx); err != nil {
 		t.Fatal(err, out.String())
 	}
@@ -392,7 +396,7 @@ func TestTelegramOwnerPairing(t *testing.T) {
 	dir := t.TempDir()
 	prov := newFakeProvider(t)
 	bot := startBot(t, startFromFive)
-	w, out := wizard(t, dir, answers("13", "openai", prov.URL, "sk-test-123", "m", "n", "y", "123:bot-token-abc", "y"))
+	w, out := wizard(t, dir, answers("12", "openai", prov.URL, "sk-test-123", "m", "n", "y", "123:bot-token-abc", "y"))
 	w.TelegramBase = bot.URL
 	if err := w.Run(ctx); err != nil {
 		t.Fatal(err, out.String())
@@ -424,7 +428,7 @@ func TestTelegramOwnerDeclined(t *testing.T) {
 	dir := t.TempDir()
 	prov := newFakeProvider(t)
 	bot := startBot(t, startFromFive)
-	w, out := wizard(t, dir, answers("13", "openai", prov.URL, "sk-test-123", "m", "n", "y", "123:bot-token-abc", "n"))
+	w, out := wizard(t, dir, answers("12", "openai", prov.URL, "sk-test-123", "m", "n", "y", "123:bot-token-abc", "n"))
 	w.TelegramBase = bot.URL
 	if err := w.Run(ctx); err != nil {
 		t.Fatal(err, out.String())
@@ -441,7 +445,7 @@ func TestTelegramNoStartTimesOut(t *testing.T) {
 	dir := t.TempDir()
 	prov := newFakeProvider(t)
 	bot := startBot(t, func(int64) []telegram.Update { return []telegram.Update{} })
-	w, out := wizard(t, dir, answers("13", "openai", prov.URL, "sk-test-123", "m", "n", "y", "123:bot-token-abc"))
+	w, out := wizard(t, dir, answers("12", "openai", prov.URL, "sk-test-123", "m", "n", "y", "123:bot-token-abc"))
 	w.TelegramBase = bot.URL
 	w.TelegramWait = 300 * time.Millisecond
 	if err := w.Run(ctx); err != nil {
@@ -460,7 +464,7 @@ func TestTelegramNoStartTimesOut(t *testing.T) {
 func TestRerunKeepsValuesAndWritesBak(t *testing.T) {
 	dir := t.TempDir()
 	prov := newFakeProvider(t)
-	w, out := wizard(t, dir, answers("13", "openai", prov.URL, "sk-test-123", "glm-4.7", "n", "n"))
+	w, out := wizard(t, dir, answers("12", "openai", prov.URL, "sk-test-123", "glm-4.7", "n", "n"))
 	if err := w.Run(ctx); err != nil {
 		t.Fatal(err, out.String())
 	}
@@ -504,7 +508,7 @@ func TestProviderTestFailureReasksOnce(t *testing.T) {
 	dir := t.TempDir()
 	down := downProvider(t)
 	prov := newFakeProvider(t)
-	w, out := wizard(t, dir, answers("13", "openai", down.URL, "sk-test-123", "m", "", "", prov.URL, "", "", "n", "n"))
+	w, out := wizard(t, dir, answers("12", "openai", down.URL, "sk-test-123", "m", "", "", prov.URL, "", "", "n", "n"))
 	if err := w.Run(ctx); err != nil {
 		t.Fatal(err, out.String())
 	}
@@ -517,7 +521,7 @@ func TestProviderTestFailureReasksOnce(t *testing.T) {
 
 	// Two failures stop the wizard, and it writes nothing.
 	dir2 := t.TempDir()
-	w, out = wizard(t, dir2, answers("13", "openai", down.URL, "sk-test-123", "m", "", "", "", "", ""))
+	w, out = wizard(t, dir2, answers("12", "openai", down.URL, "sk-test-123", "m", "", "", "", "", ""))
 	if err := w.Run(ctx); err == nil {
 		t.Fatal("no error", out.String())
 	}
@@ -532,7 +536,7 @@ func TestKeyReferenceKeepsEnv(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("# keys\nMY_KEY=sk-mine-999\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	w, out := wizard(t, dir, answers("13", "openai", prov.URL, "${MY_KEY}", "m", "n", "n"))
+	w, out := wizard(t, dir, answers("12", "openai", prov.URL, "${MY_KEY}", "m", "n", "n"))
 	if err := w.Run(ctx); err != nil {
 		t.Fatal(err, out.String())
 	}
@@ -549,7 +553,7 @@ func TestKeyReferenceKeepsEnv(t *testing.T) {
 func TestEnvValueQuoting(t *testing.T) {
 	dir := t.TempDir()
 	prov := newFakeProvider(t)
-	w, out := wizard(t, dir, answers("13", "openai", prov.URL, `a b#"c`, "m", "n", "n"))
+	w, out := wizard(t, dir, answers("12", "openai", prov.URL, `a b#"c`, "m", "n", "n"))
 	if err := w.Run(ctx); err != nil {
 		t.Fatal(err, out.String())
 	}
@@ -562,13 +566,13 @@ func TestEnvValueQuoting(t *testing.T) {
 func TestPresetMenuZaiCodingPlan(t *testing.T) {
 	dir := t.TempDir()
 	prov := newFakeProvider(t)
-	w, out := wizard(t, dir, answers("12", "2", "zk-123", "glm-5.3", "n", "n"))
+	w, out := wizard(t, dir, answers("11", "2", "zk-123", "glm-5.3", "n", "n"))
 	w.HC = redirectClient(prov.URL)
 	if err := w.Run(ctx); err != nil {
 		t.Fatal(err, out.String())
 	}
 	menu := "   1) Alibaba\n   2) Anthropic\n   3) DeepSeek\n   4) MiniMax\n   5) Moonshot\n   6) Ollama\n" +
-		"   7) OpenAI\n   8) OpenCode Go\n   9) OpenCode Zen\n  10) OpenRouter\n  11) xAI\n  12) Z.AI\n  13) Custom\n"
+		"   7) OpenAI\n   8) OpenCode\n   9) OpenRouter\n  10) xAI\n  11) Z.AI\n  12) Custom\n"
 	if !strings.Contains(out.String(), menu) || !strings.Contains(out.String(), "   1) Pay as you go\n   2) Coding Plan\n") ||
 		!strings.Contains(out.String(), "API key (ZAI_API_KEY)") || !strings.Contains(out.String(), "Provider [1]: ") ||
 		!strings.Contains(out.String(), "Plan [1]: ") {
@@ -594,7 +598,7 @@ func TestPresetMenuZaiCodingPlan(t *testing.T) {
 	if err := w.Run(ctx); err != nil {
 		t.Fatal(err, out.String())
 	}
-	if !strings.Contains(out.String(), "Provider [12]: ") || !strings.Contains(out.String(), "Plan [2]: ") ||
+	if !strings.Contains(out.String(), "Provider [11]: ") || !strings.Contains(out.String(), "Plan [2]: ") ||
 		!strings.Contains(out.String(), "Model [glm-5.3]: ") {
 		t.Fatal(out.String())
 	}
@@ -620,13 +624,14 @@ func TestPresetMenuOllamaAsksNoSecondQuestion(t *testing.T) {
 func TestPresetMenuOpenCodeGo(t *testing.T) {
 	dir := t.TempDir()
 	prov := newFakeProvider(t)
-	w, out := wizard(t, dir, answers("8", "oc_sk_go_test_123", "glm-5.3", "n", "n"))
+	w, out := wizard(t, dir, answers("8", "1", "oc_sk_go_test_123", "glm-5.3", "n", "n"))
 	w.HC = redirectClient(prov.URL)
 	if err := w.Run(ctx); err != nil {
 		t.Fatal(err, out.String())
 	}
-	menu := "   7) OpenAI\n   8) OpenCode Go\n   9) OpenCode Zen\n  10) OpenRouter\n"
-	if !strings.Contains(out.String(), menu) || !strings.Contains(out.String(), "API key (OPENCODE_GO_API_KEY)") {
+	menu := "   7) OpenAI\n   8) OpenCode\n   9) OpenRouter\n"
+	if !strings.Contains(out.String(), menu) || !strings.Contains(out.String(), "   1) Go\n   2) Zen\n") ||
+		!strings.Contains(out.String(), "Plan [1]: ") || !strings.Contains(out.String(), "API key (OPENCODE_GO_API_KEY)") {
 		t.Fatal(out.String())
 	}
 	cfg, _ := os.ReadFile(filepath.Join(dir, "config.yaml"))
@@ -654,13 +659,123 @@ func TestPresetMenuOpenCodeGo(t *testing.T) {
 	}
 }
 
+func TestWizardRefusesOpenCodeIDWithSlash(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		models       []string
+		hint, noHint string
+	}{
+		{"with a list", fakeModels, hintModelIDList, hintModelIDNoList},
+		{"no list", nil, hintModelIDNoList, hintModelIDList},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			prov := newFakeProviderWith(t, c.models)
+			w, out := wizard(t, dir, answers("8", "1", "oc-1", "deepseek/deepseek-v4.1-flash-1017", "glm-5.3", "n", "n"))
+			w.HC = redirectClient(prov.URL)
+			if err := w.Run(ctx); err != nil {
+				t.Fatal(err, out.String())
+			}
+			eq(t, strings.Count(out.String(), c.hint), 1)
+			if strings.Contains(out.String(), c.noHint) || strings.Contains(out.String(), "No model matches") {
+				t.Fatal(out.String())
+			}
+			if c.models == nil && !strings.Contains(out.String(), "The model list is not available: no chat models.") {
+				t.Fatal(out.String())
+			}
+			cfg, _ := os.ReadFile(filepath.Join(dir, "config.yaml"))
+			if !strings.Contains(string(cfg), "model: glm-5.3") {
+				t.Fatalf("%s", cfg)
+			}
+			eq(t, loadCfg(t, dir).Providers["primary"].Model, "glm-5.3")
+			// One test call, for glm-5.3. The refused ID gets no test call.
+			eq(t, prov.calls.Load(), int32(1))
+		})
+	}
+}
+
+func TestWizardOldOpenCodeSlashModel(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, dir, "providers:\n  primary:\n    preset: opencode-go\n    model: deepseek/x\n")
+	writeEnv(t, dir, "OPENCODE_GO_API_KEY=oc-env\n")
+	prov := newFakeProvider(t)
+	// Enter on the menu, the plan, the key, and the model. Then glm-5.3.
+	w, out := wizard(t, dir, answers("", "", "", "", "glm-5.3", "n", "n"))
+	w.HC = redirectClient(prov.URL)
+	if err := w.Run(ctx); err != nil {
+		t.Fatal(err, out.String())
+	}
+	if !strings.Contains(out.String(), "Provider [8]: ") || !strings.Contains(out.String(), "Model [deepseek/x]: ") {
+		t.Fatal(out.String())
+	}
+	// Enter on the old model gives the hint, not the old model.
+	eq(t, strings.Count(out.String(), hintModelIDList), 1)
+	eq(t, loadCfg(t, dir).Providers["primary"].Model, "glm-5.3")
+	eq(t, prov.calls.Load(), int32(1))
+}
+
+func TestPresetMenuOpenCodeZen(t *testing.T) {
+	dir := t.TempDir()
+	prov := newFakeProvider(t)
+	w, out := wizard(t, dir, answers("8", "2", "oc_sk_zen_test_123", "glm-5.3", "n", "n"))
+	w.HC = redirectClient(prov.URL)
+	if err := w.Run(ctx); err != nil {
+		t.Fatal(err, out.String())
+	}
+	if !strings.Contains(out.String(), "   1) Go\n   2) Zen\n") || !strings.Contains(out.String(), "Plan [1]: ") ||
+		!strings.Contains(out.String(), "API key (OPENCODE_ZEN_API_KEY)") {
+		t.Fatal(out.String())
+	}
+	cfg, _ := os.ReadFile(filepath.Join(dir, "config.yaml"))
+	env, _ := os.ReadFile(filepath.Join(dir, ".env"))
+	if !strings.Contains(string(cfg), "preset: opencode-zen") || strings.Contains(string(cfg), "base_url") ||
+		strings.Contains(string(cfg), "api_key") || !strings.Contains(string(env), "OPENCODE_ZEN_API_KEY=oc_sk_zen_test_123") {
+		t.Fatalf("%s\n%s", cfg, env)
+	}
+	// The list is the Zen list URL, and glm-5.3 takes the Chat route of the Zen table.
+	if got, _ := prov.listPath.Load().(string); got != "/inference/v1/models" {
+		t.Fatalf("list path %q", got)
+	}
+	if got, _ := prov.chatPath.Load().(string); got != "/inference/openai/v1/chat/completions" {
+		t.Fatalf("chat path %q", got)
+	}
+	p := loadCfg(t, dir).Providers["primary"]
+	if p.Preset != "opencode-zen" || p.APIKey != "oc_sk_zen_test_123" || p.Model != "glm-5.3" {
+		t.Fatalf("%+v", p)
+	}
+}
+
+// An old config.yaml with preset: opencode-zen gives the defaults Provider [8] and Plan [2].
+func TestPresetMenuOpenCodeZenDefaults(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, dir, "providers:\n  primary:\n    preset: opencode-zen\n    model: glm-5.3\n")
+	writeEnv(t, dir, "OPENCODE_ZEN_API_KEY=oc-zen-env\n")
+	prov := newFakeProvider(t)
+	// Enter on the provider, the plan, the key, and the model.
+	w, out := wizard(t, dir, answers("", "", "", "", "n", "n"))
+	w.HC = redirectClient(prov.URL)
+	if err := w.Run(ctx); err != nil {
+		t.Fatal(err, out.String())
+	}
+	if !strings.Contains(out.String(), "Provider [8]: ") || !strings.Contains(out.String(), "Plan [2]: ") ||
+		!strings.Contains(out.String(), "Model [glm-5.3]: ") {
+		t.Fatal(out.String())
+	}
+	if p := loadCfg(t, dir).Providers["primary"]; p.Preset != "opencode-zen" || p.APIKey != "oc-zen-env" || p.Model != "glm-5.3" {
+		t.Fatalf("%+v", p)
+	}
+	if got := prov.lastAuth(); got != "Bearer oc-zen-env" {
+		t.Fatal(got)
+	}
+}
+
 func TestCustomAfterRoutedPreset(t *testing.T) {
 	dir := t.TempDir()
 	writeConfig(t, dir, "providers:\n  primary:\n    preset: opencode-go\n    model: glm-5.3\n")
 	writeEnv(t, dir, "OPENCODE_GO_API_KEY=oc-env\n")
 	prov := newFakeProvider(t)
 	// Custom, then Enter on the format, Enter on the base URL, a new key, and Enter on the model.
-	w, out := wizard(t, dir, answers("13", "", "", "oc-custom-1", "", "n", "n"))
+	w, out := wizard(t, dir, answers("12", "", "", "oc-custom-1", "", "n", "n"))
 	w.HC = redirectClient(prov.URL)
 	if err := w.Run(ctx); err != nil {
 		t.Fatal(err, out.String())
@@ -701,19 +816,19 @@ func TestPresetEntryLosesFormatAndBaseURL(t *testing.T) {
 func TestPresetMenuRefusesBadNumber(t *testing.T) {
 	dir := t.TempDir()
 	prov := newFakeProvider(t)
-	w, out := wizard(t, dir, answers("14", "x", "3", "dk-1", "deepseek-v4-pro", "n", "n"))
+	w, out := wizard(t, dir, answers("13", "x", "3", "dk-1", "deepseek-v4-pro", "n", "n"))
 	w.HC = redirectClient(prov.URL)
 	if err := w.Run(ctx); err != nil {
 		t.Fatal(err, out.String())
 	}
-	if strings.Count(out.String(), "Enter a number from 1 to 13.") != 2 {
+	if strings.Count(out.String(), "Enter a number from 1 to 12.") != 2 {
 		t.Fatal(out.String())
 	}
 }
 
 func TestCustomFormatAcceptsResponses(t *testing.T) {
 	prov := newFakeProvider(t)
-	w := &Wizard{In: answers("13", "responses", "https://api.example.com/v1", "sk-1", "m"), Out: &bytes.Buffer{},
+	w := &Wizard{In: answers("12", "responses", "https://api.example.com/v1", "sk-1", "m"), Out: &bytes.Buffer{},
 		HC: redirectClient(prov.URL), dotenv: map[string]string{}}
 	w.cfg = mustConfigDoc(t, "")
 	a, err := w.askProvider(ctx, "primary", "PRIMARY_API_KEY", providerAnswers{})
@@ -769,7 +884,7 @@ func TestPresetToCustomUsesEntryKeyVar(t *testing.T) {
 	writeEnv(t, dir, "DEEPSEEK_API_KEY=dk-env\n")
 	prov := newFakeProvider(t)
 	// Custom, then a proxy URL and Enter on the key: the preset key does not go to the proxy.
-	w, out := wizard(t, dir, answers("13", "", prov.URL, "", "", "n", "n"))
+	w, out := wizard(t, dir, answers("12", "", prov.URL, "", "", "n", "n"))
 	if err := w.Run(ctx); err != nil {
 		t.Fatal(err, out.String())
 	}
@@ -783,7 +898,7 @@ func TestCustomEntryWithNoKeyGetsNoAPIKey(t *testing.T) {
 	dir := t.TempDir()
 	prov := newFakeProvider(t)
 	// A local model server needs no key: Enter at the key question.
-	w, out := wizard(t, dir, answers("13", "", prov.URL, "", "llama3", "n", "n"))
+	w, out := wizard(t, dir, answers("12", "", prov.URL, "", "llama3", "n", "n"))
 	if err := w.Run(ctx); err != nil {
 		t.Fatal(err, out.String())
 	}
@@ -815,7 +930,7 @@ func TestSecondPresetEntryKeepsFirstKey(t *testing.T) {
 	prov := newFakeProvider(t)
 	w, out := wizard(t, dir, nil)
 	w.HC = redirectClient(prov.URL)
-	w.In = answers("10", "or-2", "m2")
+	w.In = answers("9", "or-2", "m2")
 	w.cfg, _ = readConfigDoc(w.configPath())
 	w.dotenv, _ = security.LoadDotEnv(w.envPath())
 	w.saved = map[string]bool{}
@@ -842,7 +957,7 @@ func TestWizardSavesOnlyChangedNames(t *testing.T) {
 	prov := newFakeProvider(t)
 	w, out := wizard(t, dir, nil)
 	w.HC = redirectClient(prov.URL)
-	w.In = answers("10", "or-2", "m2")
+	w.In = answers("9", "or-2", "m2")
 	w.cfg, _ = readConfigDoc(w.configPath())
 	w.dotenv, _ = security.LoadDotEnv(w.envPath())
 	w.saved = map[string]bool{}

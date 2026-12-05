@@ -853,7 +853,7 @@ func TestSetupSubcommand(t *testing.T) {
 	}))
 	defer srv.Close()
 	dir := t.TempDir()
-	stdin = strings.NewReader("13\nopenai\n" + srv.URL + "\nsk-setup-key-123\nm\nn\nn\nn\n")
+	stdin = strings.NewReader("12\nopenai\n" + srv.URL + "\nsk-setup-key-123\nm\nn\nn\nn\n")
 	defer func() { stdin = os.Stdin }()
 	var out, errb bytes.Buffer
 	if code := run([]string{"setup", "--data-dir", dir}, &out, &errb); code != 0 {

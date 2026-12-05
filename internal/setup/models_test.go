@@ -62,7 +62,7 @@ func TestAskModelExactID(t *testing.T) {
 		t.Fatal(err, out.String())
 	}
 	eq(t, got, "glm-5.3")
-	if !strings.Contains(out.String(), "Models of Z.AI:") || strings.Contains(out.String(), "No model matches") {
+	if !strings.Contains(out.String(), "Models of Z.AI Pay as you go:") || strings.Contains(out.String(), "No model matches") {
 		t.Fatal(out.String())
 	}
 }
@@ -288,5 +288,51 @@ func TestPickModelFiltersWhenNoSearch(t *testing.T) {
 	eq(t, got, "deepseek-flash")
 	if !strings.Contains(out.String(), "   1) deepseek-flash\n") {
 		t.Fatal(out.String())
+	}
+}
+
+// openCodeAnswers are the answers of a new OpenCode Go entry with a key.
+var openCodeAnswers = providerAnswers{preset: "opencode-go", key: "oc-1"}
+
+func TestAskModelOpenCodeListedIDByNumber(t *testing.T) {
+	// The check reads only values that are not from the list.
+	prov := newFakeProvider(t)
+	w, out := modelWizard(prov.URL, "1")
+	got, err := w.askModel(ctx, "primary", openCodeAnswers)
+	if err != nil {
+		t.Fatal(err, out.String())
+	}
+	eq(t, got, "z-ai/glm-5.3")
+	if !strings.Contains(out.String(), "Models of OpenCode Go:\n   1) z-ai/glm-5.3\n") ||
+		strings.Contains(out.String(), hintModelIDList) {
+		t.Fatal(out.String())
+	}
+	eq(t, prov.calls.Load(), int32(0))
+}
+
+func TestAskModelOpenCodeInputEnds(t *testing.T) {
+	// A closed input after a refused ID returns errInputEnded and does not loop.
+	for _, c := range []struct {
+		name   string
+		models []string
+		def    string
+		lines  []string
+		hint   string
+	}{
+		{"list, typed", fakeModels, "", []string{"deepseek/x"}, hintModelIDList},
+		{"list, default", fakeModels, "deepseek/x", nil, hintModelIDList},
+		{"no list, typed", nil, "", []string{"deepseek/x"}, hintModelIDNoList},
+		{"no list, default", nil, "deepseek/x", nil, hintModelIDNoList},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			prov := newFakeProviderWith(t, c.models)
+			w, out := modelWizard(prov.URL, c.lines...)
+			a := openCodeAnswers
+			a.model = c.def
+			if _, err := w.askModel(ctx, "primary", a); !errors.Is(err, errInputEnded) {
+				t.Fatal(err, out.String())
+			}
+			eq(t, strings.Count(out.String(), c.hint), 1)
+		})
 	}
 }

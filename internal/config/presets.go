@@ -1,8 +1,10 @@
 package config
 
 import (
+	"errors"
 	"slices"
 	"sort"
+	"strings"
 )
 
 // Route sends the models that it matches to one wire format of a preset.
@@ -45,6 +47,15 @@ type Preset struct {
 	// Models and no Prefixes: it is the default route. Format and EffortStyle of the preset
 	// are those of the default route. A preset with no routes has one format for all models.
 	Routes []Route
+}
+
+// Name returns the name of the row for a label: the group, and the choice when the group
+// has two rows. Examples: "DeepSeek", "OpenCode Go", "Z.AI Coding Plan".
+func (p Preset) Name() string {
+	if p.Choice == "" {
+		return p.Group
+	}
+	return p.Group + " " + p.Choice
 }
 
 // removedPresets are the preset ids that are not in the table any more. The value
@@ -100,9 +111,9 @@ var presets = []Preset{
 		EffortStyle: "ollama"},
 	{ID: "openai", Group: "OpenAI", Format: "responses", BaseURL: "https://api.openai.com/v1", KeyEnv: "OPENAI_API_KEY",
 		EffortStyle: "responses", Quirks: []string{"prompt_cache_key"}},
-	{ID: "opencode-go", Group: "OpenCode Go", Format: "openai", BaseURL: "https://opencode.ai/inference/go", KeyEnv: "OPENCODE_GO_API_KEY",
+	{ID: "opencode-go", Group: "OpenCode", Choice: "Go", Format: "openai", BaseURL: "https://opencode.ai/inference/go", KeyEnv: "OPENCODE_GO_API_KEY",
 		EffortStyle: "chat", Quirks: []string{"opencode_session"}, Routes: openCodeGoRoutes},
-	{ID: "opencode-zen", Group: "OpenCode Zen", Format: "openai", BaseURL: "https://opencode.ai/inference", KeyEnv: "OPENCODE_ZEN_API_KEY",
+	{ID: "opencode-zen", Group: "OpenCode", Choice: "Zen", Format: "openai", BaseURL: "https://opencode.ai/inference", KeyEnv: "OPENCODE_ZEN_API_KEY",
 		EffortStyle: "chat", Quirks: []string{"opencode_session"}, Routes: openCodeZenRoutes},
 	{ID: "openrouter", Group: "OpenRouter", Format: "openai", BaseURL: "https://openrouter.ai/api/v1", KeyEnv: "OPENROUTER_API_KEY",
 		EffortStyle: "openrouter", Quirks: []string{"openrouter_headers"}},
@@ -161,4 +172,24 @@ func PresetIDs() []string {
 	}
 	sort.Strings(ids)
 	return ids
+}
+
+// OpenCodeOnURL reports whether p uses the opencode-go or the opencode-zen preset on the
+// URL of the preset. An empty base URL counts as the preset URL.
+func OpenCodeOnURL(p Provider) bool {
+	if p.Preset != "opencode-go" && p.Preset != "opencode-zen" {
+		return false
+	}
+	_, ok := presetOnURL(p)
+	return ok
+}
+
+// CheckModelID returns an error when id cannot be a model ID of the entry p. Today it has one
+// rule: an OpenCode model ID on the preset URL has no "/". A "vendor/model" text is the
+// canonical ID of the model, and OpenCode refuses it with HTTP 400.
+func CheckModelID(p Provider, id string) error {
+	if OpenCodeOnURL(p) && strings.Contains(id, "/") {
+		return errors.New("an OpenCode model ID has no \"/\"")
+	}
+	return nil
 }

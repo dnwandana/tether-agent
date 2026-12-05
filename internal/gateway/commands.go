@@ -780,7 +780,7 @@ func (c *CommandCtx) servedEntry(s *sessions.Session) string {
 }
 
 // entryLabel returns the label of a provider entry for a button or a reply. The label adds
-// the provider name of the preset when the entry name does not already say it.
+// the name of the preset row (Preset.Name) when the entry name does not already say it.
 func entryLabel(name string, p config.Provider) string {
 	if p.Preset == "" || name == p.Preset {
 		return name
@@ -789,7 +789,7 @@ func entryLabel(name string, p config.Provider) string {
 	if !ok || pr.Group == "" {
 		return name
 	}
-	return name + " (" + pr.Group + ")"
+	return name + " (" + pr.Name() + ")"
 }
 
 // labelOf returns the entryLabel of the entry name with its config.Provider from the config.

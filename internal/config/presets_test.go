@@ -99,19 +99,32 @@ func TestPresetTable(t *testing.T) {
 		"alibaba,anthropic,deepseek,minimax,moonshot,ollama-cloud,openai,opencode-go,opencode-zen,openrouter,xai,zai,zai-coding")
 }
 
-func TestPresetGroups(t *testing.T) {
-	// The wizard shows one item for Z.AI with a second question. Ollama and the two
-	// OpenCode plans have one row each, so they ask no second question.
-	z, _ := PresetByID("zai")
-	zc, _ := PresetByID("zai-coding")
-	eq(t, z.Group, "Z.AI")
-	eq(t, z.Choice, "Pay as you go")
-	eq(t, zc.Group, "Z.AI")
-	eq(t, zc.Choice, "Coding Plan")
-	for id, group := range map[string]string{"ollama-cloud": "Ollama", "opencode-zen": "OpenCode Zen", "opencode-go": "OpenCode Go"} {
+func TestPresetName(t *testing.T) {
+	for id, want := range map[string]string{
+		"deepseek":     "DeepSeek",
+		"opencode-go":  "OpenCode Go",
+		"opencode-zen": "OpenCode Zen",
+		"zai":          "Z.AI Pay as you go",
+		"zai-coding":   "Z.AI Coding Plan",
+	} {
 		p, _ := PresetByID(id)
-		eq(t, p.Group, group)
-		eq(t, p.Choice, "")
+		eq(t, p.Name(), want)
+	}
+}
+
+func TestPresetGroups(t *testing.T) {
+	// The wizard shows one item for Z.AI and one item for OpenCode. Each item asks a
+	// second question. Ollama has one row, so it asks no second question.
+	for id, want := range map[string][2]string{
+		"zai":          {"Z.AI", "Pay as you go"},
+		"zai-coding":   {"Z.AI", "Coding Plan"},
+		"opencode-go":  {"OpenCode", "Go"},
+		"opencode-zen": {"OpenCode", "Zen"},
+		"ollama-cloud": {"Ollama", ""},
+	} {
+		p, _ := PresetByID(id)
+		eq(t, p.Group, want[0])
+		eq(t, p.Choice, want[1])
 	}
 }
 
@@ -181,4 +194,59 @@ func TestNewConfigDefaults(t *testing.T) {
 		t.Fatal("agent.fallback default must be nil")
 	}
 	eq(t, strings.Join(EffortLevels, ","), "none,minimal,low,medium,high,xhigh,max")
+}
+
+func TestOpenCodeOnURL(t *testing.T) {
+	for _, c := range []struct {
+		name, preset, base string
+		want               bool
+	}{
+		{"zen on the preset URL", "opencode-zen", "https://opencode.ai/inference", true},
+		{"go on the preset URL", "opencode-go", "https://opencode.ai/inference/go", true},
+		{"go with a trailing slash", "opencode-go", "https://opencode.ai/inference/go/", true},
+		{"go with an empty base URL", "opencode-go", "", true},
+		{"zen with an empty base URL", "opencode-zen", "", true},
+		{"go on another host", "opencode-go", "https://proxy.example/v1", false},
+		{"zen on the Go URL", "opencode-zen", "https://opencode.ai/inference/go", false},
+		{"go on the Zen URL", "opencode-go", "https://opencode.ai/inference", false},
+		{"openrouter on its preset URL", "openrouter", "https://openrouter.ai/api/v1", false},
+		{"no preset on the Go URL", "", "https://opencode.ai/inference/go", false},
+		{"unknown preset", "opencode", "https://opencode.ai/inference", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := OpenCodeOnURL(Provider{Preset: c.preset, BaseURL: c.base}); got != c.want {
+				t.Fatalf("OpenCodeOnURL(%q, %q) = %v, want %v", c.preset, c.base, got, c.want)
+			}
+		})
+	}
+}
+
+func TestCheckModelID(t *testing.T) {
+	const canonical = "deepseek/deepseek-v4.1-flash-1017"
+	for _, c := range []struct {
+		name, preset, base, id string
+		bad                    bool
+	}{
+		{"go slash on the preset URL", "opencode-go", "https://opencode.ai/inference/go", canonical, true},
+		{"go slash with an empty base URL", "opencode-go", "", canonical, true},
+		{"zen slash on the preset URL", "opencode-zen", "https://opencode.ai/inference", canonical, true},
+		{"zen slash with an empty base URL", "opencode-zen", "", canonical, true},
+		{"go bare ID", "opencode-go", "https://opencode.ai/inference/go", "deepseek-v4.1-flash", false},
+		{"zen bare ID with an empty base URL", "opencode-zen", "", "deepseek-v4.1-flash", false},
+		{"openrouter slash", "openrouter", "", "z-ai/glm-5.3", false},
+		{"go slash on another base URL", "opencode-go", "https://proxy.example/v1", canonical, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			err := CheckModelID(Provider{Preset: c.preset, BaseURL: c.base}, c.id)
+			if !c.bad {
+				if err != nil {
+					t.Fatalf("CheckModelID(%q) = %v, want nil", c.id, err)
+				}
+				return
+			}
+			if err == nil || err.Error() != `an OpenCode model ID has no "/"` {
+				t.Fatalf("CheckModelID(%q) = %v, want the OpenCode error", c.id, err)
+			}
+		})
+	}
 }

@@ -14,6 +14,12 @@ import (
 // modelRowsMax is the maximum number of rows that the wizard prints for one list.
 const modelRowsMax = 20
 
+// hintModelIDList is the hint for an OpenCode ID with "/" when the wizard has a list.
+const hintModelIDList = "An OpenCode model ID has no \"/\". Use an ID from the list, for example deepseek-v4.1-flash."
+
+// hintModelIDNoList is the hint for an OpenCode ID with "/" when the wizard has no list.
+const hintModelIDNoList = "An OpenCode model ID has no \"/\", for example deepseek-v4.1-flash."
+
 // resolvedEntry resolves the answers into a provider entry. The key of the answers is the
 // resolved key, so the resolution gets no env lookup. It does not check Unusable, because
 // the model list call does not need a model.
@@ -26,7 +32,8 @@ func (w *Wizard) resolvedEntry(name string, a providerAnswers) (config.Provider,
 }
 
 // askModel gets the model list of the entry and asks for the model. When the list call
-// fails, it prints the cause and asks for the model ID.
+// fails, it prints the cause and asks for the model ID. An OpenCode ID with "/" gets a hint,
+// and the wizard asks again.
 func (w *Wizard) askModel(ctx context.Context, name string, a providerAnswers) (string, error) {
 	pc, err := w.resolvedEntry(name, a)
 	if err != nil {
@@ -35,17 +42,33 @@ func (w *Wizard) askModel(ctx context.Context, name string, a providerAnswers) (
 	list, err := provider.ListModels(ctx, name, pc, w.hc())
 	if err != nil {
 		w.say("The model list is not available: %s.", provider.ModelListCause(err))
-		return w.askRequired("Model", a.model)
+		def := a.model
+		for {
+			v, err := w.askRequired("Model", def)
+			if err != nil {
+				return "", err
+			}
+			if config.CheckModelID(pc, v) == nil {
+				return v, nil
+			}
+			w.say("%s", hintModelIDNoList)
+			if w.eof {
+				return "", errInputEnded
+			}
+			def = ""
+		}
 	}
 	return w.pickModel(ctx, name, pc, list, a.model)
 }
 
-// pickModel prints the list and reads the answer. def is the current model, or "".
+// pickModel prints the list and reads the answer. def is the current model, or "". An
+// OpenCode ID with "/" that is not from the list gets a hint, and the wizard asks again. A
+// listed ID always passes.
 func (w *Wizard) pickModel(ctx context.Context, name string, pc config.Provider, list provider.ModelList, def string) (string, error) {
 	who := pc.BaseURL
 	if pc.Preset != "" {
 		pre, _ := config.PresetByID(pc.Preset)
-		who = pre.Group
+		who = pre.Name()
 	}
 	shown := w.printModels(who, list)
 	all := list.All()
@@ -60,6 +83,14 @@ func (w *Wizard) pickModel(ctx context.Context, name string, pc config.Provider,
 		}
 		// The current model can be absent from the list.
 		if def != "" && v == def {
+			if config.CheckModelID(pc, v) != nil && !slices.Contains(all, v) && !slices.Contains(shown, v) {
+				w.say("%s", hintModelIDList)
+				if w.eof {
+					return "", errInputEnded
+				}
+				def = ""
+				continue
+			}
 			return def, nil
 		}
 		if n, err := strconv.Atoi(v); err == nil {
@@ -78,6 +109,13 @@ func (w *Wizard) pickModel(ctx context.Context, name string, pc config.Provider,
 		}
 		if matches := w.matchModels(ctx, name, pc, list, v); len(matches) > 0 {
 			shown = w.printModels(who, provider.ModelList{Groups: []provider.ModelGroup{{Models: matches}}, Search: list.Search})
+			continue
+		}
+		if config.CheckModelID(pc, v) != nil {
+			w.say("%s", hintModelIDList)
+			if w.eof {
+				return "", errInputEnded
+			}
 			continue
 		}
 		yes, err := w.confirm(fmt.Sprintf("No model matches \"%s\". Use \"%s\" as the model ID?", v, v))

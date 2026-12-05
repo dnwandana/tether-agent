@@ -320,7 +320,7 @@ func presetGroups() []presetGroup {
 }
 
 // secondQuestions are the second questions of the groups with two rows.
-var secondQuestions = map[string]string{"Z.AI": "Plan"}
+var secondQuestions = map[string]string{"OpenCode": "Plan", "Z.AI": "Plan"}
 
 // askPreset shows the preset menu and returns the chosen preset id, or "" for Custom. The
 // default is the preset of a, else Custom for a custom entry, else the first item.

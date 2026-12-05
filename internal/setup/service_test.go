@@ -115,7 +115,7 @@ func TestWizardStep5(t *testing.T) {
 	fixedTZ(t, "UTC")
 	dir := t.TempDir()
 	prov := newFakeProvider(t)
-	w, out := wizard(t, dir, answers("13", "openai", prov.URL, "sk-test-123", "m", "n", "n", "y"))
+	w, out := wizard(t, dir, answers("12", "openai", prov.URL, "sk-test-123", "m", "n", "n", "y"))
 	w.GOOS = "linux"
 	if err := w.Run(ctx); err != nil {
 		t.Fatal(err, out.String())
@@ -132,10 +132,10 @@ func TestWizardStep5(t *testing.T) {
 	// "N" writes nothing, and macOS skips the step.
 	for _, goos := range []string{"linux", "darwin"} {
 		t.Setenv("HOME", t.TempDir())
-		w, out := wizard(t, t.TempDir(), answers("13", "openai", prov.URL, "sk-test-123", "m", "n", "n", "y"))
+		w, out := wizard(t, t.TempDir(), answers("12", "openai", prov.URL, "sk-test-123", "m", "n", "n", "y"))
 		w.GOOS = goos
 		if goos == "linux" {
-			w.In = answers("13", "openai", prov.URL, "sk-test-123", "m", "n", "n", "n")
+			w.In = answers("12", "openai", prov.URL, "sk-test-123", "m", "n", "n", "n")
 		}
 		if err := w.Run(ctx); err != nil {
 			t.Fatal(err, out.String())
@@ -281,7 +281,7 @@ func TestServiceStepUsesConfigDrain(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			prov := newFakeProvider(t)
-			w, out := wizard(t, dir, answers("13", "openai", prov.URL, "sk-test-123", "m", "n", "n", "n"))
+			w, out := wizard(t, dir, answers("12", "openai", prov.URL, "sk-test-123", "m", "n", "n", "n"))
 			w.GOOS = "linux"
 			if err := w.Run(ctx); err != nil {
 				t.Fatal(err, out.String())
@@ -395,7 +395,7 @@ func TestServiceStepAllowRoot(t *testing.T) {
 	fixedTZ(t, "UTC")
 	prov := newFakeProvider(t)
 	for _, allow := range []bool{false, true} {
-		w, out := wizard(t, t.TempDir(), answers("13", "openai", prov.URL, "sk-test-123", "m", "n", "n", "y"))
+		w, out := wizard(t, t.TempDir(), answers("12", "openai", prov.URL, "sk-test-123", "m", "n", "n", "y"))
 		fakeEUID(t, 0) // after wizard(), which sets 1000
 		w.GOOS, w.AllowRoot = "linux", allow
 		err := w.Run(ctx)

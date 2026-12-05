@@ -1137,11 +1137,23 @@ func TestEntryLabel(t *testing.T) {
 		{"deepseek", "deepseek", "deepseek"},
 		{"openrouter-2", "openrouter", "openrouter-2 (OpenRouter)"},
 		{"cheap", "", "cheap"},
-		{"glm", "zai-coding", "glm (Z.AI)"},
+		{"glm", "zai-coding", "glm (Z.AI Coding Plan)"},
+		{"primary", "opencode-go", "primary (OpenCode Go)"},
+		{"glm", "zai", "glm (Z.AI Pay as you go)"},
 		{"odd", "no-such-preset", "odd"},
 	} {
 		if got := entryLabel(tc.name, config.Provider{Preset: tc.preset}); got != tc.want {
 			t.Errorf("%s/%s: got %q, want %q", tc.name, tc.preset, got, tc.want)
+		}
+	}
+}
+
+// TestPresetNamesHaveNoMarkdown checks that a preset name needs no escape. The /model reply
+// adds the label suffix of entryLabel with no EscapeMarkdown.
+func TestPresetNamesHaveNoMarkdown(t *testing.T) {
+	for _, p := range config.Presets() {
+		if strings.ContainsAny(p.Name(), markdownEscapes) {
+			t.Errorf("preset %s: the name %q has a Markdown mark", p.ID, p.Name())
 		}
 	}
 }
@@ -1614,7 +1626,7 @@ const zaiKeyMissing = "config: providers.zai needs an API key. Set ZAI_API_KEY i
 // zaiNotUsableReply is the reply to /model zai when zai has the Unusable text zaiKeyMissing.
 const zaiNotUsableReply = "⚠️ **zai is not usable**\nproviders.zai needs an API key. Set ZAI\\_API\\_KEY in \\~/.tether/.env, or set providers.zai.api\\_key.\nThis session still uses primary."
 
-// unusableModelCtx returns modelCtx with zai (preset zai-coding, label "zai (Z.AI)") not
+// unusableModelCtx returns modelCtx with zai (preset zai-coding, label "zai (Z.AI Coding Plan)") not
 // usable, with the Unusable text unusable and the short cause cause.
 func unusableModelCtx(t *testing.T, unusable, cause string) (*CommandCtx, *[]Reply) {
 	t.Helper()
@@ -1647,7 +1659,7 @@ func TestModelShowUnusableMarks(t *testing.T) {
 	}
 	wantB := [][]Button{
 		{{Text: "openrouter", Data: "/model openrouter"}, {Text: "✓ primary (OpenRouter)", Data: "/model primary"}},
-		{{Text: "⚠️ zai (Z.AI)", Data: "/model zai"}},
+		{{Text: "⚠️ zai (Z.AI Coding Plan)", Data: "/model zai"}},
 	}
 	if !reflect.DeepEqual(r.Buttons, wantB) {
 		t.Fatalf("%+v", r.Buttons)
@@ -1656,7 +1668,7 @@ func TestModelShowUnusableMarks(t *testing.T) {
 	c.Deps.Cfg.Providers["zai"] = config.Provider{Preset: "zai-coding"}
 	run(t, c, "/model")
 	r = lastSent(t, sent)
-	if !strings.HasSuffix(r.Text, "\nTap a provider to see its models.") || r.Buttons[1][0].Text != "zai (Z.AI)" {
+	if !strings.HasSuffix(r.Text, "\nTap a provider to see its models.") || r.Buttons[1][0].Text != "zai (Z.AI Coding Plan)" {
 		t.Fatalf("%+v", r)
 	}
 }
@@ -1666,7 +1678,7 @@ func TestModelShowUnusableCLI(t *testing.T) {
 	c.Deps.Providers["zai"] = &fakeProv{}
 	c.Deps.Cfg.Providers["zai"] = config.Provider{Preset: "zai-coding", Unusable: zaiKeyMissing, UnusableCause: config.UnusableNoKey}
 	run(t, c, "/model")
-	want := "🧠 **Model: default**\n`primary` · fake-model\nSend /model <provider> to see its models. The providers are: cheap, primary, zai (Z.AI, not usable).\n"
+	want := "🧠 **Model: default**\n`primary` · fake-model\nSend /model <provider> to see its models. The providers are: cheap, primary, zai (Z.AI Coding Plan, not usable).\n"
 	if out.String() != want {
 		t.Fatalf("got:\n%s", out)
 	}
@@ -1695,7 +1707,7 @@ func TestModelShowStoredUnusableOverride(t *testing.T) {
 		}
 		wantB := [][]Button{
 			{{Text: "openrouter", Data: "/model openrouter"}, {Text: "primary (OpenRouter)", Data: "/model primary"}},
-			{{Text: "✓ ⚠️ zai (Z.AI)", Data: "/model zai"}},
+			{{Text: "✓ ⚠️ zai (Z.AI Coding Plan)", Data: "/model zai"}},
 			{{Text: "↺ Use the default", Data: "/model clear"}},
 		}
 		if !reflect.DeepEqual(r.Buttons, wantB) {
@@ -1721,7 +1733,7 @@ func TestModelShowStoredUnusableOverrideCLI(t *testing.T) {
 	run(t, c, "/model")
 	want := "🧠 **Model: zai:glm-4.7**\n`primary` · fake-model\n" +
 		"⚠️ zai has no API key, so calls go to primary. Send /model zai to see how to fix it, or /model clear.\n" +
-		"Send /model <provider> to see its models. The providers are: cheap, primary, zai (Z.AI, not usable).\n"
+		"Send /model <provider> to see its models. The providers are: cheap, primary, zai (Z.AI Coding Plan, not usable).\n"
 	if out.String() != want {
 		t.Fatalf("got:\n%s", out)
 	}
