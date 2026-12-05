@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/security"
 )
 
@@ -43,11 +43,7 @@ func boundFixture(t *testing.T, script string) (*TerminalTool, string) {
 	if err := os.WriteFile(envFile, []byte("PYPI_TOKEN="+boundValue+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	d, err := db.Open(filepath.Join(dir, "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 	return &TerminalTool{
 		DefaultTimeout: time.Minute,
 		SpillDir:       filepath.Join(dir, "spill"),

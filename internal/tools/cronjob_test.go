@@ -13,7 +13,7 @@ import (
 
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/cron"
-	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 )
 
@@ -24,11 +24,7 @@ var cronNow = time.Date(2026, 10, 27, 10, 0, 0, 0, time.UTC)
 // CurrentProvider reads the provider name that tgEnv stores.
 func cronTool(t *testing.T) CronJobTool {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 	return CronJobTool{
 		Store: &cron.Store{DB: d, Loc: time.UTC, Now: func() time.Time { return cronNow }, RunHistory: 50,
 			ValidToolset: func(s string) bool { return ValidToolset(s, nil) }},

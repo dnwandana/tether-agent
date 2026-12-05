@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -15,7 +14,7 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/cron"
-	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/gateway"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
@@ -434,11 +433,7 @@ func TestChatTitlesPut(t *testing.T) {
 }
 
 func TestChatTitlesKV(t *testing.T) {
-	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 	kv := func(key string) string {
 		t.Helper()
 		v, _, err := d.KVGet(ctx, key)
@@ -477,11 +472,7 @@ func TestChatTitlesKV(t *testing.T) {
 // A message in a topic replies to the service message that created the topic, so it holds the
 // first topic name. That name fills a gap, but it must not undo a rename, also after a restart.
 func TestChatTitlesReplyNameKeepsRename(t *testing.T) {
-	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 	ops := telegram.Chat{ID: -100, Type: "supergroup", Title: "Ops"}
 	c := &chatTitles{TTL: time.Hour, DB: d}
 	c.put(ops, 9, "Alerts", false) // no name yet: the reply name fills the gap
@@ -510,11 +501,7 @@ func TestChatTitlesReplyNameKeepsRename(t *testing.T) {
 // A getChat answer fills the memory only. A later message with the same name must still write
 // the name to the KV table, so the name stays after a restart.
 func TestChatTitlesPutWritesNameFromGetChat(t *testing.T) {
-	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 	ops := telegram.Chat{ID: -100, Type: "supergroup", Title: "Ops"}
 	c := &chatTitles{TTL: time.Hour, DB: d}
 	c.mu.Lock()
@@ -529,11 +516,7 @@ func TestChatTitlesPutWritesNameFromGetChat(t *testing.T) {
 // names keeps a miss for a short time, so a list of unknown chats makes no KV read for each
 // row. A put clears the miss at once.
 func TestChatTitlesNamesCachesMiss(t *testing.T) {
-	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 	now := time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
 	c := &chatTitles{TTL: time.Hour, DB: d, Now: func() time.Time { return now }}
 	if _, _, ok := c.names(ctx, -100, 0); ok {

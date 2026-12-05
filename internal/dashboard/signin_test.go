@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -15,7 +14,7 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/config"
-	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 )
 
 // notified is one NotifySignIn call.
@@ -55,11 +54,7 @@ type signInFixture struct {
 
 func newSignInFixture(t *testing.T, notifiers ...SignInNotifier) (*signInFixture, *SignIn) {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 	f := &signInFixture{st: NewStore(d), mux: http.NewServeMux(), now: time.UnixMilli(1_763_640_000_000)}
 	clock := func() time.Time { f.mu.Lock(); defer f.mu.Unlock(); return f.now }
 	cfg := config.Default().Dashboard

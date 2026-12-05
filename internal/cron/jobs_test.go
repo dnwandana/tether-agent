@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 )
 
 var ctx = context.Background()
@@ -27,11 +28,7 @@ func fixedNow(y, mo, d, h, mi int) *clock {
 
 func store(t *testing.T, c *clock) *Store {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 	valid := map[string]bool{"web": true, "terminal": true, "file": true}
 	return &Store{DB: d, Loc: time.UTC, Now: c.Now, ValidToolset: func(s string) bool { return valid[s] }}
 }

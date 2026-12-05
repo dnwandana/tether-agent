@@ -6,13 +6,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/config"
-	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 )
 
 var authNow = time.UnixMilli(1_763_640_000_000)
@@ -20,12 +19,9 @@ var authNow = time.UnixMilli(1_763_640_000_000)
 // authFixture returns an Auth with a fixed clock over a new store, and the values of one session.
 func authFixture(t *testing.T, cfg config.DashboardConfig) (a *Auth, st *Store, id, cookie, header string) {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 	st = NewStore(d)
+	var err error
 	id, cookie, header, err = st.CreateSession(context.Background(), "Phone", "ua", "10.8.0.5", 24*time.Hour, authNow)
 	if err != nil {
 		t.Fatal(err)

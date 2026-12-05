@@ -22,7 +22,7 @@ import (
 
 	"github.com/dnwandana/tether-agent/internal/agent"
 	"github.com/dnwandana/tether-agent/internal/config"
-	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/gateway"
 	"github.com/dnwandana/tether-agent/internal/media"
 	"github.com/dnwandana/tether-agent/internal/provider"
@@ -56,11 +56,7 @@ type upHarness struct {
 // mut changes the upload deps.
 func newUpHarness(t *testing.T, mut func(*UploadDeps)) *upHarness {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
+	d := dbtest.Open(t)
 	st := sessions.New(d)
 	cfg := config.Default()
 	cfg.Dashboard = config.DashboardConfig{Enabled: true, Listen: "127.0.0.1:0", SessionHours: 24, MaxUploadMB: 20}

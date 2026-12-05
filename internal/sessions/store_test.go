@@ -15,18 +15,14 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/provider"
 )
 
 // openTestDB opens a new state.db in a temporary folder. The test closes it at the end.
 func openTestDB(t *testing.T) *db.DB {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
-	return d
+	return dbtest.Open(t)
 }
 
 func TestCreateAppendReadBack(t *testing.T) {
@@ -69,7 +65,8 @@ func TestCreateAppendReadBack(t *testing.T) {
 		t.Fatalf("%+v", got[2])
 	}
 	back, err := s.Get(ctx, sess.ID)
-	if err != nil || back.Key != "cli:user" || back.Source != "cli" || back.Kind != "chat" || back.LastActive.Before(sess.LastActive) {
+	if err != nil || back.Key != "cli:user" || back.Source != "cli" || back.Kind != "chat" ||
+		back.LastActive.Before(sess.LastActive.Truncate(time.Millisecond)) {
 		t.Fatal(back, err)
 	}
 }
@@ -227,6 +224,11 @@ func TestListByKeyHidesArchived(t *testing.T) {
 	a, _ := s.Create(ctx, Session{Key: "k1"})
 	b, _ := s.Create(ctx, Session{Key: "k1"})
 	_, _ = s.Create(ctx, Session{Key: "k2"})
+	// The test DB is fast, so the two sessions can get the same millisecond. Move b back, so the
+	// Append makes a the newest session.
+	if _, err := s.db.ExecContext(ctx, `UPDATE sessions SET last_active = last_active - 1000 WHERE id = ?`, b.ID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.Append(ctx, a.ID, provider.Message{Role: provider.RoleUser, Content: "x"}, MessageMeta{}); err != nil {
 		t.Fatal(err)
 	}

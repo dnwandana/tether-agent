@@ -2,7 +2,6 @@ package telegram
 
 import (
 	"context"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -12,7 +11,7 @@ import (
 
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/cron"
-	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 )
 
 // heldCards returns a channel whose held cards use a state.db with the hold row h1 and its run
@@ -20,11 +19,7 @@ import (
 func heldCards(t *testing.T) (*Channel, *HeldCards, *cron.Store, *fakeBot) {
 	t.Helper()
 	api := newFakeBot(t)
-	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 	if _, err := d.Exec(`INSERT INTO cron_runs (id, job_id, started_at, finished_at, status, delivery)
 		VALUES (41, 'j1', 0, 0, 'ok', 'held')`); err != nil {
 		t.Fatal(err)

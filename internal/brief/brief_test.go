@@ -3,14 +3,13 @@ package brief
 import (
 	"context"
 	"encoding/json"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/cron"
-	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/goals"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 )
@@ -23,11 +22,7 @@ var now = time.Date(2026, 11, 19, 8, 0, 0, 0, time.UTC)
 // testDeps returns the deps over a new state.db.
 func testDeps(t *testing.T) Deps {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 	return Deps{
 		Jobs:     &cron.Store{DB: d, Loc: time.UTC, Now: func() time.Time { return now }, RunHistory: 50},
 		Held:     &cron.HeldStore{DB: d},

@@ -13,6 +13,7 @@ import (
 
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 )
 
 // ctx is the context for the gate calls in the tests.
@@ -39,12 +40,7 @@ func (j fixedJudge) Judge(_ context.Context, _, _, sessionID string) (bool, erro
 // openGateDB opens a new state.db in a temporary folder.
 func openGateDB(t *testing.T) *db.DB {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
-	return d
+	return dbtest.Open(t)
 }
 
 // newGate returns a gate with its own state.db.

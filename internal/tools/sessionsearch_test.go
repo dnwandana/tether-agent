@@ -3,11 +3,10 @@ package tools
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 )
@@ -16,11 +15,7 @@ import (
 // of n messages. Message 37 (1-based) holds "hetzner cx22 volume".
 func openSessions(t *testing.T, n int) (*sessions.Store, *sessions.Session, []sessions.StoredMessage) {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 	s := sessions.New(d)
 	c := context.Background()
 	sess, err := s.Create(c, sessions.Session{Key: "cli:user", Title: "infra talk"})

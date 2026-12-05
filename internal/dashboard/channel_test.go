@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -16,7 +15,7 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/config"
-	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/gateway"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 )
@@ -24,11 +23,7 @@ import (
 // testDeps returns the deps of a channel on a random loopback port.
 func testDeps(t *testing.T) Deps {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 	cfg := config.Default().Dashboard
 	cfg.Enabled, cfg.Listen = true, "127.0.0.1:0"
 	return Deps{Cfg: cfg, DB: d, Sessions: sessions.New(d),

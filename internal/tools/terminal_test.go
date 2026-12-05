@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/security"
 )
 
@@ -367,11 +367,7 @@ func TestGateApproverACPFloor(t *testing.T) {
 }
 
 func TestGateApproverACPFloorWritesLog(t *testing.T) {
-	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 	g := &security.Gate{DB: d}
 	env := &Env{SessionID: "s1", Kind: "chat", ModeScope: "telegram:5:0"}
 	if _, err := (GateApprover{Gate: g}).ACPFloor(env, "rm -rf /"); err == nil {

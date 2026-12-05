@@ -29,6 +29,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/checkpoint"
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/hostos"
 	"github.com/dnwandana/tether-agent/internal/mcp"
 	"github.com/dnwandana/tether-agent/internal/memory"
@@ -526,10 +527,7 @@ func TestPendingUpdatesNeedsTwoReadings(t *testing.T) {
 			i := int(n.Add(1)) - 1
 			return map[string]any{"url": "", "pending_update_count": c.counts[min(i, len(c.counts)-1)]}
 		}})
-		sdb, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		sdb := dbtest.Open(t)
 		if c.alive > 0 {
 			if err := sdb.KVSet(ctx, "gateway.alive_at", strconv.FormatInt(now.Add(-c.alive).UnixMilli(), 10)); err != nil {
 				t.Fatal(err)
@@ -1770,10 +1768,7 @@ func TestDoctorDashboardRow(t *testing.T) {
 			cfg := config.Default()
 			cfg.Dashboard.Enabled = true
 			tc.edit(&cfg.Dashboard)
-			sdb, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			sdb := dbtest.Open(t)
 			defer sdb.Close()
 			got := (&Doctor{}).checkDashboard(ctx, &cfg, sdb, time.Now())
 			if got.Name != "dashboard" || got.Status != tc.status || got.Next != tc.next {

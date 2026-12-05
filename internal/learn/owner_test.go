@@ -2,21 +2,17 @@ package learn
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 )
 
 // ownerDB opens a new state.db with the sessions and the messages of the quote tests.
 func ownerDB(t *testing.T) *db.DB {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 	for _, s := range [][5]string{ // id, kind, source, user_id, parent_id
 		{"c1", "chat", "cli", "", ""},
 		{"t1", "chat", "telegram", "42", ""},

@@ -1,20 +1,16 @@
 package cron
 
 import (
-	"path/filepath"
 	"slices"
 	"testing"
 
 	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 )
 
 func usersStore(t *testing.T) (*Store, *db.DB) {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 	return &Store{DB: d}, d
 }
 

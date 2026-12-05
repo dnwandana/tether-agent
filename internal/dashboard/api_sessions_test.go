@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 	"github.com/dnwandana/tether-agent/internal/tools"
@@ -25,11 +25,7 @@ func sessRedact(s string) string { return strings.ReplaceAll(s, "sk-live-123", "
 // sessionsTestMux returns a mux with the sessions routes, the store, and the DB.
 func sessionsTestMux(t *testing.T) (*http.ServeMux, *sessions.Store, *db.DB) {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 	st := sessions.New(d)
 	api := &SessionsAPI{
 		D: Deps{DB: d, Sessions: st, Redact: sessRedact},

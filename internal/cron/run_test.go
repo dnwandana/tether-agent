@@ -19,7 +19,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/agent"
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/cron"
-	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
@@ -141,11 +141,7 @@ func runner(t *testing.T, script ...reply) (*cron.Runner, *scriptedProv) {
 func newFixture(t *testing.T, script ...reply) *fixture {
 	t.Helper()
 	dir := t.TempDir()
-	d, err := db.Open(filepath.Join(dir, "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 	cfg := config.Default()
 	cfg.Providers = map[string]config.Provider{"primary": {Format: "openai", Model: "test-model"}}
 	fp := &scriptedProv{name: "primary", script: script}

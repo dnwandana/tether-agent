@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 	"github.com/dnwandana/tether-agent/internal/tools"
@@ -20,11 +20,7 @@ import (
 // session. It sets d.Store and d.Sessions.
 func mgrFix(t *testing.T, d Deps) (*Manager, *db.DB, *sessions.Session) {
 	t.Helper()
-	dbh, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { dbh.Close() })
+	dbh := dbtest.Open(t)
 	d.Store = &Store{DB: dbh}
 	d.Sessions = sessions.New(dbh)
 	sess, err := d.Sessions.Create(context.Background(), sessions.Session{Key: "telegram:dm:1", Source: "telegram"})

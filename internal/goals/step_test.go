@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/config"
-	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
@@ -80,11 +80,7 @@ func stepState(goal string, maxTurns int) State {
 
 func newStepFix(t *testing.T, st State, replies ...string) *stepFix {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 	store := sessions.New(d)
 	sess, err := store.Create(context.Background(), sessions.Session{Key: "telegram:dm:1", Source: "telegram"})
 	if err != nil {

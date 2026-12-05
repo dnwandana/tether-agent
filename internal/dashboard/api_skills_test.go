@@ -16,7 +16,7 @@ import (
 
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/cron"
-	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/skills"
 	"github.com/dnwandana/tether-agent/internal/tools"
 )
@@ -277,11 +277,7 @@ func TestSkillsCatalog(t *testing.T) {
 }
 
 func TestSkillsCronSkillUsers(t *testing.T) {
-	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 	st := &cron.Store{DB: d}
 	job, err := st.Create(context.Background(), cron.Job{Name: "brief", Schedule: "every 2h", Prompt: "Run pdf now.",
 		Skills: []string{"pdf"}, Enabled: true})
