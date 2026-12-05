@@ -1,0 +1,155 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/dnwandana/tether-agent/internal/config"
+	"github.com/dnwandana/tether-agent/internal/provider"
+	"github.com/dnwandana/tether-agent/internal/tools"
+)
+
+// turnSetup sets the config values, the sink, and the env of the turn. It empties the outside
+// set and the edit list of the env.
+func (a *Agent) turnSetup(_ context.Context, run *turnRun) {
+	t := run.t
+	run.cfg = a.config()
+	run.maxTurns = t.MaxTurns
+	if run.maxTurns <= 0 {
+		run.maxTurns = run.cfg.Agent.MaxTurns
+	}
+	if run.maxTurns <= 0 {
+		run.maxTurns = config.Default().Agent.MaxTurns
+	}
+	run.live = liveNotices(t)
+	run.sink = t.Sink
+	if run.sink == nil {
+		run.sink = nopSink{}
+	}
+	env := a.turnEnv(t)
+	// Only a sink that shows a tail gets the output of a running terminal call. The env of
+	// the caller can come from an earlier turn, so a sink with no tail clears the field.
+	env.Tail = nil
+	if ts, ok := t.Sink.(TailSink); ok {
+		env.Tail = sinkTail{ts}
+	}
+	tools.ResetOutside(env)
+	tools.ResetEdits(env)
+	run.env = env
+}
+
+// turnTools sets the provider, the tool schemas, the tool names of the turn, and the system
+// prompt.
+func (a *Agent) turnTools(ctx context.Context, run *turnRun) {
+	t, env := run.t, run.env
+	run.prov = a.providerFor(t.Session)
+	visible, schemas := a.visible(t)
+	deny := ""
+	if t.review != nil {
+		visible, schemas, deny = t.review.allow, t.review.schemas, t.review.deny
+	}
+	// A member turn of a shared session keeps the channel schemas. The dispatch, the
+	// execute_code RPC, and the children see only the member tools.
+	turnSets, turnVisible := t.Toolsets, visible
+	if t.review == nil && t.Member && t.Shared {
+		turnSets, turnVisible = t.MemberTools, map[string]bool{}
+		if a.Tools != nil {
+			turnVisible, _ = a.Tools.Visible(t.MemberTools, t.RemoveTools)
+		}
+		deny = memberDeny(turnVisible)
+	}
+	run.schemas, run.deny, run.turnVisible = schemas, deny, turnVisible
+	// delegate_task gives the toolsets to the children, and execute_code reads the names.
+	tools.SetTurnTools(env, turnSets, turnVisible)
+	run.channel = env.Channel
+	if run.channel == "" {
+		run.channel = t.Session.Source
+	}
+	run.system, run.frozenAt = a.turnSystem(ctx, t, run.channel)
+	if t.review == nil && !noReviews(t.Session.Kind) {
+		a.Reviews.remember(t.Session.ID, run.system, schemas, env, t.Notify, t.Card, t.Mode)
+	}
+}
+
+// toolBatch runs the tool calls of one round, builds the tool rows, and saves them. It returns
+// done true when the turn ends after the round.
+func (a *Agent) toolBatch(ctx context.Context, run *turnRun, round int, out provider.Result) (done bool, err error) {
+	t, res, env, sink, ts := run.t, run.res, run.env, run.sink, run.ts
+	sink.Boundary()
+	before := tools.Outside(env).Sources
+	roundCtx := ctx
+	if rv := t.review; rv != nil && rv.skillLimit > 0 {
+		roundCtx = withCallGate(ctx, func(c provider.ToolCall) string {
+			if c.Name == "skill_manage" && int(rv.skillCalls.Add(1)) > rv.skillLimit {
+				return fmt.Sprintf(reviewSkillCap, rv.skillLimit)
+			}
+			return ""
+		})
+	}
+	results, durs := a.runRoundTimed(roundCtx, out.ToolCalls, env, run.turnVisible, sink, run.deny)
+	if t.review != nil && t.review.onResult != nil {
+		for i, c := range out.ToolCalls {
+			t.review.onResult(c, results[i])
+		}
+	}
+	if t.review == nil {
+		for i, c := range out.ToolCalls {
+			if h, ok := heldOf(c, results[i]); ok {
+				run.heldCalls = append(run.heldCalls, h)
+			}
+		}
+	}
+	res.ToolRounds = round
+	for _, c := range out.ToolCalls {
+		res.usedMemory = res.usedMemory || memoryUse(c)
+		res.usedSkills = res.usedSkills || c.Name == "skill_manage"
+	}
+	stop := false
+	contents := make([]string, len(results))
+	if a.BeforeToolText != nil {
+		a.BeforeToolText()
+	}
+	for i, c := range out.ToolCalls {
+		if run.failures.Observe(a.failureKind(c, run.turnVisible)) {
+			stop = true
+		}
+		contents[i] = a.toolText(a.handleTool(c, env), env.RunRootSession(), results[i])
+	}
+	// The steer goes into the last result before the save, so no update is necessary.
+	// After a cancel, the text goes back into the queue, so the turn returns it as
+	// undelivered. In the last round, the steer stays in the queue, so the summary call
+	// does not read it, and the turn returns it in PendingSteer.
+	if round < run.maxTurns {
+		if g, seq := t.Steer.DrainSeq(); g != "" {
+			if ctx.Err() == nil {
+				contents[len(contents)-1] += SteerMarker + g
+				if t.OnSteerRead != nil {
+					t.OnSteerRead(seq)
+				}
+			} else {
+				t.Steer.restash(g, seq)
+			}
+		}
+	}
+	flags := roundOutside(out.ToolCalls, results, before, tools.Outside(env).Sources)
+	// A stop during the round cuts the calls, so their flags and times are not complete.
+	interrupted := ctx.Err() != nil
+	for i, c := range out.ToolCalls {
+		m := provider.Message{Role: provider.RoleTool, Content: contents[i], ToolCallID: c.ID, ToolName: c.Name}
+		if _, err := a.save(run.dbCtx, ts, m, toolRowMeta(c.Name, results[i], durs[i], interrupted, flags[i])); err != nil {
+			return true, err
+		}
+		// The page shows the same text as the saved row.
+		if d, ok := sink.(ToolDetailSink); ok {
+			d.ToolResult(c.ID, contents[i], results[i].IsError, durs[i])
+		}
+	}
+	if ctx.Err() != nil {
+		return true, ctx.Err()
+	}
+	if stop {
+		res.Final = run.lastText
+		return true, run.failures.Err()
+	}
+	return false, nil
+}

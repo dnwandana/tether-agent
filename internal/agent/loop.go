@@ -346,6 +346,35 @@ type turnState struct {
 	served string
 }
 
+// turnRun holds the state that the phases of one turn share. RunTurn makes it, and each phase
+// gets it by pointer.
+type turnRun struct {
+	t   Turn
+	res *TurnResult // the named result of RunTurn
+	// lastReq is the last model request of the turn. The review triggers use its shape.
+	lastReq   provider.Request
+	heldCalls []heldCall
+	system    string
+	frozenAt  time.Time
+
+	cfg         *config.Config
+	maxTurns    int
+	live        bool
+	sink        Sink
+	env         *tools.Env
+	dbCtx       context.Context // a context without cancel, for the writes
+	prov        provider.Provider
+	schemas     []provider.ToolSchema
+	deny        string
+	turnVisible map[string]bool
+	channel     string
+	ts          *turnState
+	hist        *turnHistory
+	cacheKey    string
+	lastText    string
+	failures    failureTracker
+}
+
 // RunTurn runs one user turn. It saves each message when the message is
 // created. A cancelled ctx stops the turn. Then the partial text and the finished tool
 // results stay saved, and RunTurn returns ctx.Err(). After every end, also a cancel,
@@ -362,13 +391,12 @@ func (a *Agent) RunTurn(ctx context.Context, t Turn) (res TurnResult, err error)
 	if t.Member || t.Mode == security.ModeReadOnly {
 		ctx = WithNoReview(ctx)
 	}
+	run := &turnRun{t: t, res: &res}
 	defer func() {
 		// The turn returns the steer also after a cancel. The gateway applies the Hermes
 		// rule "a stop supersedes the steer", or keeps the text for a take-over.
 		res.PendingSteer = t.Steer.Drain()
 	}()
-	// lastReq is the last model request of the turn. The review triggers use its shape.
-	var lastReq provider.Request
 	// A review can write the owner memory and the skills, so a member turn starts none.
 	if t.review == nil && !t.Member && t.Mode != security.ModeReadOnly {
 		defer func() {
@@ -377,31 +405,11 @@ func (a *Agent) RunTurn(ctx context.Context, t Turn) (res TurnResult, err error)
 				counted.Final = ""
 			}
 			// The review runs in its own goroutine, so this does not block the turn.
-			a.MaybeStartReviews(context.WithoutCancel(ctx), t.Session, lastReq, counted, t.Notify, t.Card)
+			a.MaybeStartReviews(context.WithoutCancel(ctx), t.Session, run.lastReq, counted, t.Notify, t.Card)
 		}()
 	}
-	cfg := a.config()
-	maxTurns := t.MaxTurns
-	if maxTurns <= 0 {
-		maxTurns = cfg.Agent.MaxTurns
-	}
-	if maxTurns <= 0 {
-		maxTurns = config.Default().Agent.MaxTurns
-	}
-	live := liveNotices(t)
-	sink := t.Sink
-	if sink == nil {
-		sink = nopSink{}
-	}
-	env := a.turnEnv(t)
-	// Only a sink that shows a tail gets the output of a running terminal call. The env of
-	// the caller can come from an earlier turn, so a sink with no tail clears the field.
-	env.Tail = nil
-	if ts, ok := t.Sink.(TailSink); ok {
-		env.Tail = sinkTail{ts}
-	}
-	tools.ResetOutside(env)
-	tools.ResetEdits(env)
+	a.turnSetup(ctx, run)
+	env := run.env
 	// One checkpoint turn covers the turn and its foreground children. The "after" snapshot
 	// runs also after an error or a stop. It runs in its own goroutine, so the answer and
 	// the next message do not wait for the git snapshots. The project lock of the
@@ -417,10 +425,10 @@ func (a *Agent) RunTurn(ctx context.Context, t Turn) (res TurnResult, err error)
 	defer func() { res.Outside = tools.Outside(env) }()
 	// The writes use a context without cancel, so a /stop does not lose a finished message.
 	dbCtx := context.WithoutCancel(ctx)
+	run.dbCtx = dbCtx
 	// With memory.notifications: verbose, a chat turn sends one change line with the memory
 	// edits of the turn. A held write sends its card. A skill change makes no chat line. The
 	// defer runs after the answer is saved.
-	var heldCalls []heldCall
 	if t.review == nil && t.Session.Kind == "chat" {
 		defer func() {
 			var refs []tools.EditRef
@@ -429,35 +437,10 @@ func (a *Agent) RunTurn(ctx context.Context, t Turn) (res TurnResult, err error)
 					refs = append(refs, ref)
 				}
 			}
-			a.sendCard(dbCtx, t.Session.Key, callerChatTurn, refs, nil, heldCalls, tools.Outside(env), t.Card, t.Notify)
+			a.sendCard(dbCtx, t.Session.Key, callerChatTurn, refs, nil, run.heldCalls, tools.Outside(env), t.Card, t.Notify)
 		}()
 	}
-	prov := a.providerFor(t.Session)
-	visible, schemas := a.visible(t)
-	deny := ""
-	if t.review != nil {
-		visible, schemas, deny = t.review.allow, t.review.schemas, t.review.deny
-	}
-	// A member turn of a shared session keeps the channel schemas. The dispatch, the
-	// execute_code RPC, and the children see only the member tools.
-	turnSets, turnVisible := t.Toolsets, visible
-	if t.review == nil && t.Member && t.Shared {
-		turnSets, turnVisible = t.MemberTools, map[string]bool{}
-		if a.Tools != nil {
-			turnVisible, _ = a.Tools.Visible(t.MemberTools, t.RemoveTools)
-		}
-		deny = memberDeny(turnVisible)
-	}
-	// delegate_task gives the toolsets to the children, and execute_code reads the names.
-	tools.SetTurnTools(env, turnSets, turnVisible)
-	channel := env.Channel
-	if channel == "" {
-		channel = t.Session.Source
-	}
-	system, frozenAt := a.turnSystem(ctx, t, channel)
-	if t.review == nil && !noReviews(t.Session.Kind) {
-		a.Reviews.remember(t.Session.ID, system, schemas, env, t.Notify, t.Card, t.Mode)
-	}
+	a.turnTools(ctx, run)
 
 	// A restore note of /rollback goes into the saved user row, so the system prompt stays
 	// byte-stable and a later turn and a compaction see the note.
@@ -470,6 +453,7 @@ func (a *Agent) RunTurn(ctx context.Context, t Turn) (res TurnResult, err error)
 	content, images := a.visionInput(t.Session, t.UserText, t.Images)
 	content = note + content
 	ts := &turnState{sessionID: t.Session.ID, images: images, patched: map[int64]string{}}
+	run.ts = ts
 	if t.review != nil {
 		ts.history = t.review.history
 	} else {
@@ -478,7 +462,7 @@ func (a *Agent) RunTurn(ctx context.Context, t Turn) (res TurnResult, err error)
 		defer func() { res.Media = turnMedia(ts.msgs) }()
 	}
 	// A message on a later day than the frozen prompt tells the model the date.
-	user := provider.Message{Role: provider.RoleUser, Content: NowPrefix(frozenAt, time.Now()) + content}
+	user := provider.Message{Role: provider.RoleUser, Content: NowPrefix(run.frozenAt, time.Now()) + content}
 	// The member flag keeps the words of a member out of the owner quote check.
 	if ts.userID, err = a.save(dbCtx, ts, user, sessions.MessageMeta{Outside: tools.Outside(env).Sources, Member: t.Member}); err != nil {
 		return res, err
@@ -489,215 +473,15 @@ func (a *Agent) RunTurn(ctx context.Context, t Turn) (res TurnResult, err error)
 
 	// A review run sends the copy of the parent view, so it uses the cache key of the
 	// parent.
-	cacheKey := t.Session.ID
+	run.cacheKey = t.Session.ID
 	if t.review != nil && t.Session.ParentID != "" {
-		cacheKey = t.Session.ParentID
+		run.cacheKey = t.Session.ParentID
 	}
-	var (
-		lastText string
-		failures = failureTracker{limit: a.config().Agent.MaxSameToolFailures}
-	)
+	run.failures = failureTracker{limit: a.config().Agent.MaxSameToolFailures}
+	run.hist = newTurnHistory(a.Store, ts.sessionID)
 	for round := 1; ; round++ {
-		// The pass after the last round makes the summary call.
-		summary := round == maxTurns+1
-		if err := ctx.Err(); err != nil {
+		if done, err := a.turnRound(ctx, run, round); done {
 			return res, err
-		}
-		if summary {
-			sink.Notice(fmt.Sprintf(NoteLimitNotice, maxTurns))
-			a.logger().Info("agent: the turn used all tool rounds, so the model writes a summary", "session", ts.sessionID, "rounds", maxTurns)
-		}
-		if a.beforeCall != nil {
-			a.beforeCall(round)
-		}
-		// The summary pass leaves the steer in the queue, so the gateway runs it as the
-		// next turn.
-		if !summary {
-			a.steerStored(dbCtx, t.Steer, ts, t.OnSteerRead)
-		}
-		// One read of the stored messages serves the compaction check and the request. A
-		// compaction does not change the stored messages.
-		stored, err := a.Store.Messages(dbCtx, ts.sessionID)
-		if err != nil {
-			return res, fmt.Errorf("agent: read the history: %w", err)
-		}
-		did, comps, read := a.compact(ctx, t, prov, sink, stored, ctxmgr.EstimateFixed(system, schemas))
-		if did && t.System == "" {
-			// The compaction count is part of the prompt key, so the prompt is rebuilt.
-			system, _ = a.turnSystem(ctx, t, channel)
-			if t.review == nil && !noReviews(t.Session.Kind) {
-				a.Reviews.remember(t.Session.ID, system, schemas, env, t.Notify, t.Card, t.Mode)
-			}
-		}
-		// The check read the latest compaction in this round. No other writer adds a
-		// compaction row to the session during the turn, so the request uses that read.
-		// Compactor.DB and Agent.DB are the same handle.
-		var known *[]ctxmgr.Compaction
-		if read {
-			known = &comps
-		}
-		msgs, err := a.requestMessages(dbCtx, ts, stored, known)
-		if err != nil {
-			return res, err
-		}
-		req := provider.Request{System: system, Messages: msgs, Tools: schemas,
-			CacheKey: cacheKey, Effort: t.Session.Effort, StartAt: ts.served}
-		if summary {
-			// The nudge goes only into the request. It is never saved.
-			req.Messages = append(req.Messages, provider.Message{Role: provider.RoleUser, Content: NoteSummaryRequest})
-		}
-
-		lastReq = req
-		if summary {
-			// The pass saves at most one row, and that row has the usage of all attempts.
-			// The usage report reads only the stored assistant rows, so it does not count an
-			// attempt that has no row.
-			out, usage, cerr := a.callSummary(ctx, prov, req, sink, live)
-			addUsage(&res.Usage, usage, false)
-			out.Usage = usage
-			meta := a.meta(prov, out)
-			// Each row of the summary pass ends a turn that used all its tool rounds.
-			meta.FinishReason = sessions.FinishRoundLimit
-			switch {
-			case cerr != nil:
-				// The rule of a failed round: only the text is saved.
-				if out.Text != "" {
-					res.Final = out.Text
-					if _, err := a.save(dbCtx, ts, provider.Message{Role: provider.RoleAssistant, Content: out.Text}, meta); err != nil {
-						a.logger().Error("agent: cannot save the partial answer", "session", ts.sessionID, "err", err.Error())
-					}
-				}
-				if ctx.Err() != nil {
-					return res, ctx.Err()
-				}
-				res.HitLimit = true
-				return res, fmt.Errorf("agent: the model call to %s failed: %w", meta.Provider, cerr)
-			case strings.TrimSpace(out.Text) == "":
-				a.logger().Warn("agent: the summary at the round limit was empty two times, so the turn ends with a fixed text", "session", ts.sessionID)
-				// The empty row keeps the usage. It has no text, no tool calls, and no reasoning.
-				if _, err := a.save(dbCtx, ts, provider.Message{Role: provider.RoleAssistant, Content: ""}, meta); err != nil {
-					return res, err
-				}
-				note := NoteNoSummary
-				if t.Session.Kind == "cron" {
-					note = NoteNoSummaryCron
-				}
-				res.Final = fmt.Sprintf(note, maxTurns)
-				res.HitLimit, res.NoSummary = true, true
-				return res, nil
-			}
-			// The tool calls and the reasoning of the summary answer are discarded. A tool
-			// call with no result, or a replayed reasoning item, breaks the next request.
-			if _, err := a.save(dbCtx, ts, provider.Message{Role: provider.RoleAssistant, Content: out.Text}, meta); err != nil {
-				return res, err
-			}
-			res.Final, res.HitLimit = out.Text, true
-			return res, nil
-		}
-		out, cerr := a.callModel(ctx, prov, req, sink, live)
-		addUsage(&res.Usage, out.Usage, round == 1)
-		meta := a.meta(prov, out)
-		if cerr != nil {
-			// A tool call of a failed stream has no result, so only the text is saved.
-			if out.Text != "" {
-				res.Final = out.Text
-				if _, err := a.save(dbCtx, ts, provider.Message{Role: provider.RoleAssistant, Content: out.Text}, meta); err != nil {
-					a.logger().Error("agent: cannot save the partial answer", "session", ts.sessionID, "err", err.Error())
-				}
-			}
-			if ctx.Err() != nil {
-				return res, ctx.Err()
-			}
-			return res, fmt.Errorf("agent: the model call to %s failed: %w", meta.Provider, cerr)
-		}
-		ts.served = out.Provider
-		answer := provider.Message{Role: provider.RoleAssistant, Content: out.Text, ToolCalls: out.ToolCalls, Reasoning: out.Reasoning}
-		if _, err := a.save(dbCtx, ts, answer, meta); err != nil {
-			return res, err
-		}
-		if out.Text != "" {
-			lastText = out.Text
-		}
-		if len(out.ToolCalls) == 0 {
-			res.Final = out.Text
-			return res, nil
-		}
-
-		sink.Boundary()
-		before := tools.Outside(env).Sources
-		roundCtx := ctx
-		if rv := t.review; rv != nil && rv.skillLimit > 0 {
-			roundCtx = withCallGate(ctx, func(c provider.ToolCall) string {
-				if c.Name == "skill_manage" && int(rv.skillCalls.Add(1)) > rv.skillLimit {
-					return fmt.Sprintf(reviewSkillCap, rv.skillLimit)
-				}
-				return ""
-			})
-		}
-		results, durs := a.runRoundTimed(roundCtx, out.ToolCalls, env, turnVisible, sink, deny)
-		if t.review != nil && t.review.onResult != nil {
-			for i, c := range out.ToolCalls {
-				t.review.onResult(c, results[i])
-			}
-		}
-		if t.review == nil {
-			for i, c := range out.ToolCalls {
-				if h, ok := heldOf(c, results[i]); ok {
-					heldCalls = append(heldCalls, h)
-				}
-			}
-		}
-		res.ToolRounds = round
-		for _, c := range out.ToolCalls {
-			res.usedMemory = res.usedMemory || memoryUse(c)
-			res.usedSkills = res.usedSkills || c.Name == "skill_manage"
-		}
-		stop := false
-		contents := make([]string, len(results))
-		if a.BeforeToolText != nil {
-			a.BeforeToolText()
-		}
-		for i, c := range out.ToolCalls {
-			if failures.Observe(a.failureKind(c, turnVisible)) {
-				stop = true
-			}
-			contents[i] = a.toolText(a.handleTool(c, env), env.RunRootSession(), results[i])
-		}
-		// The steer goes into the last result before the save, so no update is necessary.
-		// After a cancel, the text goes back into the queue, so the turn returns it as
-		// undelivered. In the last round, the steer stays in the queue, so the summary call
-		// does not read it, and the turn returns it in PendingSteer.
-		if round < maxTurns {
-			if g, seq := t.Steer.DrainSeq(); g != "" {
-				if ctx.Err() == nil {
-					contents[len(contents)-1] += SteerMarker + g
-					if t.OnSteerRead != nil {
-						t.OnSteerRead(seq)
-					}
-				} else {
-					t.Steer.restash(g, seq)
-				}
-			}
-		}
-		flags := roundOutside(out.ToolCalls, results, before, tools.Outside(env).Sources)
-		// A stop during the round cuts the calls, so their flags and times are not complete.
-		interrupted := ctx.Err() != nil
-		for i, c := range out.ToolCalls {
-			m := provider.Message{Role: provider.RoleTool, Content: contents[i], ToolCallID: c.ID, ToolName: c.Name}
-			if _, err := a.save(dbCtx, ts, m, toolRowMeta(c.Name, results[i], durs[i], interrupted, flags[i])); err != nil {
-				return res, err
-			}
-			// The page shows the same text as the saved row.
-			if d, ok := sink.(ToolDetailSink); ok {
-				d.ToolResult(c.ID, contents[i], results[i].IsError, durs[i])
-			}
-		}
-		if ctx.Err() != nil {
-			return res, ctx.Err()
-		}
-		if stop {
-			res.Final = lastText
-			return res, failures.Err()
 		}
 	}
 }

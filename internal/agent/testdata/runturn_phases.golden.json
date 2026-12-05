@@ -1,0 +1,83 @@
+{
+  "model error after a tool round": {
+    "Requests": [
+      [
+        "user||go"
+      ],
+      [
+        "user||go",
+        "assistant||",
+        "tool|c1|a"
+      ]
+    ],
+    "Systems": [
+      "SYS",
+      "SYS"
+    ],
+    "Rows": [
+      "user||go",
+      "assistant|tool_calls|",
+      "tool||a"
+    ],
+    "Final": "",
+    "Rounds": 1,
+    "HitLimit": false,
+    "Pending": "",
+    "Err": "agent: the model call to primary failed: boom"
+  },
+  "round limit and summary": {
+    "Requests": [
+      [
+        "user||go"
+      ],
+      [
+        "user||go",
+        "assistant||",
+        "tool|c1|a",
+        "user||You've reached the maximum number of tool-calling iterations allowed. Please provide a final response summarizing what you've found and accomplished so far, without calling any more tools."
+      ]
+    ],
+    "Systems": [
+      "SYS",
+      "SYS"
+    ],
+    "Rows": [
+      "user||go",
+      "assistant|tool_calls|",
+      "tool||a",
+      "assistant|round_limit|summary"
+    ],
+    "Final": "summary",
+    "Rounds": 1,
+    "HitLimit": true,
+    "Pending": "",
+    "Err": ""
+  },
+  "tool round, steer, answer": {
+    "Requests": [
+      [
+        "user||go"
+      ],
+      [
+        "user||go",
+        "assistant||",
+        "tool|c1|a\n\nUser guidance: go left"
+      ]
+    ],
+    "Systems": [
+      "SYS",
+      "SYS"
+    ],
+    "Rows": [
+      "user||go",
+      "assistant|tool_calls|",
+      "tool||a\n\nUser guidance: go left",
+      "assistant|stop|done"
+    ],
+    "Final": "done",
+    "Rounds": 1,
+    "HitLimit": false,
+    "Pending": "",
+    "Err": ""
+  }
+}
