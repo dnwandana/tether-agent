@@ -24,8 +24,8 @@ const (
 //
 //  1. group_allowed_chats for a group message ("*" allows each group)
 //  2. allow_all_users
-//  3. the users that pairing approved
-//  4. allowed_users, and group_allowed_users in a group
+//  3. allowed_users, and group_allowed_users in a group
+//  4. the users that pairing approved
 //
 // With no allowlist and allow_all_users off, nobody is allowed. An unknown
 // group sender is ignored. An unknown DM sender gets unauthorized_dm_behavior.
@@ -73,7 +73,8 @@ func IsOwner(cfg config.TelegramConfig, n Normalized, isPairApproved func(userID
 }
 
 // ownerByUser applies the allowlist rules that match a user ID. Both authorized and
-// IsOwner call it, so the two stay the same.
+// IsOwner call it, so the two stay the same. It checks the lists before the pairing query,
+// because the query reads state.db.
 func ownerByUser(cfg config.TelegramConfig, n Normalized, isPairApproved func(string) bool) bool {
 	if n.UserID == "" {
 		return false
@@ -81,15 +82,15 @@ func ownerByUser(cfg config.TelegramConfig, n Normalized, isPairApproved func(st
 	if cfg.AllowAllUsers {
 		return true
 	}
-	if isPairApproved != nil && isPairApproved(n.UserID) {
-		return true
-	}
 	// group_allowed_users applies only in groups. It does not open DMs.
 	ids := trimmed(cfg.AllowedUsers)
 	if n.Kind == KindGroup {
 		ids = append(ids, trimmed(cfg.GroupAllowedUsers)...)
 	}
-	return slices.Contains(ids, "*") || slices.Contains(ids, n.UserID)
+	if slices.Contains(ids, "*") || slices.Contains(ids, n.UserID) {
+		return true
+	}
+	return isPairApproved != nil && isPairApproved(n.UserID)
 }
 
 // OwnerChat returns the private chat of the owner for a turn of userID: the chat of userID when
