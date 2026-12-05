@@ -225,8 +225,7 @@ func (t *TerminalTool) execIn(ctx context.Context, env *Env, command, dir string
 		return buf.String(), -1, fmt.Errorf("command stopped: %w", ctx.Err())
 	}
 
-	var b strings.Builder
-	b.WriteString(buf.String())
+	var notes []string
 	exitCode = 0
 	if cmd.ProcessState != nil {
 		exitCode = cmd.ProcessState.ExitCode()
@@ -234,20 +233,17 @@ func (t *TerminalTool) execIn(ctx context.Context, env *Env, command, dir string
 	switch {
 	case timedOut:
 		exitCode = -1
-		appendNote(&b, fmt.Sprintf("[timed out after %s]", formatSeconds(timeout)))
+		notes = append(notes, fmt.Sprintf("[timed out after %s]", formatSeconds(timeout)))
 	case exitCode == -1:
 		if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-			appendNote(&b, fmt.Sprintf("[killed by signal %s]", ws.Signal()))
+			notes = append(notes, fmt.Sprintf("[killed by signal %s]", ws.Signal()))
 		} else if waitErr != nil && !errors.Is(waitErr, exec.ErrWaitDelay) {
-			appendNote(&b, fmt.Sprintf("[wait failed: %v]", waitErr))
+			notes = append(notes, fmt.Sprintf("[wait failed: %v]", waitErr))
 		}
 	case exitCode != 0:
-		appendNote(&b, fmt.Sprintf("[exit code: %d]", exitCode))
+		notes = append(notes, fmt.Sprintf("[exit code: %d]", exitCode))
 	}
-	if b.Len() == 0 {
-		b.WriteString("[no output]")
-	}
-	return b.String(), exitCode, nil
+	return captureText(buf, notes...), exitCode, nil
 }
 
 // startBackground starts command in a new session with its output in
@@ -364,12 +360,7 @@ func (g GateApprover) CheckCommand(ctx context.Context, env *Env, c CommandCheck
 		Command: c.Command, Summary: c.Summary, Workdir: c.Workdir, Path: c.Path, Tool: "terminal",
 		Secrets: c.Secrets, StagedCredentials: c.StagedCredentials, StageUnchecked: c.StageUnchecked,
 	}
-	if env != nil {
-		req.SessionID, req.SessionKey, req.Kind, req.RootKind = env.SessionID, env.SessionKey, env.Kind, env.RootKind
-		req.Member = env.Member
-		req.Scope, req.LogScope = env.ModeScope, env.LogScope
-		req.ChildName = childName(env)
-	}
+	applyEnv(&req, env, true)
 	return g.Gate.Check(ctx, req, g.Prompter)
 }
 
@@ -380,12 +371,7 @@ func (g GateApprover) CheckScript(ctx context.Context, env *Env, code, summary s
 		return errors.New("approval gate missing: the script cannot run without the approval gate")
 	}
 	req := security.ApprovalRequest{Command: code, Summary: summary, Tool: "execute_code"}
-	if env != nil {
-		req.SessionID, req.SessionKey, req.Kind, req.RootKind = env.SessionID, env.SessionKey, env.Kind, env.RootKind
-		req.Member = env.Member
-		req.Scope, req.LogScope = env.ModeScope, env.LogScope
-		req.ChildName = childName(env)
-	}
+	applyEnv(&req, env, true)
 	return g.Gate.CheckScript(ctx, req, g.Prompter)
 }
 
@@ -397,11 +383,7 @@ func (g GateApprover) AskPermission(ctx context.Context, env *Env, req security.
 		return security.ScopeDeny, errors.New("approval gate missing: the coding agent cannot get an approval without the approval gate")
 	}
 	req.Tool = "acp:" + acpAgent(req.PatternID)
-	if env != nil {
-		req.SessionID, req.SessionKey, req.Kind, req.RootKind = env.SessionID, env.SessionKey, env.Kind, env.RootKind
-		req.Member = env.Member
-		req.Scope, req.LogScope = env.ModeScope, env.LogScope
-	}
+	applyEnv(&req, env, false)
 	if strings.HasSuffix(req.PatternID, ":execute") {
 		dir := req.Workdir
 		if dir == "" && env != nil {
@@ -427,11 +409,8 @@ func (g GateApprover) CheckMCP(ctx context.Context, env *Env, call security.MCPC
 		Summary: summary, Tool: "mcp:" + call.Server + "." + call.Tool,
 		Server: call.Server, ToolName: call.Tool, Class: call.Class,
 	}
+	applyEnv(&req, env, true)
 	if env != nil {
-		req.SessionID, req.SessionKey, req.Kind, req.RootKind = env.SessionID, env.SessionKey, env.Kind, env.RootKind
-		req.Member = env.Member
-		req.Scope, req.LogScope = env.ModeScope, env.LogScope
-		req.ChildName = childName(env)
 		req.JobName, req.JobPurpose, req.DraftOnly = env.JobName, env.JobPurpose, env.DraftOnly
 		f := Outside(env)
 		req.OutsideSources, req.OutsideHosts, req.ToolCounts = f.Sources, f.Hosts, f.ToolCounts
@@ -453,12 +432,7 @@ func (g GateApprover) AskPin(ctx context.Context, env *Env, r PinRequest) (bool,
 		Command: r.Command, PinName: r.Name, PinPath: r.Path, PinHash: r.SHA256,
 		HandleNames: r.Handles, OutsideSources: r.Sources,
 	}
-	if env != nil {
-		req.SessionID, req.SessionKey, req.Kind, req.RootKind = env.SessionID, env.SessionKey, env.Kind, env.RootKind
-		req.Member = env.Member
-		req.Scope, req.LogScope = env.ModeScope, env.LogScope
-		req.ChildName = childName(env)
-	}
+	applyEnv(&req, env, true)
 	return g.Gate.AskPin(ctx, req, g.ownerOr())
 }
 
@@ -473,11 +447,7 @@ func (g GateApprover) ACPFloor(env *Env, command string) (label string, err erro
 		return "approval gate missing", errors.New("approval gate missing: the coding agent cannot get an approval without the approval gate")
 	}
 	req := security.ApprovalRequest{Command: command, Tool: "acp"}
-	if env != nil {
-		req.SessionID, req.SessionKey, req.Kind, req.RootKind = env.SessionID, env.SessionKey, env.Kind, env.RootKind
-		req.Member = env.Member
-		req.Scope, req.LogScope = env.ModeScope, env.LogScope
-	}
+	applyEnv(&req, env, false)
 	return g.Gate.CheckACPFloor(context.Background(), req, false)
 }
 
@@ -501,6 +471,20 @@ func (g GateApprover) ResetSession(sessionID string) {
 // SessionResetter is an Approver that can remove the session answers of a run.
 type SessionResetter interface {
 	ResetSession(sessionID string)
+}
+
+// applyEnv sets the session fields of req from env. child true also sets ChildName. A nil env
+// changes nothing.
+func applyEnv(req *security.ApprovalRequest, env *Env, child bool) {
+	if env == nil {
+		return
+	}
+	req.SessionID, req.SessionKey, req.Kind, req.RootKind = env.SessionID, env.SessionKey, env.Kind, env.RootKind
+	req.Member = env.Member
+	req.Scope, req.LogScope = env.ModeScope, env.LogScope
+	if child {
+		req.ChildName = childName(env)
+	}
 }
 
 // childName returns the child name in env.Values. Parallel-safe tools can change
@@ -585,6 +569,21 @@ func appendNote(b *strings.Builder, note string) {
 	b.WriteString(note)
 }
 
+// captureText returns the text of a finished command: the kept output, each note on its own
+// line, and "[no output]" when both are empty.
+func captureText(buf *capBuffer, notes ...string) string {
+	var b strings.Builder
+	b.Grow(buf.Len() + 64)
+	buf.appendTo(&b)
+	for _, n := range notes {
+		appendNote(&b, n)
+	}
+	if b.Len() == 0 {
+		b.WriteString("[no output]")
+	}
+	return b.String()
+}
+
 // failNoteLines is the number of non-empty lines at the end of a terminal result that
 // CommandFailed checks. execIn adds the note of a failed command at the end of the output,
 // and the notes of the secrets can come after it.
@@ -651,7 +650,8 @@ func newCapBuffer(max int) *capBuffer {
 	return &capBuffer{headMax: max / 2, tailMax: max - max/2}
 }
 
-// Write keeps p in the head until the head is full, then in the tail ring.
+// Write keeps p in the head until the head is full, then in the tail ring. The ring part
+// goes in with at most two copy calls, and the drop count is the same as for one step for each byte.
 func (c *capBuffer) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -672,15 +672,12 @@ func (c *capBuffer) Write(p []byte) (int, error) {
 		c.dropped += int64(len(p) - c.tailMax)
 		p = p[len(p)-c.tailMax:]
 	}
-	for _, by := range p {
-		if c.tailLen == c.tailMax {
-			c.dropped++
-		} else {
-			c.tailLen++
-		}
-		c.tail[c.tailPos] = by
-		c.tailPos = (c.tailPos + 1) % c.tailMax
-	}
+	c.dropped += int64(max(0, c.tailLen+len(p)-c.tailMax))
+	c.tailLen = min(c.tailLen+len(p), c.tailMax)
+	// One copy fills the ring up to its end. A second copy wraps the rest to the start.
+	m := copy(c.tail[c.tailPos:], p)
+	copy(c.tail, p[m:])
+	c.tailPos = (c.tailPos + len(p)) % c.tailMax
 	return n, nil
 }
 
@@ -719,9 +716,45 @@ func (c *capBuffer) String() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var b strings.Builder
+	b.Grow(c.lenLocked())
+	c.appendLocked(&b)
+	return b.String()
+}
+
+// appendTo adds the text of String to b. Its name is not WriteTo, because go vet requires the
+// io.WriterTo signature for that name.
+func (c *capBuffer) appendTo(b *strings.Builder) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.appendLocked(b)
+}
+
+// Len returns the length of the text that String gives.
+func (c *capBuffer) Len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lenLocked()
+}
+
+// droppedNote returns the note for the dropped bytes.
+func (c *capBuffer) droppedNote() string {
+	return fmt.Sprintf("\n[… %d bytes of output omitted …]\n", c.dropped)
+}
+
+// lenLocked is Len for a caller that holds c.mu.
+func (c *capBuffer) lenLocked() int {
+	n := len(c.head) + c.tailLen
+	if c.dropped > 0 {
+		n += len(c.droppedNote())
+	}
+	return n
+}
+
+// appendLocked is appendTo for a caller that holds c.mu.
+func (c *capBuffer) appendLocked(b *strings.Builder) {
 	b.Write(c.head)
 	if c.dropped > 0 {
-		fmt.Fprintf(&b, "\n[… %d bytes of output omitted …]\n", c.dropped)
+		b.WriteString(c.droppedNote())
 	}
 	if c.tailLen > 0 {
 		start := (c.tailPos - c.tailLen + c.tailMax) % c.tailMax
@@ -732,5 +765,4 @@ func (c *capBuffer) String() string {
 			b.Write(c.tail[:c.tailLen-(c.tailMax-start)])
 		}
 	}
-	return b.String()
 }
