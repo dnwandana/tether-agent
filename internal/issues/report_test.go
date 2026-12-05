@@ -146,7 +146,7 @@ func TestBuildSchemaUnder16(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.ExecContext(ctx, `DELETE FROM schema_version WHERE version = 16`); err != nil {
+	if _, err := w.ExecContext(ctx, `DELETE FROM schema_version WHERE version >= 16`); err != nil {
 		t.Fatal(err)
 	}
 	w.Close()

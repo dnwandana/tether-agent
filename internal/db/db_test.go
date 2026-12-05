@@ -817,7 +817,7 @@ func TestMemoryLearningTables(t *testing.T) {
 		WHERE name = 'member'`).Scan(&def, &notNull); err != nil || def != "0" || notNull != 1 {
 		t.Fatal(def, notNull, err)
 	}
-	if v, err := d.SchemaVersion(ctx); err != nil || v != 16 || LatestVersion() != 16 {
+	if v, err := d.SchemaVersion(ctx); err != nil || v != LatestVersion() || LatestVersion() < 16 {
 		t.Fatal(v, LatestVersion(), err)
 	}
 }
@@ -893,7 +893,7 @@ func TestMigrationToolResultsFrom015(t *testing.T) {
 			t.Fatalf("%s.%s: %s %d %v", c.table, c.col, typ, notNull, def)
 		}
 	}
-	if v, err := d.SchemaVersion(ctx); err != nil || v != 16 {
+	if v, err := d.SchemaVersion(ctx); err != nil || v != LatestVersion() {
 		t.Fatal(v, err)
 	}
 }
