@@ -28,7 +28,6 @@ import (
 	"github.com/dnwandana/tether-agent/internal/cron"
 	"github.com/dnwandana/tether-agent/internal/dashboard"
 	"github.com/dnwandana/tether-agent/internal/db"
-	"github.com/dnwandana/tether-agent/internal/gateway"
 	"github.com/dnwandana/tether-agent/internal/learn"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/sessions"
@@ -2034,14 +2033,6 @@ func TestDashboardStopWait(t *testing.T) {
 }
 
 func TestDashboardFuncMaps(t *testing.T) {
-	got := doctorChecks([]setup.Check{{Name: "ffmpeg", Status: setup.StatusWarn, Detail: "not found", Next: "Install ffmpeg."}})
-	if !reflect.DeepEqual(got, []dashboard.DoctorCheck{{Status: "warn", Name: "ffmpeg", Detail: "not found", Next: "Install ffmpeg."}}) {
-		t.Fatalf("%+v", got)
-	}
-	lines := doctorLines([]setup.Check{{Name: "ffmpeg", Status: setup.StatusWarn, Detail: "not found", Next: "Install ffmpeg."}})
-	if !reflect.DeepEqual(lines, []gateway.DoctorLine{{Status: "warn", Name: "ffmpeg", Detail: "not found", Next: "Install ffmpeg."}}) {
-		t.Fatalf("%+v", lines)
-	}
 	at := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 	rows := pairingRows([]telegram.PairRow{
 		{Platform: "telegram", UserID: "42", UserName: "ann", Status: telegram.PairApproved, CreatedAt: at, ApprovedAt: at.Add(time.Hour)},
@@ -2516,7 +2507,7 @@ func TestDoctorIssues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.ExecContext(ctx, `DELETE FROM schema_version WHERE version = 16`); err != nil {
+	if _, err := d.ExecContext(ctx, `DELETE FROM schema_version WHERE version >= 16`); err != nil {
 		t.Fatal(err)
 	}
 	d.Close()

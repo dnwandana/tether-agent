@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-var doctorTestLines = []DoctorLine{
+var doctorTestLines = []DoctorCheck{
 	{Status: "ok", Name: "config", Detail: "uses the running config"},
 	{Status: "warn", Name: "cron backup", Detail: "paused after 3 failed runs in a row: exit_status *1*", Next: "send /jobs"},
 	{Status: "fail", Name: "provider primary", Detail: "HTTP 401 [bad key]"},
@@ -25,7 +25,7 @@ func doctorCtx(t *testing.T, key string, cached bool, at time.Time) (*CommandCtx
 	c.Source = "telegram"
 	got := make(chan Reply, 4)
 	c.Send = func(r Reply) { got <- r }
-	c.Deps.Doctor = func(context.Context) ([]DoctorLine, time.Time, bool) { return doctorTestLines, at, cached }
+	c.Deps.Doctor = func(context.Context) ([]DoctorCheck, time.Time, bool) { return doctorTestLines, at, cached }
 	return c, got
 }
 
@@ -73,7 +73,7 @@ func TestDoctorCommandCachedReply(t *testing.T) {
 // A run that is in progress, with no earlier result, asks for a later try.
 func TestDoctorCommandRunning(t *testing.T) {
 	c, got := doctorCtx(t, "telegram:dm:1", true, time.Time{})
-	c.Deps.Doctor = func(context.Context) ([]DoctorLine, time.Time, bool) { return nil, time.Time{}, true }
+	c.Deps.Doctor = func(context.Context) ([]DoctorCheck, time.Time, bool) { return nil, time.Time{}, true }
 	run(t, c, "/doctor")
 	if r := nextReply(t, got); r.Text != "⏳ Doctor runs now. Send /doctor again in a minute." {
 		t.Fatalf("%q", r.Text)
@@ -105,7 +105,7 @@ func TestDoctorCommandGroupGoesPrivate(t *testing.T) {
 func TestDoctorCommandGroupNoPrivateSend(t *testing.T) {
 	c, got := doctorCtx(t, "telegram:-100:7", false, time.Now())
 	ran := false
-	c.Deps.Doctor = func(context.Context) ([]DoctorLine, time.Time, bool) { ran = true; return nil, time.Time{}, false }
+	c.Deps.Doctor = func(context.Context) ([]DoctorCheck, time.Time, bool) { ran = true; return nil, time.Time{}, false }
 	run(t, c, "/doctor")
 	if r := nextReply(t, got); r.Text != "Send /doctor in your private chat with the bot." {
 		t.Fatalf("%q", r.Text)
@@ -133,7 +133,7 @@ func TestDoctorCommandCLI(t *testing.T) {
 	c2, _ := cmdCtx(t, "cli:t")
 	got := make(chan string, 1)
 	c2.Reply = func(s string) { got <- s }
-	c2.Deps.Doctor = func(context.Context) ([]DoctorLine, time.Time, bool) { return doctorTestLines, time.Now(), false }
+	c2.Deps.Doctor = func(context.Context) ([]DoctorCheck, time.Time, bool) { return doctorTestLines, time.Now(), false }
 	run(t, c2, "/doctor")
 	select {
 	case s := <-got:
@@ -149,7 +149,7 @@ func TestDoctorCommandCLI(t *testing.T) {
 func TestDoctorCommandRefusesMember(t *testing.T) {
 	g, _ := gatewayWithSlowProvider(t, 0)
 	ran := false
-	g.Deps.Doctor = func(context.Context) ([]DoctorLine, time.Time, bool) { ran = true; return nil, time.Time{}, false }
+	g.Deps.Doctor = func(context.Context) ([]DoctorCheck, time.Time, bool) { ran = true; return nil, time.Time{}, false }
 	r := &replyRenderer{}
 	in := inb("telegram:dm:2", "/doctor")
 	in.Owner = false

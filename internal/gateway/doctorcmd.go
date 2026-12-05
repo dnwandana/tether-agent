@@ -7,11 +7,14 @@ import (
 	"time"
 )
 
-// DoctorLine is one doctor check for /doctor. gateway cannot import setup, so cmd/tether
-// converts each setup.Check to a DoctorLine.
-type DoctorLine struct {
-	// Status is "ok", "warn", or "fail".
-	Status, Name, Detail, Next string
+// DoctorCheck is one doctor check. Status is "ok", "warn", or "fail". Next is the action that
+// fixes a warning or a failure. setup.Check and dashboard.DoctorCheck are aliases of it. It
+// lives in gateway, because setup imports dashboard and dashboard imports gateway.
+type DoctorCheck struct {
+	Status string `json:"status"`
+	Name   string `json:"name"`
+	Detail string `json:"detail"`
+	Next   string `json:"next"`
 }
 
 // The texts of /doctor.
@@ -61,7 +64,7 @@ func cmdDoctor(ctx context.Context, c *CommandCtx, _ string) error {
 }
 
 // doctorReply returns the text of a doctor result. A cached result gets its age from now.
-func doctorReply(lines []DoctorLine, at time.Time, cached bool, now time.Time) string {
+func doctorReply(lines []DoctorCheck, at time.Time, cached bool, now time.Time) string {
 	if cached && len(lines) == 0 {
 		return doctorRunning
 	}

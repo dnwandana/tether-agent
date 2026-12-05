@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -42,7 +41,6 @@ import (
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
-	"github.com/dnwandana/tether-agent/internal/skills"
 	"github.com/dnwandana/tether-agent/internal/telegram"
 	"github.com/dnwandana/tether-agent/internal/tools"
 )
@@ -160,7 +158,7 @@ type App struct {
 	Dashboard *dashboard.Channel
 	// Doctor runs the in-process doctor for /doctor. cmd/tether sets it in the gateway role,
 	// before the first call of Gateway, so Deps copies it. Nil turns /doctor off.
-	Doctor func(ctx context.Context) ([]gateway.DoctorLine, time.Time, bool)
+	Doctor func(ctx context.Context) ([]gateway.DoctorCheck, time.Time, bool)
 	// Delegator runs the children of delegate_task.
 	Delegator *agent.Delegator
 	// Batches runs the background delegation batches. It is nil outside the gateway role,
@@ -225,204 +223,16 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 			a.Close()
 		}
 	}()
-	dotenv, err := security.LoadDotEnv(filepath.Join(dir, ".env"))
-	if err != nil {
-		return nil, err
-	}
-	cfgPath := opts.ConfigPath
-	if cfgPath == "" {
-		cfgPath = filepath.Join(dir, "config.yaml")
-	}
-	a.cfgPath = cfgPath
-	if a.Cfg, err = config.Load(cfgPath, security.EnvLookup(dotenv)); err != nil {
-		return nil, err
-	}
-	if err := security.CheckHumanOnly(a.Cfg.Approvals.HumanOnly); err != nil {
-		return nil, fmt.Errorf("config: %w", err)
-	}
-	// The gate, the goal gates, and the MCP manager read the raise list.
-	security.SetHumanOnlyRules(a.Cfg.Approvals.HumanOnly)
-	// A bound name is a secret name. ChildEnv strips it from each child.
-	security.SetBoundSecretNames(boundNames(a.Cfg))
-	for _, d := range dataDirs {
-		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
-			return nil, fmt.Errorf("app: cannot make the folder %s: %w", d, err)
+	b := &builder{a: a, opts: opts}
+	for _, step := range []func(context.Context) error{
+		b.loadConfig, b.makeDirs, b.logs, b.skillsAndPaths, b.openDB, b.providers, b.gate,
+		b.memoryAndSkills, b.checkToolsets, b.cron, b.tools, b.agent, b.delegation,
+		b.goalsAndCheckpoints,
+	} {
+		if err := step(ctx); err != nil {
+			return nil, err
 		}
 	}
-	a.Redactor = NewNamedRedactor(dotenv)
-	a.DotEnv = security.NewDotEnvStore(filepath.Join(dir, ".env"), dotenv, a.Redactor.Add)
-	if err := a.openLog(opts); err != nil {
-		return nil, err
-	}
-	a.tightenDataModes(dir)
-	if a.WorkDir, err = os.Getwd(); err != nil {
-		a.WorkDir = dir
-	}
-
-	skillsDir := filepath.Join(dir, "skills")
-	if copied, err := skills.CopyMissing(skillsDir); err != nil {
-		a.Log.Warn("bootstrap skills not copied", "dir", skillsDir, "err", err.Error())
-	} else if len(copied) > 0 {
-		a.Log.Info("bootstrap skills copied", "names", copied)
-	}
-	home, _ := os.UserHomeDir()
-	// Call it one time with the full list, because each call replaces the rules.
-	security.AddProtectedPathPatterns(security.ProtectedPaths(dir, home))
-
-	if a.DB, err = db.Open(filepath.Join(dir, "state.db")); err != nil {
-		return nil, err
-	}
-	if w := a.DB.SnapshotWarning; w != "" {
-		a.Log.Warn("db: the state.db snapshot before the migration failed", "warning", w)
-	}
-	a.tightenDBModes(dir, false)
-	a.Store = sessions.New(a.DB)
-	a.Store.Redactor = a.Redactor
-
-	a.HTTP = &http.Client{}
-	a.Models = provider.NewModelCache(a.HTTP)
-	a.Models.TTL = time.Duration(a.Cfg.Provider.ModelCacheTTLS) * time.Second
-	a.Models.ListTimeout = time.Duration(a.Cfg.Provider.ModelListTimeoutS) * time.Second
-	a.provHTTP = newProviderClient()
-	if a.Set, err = provider.FromConfig(a.Cfg, a.provHTTP, a.Log); err != nil {
-		return nil, err
-	}
-	if opts.ProviderSleep != nil {
-		a.Set.Health.Sleep = opts.ProviderSleep
-	}
-	a.Prov, a.Providers = a.Set.Default, a.Set.All
-	for _, name := range slices.Sorted(maps.Keys(a.Cfg.Providers)) {
-		if reason := a.Cfg.Providers[name].Unusable; reason != "" {
-			a.Log.Warn("provider entry is not usable", "name", name, "reason", reason)
-		}
-	}
-	aux := &sessions.AuxLog{
-		Store: a.Store,
-		// a.Agent is nil here, so the closure reads it at call time.
-		Meta: func(p provider.Provider, o provider.Result) sessions.MessageMeta { return a.Agent.Meta(p, o) },
-	}
-	a.recordUsage = func(ctx context.Context, sessionID, task string, p provider.Provider, o provider.Result) {
-		if err := aux.Record(ctx, sessionID, task, p, o); err != nil {
-			a.Log.Warn("usage: cannot record the usage of the side call", "task", task, "session", sessionID, "err", err.Error())
-		}
-	}
-	a.Gate = security.NewGate(a.Cfg.Approvals, a.DB)
-	a.Gate.SudoPasswordSet = dotenv["SUDO_PASSWORD"] != "" || os.Getenv("SUDO_PASSWORD") != ""
-	// The judge runs only in smart mode.
-	a.Gate.Judge = security.ProviderJudge{
-		Prov:    a.Prov,
-		Record:  a.recordUsage,
-		Timeout: time.Duration(a.Cfg.Approvals.SmartTimeoutS) * time.Second,
-	}
-	// model_guard runs only for an unattended send after outside content.
-	a.Gate.Guard = a.sendGuard()
-	a.Gate.SmartScriptMaxChars = a.Cfg.Approvals.SmartScriptMaxChars
-	a.Gate.Log = a.Log
-	a.Gate.Redactor = a.Redactor
-	if n, err := a.Gate.RemovedAlwaysCount(ctx); err != nil {
-		a.Log.Warn("approvals: cannot read the count of the removed Always answers", "err", err.Error())
-	} else if n > 0 {
-		a.Log.Info("approvals: the update removed the old Always answers; the gate asks again once for each command", "count", n)
-	}
-	a.Gate.InGateway = opts.Gateway
-	a.Gate.ScriptsDir = filepath.Join(dir, "scripts")
-	// The command reads and removes the Always answers of the gate of this process.
-	gateway.Register(gateway.ApprovalsCommand(a.Gate))
-	gateway.Register(gateway.ModeCommand(a.Gate))
-	gateway.Register(gateway.SecretsCommand(a.secretsDeps()))
-	// CLI.Run attaches the prompt to the REPL input. With no CLI, a question gets no answer.
-	a.CLIAsk = &gateway.CLIAsk{Save: a.SaveSecret}
-	a.Prices = pricing.NewService(a.Cfg, filepath.Join(dir, "cache"), a.HTTP, a.DB, a.Log)
-	if a.Memory, err = memory.Open(filepath.Join(dir, "memory"), a.Cfg.Memory.MemoryCharLimit, a.Cfg.Memory.UserCharLimit, a.Cfg.Memory.RulesCharLimit); err != nil {
-		return nil, err
-	}
-	a.Learn = a.newLearn(skillsDir)
-	a.Memory.History = a.Learn.History
-	a.Memory.Threat = memoryThreatText
-	a.Memory.EntryMaxChars = a.Cfg.Memory.EntryMaxChars
-	a.Memory.LockWait = time.Duration(a.Cfg.Memory.LockWaitS) * time.Second
-	a.Memory.ReadMaxChars = a.Cfg.Memory.ReadMaxChars
-	a.Memory.SearchMaxHits = a.Cfg.Memory.SearchMaxHits
-	a.Skills = &tools.SkillCatalog{Dir: skillsDir, External: a.Cfg.Skills.ExternalDirs, Guard: a.Cfg.Skills.Guard}
-	mcpServers := make([]string, 0, len(a.Cfg.MCP.Servers))
-	for name := range a.Cfg.MCP.Servers {
-		mcpServers = append(mcpServers, name)
-	}
-	// The config package cannot check the names, because the toolset names are in tools.
-	for _, key := range slices.Sorted(maps.Keys(a.Cfg.Toolsets)) {
-		for _, name := range a.Cfg.Toolsets[key] {
-			if !tools.ValidToolset(name, mcpServers) {
-				return nil, fmt.Errorf("config: toolsets.%s: unknown toolset %q", key, name)
-			}
-		}
-	}
-	a.Cron = &cron.Store{DB: a.DB, Loc: time.Local,
-		RunHistory: a.Cfg.Cron.RunHistory, FailStreakLimit: a.Cfg.Cron.FailStreakLimit, Redact: a.Redactor.Redact,
-		IsPrivate:    a.isPrivateTarget,
-		ValidToolset: func(s string) bool { return tools.ValidToolset(s, mcpServers) }}
-	if opts.Gateway {
-		a.Sched = a.newScheduler()
-	}
-	// The chat role has no scheduler: Run now in /jobs makes the job due, and the gateway runs it.
-	var jobsRunNow func(context.Context, string) error
-	if a.Sched != nil {
-		jobsRunNow = a.Sched.RunNow
-	}
-	gateway.Register(gateway.JobsCommand(a.Cron, jobsRunNow))
-	gateway.Register(gateway.BriefCommand(a.briefText))
-
-	a.Registry = tools.NewRegistry()
-	a.gatewayRole = opts.Gateway
-	a.Procs = tools.NewProcRegistry()
-	a.Procs.Keep = time.Duration(a.Cfg.Terminal.ProcessKeepS) * time.Second
-	a.Handles = security.NewHandles()
-	a.registerTools(opts.Gateway)
-	a.startMCP(ctx, cfgPath)
-	if opts.Gateway {
-		// Only the gateway can restart itself. The chat role has no /restart.
-		drain := time.Duration(a.Cfg.Agent.RestartDrainTimeoutS) * time.Second
-		gateway.Register(gateway.RestartCommand(a.requestRestart, drain))
-	}
-
-	a.Agent = &agent.Agent{
-		Prov:           a.Prov,
-		Providers:      a.Providers,
-		Chains:         a.Set,
-		Tools:          a.Registry,
-		Store:          a.Store,
-		DB:             a.DB,
-		Cfg:            a.Cfg,
-		Log:            a.Log,
-		SpillDir:       filepath.Join(dir, "cache", "spill"),
-		Redactor:       a.Redactor,
-		Handles:        a.Handles,
-		BeforeToolText: func() { a.DotEnv.Refresh() },
-		Prices:         a.Prices,
-		Memory:         a.Memory,
-		Skills:         a.Skills,
-		WorkDir:        a.WorkDir,
-		MediaInbox:     filepath.Join(dir, "cache", "media"),
-		Compactor:      &ctxmgr.Compactor{Store: a.Store, DB: a.DB, Cfg: a.Cfg.Context, Log: a.Log},
-	}
-	// The frozen system prompt of each session. A /reload-mcp changes the MCP
-	// generation, so the prompt is rebuilt.
-	a.Agent.MCPGen = a.MCP.Generation
-	a.Agent.Prompts = agent.NewPromptCache(a.Agent.SessionPrompt)
-	a.Agent.Notices = a.Learn.Notices
-	// A compaction starts a review of the part that the summary replaces.
-	a.Agent.Compactor.OnCompact = a.Agent.ReviewOnCompaction
-	// The compaction summary records its usage in an aux session.
-	a.Agent.Compactor.Record = a.recordUsage
-	// The chat type and the topic of a Telegram session go into its system prompt.
-	a.Agent.ChatInfo = telegram.ChatInfo(a.Cfg.Telegram, telegram.User{})
-	a.startACP(ctx, opts.Version)
-	a.registerDelegation(opts.Gateway)
-	// The open items of the todo list go to the end of a compaction summary.
-	a.Agent.Compactor.Todo = a.todoSnapshot
-	a.Goals = goals.NewManager(a.goalDeps())
-	// A process exit can lift the barrier of a goal that waits on that process.
-	a.Procs.OnExit(func(sessionID string, _ int) { a.wakeGoal(context.Background(), sessionID) })
-	a.setupCheckpoints(home)
 	return a, nil
 }
 

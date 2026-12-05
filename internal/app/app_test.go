@@ -600,9 +600,9 @@ func TestDepsCopiesDoctor(t *testing.T) {
 	if a.Deps().Doctor != nil {
 		t.Fatal("no doctor by default")
 	}
-	want := []gateway.DoctorLine{{Status: "ok", Name: "config", Detail: "loads"}}
+	want := []gateway.DoctorCheck{{Status: "ok", Name: "config", Detail: "loads"}}
 	at := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
-	a.Doctor = func(context.Context) ([]gateway.DoctorLine, time.Time, bool) { return want, at, true }
+	a.Doctor = func(context.Context) ([]gateway.DoctorCheck, time.Time, bool) { return want, at, true }
 	d := a.Deps()
 	if d.Doctor == nil {
 		t.Fatal("Deps must copy the doctor")

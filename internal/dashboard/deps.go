@@ -9,6 +9,7 @@ import (
 
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/gateway"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 )
 
@@ -40,12 +41,7 @@ type Deps struct {
 type Routes interface{ Register(mux *http.ServeMux) }
 
 // DoctorCheck is one line of the doctor. Status is ok, warn, or fail.
-type DoctorCheck struct {
-	Status string `json:"status"`
-	Name   string `json:"name"`
-	Detail string `json:"detail"`
-	Next   string `json:"next"`
-}
+type DoctorCheck = gateway.DoctorCheck
 
 // UpdateInfo is the result of an update check. Writable is false when this user cannot
 // replace the binary at Path.

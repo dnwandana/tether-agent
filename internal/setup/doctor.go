@@ -28,6 +28,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/dashboard"
 	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/gateway"
 	"github.com/dnwandana/tether-agent/internal/hostos"
 	"github.com/dnwandana/tether-agent/internal/mcp"
 	"github.com/dnwandana/tether-agent/internal/memory"
@@ -76,12 +77,7 @@ func secondsOr(n int, def time.Duration) time.Duration {
 
 // Check is the result of one doctor check. Next is the action that fixes a warning or a
 // failure.
-type Check struct {
-	Name   string
-	Status string
-	Detail string
-	Next   string
-}
+type Check = gateway.DoctorCheck
 
 // Doctor checks the install: the config, .env, the providers, Telegram, state.db, the host
 // programs, the pending Telegram updates, the systemd unit, the user of the gateway, the MCP servers, the disk, the data folder

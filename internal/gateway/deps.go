@@ -76,7 +76,7 @@ type Deps struct {
 	// the time of the run, and cached true when the result is the one of an earlier run.
 	// cmd/tether sets it in the gateway role. Nil makes /doctor reply that doctor is not
 	// available.
-	Doctor func(ctx context.Context) (lines []DoctorLine, at time.Time, cached bool)
+	Doctor func(ctx context.Context) (checks []DoctorCheck, at time.Time, cached bool)
 	// TurnAnswered runs after each turn that ends with a reply, after the reply goes out. The
 	// app sets it to end the probation of an update. Nil does nothing.
 	TurnAnswered func()
