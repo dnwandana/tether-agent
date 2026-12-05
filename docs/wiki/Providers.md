@@ -79,8 +79,8 @@ A preset is a known endpoint. An entry with `preset` needs only a `model`. These
 | Moonshot | `moonshot` | `openai` | `https://api.moonshot.ai/v1` | `MOONSHOT_API_KEY` |
 | Ollama | `ollama-cloud` | `openai` | `https://ollama.com/v1` | `OLLAMA_API_KEY` |
 | OpenAI | `openai` | `responses` | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
-| OpenCode Go | `opencode-go` | by model | `https://opencode.ai/inference/go` | `OPENCODE_GO_API_KEY` |
-| OpenCode Zen | `opencode-zen` | by model | `https://opencode.ai/inference` | `OPENCODE_ZEN_API_KEY` |
+| OpenCode, Go | `opencode-go` | by model | `https://opencode.ai/inference/go` | `OPENCODE_GO_API_KEY` |
+| OpenCode, Zen | `opencode-zen` | by model | `https://opencode.ai/inference` | `OPENCODE_ZEN_API_KEY` |
 | OpenRouter | `openrouter` | `openai` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
 | xAI | `xai` | `responses` | `https://api.x.ai/v1` | `XAI_API_KEY` |
 | Z.AI, Pay as you go | `zai` | `openai` | `https://api.z.ai/api/paas/v4` | `ZAI_API_KEY` |
@@ -179,6 +179,9 @@ its own key env:
 
 Create a Console key (`oc_sk_…`) with the permission `Restricted` and only
 `Models: Request`. Set an expiry if you can.
+
+The wizard shows one item, OpenCode, and asks `Plan`: Go or Zen. An OpenCode model ID has no
+`/`, for example `deepseek-v4.1-flash`. The wizard refuses an ID with `/`.
 
 One entry reaches models of all three wire formats. The preset picks the wire format, the
 path, the effort style, and the quirks of each model from a route table. The first row that
@@ -296,12 +299,11 @@ alphabetical order, and Custom is the last item:
 5. Moonshot
 6. Ollama. This preset is Ollama Cloud, and it needs `OLLAMA_API_KEY`.
 7. OpenAI
-8. OpenCode Go. It needs `OPENCODE_GO_API_KEY`.
-9. OpenCode Zen. It needs `OPENCODE_ZEN_API_KEY`.
-10. OpenRouter
-11. xAI
-12. Z.AI. A second question, `Plan`, gives `Pay as you go` or `Coding Plan`.
-13. Custom
+8. OpenCode. A second question, `Plan`, gives `Go` (it needs `OPENCODE_GO_API_KEY`) or `Zen` (it needs `OPENCODE_ZEN_API_KEY`).
+9. OpenRouter
+10. xAI
+11. Z.AI. A second question, `Plan`, gives `Pay as you go` or `Coding Plan`.
+12. Custom
 
 For a preset, the wizard asks for the API key and the model. Before the model question, the
 wizard shows the model list of the provider. Refer to [The model list](#the-model-list). For a
@@ -385,8 +387,10 @@ these are true:
 2. Its `api` has `chat-completions`, `responses`, or `messages`. This removes the Gemini
    models and the embedding models. When the item has no `api`, the ID does not start with
    `gemini-`.
-3. Its `cost` has an input price or an output price above 0. This removes the free models.
-   When the item has no `cost`, the ID does not end in `-free` and is not `big-pickle`.
+3. Its `cost` has an input price or an output price above 0 (`cost.text.input.price` and
+   `cost.text.output.price`). This removes the free models. When the list gives no price
+   that Tether Agent can read, the ID does not end in `-free`, is not `big-pickle`, and does
+   not contain `contributor`. The Go Contributor models train on the conversation.
 4. The ID is not a model that cannot chat. Refer to
    [Models that cannot chat](#models-that-cannot-chat).
 
@@ -396,6 +400,14 @@ show the model. The log then shows one warning for each list call:
 The warning tells that OpenCode changed the API of a model. The list keeps the order of
 OpenCode, in one group. Another OpenCode entry, for example on a proxy URL, uses the usual
 list.
+
+When the list sends a `cost` that Tether Agent cannot read, the log shows one warning for
+each list call:
+`provider <name>: OpenCode sent a cost that Tether Agent cannot read, for example for <id>. The list uses the ID rules.`
+The warning tells that OpenCode changed the shape of the price. The ID rules of rule 3 then
+apply. An item with no `cost` gives no warning, because OpenCode sends no `cost` when its
+price data is not available. An item that is not a chat model, for example an image model,
+also gives no warning. Its price has another shape, and the list drops the item.
 
 ### Models that cannot chat
 

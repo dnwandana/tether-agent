@@ -66,8 +66,8 @@ ignores the key, and `tether doctor` gives a warning for it.
 | Moonshot | `moonshot` | `openai` | `https://api.moonshot.ai/v1` | `MOONSHOT_API_KEY` | `reasoning_content` |
 | Ollama | `ollama-cloud` | `openai` | `https://ollama.com/v1` | `OLLAMA_API_KEY` | none |
 | OpenAI | `openai` | `responses` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | `prompt_cache_key` |
-| OpenCode Go | `opencode-go` | by model (see Providers) | `https://opencode.ai/inference/go` | `OPENCODE_GO_API_KEY` | `opencode_session` |
-| OpenCode Zen | `opencode-zen` | by model (see Providers) | `https://opencode.ai/inference` | `OPENCODE_ZEN_API_KEY` | `opencode_session` |
+| OpenCode, Go | `opencode-go` | by model (see Providers) | `https://opencode.ai/inference/go` | `OPENCODE_GO_API_KEY` | `opencode_session` |
+| OpenCode, Zen | `opencode-zen` | by model (see Providers) | `https://opencode.ai/inference` | `OPENCODE_ZEN_API_KEY` | `opencode_session` |
 | OpenRouter | `openrouter` | `openai` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `openrouter_headers` |
 | xAI | `xai` | `responses` | `https://api.x.ai/v1` | `XAI_API_KEY` | `conv_id_header`, `prompt_cache_key` |
 | Z.AI, Pay as you go | `zai` | `openai` | `https://api.z.ai/api/paas/v4` | `ZAI_API_KEY` | `reasoning_content`, `keep_thinking` |

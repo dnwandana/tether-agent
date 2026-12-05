@@ -518,7 +518,9 @@ path to the base URL:
 2. Use a preset if one exists for your provider. A preset sets the wire format and the base
    URL for you.
 3. For a custom entry, correct `format`, `base_url`, and `model` in `config.yaml`.
-4. Run `tether doctor`.
+4. For OpenCode, the model ID has no vendor part. Use `deepseek-v4.1-flash`, not
+   `deepseek/deepseek-v4.1-flash-1017`.
+5. Run `tether doctor`.
 
 An HTTP 404 or a usual HTTP 400 does not start the fallback chain. The same request fails on
 each provider, so the error goes to the chat at once. An HTTP 400 about a credit balance or a
@@ -531,7 +533,8 @@ The wizard shows `The model list is not available: <cause>.` `/model <provider>`
 
 **Cause:** the list call to the provider failed. The cause line tells you why:
 
-- `HTTP 401` or `HTTP 403`: the key is wrong or missing.
+- `HTTP 401` or `HTTP 403`: the key is wrong or missing. For OpenCode Go, the key must come
+  from a workspace with an active Go plan.
 - `HTTP 404`: the provider has no model list, or the base URL is wrong.
 - `HTTP 5xx`, for example `HTTP 503`: the server of the provider failed.
 - `no connection`: the host cannot be reached, for example because of a wrong base URL or a
@@ -541,7 +544,8 @@ The wizard shows `The model list is not available: <cause>.` `/model <provider>`
 
 **Fix:**
 
-1. In the wizard, type the model ID. The wizard accepts each ID, and the test call checks it.
+1. In the wizard, type the model ID. The wizard accepts each ID, except an OpenCode ID with
+   `/`. The test call checks the ID.
 2. In a chat, send `/model <provider>:<model>`.
 3. When the entry has a model in `config.yaml`, use that model. In Telegram, tap
    `Use <model>`. In the CLI, send `/model <provider> config`.

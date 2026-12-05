@@ -129,23 +129,23 @@ alphabetical order, and Custom is the last item:
    5) Moonshot
    6) Ollama
    7) OpenAI
-   8) OpenCode Go
-   9) OpenCode Zen
-  10) OpenRouter
-  11) xAI
-  12) Z.AI
-  13) Custom
+   8) OpenCode
+   9) OpenRouter
+  10) xAI
+  11) Z.AI
+  12) Custom
 Provider [1]:
 ```
 
-One item of the menu asks a second question:
+Two items of the menu ask a second question:
 
 | Item | Question | Choices |
 |---|---|---|
+| OpenCode | `Plan [1]:` | `1) Go` (preset `opencode-go`), `2) Zen` (preset `opencode-zen`) |
 | Z.AI | `Plan [1]:` | `1) Pay as you go` (preset `zai`), `2) Coding Plan` (preset `zai-coding`) |
 
 On a second run, the default is the current preset. If the entry has no preset, the default
-is `13) Custom`.
+is `12) Custom`.
 
 #### A preset
 
@@ -165,8 +165,8 @@ asks only two questions:
 | Moonshot | `MOONSHOT_API_KEY` |
 | Ollama (Ollama Cloud) | `OLLAMA_API_KEY` |
 | OpenAI | `OPENAI_API_KEY` |
-| OpenCode Go | `OPENCODE_GO_API_KEY` |
-| OpenCode Zen | `OPENCODE_ZEN_API_KEY` |
+| OpenCode, Go | `OPENCODE_GO_API_KEY` |
+| OpenCode, Zen | `OPENCODE_ZEN_API_KEY` |
 | OpenRouter | `OPENROUTER_API_KEY` |
 | xAI | `XAI_API_KEY` |
 | Z.AI (both plans) | `ZAI_API_KEY` |
@@ -239,8 +239,9 @@ Type a number, a text to filter the list, or a model ID.
 Model [deepseek-v4-pro]:
 ```
 
-- The name after `Models of` is the provider of the preset. A custom entry shows its base URL,
-  for example `Models of https://llm.example.com/v1:`.
+- The name after `Models of` is the provider of the preset, and its plan when the provider has
+  two plans, for example `Models of OpenCode Go:`. A custom entry shows its base URL, for
+  example `Models of https://llm.example.com/v1:`.
 - The question has a default only on a second run. The default is the current model of the
   entry. When you change the entry from one preset to another preset, the wizard clears the
   model, so the question has no default. A new entry has no default.
@@ -265,6 +266,9 @@ Type a number, a text to search, or a model ID.
 Model:
 ```
 
+An OpenCode model ID has no vendor part, for example `deepseek-v4.1-flash`. The wizard
+refuses an OpenCode ID with `/`.
+
 Type one of these answers at the `Model` question:
 
 | Answer | Result |
@@ -285,9 +289,9 @@ The model list is not available: HTTP 404.
 Model:
 ```
 
-Type the model ID of your provider. The wizard accepts each ID, and the test call checks it. On
-a second run, the current model is the default. When the test call fails, the second try gets
-the model list again. Refer to
+Type the model ID of your provider. The wizard accepts each ID, except an OpenCode ID with
+`/`. The test call checks the ID. On a second run, the current model is the default. When the
+test call fails, the second try gets the model list again. Refer to
 [Troubleshooting](Troubleshooting#the-wizard-or-model-shows-no-model-list).
 
 #### The test call

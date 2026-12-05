@@ -165,7 +165,7 @@ message. `/model` does not change `config.yaml`.
 - An unknown provider entry gets a reply with the list of provider entries.
 - An entry is not usable when it has no API key or no `model`. Its button has the ⚠️ mark.
   On the CLI, its label has `not usable` in the brackets, for example
-  `zai (Z.AI, not usable)`. Each `/model <provider>` form for the entry shows the cause, for
+  `zai (Z.AI Coding Plan, not usable)`. Each `/model <provider>` form for the entry shows the cause, for
   example `⚠️ **zai is not usable**`, and changes nothing.
 - When the stored model of the session names an entry that is not usable, `/model` shows a
   ⚠️ line, for example `⚠️ zai has no API key, so calls go to primary.` The calls go to the
