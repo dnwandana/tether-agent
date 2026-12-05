@@ -288,7 +288,11 @@ func (c *CLI) runTurn(ctx context.Context, turn cliTurnFunc, sess *sessions.Sess
 	}
 	if err != nil && ctx.Err() == nil {
 		c.logger().Error("turn failed", "session", sess.ID, "err", err.Error())
-		fmt.Fprintf(c.Out, "error: %v\n", err)
+		if text, ok := agent.QuotaFailText(err, time.Now()); ok {
+			fmt.Fprintln(c.Out, text)
+		} else {
+			fmt.Fprintf(c.Out, "error: %v\n", err)
+		}
 	}
 	return res, false, err
 }

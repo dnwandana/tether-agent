@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -173,5 +174,41 @@ func TestRunTurnClearsParentNotify(t *testing.T) {
 	}
 	if got := quotaNotices(sink); len(got) != 1 {
 		t.Fatalf("the notice stays pending for the next chat turn: %q", sink.notices)
+	}
+}
+
+func TestQuotaFailText(t *testing.T) {
+	wib := time.FixedZone("WIB", 7*3600)
+	now := time.Date(2026, 12, 5, 9, 0, 0, 0, wib)
+	classed := func(entry string, c provider.Class, reset time.Time) *provider.ClassedError {
+		return &provider.ClassedError{Entry: entry, Class: c, ResetAt: reset,
+			Err: fmt.Errorf("provider %s: %w: %w", entry, provider.ErrBeforeFirstByte, &provider.HTTPStatusError{Code: 429})}
+	}
+	wrap := func(errs ...error) error {
+		return fmt.Errorf("agent: the model call to primary failed: %w", errors.Join(errs...))
+	}
+	cases := []struct {
+		name string
+		err  error
+		want string
+		ok   bool
+	}{
+		// 11:30 UTC is 18:30 WIB. The text uses the zone of now.
+		{"reset today", wrap(classed("primary", provider.ClassQuota, time.Date(2026, 12, 5, 11, 30, 0, 0, time.UTC))),
+			"⚠️ The quota of `primary` is used up. It resets at 18:30 WIB. Add a fallback entry to keep working until then.", true},
+		{"reset another day", wrap(classed("primary", provider.ClassQuota, time.Date(2026, 12, 6, 2, 0, 0, 0, time.UTC))),
+			"⚠️ The quota of `primary` is used up. It resets at Sun 6 Dec 09:00 WIB. Add a fallback entry to keep working until then.", true},
+		{"reset not known", wrap(classed("primary", provider.ClassQuota, time.Time{})),
+			"⚠️ The quota of `primary` is used up. The reset time is not known. Add a fallback entry to keep working until then.", true},
+		{"quota and another entry", wrap(classed("primary", provider.ClassQuota, time.Time{}), classed("openrouter", provider.ClassRetry, time.Time{})), "", false},
+		{"not a quota", wrap(classed("primary", provider.ClassRetry, time.Time{})), "", false},
+		{"plain error", errors.New("boom"), "", false},
+		{"nil", nil, "", false},
+	}
+	for _, c := range cases {
+		got, ok := QuotaFailText(c.err, now)
+		if got != c.want || ok != c.ok {
+			t.Errorf("%s:\ngot  %q %v\nwant %q %v", c.name, got, ok, c.want, c.ok)
+		}
 	}
 }

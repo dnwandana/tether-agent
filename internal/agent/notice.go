@@ -28,6 +28,13 @@ const NoteQuotaUsedUp = "⚠️ The quota of `%s` is used up. It resets at %s. U
 // are the entry, the next entry, the model of the next entry, and the entry again.
 const NoteQuotaUnknown = "⚠️ The quota of `%s` is used up. The reset time is not known. The calls go to `%s` (`%s`) until `%s` works again."
 
+// NoteQuotaAlone is the reply of a turn that failed because the quota of the only usable
+// entry is used up, with a known reset time. The values are the entry and the reset time.
+const NoteQuotaAlone = "⚠️ The quota of `%s` is used up. It resets at %s. Add a fallback entry to keep working until then."
+
+// NoteQuotaAloneUnknown is NoteQuotaAlone with no known reset time. The value is the entry.
+const NoteQuotaAloneUnknown = "⚠️ The quota of `%s` is used up. The reset time is not known. Add a fallback entry to keep working until then."
+
 // noticeText returns the text of a chain notice, or "" when the notice has no text.
 func noticeText(n provider.Notice, now time.Time) string {
 	switch n.Kind {
@@ -54,6 +61,20 @@ func resetText(at, now time.Time) string {
 		return at.Format("15:04 MST")
 	}
 	return at.Format("Mon 2 Jan 15:04 MST")
+}
+
+// QuotaFailText returns the reply of a turn that failed because the quota of one entry is
+// used up (provider.QuotaOf). The reset time is in the zone of now. ok is false for another
+// error, and then the reply keeps the raw error.
+func QuotaFailText(err error, now time.Time) (string, bool) {
+	entry, resetAt, ok := provider.QuotaOf(err)
+	if !ok {
+		return "", false
+	}
+	if resetAt.IsZero() {
+		return fmt.Sprintf(NoteQuotaAloneUnknown, entry), true
+	}
+	return fmt.Sprintf(NoteQuotaAlone, entry, resetText(resetAt, now)), true
 }
 
 // liveNotices reports whether the model calls of the turn send notices to the sink. A turn of

@@ -1,0 +1,66 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+
+	"github.com/dnwandana/tether-agent/internal/agent"
+	"github.com/dnwandana/tether-agent/internal/provider"
+	"github.com/dnwandana/tether-agent/internal/sessions"
+)
+
+// quotaFailure returns the error of a chain with one entry whose quota is used up, with no
+// known reset time.
+func quotaFailure() error {
+	return errors.Join(&provider.ClassedError{Entry: "primary", Class: provider.ClassQuota,
+		Err: fmt.Errorf("provider primary: %w: %w: %s", provider.ErrBeforeFirstByte, &provider.HTTPStatusError{Code: 429},
+			`{"type":"error","error":{"type":"GoUsageLimitError","message":"Go usage limit exceeded"}}`)})
+}
+
+// A failed turn with a used-up quota shows the quota text. The turn end keeps the raw error
+// for the log. Another error keeps its raw text.
+func TestQuotaFailReplyInGateway(t *testing.T) {
+	ctx := context.Background()
+	fp := &fakeProv{script: []step{{err: quotaFailure()}, {err: errors.New("provider down")}}}
+	g := &Gateway{Deps: testDeps(t, fp)}
+	f := &recFactory{}
+
+	end := g.turn(ctx, &pendingTurn{in: inb("k1", "hi"), newRenderer: f.new})
+	if end.err == nil || !strings.Contains(end.err.Error(), "GoUsageLimitError") {
+		t.Fatal(end.err)
+	}
+	want := fmt.Sprintf(agent.NoteQuotaAloneUnknown, "primary")
+	if r := f.list[0]; r.err == nil || r.err.Error() != want || !errors.Is(r.err, provider.ErrBeforeFirstByte) {
+		t.Fatalf("%v", r.err)
+	}
+
+	end = g.turn(ctx, &pendingTurn{in: inb("k1", "again"), newRenderer: f.new})
+	if r := f.list[1]; end.err == nil || r.err == nil || !strings.Contains(r.err.Error(), "provider down") {
+		t.Fatalf("%v", r.err)
+	}
+}
+
+// The CLI prints the quota text in place of "error: <raw error>".
+func TestQuotaFailReplyInCLI(t *testing.T) {
+	var out bytes.Buffer
+	c := &CLI{In: strings.NewReader("hi\nagain\n"), Out: &out, Store: sessions.New(openTestDB(t)), Key: "cli:test",
+		Turn: func(_ context.Context, _ *sessions.Session, text string, _ io.Writer) (agent.TurnResult, error) {
+			if text == "hi" {
+				return agent.TurnResult{}, fmt.Errorf("agent: the model call to primary failed: %w", quotaFailure())
+			}
+			return agent.TurnResult{}, errors.New("provider down")
+		}}
+	if err := c.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	want := fmt.Sprintf(agent.NoteQuotaAloneUnknown, "primary") + "\n"
+	if !strings.Contains(got, want) || strings.Contains(got, "GoUsageLimitError") || !strings.Contains(got, "error: provider down\n") {
+		t.Fatalf("%q", got)
+	}
+}

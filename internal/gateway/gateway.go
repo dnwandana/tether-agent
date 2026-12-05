@@ -968,7 +968,11 @@ func (g *Gateway) turn(ctx context.Context, p *pendingTurn) (end turnEnd) {
 	// The renderer sends the files of the MEDIA tags. A TTS file goes out also when the
 	// model left out its tag (Hermes _collect_auto_append_media_tags).
 	final := agent.AppendMediaTags(res.Final, res.Media)
-	r.Done(final, err)
+	doneErr := err
+	if text, ok := agent.QuotaFailText(err, time.Now()); ok {
+		doneErr = &replyError{text: text, err: err}
+	}
+	r.Done(final, doneErr)
 	if err == nil && final != "" && g.Deps.TurnAnswered != nil {
 		g.Deps.TurnAnswered()
 	}
@@ -976,6 +980,16 @@ func (g *Gateway) turn(ctx context.Context, p *pendingTurn) (end turnEnd) {
 	releaseCards()
 	return end
 }
+
+// replyError shows text in the reply of a failed turn in place of the text of err. It wraps
+// err, so the renderers still see a failed turn and errors.Is still works.
+type replyError struct {
+	text string
+	err  error
+}
+
+func (e *replyError) Error() string { return e.text }
+func (e *replyError) Unwrap() error { return e.err }
 
 // sendCard sends a change line or a change card of a turn. A line has no buttons and goes
 // out with no sound. A card with a notices row gets buttons. In a Telegram group that has a
