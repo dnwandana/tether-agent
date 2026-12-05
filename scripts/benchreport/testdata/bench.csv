@@ -1,0 +1,38 @@
+goos: linux
+goarch: amd64
+pkg: github.com/dnwandana/tether-agent/internal/agent
+"cpu: Test CPU 9000, 24 cores"
+,before/go.txt,,after/go.txt,,,
+,sec/op,CI,sec/op,CI,vs base,P
+Turn20Rounds-24,0.0412,2%,0.0105,1%,-74.51%,p=0.000 n=10
+geomean,0.0412,,0.0105,,-74.51%,
+
+,before/go.txt,,after/go.txt,,,
+,rows/turn,CI,rows/turn,CI,vs base,P
+Turn20Rounds-24,20210,0%,1030,0%,-94.90%,p=0.000 n=10
+geomean,20210,,1030,,-94.90%,
+
+pkg: github.com/dnwandana/tether-agent/internal/sessions
+,before/go.txt,,after/go.txt,,,
+,sec/op,CI,sec/op,CI,vs base,P
+Append/tool-24,0.0081,3%,0.0042,2%,-48.15%,p=0.000 n=10
+Append/assistant-24,0.008,2%,0.00825,2%,+3.13%,p=0.011 n=10
+geomean,0.00806,,0.00589,,-26.92%,
+
+,before/go.txt,,after/go.txt,,,
+,B/op,CI,B/op,CI,vs base,P
+Append/tool-24,5120,0%,5120,0%,~,p=1.000 n=10
+Append/assistant-24,2048,0%,2048,0%,0.00%,p=1.000 n=10
+geomean,3238.2,,3238.2,,+0.00%,
+
+pkg: github.com/dnwandana/tether-agent/internal/app
+,before/go.txt,,after/go.txt,,,
+,B-kept,CI,B-kept,CI,vs base,P
+ImageMemoryKept-24,3.3554432e+07,4%,1.2e+06,30%,-96.42%,p=0.000 n=10
+geomean,3.3554432e+07,,1.2e+06,,-96.42%,
+
+pkg: github.com/dnwandana/tether-agent/internal/tools
+,before/go.txt,,after/go.txt,,,
+,allocs/op,CI,allocs/op,CI,vs base,P
+TerminalLargeOutput/capture-24,0,0%,0,0%,?,p=1.000 n=10
+geomean,,,,,?,

@@ -12,6 +12,10 @@
 #   SOAK_MAX_RSS_KB the RSS limit in KiB (default: 40960, that is 40 MB)
 #   SOAK_MAX_GOROUTINE_GROWTH the goroutine growth limit (default: 10)
 #   SOAK_KEEP=1     keep the work folder after the run
+#   SOAK_FAKE_BIN   the path of a built scripts/soakfake binary. The script
+#                   uses it and does not build one. The benchmark scripts set
+#                   it, so no build of the fake servers runs inside the memory
+#                   limit of a benchmark profile.
 #
 # The script fails when a sample has an RSS above the limit, when the last
 # goroutine count is more than the limit above the first one, or when the
@@ -59,9 +63,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "soak: build the fake servers"
-(cd "$root" && CGO_ENABLED=0 go build -o "$work/soakfake" ./scripts/soakfake)
-"$work/soakfake" -ready "$work/ready.env" -msg-every "$msg_every" 2>"$work/soakfake.log" &
+fake_bin="$work/soakfake"
+if [ -n "${SOAK_FAKE_BIN:-}" ]; then
+	fake_bin="$SOAK_FAKE_BIN"
+	echo "soak: use the fake servers in $fake_bin"
+else
+	echo "soak: build the fake servers"
+	(cd "$root" && CGO_ENABLED=0 go build -o "$fake_bin" ./scripts/soakfake)
+fi
+"$fake_bin" -ready "$work/ready.env" -msg-every "$msg_every" 2>"$work/soakfake.log" &
 fake_pid=$!
 for _ in $(seq 1 100); do
 	[ -f "$work/ready.env" ] && break

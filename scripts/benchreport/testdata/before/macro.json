@@ -1,0 +1,1 @@
+{"code": "bfbab0e + harness", "go": "go1.26.0", "cpu": "Test CPU 9000", "cores": 24, "gomaxprocs": 24, "goos": "linux", "goarch": "amd64", "kernel": "Linux 6.6.87", "web_source_hash": "aaa111", "suite_wall_s": 227.0, "suite_cpu_s": 78.0, "startup_version_ms": 4.2, "startup_chat_ms": 38.5, "soak_max_rss_kib": 42100, "soak_failed": true, "binary_bytes": 32400000}

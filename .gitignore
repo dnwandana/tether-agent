@@ -13,8 +13,12 @@ CLAUDE.local.md
 # Build output
 /bin/
 /dist/
-# "go build ./cmd/tether" writes the binary to the repo root.
+# "go build ./cmd/tether" writes the binary to the repo root, and "go build" in cmd/tether
+# writes it there.
 /tether
+/cmd/tether/tether
+# The raw benchmark data of each profile. docs/BENCHMARKS.md is the tracked report.
+/docs/benchmarks/
 
 # The npm packages and the Vitest coverage output of the web dashboard.
 node_modules/

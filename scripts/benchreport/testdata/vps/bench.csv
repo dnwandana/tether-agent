@@ -1,0 +1,14 @@
+goos: linux
+goarch: amd64
+pkg: github.com/dnwandana/tether-agent/internal/agent
+"cpu: Test CPU 9000"
+,before/go.txt,,after/go.txt,,,
+,sec/op,CI,sec/op,CI,vs base,P
+Turn20Rounds-2,0.0824,2%,0.021,1%,-74.51%,p=0.000 n=10
+geomean,0.0824,,0.021,,-74.51%,
+
+pkg: github.com/dnwandana/tether-agent/internal/telegram
+,before/go.txt,,after/go.txt,,,
+,sec/op,CI,sec/op,CI,vs base,P
+StreamDelta100KB/paced-2,67.6,1%,67.5,1%,~,p=0.739 n=9+10
+geomean,67.6,,67.5,,-0.15%,

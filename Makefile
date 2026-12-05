@@ -13,7 +13,7 @@ ifeq ($(STATICCHECK),)
 STATICCHECK := go run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION)
 endif
 
-.PHONY: build test test-race lint cross test-release fuzz startup-check soak web web-test web-lint web-format
+.PHONY: build test test-race lint cross test-release fuzz startup-check soak bench bench-harness bench-compare bench-report bench-profiles web web-test web-lint web-format
 
 # The fuzz targets, as <package>:<target>. "make fuzz" runs each one for
 # FUZZTIME. A failing input goes to testdata/fuzz/ in its package. The target
@@ -118,3 +118,51 @@ startup-check:
 
 soak:
 	bash scripts/soak.sh $(SOAK_MINUTES)
+
+# The benchmark profile: the cores and the RAM of each measured run. "make bench-profiles"
+# shows the profiles. scripts/bench-profile.sh holds the same default, and
+# scripts/bench_compare_test.sh checks that the two values are equal.
+BENCH_PROFILE ?= vps-2c4g
+export BENCH_PROFILE
+# The folder for one side of a run. "make bench" needs it.
+BENCH_OUT ?=
+# The commit of the "before" side of "make bench-compare".
+BENCH_BASE ?= bfbab0e
+# The folder that holds the before and after results of the profile.
+BENCH_ROOT ?= docs/benchmarks/$(BENCH_PROFILE)
+# golang.org/x/perf has no version tags, so the pin is a pseudo-version that is 14 days
+# old or older. It runs with "go run" and does not go into go.mod or into the binary.
+BENCHSTAT_VERSION ?= v0.0.0-20261117185222-4febdb082b2c
+# The folder of the two production files that the "before" side needs.
+BENCH_HARNESS_DIR := $(shell go env GOCACHE)/../tether-bench/harness-$(BENCH_BASE)
+
+# One side only: the Go benchmarks and the whole-program numbers. Each bench recipe checks
+# the profile name first, so a typo stops before make puts the name in a path.
+bench:
+	@bash scripts/bench-profile.sh facts "$(BENCH_PROFILE)" >/dev/null
+	@test -n "$(BENCH_OUT)" || { echo "bench: set BENCH_OUT, for example make bench BENCH_OUT=/tmp/bench" >&2; exit 1; }
+	bash scripts/bench-side.sh $(BENCH_OUT)
+
+# Saves the two production files that the harness changed. A later run would save
+# the changed terminal.go, so an existing snapshot needs BENCH_HARNESS_FORCE=1.
+bench-harness:
+	@if [ -f "$(BENCH_HARNESS_DIR)/db.go" ] && [ -f "$(BENCH_HARNESS_DIR)/terminal.go" ] && [ -z "$(BENCH_HARNESS_FORCE)" ]; then \
+		echo "bench-harness: the snapshot exists. Set BENCH_HARNESS_FORCE=1 to write it again." >&2; exit 1; \
+	fi
+	mkdir -p $(BENCH_HARNESS_DIR)
+	cp internal/db/db.go $(BENCH_HARNESS_DIR)/db.go
+	cp internal/tools/terminal.go $(BENCH_HARNESS_DIR)/terminal.go
+
+bench-compare:
+	@bash scripts/bench-profile.sh facts "$(BENCH_PROFILE)" >/dev/null
+	bash scripts/bench-compare.sh $(BENCH_BASE) $(BENCH_ROOT)
+
+bench-report:
+	@bash scripts/bench-profile.sh facts "$(BENCH_PROFILE)" >/dev/null
+	@test -f "$(BENCH_ROOT)/before/go.txt" || { echo "bench-report: no data for profile $(BENCH_PROFILE) in $(BENCH_ROOT). Run make bench-compare BENCH_PROFILE=$(BENCH_PROFILE), or set BENCH_PROFILE to a profile that has a folder in docs/benchmarks/." >&2; exit 1; }
+	go run golang.org/x/perf/cmd/benchstat@$(BENCHSTAT_VERSION) -format csv $(BENCH_ROOT)/before/go.txt $(BENCH_ROOT)/after/go.txt > $(BENCH_ROOT)/bench.csv
+	go run ./scripts/benchreport -csv $(BENCH_ROOT)/bench.csv -before $(BENCH_ROOT)/before -after $(BENCH_ROOT)/after -out docs/BENCHMARKS.md
+
+# Shows the benchmark profiles.
+bench-profiles:
+	@bash scripts/bench-profile.sh list

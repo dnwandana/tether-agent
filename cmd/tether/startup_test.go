@@ -57,10 +57,16 @@ func TestStartupUnder100ms(t *testing.T) {
 	}
 }
 
-// buildBinary builds the binary with the release flags into a temporary
-// folder and returns its path.
+// buildBinary returns the path of the binary that the startup test runs.
+// When TETHER_STARTUP_BIN is set, it returns that path and builds nothing. The
+// benchmark scripts set it, so no build runs inside the memory limit of a
+// benchmark profile. Else it builds the binary with the release flags into a
+// temporary folder.
 func buildBinary(t *testing.T) string {
 	t.Helper()
+	if bin := os.Getenv("TETHER_STARTUP_BIN"); bin != "" {
+		return bin
+	}
 	gobin, err := exec.LookPath("go")
 	if err != nil {
 		t.Skip("the go command is not in PATH")
@@ -72,6 +78,26 @@ func buildBinary(t *testing.T) string {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
 	return bin
+}
+
+// TestBuildBinaryUsesStartupBin checks that buildBinary returns the path in
+// TETHER_STARTUP_BIN and builds nothing.
+func TestBuildBinaryUsesStartupBin(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "tether")
+	if err := os.WriteFile(bin, []byte("not a binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TETHER_STARTUP_BIN", bin)
+	if got := buildBinary(t); got != bin {
+		t.Fatalf("buildBinary = %q, want %q", got, bin)
+	}
+	data, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "not a binary" {
+		t.Fatalf("buildBinary changed the file in TETHER_STARTUP_BIN")
+	}
 }
 
 // minimalDataDir returns a data folder with the smallest config that lets
