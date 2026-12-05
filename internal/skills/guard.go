@@ -280,7 +280,7 @@ func scanFiles(files map[string]string, keep func(rel string) bool) ScanResult {
 func scanText(rel, content string, hadNUL bool) []Finding {
 	lines := strings.Split(content, "\n")
 	var out []Finding
-	for _, p := range ThreatPatterns {
+	for _, p := range ThreatPatterns() {
 		for i, line := range lines {
 			if p.Match(line) {
 				out = append(out, Finding{
@@ -345,7 +345,7 @@ func scanContinued(rel string, lines []string, found []Finding) []Finding {
 		}
 		if j > i {
 			joined := b.String()
-			for _, p := range ThreatPatterns {
+			for _, p := range ThreatPatterns() {
 				if !p.Match(joined) {
 					continue
 				}

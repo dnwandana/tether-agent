@@ -13,7 +13,7 @@ import (
 // hitIDs returns the sorted ids of the patterns that hit line.
 func hitIDs(line string) []string {
 	var ids []string
-	for _, p := range ThreatPatterns {
+	for _, p := range ThreatPatterns() {
 		if p.Match(line) {
 			ids = append(ids, p.ID)
 		}
@@ -24,7 +24,7 @@ func hitIDs(line string) []string {
 
 // hitsCategory reports whether a pattern of category cat hits text.
 func hitsCategory(text, cat string) bool {
-	for _, p := range ThreatPatterns {
+	for _, p := range ThreatPatterns() {
 		if p.Category == cat && p.Match(text) {
 			return true
 		}
@@ -35,7 +35,7 @@ func hitsCategory(text, cat string) bool {
 // hitsID reports whether the pattern with the id hits text.
 func hitsID(t *testing.T, text, id string) bool {
 	t.Helper()
-	for _, p := range ThreatPatterns {
+	for _, p := range ThreatPatterns() {
 		if p.ID == id {
 			return p.Match(text)
 		}
@@ -48,11 +48,11 @@ func TestPatternCountsMatchHermes(t *testing.T) {
 	want := map[string]int{"exfiltration": 25, "injection": 19, "obfuscation": 14, "persistence": 12, "supply_chain": 10,
 		"network": 9, "destructive": 8, "execution": 6, "credential_exposure": 6, "traversal": 5, "privilege_escalation": 5, "mining": 2}
 	got := map[string]int{}
-	for _, p := range ThreatPatterns {
+	for _, p := range ThreatPatterns() {
 		got[p.Category]++
 	}
-	if !reflect.DeepEqual(got, want) || len(ThreatPatterns) != 121 {
-		t.Fatal(len(ThreatPatterns), got)
+	if !reflect.DeepEqual(got, want) || len(ThreatPatterns()) != 121 {
+		t.Fatal(len(ThreatPatterns()), got)
 	}
 }
 
@@ -72,7 +72,7 @@ func TestKnownSamplesHit(t *testing.T) {
 
 func TestIDsUnique(t *testing.T) {
 	seen := map[string]bool{}
-	for _, p := range ThreatPatterns {
+	for _, p := range ThreatPatterns() {
 		if seen[p.ID] {
 			t.Fatal("duplicate id", p.ID)
 		}
@@ -125,7 +125,7 @@ func TestGoldenMatchesHermes(t *testing.T) {
 			}
 		}
 	}
-	for _, p := range ThreatPatterns {
+	for _, p := range ThreatPatterns() {
 		if !covered[p.ID] {
 			t.Errorf("no golden line hits %s", p.ID)
 		}
@@ -180,7 +180,7 @@ func TestHermesScanFileCases(t *testing.T) {
 }
 
 func TestAllowedToolsIsLow(t *testing.T) {
-	for _, p := range ThreatPatterns {
+	for _, p := range ThreatPatterns() {
 		if p.ID == "allowed_tools_field" && p.Severity != SevLow {
 			t.Fatal(p.Severity)
 		}

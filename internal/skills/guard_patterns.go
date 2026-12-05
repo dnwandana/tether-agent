@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -209,8 +210,9 @@ var lookaheadOverrides = map[string]override{
 	"unpinned_npm_install": {re: `npm\s+install\s+`, extra: npmInstallUnpinned},
 }
 
-// ThreatPatterns holds all 121 Hermes skill-guard rules.
-var ThreatPatterns = buildPatterns()
+// ThreatPatterns returns all 121 Hermes skill-guard rules. It compiles them on the first call,
+// so a process that scans no skill does not pay for them.
+var ThreatPatterns = sync.OnceValue(buildPatterns)
 
 func buildPatterns() []ThreatPattern {
 	out := make([]ThreatPattern, 0, len(hermesPatterns))
