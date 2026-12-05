@@ -37,6 +37,22 @@ func (l LastAnswer) PinnedEntry() string {
 // exists. It skips the rows of the hidden child sessions (sessions.HiddenChildKinds), so a
 // side call or a judge call on another entry does not look like the newest answer.
 func ReadLastAnswer(ctx context.Context, d *db.DB) (l LastAnswer, ok bool, err error) {
+	q, args := lastAnswerQuery()
+	var ms int64
+	err = d.QueryRowContext(ctx, q, args...).Scan(&l.Provider, &l.Model, &ms, &l.Pin)
+	if errors.Is(err, sql.ErrNoRows) {
+		return LastAnswer{}, false, nil
+	}
+	if err != nil {
+		return LastAnswer{}, false, fmt.Errorf("read last answer: %w", err)
+	}
+	l.At = time.UnixMilli(ms)
+	return l, true, nil
+}
+
+// lastAnswerQuery returns the query and the hidden kinds of ReadLastAnswer. The plan test
+// expects the index messages_assistant_at.
+func lastAnswerQuery() (string, []any) {
 	kinds := sessions.HiddenChildKinds
 	args := make([]any, len(kinds))
 	for i, k := range kinds {
@@ -49,14 +65,5 @@ func ReadLastAnswer(ctx context.Context, d *db.DB) (l LastAnswer, ok bool, err e
 		WHERE messages.role = 'assistant' AND messages.model != ''
 		AND COALESCE(sessions.kind, '') NOT IN (` + strings.TrimSuffix(strings.Repeat("?,", len(kinds)), ",") + `)
 		ORDER BY messages.timestamp DESC, messages.id DESC LIMIT 1`
-	var ms int64
-	err = d.QueryRowContext(ctx, q, args...).Scan(&l.Provider, &l.Model, &ms, &l.Pin)
-	if errors.Is(err, sql.ErrNoRows) {
-		return LastAnswer{}, false, nil
-	}
-	if err != nil {
-		return LastAnswer{}, false, fmt.Errorf("read last answer: %w", err)
-	}
-	l.At = time.UnixMilli(ms)
-	return l, true, nil
+	return q, args
 }

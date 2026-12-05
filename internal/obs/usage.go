@@ -41,6 +41,54 @@ func HitRate(cache, in int) (pct int, ok bool) {
 	return cache * 100 / in, true
 }
 
+// usageReportQuery returns the query and the arguments of the usage report. The plan test
+// expects the index messages_assistant_at for messages.
+func usageReportQuery(sinceMS int64, sessionID string) (string, []any) {
+	// tok/s uses only the calls that have latency data, and it excludes the time to the
+	// first token.
+	q := `SELECT m.model, m.provider, COUNT(*),
+		SUM(m.input_tokens + m.cache_read_tokens), SUM(m.cache_read_tokens), SUM(m.output_tokens),
+		SUM(CASE WHEN m.latency_ms > m.latency_first_ms THEN m.output_tokens ELSE 0 END),
+		SUM(CASE WHEN m.latency_ms > m.latency_first_ms THEN m.latency_ms - m.latency_first_ms ELSE 0 END),
+		COUNT(m.cost_usd), COALESCE(SUM(m.cost_usd), 0)
+		FROM messages m
+		WHERE m.role = 'assistant' AND m.model != '' AND m.timestamp >= ?`
+	filter, fargs := usageScope("m.session_id", "m.timestamp", sessionID)
+	q += filter + ` GROUP BY m.model, m.provider ORDER BY COUNT(*) DESC, m.model, m.provider`
+	return q, append([]any{sinceMS}, fargs...)
+}
+
+// usageCompactionsQuery returns the query and the arguments of the compaction count. The
+// plan test expects no scan of sessions: the filter finds each session by its primary key,
+// and the walk of one session uses sessions_parent. The count of one session searches
+// compactions_session_id.
+func usageCompactionsQuery(sinceMS int64, sessionID string) (string, []any) {
+	q := `SELECT COUNT(*) FROM compactions c WHERE c.created_at >= ?`
+	filter, fargs := usageScope("c.session_id", "c.created_at", sessionID)
+	return q + filter, append([]any{sinceMS}, fargs...)
+}
+
+// spendSinceQuery returns the query and the arguments of SpendSince. The plan test expects
+// the index messages_assistant_at.
+func spendSinceQuery(sinceMS int64) (string, []any) {
+	q := `SELECT COALESCE(SUM(m.cost_usd), 0), COUNT(*) - COUNT(m.cost_usd)
+		FROM messages m
+		WHERE m.role = 'assistant' AND m.model != '' AND m.timestamp >= ?`
+	filter, fargs := usageScope("m.session_id", "m.timestamp", "")
+	return q + filter, append([]any{sinceMS}, fargs...)
+}
+
+// dailyCostQuery returns the query and the arguments of DailyCost. The plan test expects
+// the index messages_assistant_at.
+func dailyCostQuery(sinceMS int64) (string, []any) {
+	q := `SELECT m.timestamp, m.model, m.cost_usd,
+		COALESCE(m.input_tokens, 0) + COALESCE(m.cache_read_tokens, 0), COALESCE(m.output_tokens, 0)
+		FROM messages m
+		WHERE m.role = 'assistant' AND m.model != '' AND m.timestamp >= ?`
+	filter, fargs := usageScope("m.session_id", "m.timestamp", "")
+	return q + filter, append([]any{sinceMS}, fargs...)
+}
+
 // UsageReport returns the usage of each model since the time, from the stored assistant
 // messages. A sessionID that is not empty limits the report to that session and its hidden
 // children at each depth: subagents, reviews, goal judges, and aux sessions. The walk stops
@@ -56,18 +104,7 @@ func UsageReport(ctx context.Context, d *db.DB, since time.Time, sessionID strin
 	if !since.IsZero() {
 		sinceMS = since.UnixMilli()
 	}
-	// tok/s uses only the calls that have latency data, and it excludes the time to the
-	// first token.
-	q := `SELECT m.model, m.provider, COUNT(*),
-		SUM(m.input_tokens + m.cache_read_tokens), SUM(m.cache_read_tokens), SUM(m.output_tokens),
-		SUM(CASE WHEN m.latency_ms > m.latency_first_ms THEN m.output_tokens ELSE 0 END),
-		SUM(CASE WHEN m.latency_ms > m.latency_first_ms THEN m.latency_ms - m.latency_first_ms ELSE 0 END),
-		COUNT(m.cost_usd), COALESCE(SUM(m.cost_usd), 0)
-		FROM messages m
-		WHERE m.role = 'assistant' AND m.model != '' AND m.timestamp >= ?`
-	filter, fargs := usageScope("m.session_id", "m.timestamp", sessionID)
-	q += filter + ` GROUP BY m.model, m.provider ORDER BY COUNT(*) DESC, m.model, m.provider`
-	args := append([]any{sinceMS}, fargs...)
+	q, args := usageReportQuery(sinceMS, sessionID)
 	rows, err := d.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("usage report: %w", err)
@@ -93,10 +130,7 @@ func UsageReport(ctx context.Context, d *db.DB, since time.Time, sessionID strin
 	// Close the rows before the next query: the pool has one connection.
 	rows.Close()
 
-	cq := `SELECT COUNT(*) FROM compactions c WHERE c.created_at >= ?`
-	cfilter, cfargs := usageScope("c.session_id", "c.created_at", sessionID)
-	cq += cfilter
-	cargs := append([]any{sinceMS}, cfargs...)
+	cq, cargs := usageCompactionsQuery(sinceMS, sessionID)
 	var compactions int
 	if err := d.QueryRowContext(ctx, cq, cargs...).Scan(&compactions); err != nil {
 		return nil, 0, fmt.Errorf("usage report: %w", err)
@@ -109,13 +143,9 @@ func UsageReport(ctx context.Context, d *db.DB, since time.Time, sessionID strin
 // uses the scope of UsageReport with no session, so a fork copy does not count. It makes
 // one query and does not count the compactions.
 func SpendSince(ctx context.Context, d *db.DB, since time.Time) (usd float64, unpriced bool, err error) {
-	q := `SELECT COALESCE(SUM(m.cost_usd), 0), COUNT(*) - COUNT(m.cost_usd)
-		FROM messages m
-		WHERE m.role = 'assistant' AND m.model != '' AND m.timestamp >= ?`
-	filter, fargs := usageScope("m.session_id", "m.timestamp", "")
-	args := append([]any{since.UnixMilli()}, fargs...)
+	q, args := spendSinceQuery(since.UnixMilli())
 	var missing int
-	if err := d.QueryRowContext(ctx, q+filter, args...).Scan(&usd, &missing); err != nil {
+	if err := d.QueryRowContext(ctx, q, args...).Scan(&usd, &missing); err != nil {
 		return 0, false, fmt.Errorf("spend since: %w", err)
 	}
 	return usd, missing > 0, nil
@@ -139,13 +169,8 @@ func DailyCost(ctx context.Context, d *db.DB, since time.Time) ([]DayCost, error
 	if !since.IsZero() {
 		sinceMS = since.UnixMilli()
 	}
-	q := `SELECT m.timestamp, m.model, m.cost_usd,
-		COALESCE(m.input_tokens, 0) + COALESCE(m.cache_read_tokens, 0), COALESCE(m.output_tokens, 0)
-		FROM messages m
-		WHERE m.role = 'assistant' AND m.model != '' AND m.timestamp >= ?`
-	filter, fargs := usageScope("m.session_id", "m.timestamp", "")
-	args := append([]any{sinceMS}, fargs...)
-	rows, err := d.QueryContext(ctx, q+filter, args...)
+	q, args := dailyCostQuery(sinceMS)
+	rows, err := d.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("daily cost: %w", err)
 	}

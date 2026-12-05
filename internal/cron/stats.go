@@ -156,16 +156,20 @@ type JobCost struct {
 	Unpriced bool
 }
 
+// costByJobQuery reads the assistant rows of the cron sessions through the partial index
+// messages_assistant_at. It keeps the exact term m.role = 'assistant'.
+const costByJobQuery = `SELECT substr(s.session_key, 6), COALESCE(SUM(m.cost_usd), 0),
+			COUNT(m.cost_usd) < COUNT(*)
+		FROM messages m JOIN sessions s ON s.id = m.session_id
+		WHERE s.session_key LIKE 'cron:%' AND m.role = 'assistant' AND m.timestamp >= ?
+		GROUP BY s.session_key`
+
 // CostByJob returns the cost of the cron sessions of each job since since, by job id. It sums
 // messages.cost_usd of the assistant rows of the "cron:<id>" sessions, because cron_runs keeps
 // only the last runs of a job. Unpriced is true for a job with one or more calls that have no
 // price.
 func CostByJob(ctx context.Context, d *db.DB, since time.Time) (map[string]JobCost, error) {
-	rows, err := d.QueryContext(ctx, `SELECT substr(s.session_key, 6), COALESCE(SUM(m.cost_usd), 0),
-			COUNT(m.cost_usd) < COUNT(*)
-		FROM messages m JOIN sessions s ON s.id = m.session_id
-		WHERE s.session_key LIKE 'cron:%' AND m.role = 'assistant' AND m.timestamp >= ?
-		GROUP BY s.session_key`, since.UnixMilli())
+	rows, err := d.QueryContext(ctx, costByJobQuery, since.UnixMilli())
 	if err != nil {
 		return nil, fmt.Errorf("cron: read the cost by job: %w", err)
 	}

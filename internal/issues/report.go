@@ -250,11 +250,16 @@ WHERE m.role = 'tool' AND m.is_error = 1 AND m.timestamp < ? AND `+notFork, star
 	return set, rows.Err()
 }
 
-func readStopped(ctx context.Context, d *db.DB, start int64) ([]string, error) {
-	rows, err := d.QueryContext(ctx, `
+// stoppedQuery reads the sessions with a turn that used all its tool rounds. The term
+// m.role = 'assistant' lets SQLite use the partial index messages_assistant_at. Only assistant
+// rows get a finish_reason. The + in ORDER BY +m.id stops a scan in id order, and the order of
+// the rows does not change.
+const stoppedQuery = `
 SELECT m.session_id FROM messages m JOIN sessions s ON s.id = m.session_id
-WHERE m.finish_reason = ? AND m.timestamp >= ? AND `+notFork+` ORDER BY m.id`,
-		sessions.FinishRoundLimit, start)
+WHERE m.role = 'assistant' AND m.finish_reason = ? AND m.timestamp >= ? AND ` + notFork + ` ORDER BY +m.id`
+
+func readStopped(ctx context.Context, d *db.DB, start int64) ([]string, error) {
+	rows, err := d.QueryContext(ctx, stoppedQuery, sessions.FinishRoundLimit, start)
 	if err != nil {
 		return nil, err
 	}
@@ -270,13 +275,14 @@ WHERE m.finish_reason = ? AND m.timestamp >= ? AND `+notFork+` ORDER BY m.id`,
 	return out, rows.Err()
 }
 
-func readCosts(ctx context.Context, d *db.DB, start int64) ([]Item, error) {
-	rows, err := d.QueryContext(ctx, `
+// costsQuery reads the cost of each turn: its own assistant rows and the rows of its child
+// sessions. The turns CTE reads all user rows once. The child cost searches sessions_parent.
+const costsQuery = `
 WITH turns AS (
   SELECT m.session_id, m.id AS start_id, m.timestamp AS start_at,
     LEAD(m.id) OVER w AS next_id, LEAD(m.timestamp) OVER w AS next_at
   FROM messages m JOIN sessions s ON s.id = m.session_id
-  WHERE m.role = 'user' AND m.observed = 0 AND s.kind IN ('chat', 'cron') AND `+notFork+`
+  WHERE m.role = 'user' AND m.observed = 0 AND s.kind IN ('chat', 'cron') AND ` + notFork + `
   WINDOW w AS (PARTITION BY m.session_id ORDER BY m.id))
 SELECT t.session_id, s.title,
   COALESCE((SELECT SUM(a.cost_usd) FROM messages a WHERE a.session_id = t.session_id
@@ -286,7 +292,10 @@ SELECT t.session_id, s.title,
     WHERE c.parent_id = t.session_id AND c.kind IN ('subagent', 'review') AND a.role = 'assistant'
     AND c.started_at >= t.start_at AND (t.next_at IS NULL OR c.started_at < t.next_at)), 0)
 FROM turns t JOIN sessions s ON s.id = t.session_id
-WHERE t.start_at >= ? ORDER BY t.start_id`, start)
+WHERE t.start_at >= ? ORDER BY t.start_id`
+
+func readCosts(ctx context.Context, d *db.DB, start int64) ([]Item, error) {
+	rows, err := d.QueryContext(ctx, costsQuery, start)
 	if err != nil {
 		return nil, err
 	}
