@@ -16,7 +16,9 @@ type Price struct {
 	InputPerToken     float64
 	OutputPerToken    float64
 	CacheReadPerToken float64
-	ContextWindow     int
+	// CacheWritePerToken is the price of a 5-minute cache write. 0 means not known.
+	CacheWritePerToken float64
+	ContextWindow      int
 }
 
 // OpenRouterURL is the OpenRouter model list. It needs no API key.
@@ -74,6 +76,8 @@ type openRouterModel struct {
 		Prompt         string `json:"prompt"`
 		Completion     string `json:"completion"`
 		InputCacheRead string `json:"input_cache_read"`
+		// InputCacheWrite is a flexNum, so a bad value never stops the decode.
+		InputCacheWrite flexNum `json:"input_cache_write"`
 	} `json:"pricing"`
 }
 
@@ -130,7 +134,8 @@ func FetchOpenRouter(ctx context.Context, hc *http.Client, url string) (map[stri
 }
 
 // price converts the string prices. It returns false for an entry with no id,
-// or with a price that is not a number or is negative.
+// or with an input, output, or cache read price that is not a number or is negative.
+// A write price that is missing, not a number, or negative becomes 0, and the model stays.
 func (m openRouterModel) price() (Price, bool) {
 	if m.ID == "" {
 		return Price{}, false
@@ -141,7 +146,7 @@ func (m openRouterModel) price() (Price, bool) {
 	if !ok1 || !ok2 || !ok3 {
 		return Price{}, false
 	}
-	return Price{InputPerToken: in, OutputPerToken: outp, CacheReadPerToken: cache, ContextWindow: m.ContextLength}, true
+	return Price{InputPerToken: in, OutputPerToken: outp, CacheReadPerToken: cache, CacheWritePerToken: max(float64(m.Pricing.InputCacheWrite), 0), ContextWindow: m.ContextLength}, true
 }
 
 // parsePrice parses one OpenRouter price string. An empty string is 0.
@@ -191,6 +196,7 @@ type liteLLMEntry struct {
 	Input          flexNum `json:"input_cost_per_token"`
 	Output         flexNum `json:"output_cost_per_token"`
 	CacheRead      flexNum `json:"cache_read_input_token_cost"`
+	CacheWrite     flexNum `json:"cache_creation_input_token_cost"`
 	MaxInputTokens flexNum `json:"max_input_tokens"`
 }
 
@@ -235,10 +241,11 @@ func FetchLiteLLM(ctx context.Context, hc *http.Client, url, etag string, want f
 			return nil, "", false, fmt.Errorf("price fetch: LiteLLM entry %q: %w", key, err)
 		}
 		prices[key] = Price{
-			InputPerToken:     float64(e.Input),
-			OutputPerToken:    float64(e.Output),
-			CacheReadPerToken: float64(e.CacheRead),
-			ContextWindow:     int(e.MaxInputTokens),
+			InputPerToken:      float64(e.Input),
+			OutputPerToken:     float64(e.Output),
+			CacheReadPerToken:  float64(e.CacheRead),
+			CacheWritePerToken: max(float64(e.CacheWrite), 0),
+			ContextWindow:      int(e.MaxInputTokens),
 		}
 	}
 	if err := expectDelim(dec, '}', "LiteLLM body end"); err != nil {

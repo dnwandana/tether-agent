@@ -189,3 +189,49 @@ func TestLiteLLMStreamsWithoutFullDecode(t *testing.T) {
 	}
 	t.Logf("body %d bytes, keys %d, peak growth %d bytes", len(body), n, int64(peak)-int64(base))
 }
+
+// A write price that is missing, not a number, or negative becomes 0, and the model stays.
+func TestOpenRouterWritePrice(t *testing.T) {
+	body := []byte(`{"data":[
+		{"id":"a/good","context_length":1000,"pricing":{"prompt":"0.000003","completion":"0.000015","input_cache_read":"0.0000003","input_cache_write":"0.00000375"}},
+		{"id":"a/number","context_length":1000,"pricing":{"prompt":"0.000003","completion":"0.000015","input_cache_write":0.00000375}},
+		{"id":"a/text","context_length":1000,"pricing":{"prompt":"0.000003","completion":"0.000015","input_cache_write":"abc"}},
+		{"id":"a/negative","context_length":1000,"pricing":{"prompt":"0.000003","completion":"0.000015","input_cache_write":"-1"}},
+		{"id":"a/missing","context_length":1000,"pricing":{"prompt":"0.000003","completion":"0.000015"}}
+	]}`)
+	srv := etagServerBody(t, body, `"x"`)
+	m, err := FetchOpenRouter(ctx, srv.Client(), srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]float64{"a/good": 3.75e-06, "a/number": 3.75e-06, "a/text": 0, "a/negative": 0, "a/missing": 0}
+	for id, w := range want {
+		p, ok := m[id]
+		if !ok || p.CacheWritePerToken != w || p.InputPerToken != 3e-06 {
+			t.Errorf("%s: %+v (found %v), want write %v", id, p, ok, w)
+		}
+	}
+}
+
+func TestLiteLLMWritePrice(t *testing.T) {
+	srv := etagServer(t, "testdata/litellm_sample.json", `"abc"`)
+	m, _, _, err := FetchLiteLLM(ctx, srv.Client(), srv.URL, "", func(string) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := m["claude-sonnet-4-5"]; p.CacheWritePerToken != 3.75e-06 {
+		t.Fatal("claude-sonnet-4-5", p)
+	}
+	if p := m["zai/glm-4.7"]; p.CacheWritePerToken != 0 {
+		t.Fatal("zai/glm-4.7", p)
+	}
+	// A bad or negative write price gives 0, and the model stays.
+	srv = etagServerBody(t, []byte(`{
+		"neg": {"input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6, "cache_creation_input_token_cost": -1},
+		"text": {"input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6, "cache_creation_input_token_cost": "abc"}
+	}`), `"y"`)
+	m, _, _, err = FetchLiteLLM(ctx, srv.Client(), srv.URL, "", func(string) bool { return true })
+	if err != nil || len(m) != 2 || m["neg"].CacheWritePerToken != 0 || m["text"].CacheWritePerToken != 0 || m["neg"].InputPerToken != 1e-6 {
+		t.Fatal(m, err)
+	}
+}

@@ -35,6 +35,10 @@ const kvLiteLLMETag = "pricing.litellm.etag"
 // cacheFileName is the name of the price cache in the cache folder.
 const cacheFileName = "prices.json"
 
+// cacheVersion is the format of prices.json. Version 1 adds cache_write_per_token. A file
+// with an older version makes the next LiteLLM refresh send no ETag.
+const cacheVersion = 1
+
 // perMillion converts a price in USD per 1M tokens to USD per token.
 const perMillion = 1e6
 
@@ -50,7 +54,10 @@ type Service struct {
 	orURL, liteURL string
 
 	mu sync.RWMutex
-	or map[string]Price
+	// oldCache is true when the loaded prices.json has an older format. The next LiteLLM
+	// refresh then sends no ETag.
+	oldCache bool
+	or       map[string]Price
 	// lite holds the LiteLLM entries of the models in liteFor.
 	lite      map[string]Price
 	liteFor   []string
@@ -117,18 +124,26 @@ func (s *Service) Lookup(providerName string, p config.Provider) (Price, bool) {
 
 // Cost returns the cost in USD of one response at the API price. known is false when the
 // price is not known. A plan entry, for example a Coding Plan, gets the same price. The
-// cache-read tokens use the cache-read price when it is known, else the input price.
+// cache-read tokens use the cache-read price when it is known, else the input price. A
+// 5-minute cache write uses the write price, else the input price. A 1-hour cache write
+// costs 2 times the input price (the Hermes rule and the Anthropic price).
 func (s *Service) Cost(providerName string, p config.Provider, u provider.Usage) (usd float64, known bool) {
 	pr, ok := s.Lookup(providerName, p)
 	if !ok {
 		return 0, false
 	}
-	cache := pr.CacheReadPerToken
-	if cache == 0 {
-		cache = pr.InputPerToken
+	read := pr.CacheReadPerToken
+	if read == 0 {
+		read = pr.InputPerToken
 	}
+	write := pr.CacheWritePerToken
+	if write == 0 {
+		write = pr.InputPerToken
+	}
+	w5 := max(u.CacheWriteTokens-u.CacheWrite1hTokens, 0)
 	usd = float64(u.InputTokens)*pr.InputPerToken + float64(u.OutputTokens)*pr.OutputPerToken +
-		float64(u.CacheReadTokens)*cache
+		float64(u.CacheReadTokens)*read + float64(w5)*write +
+		float64(u.CacheWrite1hTokens)*2*pr.InputPerToken
 	return usd, true
 }
 
@@ -157,7 +172,7 @@ func (s *Service) sources(providerName string, p config.Provider) []Price {
 	for _, k := range priceKeys(p) {
 		if o, ok := s.cfg.Pricing.Overrides[k]; ok {
 			out = append(out, Price{InputPerToken: o.Input / perMillion, OutputPerToken: o.Output / perMillion,
-				CacheReadPerToken: o.CacheRead / perMillion})
+				CacheReadPerToken: o.CacheRead / perMillion, CacheWritePerToken: o.CacheWrite / perMillion})
 			break
 		}
 	}
@@ -261,7 +276,7 @@ func (s *Service) refreshLiteLLM(ctx context.Context, provs []config.Provider) b
 	forList := liteForList(provs)
 	s.mu.RLock()
 	// The stored ETag is valid only when the cached subset is for the same models.
-	useETag := s.lite != nil && slices.Equal(s.liteFor, forList)
+	useETag := s.lite != nil && !s.oldCache && slices.Equal(s.liteFor, forList)
 	s.mu.RUnlock()
 	etag := ""
 	if useETag && s.db != nil {
@@ -279,6 +294,7 @@ func (s *Service) refreshLiteLLM(ctx context.Context, provs []config.Provider) b
 	}
 	s.mu.Lock()
 	s.lite, s.liteFor = prices, forList
+	s.oldCache = false
 	s.mu.Unlock()
 	if s.db != nil {
 		if err := s.db.KVSet(ctx, kvLiteLLMETag, newETag); err != nil {
@@ -314,6 +330,7 @@ func liteForList(provs []config.Provider) []string {
 
 // cacheFile is the content of prices.json.
 type cacheFile struct {
+	Version    int                   `json:"version"`
 	OpenRouter map[string]cachePrice `json:"openrouter"`
 	LiteLLM    map[string]cachePrice `json:"litellm"`
 	// LiteLLMFor identifies the models of the LiteLLM subset.
@@ -326,6 +343,7 @@ type cachePrice struct {
 	Input         float64 `json:"input_per_token"`
 	Output        float64 `json:"output_per_token"`
 	CacheRead     float64 `json:"cache_read_per_token"`
+	CacheWrite    float64 `json:"cache_write_per_token"`
 	ContextWindow int     `json:"context_window"`
 }
 
@@ -353,13 +371,18 @@ func (s *Service) loadCache() error {
 		s.lite, s.liteFor = fromCache(c.LiteLLM), c.LiteLLMFor
 	}
 	s.fetchedAt = c.FetchedAt
+	s.oldCache = c.Version < cacheVersion
 	return nil
 }
 
-// saveCache writes prices.json through a temporary file and a rename.
+// saveCache writes prices.json through a temporary file and a rename. While the LiteLLM data
+// is still from an old file, the file keeps version 0, so the next start also skips the ETag.
 func (s *Service) saveCache() error {
 	s.mu.RLock()
-	c := cacheFile{OpenRouter: toCache(s.or), LiteLLM: toCache(s.lite), LiteLLMFor: s.liteFor, FetchedAt: s.fetchedAt}
+	c := cacheFile{Version: cacheVersion, OpenRouter: toCache(s.or), LiteLLM: toCache(s.lite), LiteLLMFor: s.liteFor, FetchedAt: s.fetchedAt}
+	if s.oldCache {
+		c.Version = 0
+	}
 	s.mu.RUnlock()
 	b, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
@@ -394,7 +417,7 @@ func toCache(m map[string]Price) map[string]cachePrice {
 	}
 	out := make(map[string]cachePrice, len(m))
 	for k, p := range m {
-		out[k] = cachePrice{Input: p.InputPerToken, Output: p.OutputPerToken, CacheRead: p.CacheReadPerToken, ContextWindow: p.ContextWindow}
+		out[k] = cachePrice{Input: p.InputPerToken, Output: p.OutputPerToken, CacheRead: p.CacheReadPerToken, CacheWrite: p.CacheWritePerToken, ContextWindow: p.ContextWindow}
 	}
 	return out
 }
@@ -402,7 +425,7 @@ func toCache(m map[string]Price) map[string]cachePrice {
 func fromCache(m map[string]cachePrice) map[string]Price {
 	out := make(map[string]Price, len(m))
 	for k, p := range m {
-		out[k] = Price{InputPerToken: p.Input, OutputPerToken: p.Output, CacheReadPerToken: p.CacheRead, ContextWindow: p.ContextWindow}
+		out[k] = Price{InputPerToken: p.Input, OutputPerToken: p.Output, CacheReadPerToken: p.CacheRead, CacheWritePerToken: p.CacheWrite, ContextWindow: p.ContextWindow}
 	}
 	return out
 }

@@ -348,3 +348,176 @@ func TestContextWindowPriceDataWinsOverConfigDefault(t *testing.T) {
 		t.Fatal("the price data wins over the config default:", w)
 	}
 }
+
+// claudeProvider is an entry whose LiteLLM key, claude-sonnet-4-5, has a write price.
+var claudeProvider = config.Provider{BaseURL: "https://api.anthropic.com", Model: "claude-sonnet-4-5"}
+
+func TestCacheFileKeepsWritePrice(t *testing.T) {
+	f := newFixture(t, nil, []string{"litellm"})
+	f.s.cfg.Providers["claude"] = claudeProvider
+	f.s.refresh(ctx)
+	var raw map[string]any
+	if err := json.Unmarshal(readFile(t, filepath.Join(f.cacheDir, "prices.json")), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw["version"] != float64(1) {
+		t.Fatal("prices.json version", raw["version"])
+	}
+	s2 := NewService(f.s.cfg, f.cacheDir, nil, f.db, nil)
+	if err := s2.loadCache(); err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := s2.Lookup("claude", claudeProvider); !ok || p.CacheWritePerToken != 3.75e-06 {
+		t.Fatal(p, ok)
+	}
+}
+
+// TestOldCacheFileSkipsETag loads a prices.json of the release before (no version, no write
+// price). The LiteLLM server answers 304 to the stored ETag, so the first refresh must send
+// no ETag. Else the write prices stay 0 until the upstream file changes.
+func TestOldCacheFileSkipsETag(t *testing.T) {
+	f := newFixture(t, nil, []string{"litellm"})
+	f.s.cfg.Providers["claude"] = claudeProvider
+	f.s.refresh(ctx)
+	path := filepath.Join(f.cacheDir, "prices.json")
+	var raw map[string]any
+	if err := json.Unmarshal(readFile(t, path), &raw); err != nil {
+		t.Fatal(err)
+	}
+	delete(raw, "version")
+	for _, v := range raw["litellm"].(map[string]any) {
+		delete(v.(map[string]any), "cache_write_per_token")
+	}
+	b, _ := json.Marshal(raw)
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s2 := NewService(f.s.cfg, f.cacheDir, nil, f.db, nil)
+	s2.orURL, s2.liteURL = f.or.srv.URL, f.lite.srv.URL
+	if err := s2.loadCache(); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := s2.Lookup("claude", claudeProvider); p.CacheWritePerToken != 0 {
+		t.Fatal("the old file has no write price", p)
+	}
+	s2.refresh(ctx)
+	if got := f.lite.inm.Load().(string); got != "" {
+		t.Fatalf("the first refresh after the upgrade sent If-None-Match %q", got)
+	}
+	if p, _ := s2.Lookup("claude", claudeProvider); p.CacheWritePerToken != 3.75e-06 {
+		t.Fatal("the write price must arrive", p)
+	}
+	// The skip happens once. The next refresh sends the ETag again.
+	s2.refresh(ctx)
+	if got := f.lite.inm.Load().(string); got != `"v1"` {
+		t.Fatalf("the next refresh sent If-None-Match %q", got)
+	}
+}
+
+// TestOldCacheStaysOldAfterFailedLiteLLM checks that a save with old LiteLLM data keeps the
+// old version. Else a restart forgets the upgrade, and a 304 keeps the write prices at 0.
+func TestOldCacheStaysOldAfterFailedLiteLLM(t *testing.T) {
+	f := newFixture(t, nil, []string{"openrouter", "litellm"})
+	f.s.cfg.Providers["claude"] = claudeProvider
+	f.s.refresh(ctx)
+	path := filepath.Join(f.cacheDir, "prices.json")
+	var raw map[string]any
+	if err := json.Unmarshal(readFile(t, path), &raw); err != nil {
+		t.Fatal(err)
+	}
+	delete(raw, "version")
+	for _, v := range raw["litellm"].(map[string]any) {
+		delete(v.(map[string]any), "cache_write_per_token")
+	}
+	b, _ := json.Marshal(raw)
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// The OpenRouter refresh changes data, and the LiteLLM refresh fails, so the file is saved
+	// with the old LiteLLM data.
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(broken.Close)
+	s2 := NewService(f.s.cfg, f.cacheDir, nil, f.db, nil)
+	s2.orURL, s2.liteURL = f.or.srv.URL, broken.URL
+	if err := s2.loadCache(); err != nil {
+		t.Fatal(err)
+	}
+	s2.refresh(ctx)
+
+	// After a restart, the first LiteLLM refresh must still send no ETag.
+	s3 := NewService(f.s.cfg, f.cacheDir, nil, f.db, nil)
+	s3.orURL, s3.liteURL = f.or.srv.URL, f.lite.srv.URL
+	if err := s3.loadCache(); err != nil {
+		t.Fatal(err)
+	}
+	s3.refresh(ctx)
+	if got := f.lite.inm.Load().(string); got != "" {
+		t.Fatalf("the refresh after the restart sent If-None-Match %q", got)
+	}
+	if p, _ := s3.Lookup("claude", claudeProvider); p.CacheWritePerToken != 3.75e-06 {
+		t.Fatal("the write price must arrive", p)
+	}
+}
+
+func TestOverrideCacheWrite(t *testing.T) {
+	s := newSvc(t)
+	s.cfg.Pricing.Overrides = map[string]config.PriceOverride{"x": {Input: 3, Output: 15, CacheWrite: 3.75}}
+	p, ok := s.Lookup("primary", config.Provider{Model: "x"})
+	if !ok || !near(p.CacheWritePerToken, 3.75e-6) {
+		t.Fatal(p, ok)
+	}
+}
+
+func TestCostWithCacheWrites(t *testing.T) {
+	s := newSvc(t)
+	m := config.Provider{Model: "m"}
+	// Per token: input 1e-6, output 2e-6, read 1e-7, 5-minute write 1.25e-6.
+	s.cfg.Pricing.Overrides = map[string]config.PriceOverride{"m": {Input: 1, Output: 2, CacheRead: 0.1, CacheWrite: 1.25}}
+	cases := []struct {
+		name string
+		u    provider.Usage
+		want float64
+	}{
+		// w5 = 3000 - 1000 = 2000; the 1h writes cost 2 x input.
+		{"all parts", provider.Usage{InputTokens: 1000, CacheReadTokens: 10000, CacheWriteTokens: 3000, CacheWrite1hTokens: 1000, OutputTokens: 100},
+			1000*1e-6 + 10000*1e-7 + 2000*1.25e-6 + 1000*2*1e-6 + 100*2e-6},
+		{"5m writes only", provider.Usage{CacheWriteTokens: 1000}, 1000 * 1.25e-6},
+		{"1h writes only", provider.Usage{CacheWriteTokens: 1000, CacheWrite1hTokens: 1000}, 1000 * 2 * 1e-6},
+		// w5 is never below 0.
+		{"1h above the writes", provider.Usage{CacheWriteTokens: 100, CacheWrite1hTokens: 500}, 500 * 2 * 1e-6},
+	}
+	for _, c := range cases {
+		usd, known := s.Cost("primary", m, c.u)
+		if !known || !near(usd, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, usd, c.want)
+		}
+	}
+	// With no write price, the 5-minute writes use the input price.
+	s.cfg.Pricing.Overrides = map[string]config.PriceOverride{"m": {Input: 1, Output: 2}}
+	if usd, _ := s.Cost("primary", m, provider.Usage{CacheWriteTokens: 1000000}); !near(usd, 1) {
+		t.Fatal("no write price", usd)
+	}
+}
+
+func TestCostWritePriceFromLiteLLM(t *testing.T) {
+	f := newFixture(t, nil, []string{"litellm"})
+	claude := config.Provider{BaseURL: "https://api.anthropic.com", Model: "claude-sonnet-4-5"}
+	f.s.cfg.Providers["claude"] = claude
+	f.s.refresh(ctx)
+	// claude-sonnet-4-5: input 3e-06, 5-minute write 3.75e-06.
+	if usd, known := f.s.Cost("claude", claude, provider.Usage{CacheWriteTokens: 1000}); !known || !near(usd, 1000*3.75e-06) {
+		t.Fatal("5m", usd, known)
+	}
+	if usd, _ := f.s.Cost("claude", claude, provider.Usage{CacheWriteTokens: 1000, CacheWrite1hTokens: 1000}); !near(usd, 1000*2*3e-06) {
+		t.Fatal("1h", usd)
+	}
+	// zai/glm-4.7 has the write price 0, so its writes use the input price 6e-07.
+	glm := config.Provider{BaseURL: "https://api.z.ai/v4", Model: "glm-4.7"}
+	if usd, known := f.s.Cost("primary", glm, provider.Usage{CacheWriteTokens: 1000}); !known || !near(usd, 1000*6e-07) {
+		t.Fatal("glm", usd, known)
+	}
+}
