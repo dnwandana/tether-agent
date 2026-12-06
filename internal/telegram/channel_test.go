@@ -594,7 +594,8 @@ func TestChatInfoTellsTheObservedBlock(t *testing.T) {
 	// Hermes _telegram_group_observe_channel_prompt: the agent loop sends the observed
 	// messages in a context-only block before the current message.
 	if !strings.Contains(s, "context-only block before the current message") ||
-		!strings.Contains(s, "Treat only the current message as a request") {
+		!strings.Contains(s, "Treat only the last user message as a request") ||
+		strings.Contains(s, "Treat only the current message") {
 		t.Fatal(s)
 	}
 }

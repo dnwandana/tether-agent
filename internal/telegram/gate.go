@@ -215,7 +215,7 @@ var labelCleaner = strings.NewReplacer("[", " ", "]", " ", "|", " ", "\r", " ", 
 
 // attribution returns the "[name|user]" label line and then body. A sender controls the name
 // and the body, so the name loses the label characters, and a body line that looks like a
-// label or a gateway header gets a leading "\".
+// label or the header of an observed block gets a leading "\".
 func attribution(name, user, body string) string {
 	if user == "" {
 		user = "unknown"
@@ -229,7 +229,8 @@ func attribution(name, user, body string) string {
 		t := strings.TrimSpace(line)
 		if labelLine.MatchString(t) ||
 			strings.HasPrefix(t, "[Observed Telegram group context") ||
-			strings.HasPrefix(t, "[Current addressed message") {
+			strings.HasPrefix(t, "[Current addressed message") ||
+			strings.HasPrefix(t, "[Addressed message") {
 			lines[i] = "\\" + line
 		}
 	}

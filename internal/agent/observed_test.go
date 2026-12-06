@@ -1,6 +1,9 @@
 package agent
 
 import (
+	"bytes"
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -26,6 +29,88 @@ func userContents(msgs []provider.Message) []string {
 		}
 	}
 	return out
+}
+
+// observedBlock returns msg with the context-only block of rows at its start.
+func observedBlock(rows, msg string) string {
+	return ObservedHeader + "\n" + rows + "\n\n" + CurrentHeader + "\n" + msg
+}
+
+func TestAddressedHeaderIsNeutral(t *testing.T) {
+	if CurrentHeader != "[Addressed message]" {
+		t.Fatalf("CurrentHeader = %q", CurrentHeader)
+	}
+}
+
+func TestObservedBlockOnEachAddressedMessage(t *testing.T) {
+	obs := func(id int64, s string) sessions.StoredMessage {
+		return sessions.StoredMessage{ID: id, Msg: provider.Message{Role: provider.RoleUser, Content: s}, Meta: sessions.MessageMeta{Observed: true}}
+	}
+	msg := func(id int64, role provider.Role, s string) sessions.StoredMessage {
+		return sessions.StoredMessage{ID: id, Msg: provider.Message{Role: role, Content: s}}
+	}
+	view := []sessions.StoredMessage{
+		obs(1, "[Alice|111]\na1"),
+		msg(0, provider.RoleUser, "SUMMARY"), // the compaction summary gets no block
+		msg(3, provider.RoleUser, "[Bob|222]\nq1"),
+		msg(4, provider.RoleAssistant, "r1"),
+		obs(5, "[Alice|111]\na2"),
+		obs(6, "  "),
+		msg(7, provider.RoleUser, "[Bob|222]\nq2"),
+		obs(8, "[Carol|333]\nlate"), // after the current message: waits for the next turn
+	}
+	got := withObserved(view, 7)
+	var contents []string
+	for _, m := range got {
+		contents = append(contents, m.Msg.Content)
+	}
+	want := []string{"SUMMARY", observedBlock("[Alice|111]\na1", "[Bob|222]\nq1"), "r1",
+		observedBlock("[Alice|111]\na2", "[Bob|222]\nq2")}
+	if !reflect.DeepEqual(contents, want) {
+		t.Fatalf("got  %q\nwant %q", contents, want)
+	}
+	if view[2].Msg.Content != "[Bob|222]\nq1" {
+		t.Fatal("withObserved must not change the input view")
+	}
+}
+
+// TestObservedPrefixStableAcrossTurns: in a group chat with observed rows between the
+// turns, the request of turn N+1 starts with the messages of turn N, byte for byte.
+func TestObservedPrefixStableAcrossTurns(t *testing.T) {
+	fp := scripted(text("r1"), text("r2"), text("r3"))
+	a, sess := newAgent(t, fp)
+	turn := func(s string) {
+		t.Helper()
+		if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: s, Sink: &recSink{}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observe(t, a, sess.ID, "[Alice|111]\na1")
+	turn("[Bob|222]\nfirst")
+	observe(t, a, sess.ID, "[Alice|111]\na2")
+	observe(t, a, sess.ID, "[Carol|333]\na3")
+	turn("[Bob|222]\nsecond")
+	observe(t, a, sess.ID, "[Alice|111]\na4")
+	turn("[Bob|222]\nthird")
+	for i := 1; i < len(fp.requests); i++ {
+		prev, next := fp.requests[i-1].Messages, fp.requests[i].Messages
+		if len(next) <= len(prev) {
+			t.Fatalf("request %d has %d messages, request %d has %d", i, len(next), i-1, len(prev))
+		}
+		got, _ := json.Marshal(next[:len(prev)])
+		want, _ := json.Marshal(prev)
+		if !bytes.Equal(got, want) {
+			t.Fatalf("request %d does not start with request %d:\ngot  %s\nwant %s", i, i-1, got, want)
+		}
+	}
+	want := []string{
+		observedBlock("[Alice|111]\na1", "[Bob|222]\nfirst"),
+		observedBlock("[Alice|111]\na2\n[Carol|333]\na3", "[Bob|222]\nsecond"),
+		observedBlock("[Alice|111]\na4", "[Bob|222]\nthird"),
+	}
+	if users := userContents(fp.requests[2].Messages); !reflect.DeepEqual(users, want) {
+		t.Fatalf("got  %q\nwant %q", users, want)
+	}
 }
 
 func TestObservedGoesIntoContextBlock(t *testing.T) {
@@ -84,11 +169,11 @@ func TestObservedBlockStaysInEachRoundOfTheTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	users := userContents(fp.requests[2].Messages)
-	if len(users) != 2 || users[0] != "[Bob|222]\ngo" {
-		t.Fatalf("an earlier addressed message replays without the block: %q", users)
+	if len(users) != 2 || users[0] != r1.Messages[0].Content ||
+		users[0] != observedBlock("[Alice|111]\nside talk", "[Bob|222]\ngo") {
+		t.Fatalf("an earlier addressed message keeps its block: %q", users)
 	}
-	if !strings.Contains(users[1], "side talk") || !strings.Contains(users[1], "late talk") ||
-		!strings.HasSuffix(users[1], CurrentHeader+"\n[Bob|222]\nnext") {
+	if strings.Contains(users[1], "side talk") || users[1] != observedBlock("[Carol|333]\nlate talk", "[Bob|222]\nnext") {
 		t.Fatalf("got %q", users[1])
 	}
 }

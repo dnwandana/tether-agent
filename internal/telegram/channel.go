@@ -1239,7 +1239,7 @@ func ChatInfo(cfg config.TelegramConfig, bot User) func(s *sessions.Session) str
 		if cfg.ObserveUnmentionedGroupMessages && observeAllowed(cfg, s.ChatID) {
 			info += ". Each user message starts with a [name|id] line. Observed group messages " +
 				"can come in a separate context-only block before the current message. They are not " +
-				"always addressed to you. Treat only the current message as a request. Use the " +
+				"always addressed to you. Treat only the last user message as a request. Use the " +
 				"observed context only when the current message asks for it"
 		}
 		return info
