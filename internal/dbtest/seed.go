@@ -21,7 +21,7 @@ const (
 	// SeedJobs is the number of cron jobs in the seed.
 	SeedJobs = 10
 	// SeedVersion is part of the name of the seeded template. Change it when the seed changes.
-	SeedVersion = "v2"
+	SeedVersion = "v3"
 )
 
 // The shape of the seed.
@@ -251,9 +251,9 @@ func seedSessions(ctx context.Context, tx seedExec, ss []seedSession, at func(in
 func seedMessageRows(ctx context.Context, tx seedExec, r *rand.Rand, ss []seedSession, at func(int) int64) ([]int64, error) {
 	stmt, err := tx.PrepareContext(ctx, `INSERT INTO messages
 		(session_id, role, content, tool_call_id, tool_calls, tool_name, input_tokens, output_tokens,
-		 cache_read_tokens, latency_ms, latency_first_ms, cost_usd, model, provider, finish_reason,
+		 cache_read_tokens, cache_write_tokens, latency_ms, latency_first_ms, cost_usd, model, provider, finish_reason,
 		 observed, timestamp, reasoning, is_error, duration_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return nil, err
 	}
@@ -335,7 +335,7 @@ func seedMessageRows(ctx context.Context, tx seedExec, r *rand.Rand, ss []seedSe
 				content = text(r, n, true)
 				isErr, dur = 0, 1+r.IntN(5000)
 			}
-			res, err := stmt.ExecContext(ctx, s.id, role, content, tcID, calls, tcName, in, out, cacheRead,
+			res, err := stmt.ExecContext(ctx, s.id, role, content, tcID, calls, tcName, in, out, cacheRead, 0,
 				lat, latFirst, cost, model, provider, finish, observed, at(j), reasoning, isErr, dur)
 			if err != nil {
 				return nil, err

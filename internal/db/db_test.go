@@ -897,3 +897,49 @@ func TestMigrationToolResultsFrom015(t *testing.T) {
 		t.Fatal(v, err)
 	}
 }
+
+// A database at schema version 17 gains messages.cache_write_tokens of migration 018. An old
+// row reads 0, the column is NOT NULL with the default 0, and the open copies the file first.
+func TestMigrationCacheWriteTokensFrom017(t *testing.T) {
+	ctx := context.Background()
+	p := oldDB(t, 17)
+	sdb, err := sql.Open("sqlite", p+dsnParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sdb.ExecContext(ctx, `INSERT INTO messages (session_id, role, content, input_tokens,
+		cache_read_tokens) VALUES ('s1', 'assistant', 'x', 1100, 900)`); err != nil {
+		t.Fatal(err)
+	}
+	sdb.Close()
+	d, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	var in, read, write int
+	if err := d.QueryRowContext(ctx, `SELECT input_tokens, cache_read_tokens, cache_write_tokens
+		FROM messages WHERE session_id = 's1'`).Scan(&in, &read, &write); err != nil ||
+		in != 1100 || read != 900 || write != 0 {
+		t.Fatal("an old row must keep its values and read 0 writes:", in, read, write, err)
+	}
+	var typ string
+	var notNull int
+	var def sql.NullString
+	if err := d.QueryRowContext(ctx, `SELECT type, "notnull", dflt_value FROM pragma_table_info('messages')
+		WHERE name = 'cache_write_tokens'`).Scan(&typ, &notNull, &def); err != nil ||
+		typ != "INTEGER" || notNull != 1 || def != (sql.NullString{String: "0", Valid: true}) {
+		t.Fatal(typ, notNull, def, err)
+	}
+	if _, err := d.ExecContext(ctx, `INSERT INTO messages (session_id, role, content, cache_write_tokens)
+		VALUES ('s1', 'assistant', 'y', NULL)`); err == nil {
+		t.Fatal("cache_write_tokens must be NOT NULL")
+	}
+	if v, err := d.SchemaVersion(ctx); err != nil || v != LatestVersion() || LatestVersion() < 18 {
+		t.Fatal(v, LatestVersion(), err)
+	}
+	files, err := ListSnapshots(SnapshotsDir(filepath.Dir(p)))
+	if err != nil || len(files) != 1 || !strings.HasPrefix(files[0].Name, "pre-018-") {
+		t.Fatal("want one pre-018 copy:", files, err)
+	}
+}

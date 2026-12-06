@@ -155,3 +155,40 @@ func TestListAllSkipsAuxSessions(t *testing.T) {
 		t.Fatal(one)
 	}
 }
+
+// Each export line has the cache reads and the cache writes. input_tokens stays the uncached
+// input, and a row with no cache has 0 in both keys.
+func TestExportCacheTokens(t *testing.T) {
+	ctx := context.Background()
+	st, sess := newStoreSession(t)
+	if _, err := st.Append(ctx, sess.ID, provider.Message{Role: provider.RoleUser, Content: "q"}, MessageMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Append(ctx, sess.ID, provider.Message{Role: provider.RoleAssistant, Content: "a"},
+		MessageMeta{Usage: provider.Usage{InputTokens: 100, CacheReadTokens: 900, CacheWriteTokens: 50, OutputTokens: 7}, Model: "claude-x"}); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if n, err := st.ExportJSONL(ctx, sess.ID, &buf); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	var rows []map[string]any
+	sc := bufio.NewScanner(&buf)
+	for sc.Scan() {
+		var m map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
+			t.Fatal(sc.Text(), err)
+		}
+		rows = append(rows, m)
+	}
+	if len(rows) != 2 {
+		t.Fatal(rows)
+	}
+	if rows[0]["cache_read_tokens"] != float64(0) || rows[0]["cache_write_tokens"] != float64(0) {
+		t.Fatalf("the user row must have 0 in both keys: %v", rows[0])
+	}
+	if rows[1]["input_tokens"] != float64(100) || rows[1]["cache_read_tokens"] != float64(900) ||
+		rows[1]["cache_write_tokens"] != float64(50) || rows[1]["output_tokens"] != float64(7) {
+		t.Fatal(rows[1])
+	}
+}

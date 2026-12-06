@@ -663,3 +663,35 @@ func TestAppendToolResultColumns(t *testing.T) {
 		t.Fatal(reason, isErr, err)
 	}
 }
+
+// Append stores the cache writes in their own column, and each reader of messageCols reads
+// them back. input_tokens keeps only the uncached input.
+func TestAppendCacheWriteTokens(t *testing.T) {
+	ctx := context.Background()
+	st, sess := newStoreSession(t)
+	id, err := st.Append(ctx, sess.ID, provider.Message{Role: provider.RoleAssistant, Content: "a"},
+		MessageMeta{Usage: provider.Usage{InputTokens: 12, OutputTokens: 3, CacheReadTokens: 400, CacheWriteTokens: 1000},
+			Model: "claude-x", Provider: "primary"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var in, read, write int
+	if err := st.db.QueryRowContext(ctx, `SELECT input_tokens, cache_read_tokens, cache_write_tokens
+		FROM messages WHERE id = ?`, id).Scan(&in, &read, &write); err != nil || in != 12 || read != 400 || write != 1000 {
+		t.Fatal(in, read, write, err)
+	}
+	got, err := st.Messages(ctx, sess.ID)
+	if err != nil || len(got) != 1 {
+		t.Fatal(got, err)
+	}
+	if u := got[0].Meta.Usage; u.InputTokens != 12 || u.CacheReadTokens != 400 || u.CacheWriteTokens != 1000 || u.OutputTokens != 3 {
+		t.Fatalf("%+v", u)
+	}
+	// A row with no writes reads 0.
+	if _, err := st.Append(ctx, sess.ID, provider.Message{Role: provider.RoleUser, Content: "q"}, MessageMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = st.Messages(ctx, sess.ID); err != nil || len(got) != 2 || got[1].Meta.Usage.CacheWriteTokens != 0 {
+		t.Fatal(got, err)
+	}
+}

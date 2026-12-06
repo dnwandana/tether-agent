@@ -94,11 +94,11 @@ func (s *Store) fork(ctx context.Context, id, title string, set func(f *Session)
 	newIDs := make(map[int64]int64, len(ids))
 	for _, old := range ids {
 		res, err := tx.ExecContext(ctx, `INSERT INTO messages (session_id, role, content, tool_call_id,
-			tool_calls, tool_name, input_tokens, output_tokens, cache_read_tokens, latency_ms,
+			tool_calls, tool_name, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, latency_ms,
 			latency_first_ms, cost_usd, model, provider, finish_reason, compacted, observed, timestamp,
 			reasoning, outside, member, is_error, duration_ms)
 			SELECT ?, role, content, tool_call_id, tool_calls, tool_name, input_tokens, output_tokens,
-			cache_read_tokens, latency_ms, latency_first_ms, cost_usd, model, provider, finish_reason,
+			cache_read_tokens, cache_write_tokens, latency_ms, latency_first_ms, cost_usd, model, provider, finish_reason,
 			compacted, observed, timestamp, reasoning, outside, member, is_error, duration_ms
 			FROM messages WHERE id = ?`, f.ID, old)
 		if err != nil {

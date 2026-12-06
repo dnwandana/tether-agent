@@ -233,11 +233,11 @@ func (s *Store) Append(ctx context.Context, sessionID string, m provider.Message
 		return 0, fmt.Errorf("sessions: append to %s: %w", sessionID, err)
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO messages (session_id, role, content, tool_call_id,
-		tool_calls, tool_name, input_tokens, output_tokens, cache_read_tokens, latency_ms,
+		tool_calls, tool_name, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, latency_ms,
 		latency_first_ms, cost_usd, model, provider, finish_reason, observed, timestamp, reasoning, outside, member, is_error, duration_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sessionID, string(m.Role), content, m.ToolCallID, toolCalls, m.ToolName,
-		meta.Usage.InputTokens, meta.Usage.OutputTokens, meta.Usage.CacheReadTokens,
+		meta.Usage.InputTokens, meta.Usage.OutputTokens, meta.Usage.CacheReadTokens, meta.Usage.CacheWriteTokens,
 		meta.Usage.TotalMS, meta.Usage.FirstTokenMS, cost, meta.Model, meta.Provider,
 		meta.FinishReason, boolInt(meta.Observed), now, reasoning, strings.Join(meta.Outside, ","),
 		boolInt(meta.Member), isErr, dur)
@@ -451,7 +451,7 @@ func (s *Store) setColumn(ctx context.Context, id, col string, v any) error {
 
 // messageCols is the column list that scanMessage reads, in order.
 const messageCols = `id, role, content, tool_call_id, tool_calls, tool_name, input_tokens,
-	output_tokens, cache_read_tokens, latency_ms, latency_first_ms, cost_usd, model, provider,
+	output_tokens, cache_read_tokens, cache_write_tokens, latency_ms, latency_first_ms, cost_usd, model, provider,
 	finish_reason, compacted, observed, timestamp, reasoning, outside, member`
 
 // Messages returns all the messages of the session in id order.
@@ -569,7 +569,7 @@ func scanMessage(r scanner) (StoredMessage, error) {
 		outside             string
 	)
 	if err := r.Scan(&m.ID, &role, &m.Msg.Content, &m.Msg.ToolCallID, &toolCalls, &m.Msg.ToolName,
-		&m.Meta.Usage.InputTokens, &m.Meta.Usage.OutputTokens, &m.Meta.Usage.CacheReadTokens,
+		&m.Meta.Usage.InputTokens, &m.Meta.Usage.OutputTokens, &m.Meta.Usage.CacheReadTokens, &m.Meta.Usage.CacheWriteTokens,
 		&m.Meta.Usage.TotalMS, &m.Meta.Usage.FirstTokenMS, &cost, &m.Meta.Model, &m.Meta.Provider,
 		&m.Meta.FinishReason, &compacted, &observed, &at, &reasoning, &outside, &member); err != nil {
 		return m, err

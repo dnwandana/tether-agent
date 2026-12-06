@@ -31,6 +31,7 @@ func TestSeedShape(t *testing.T) {
 		{`SELECT count(*) FROM messages WHERE role = 'user' AND observed = 1`, nil, 40},
 		{`SELECT count(*) FROM messages WHERE role = 'assistant' AND (model = '' OR cost_usd IS NULL)`, nil, 0},
 		{`SELECT count(*) FROM messages WHERE role = 'tool' AND tool_call_id = ''`, nil, 0},
+		{`SELECT count(*) FROM messages WHERE cache_write_tokens = 0`, nil, 33000},
 		{`SELECT max(length(content)) FROM messages WHERE role = 'tool'`, nil, 49878},
 		{`SELECT count(*) FROM sessions s WHERE EXISTS
 			(SELECT 1 FROM messages m WHERE m.session_id = s.id AND m.timestamp < s.started_at)`, nil, 0},

@@ -10,16 +10,18 @@ import (
 
 // exportLine is one line of a JSONL export.
 type exportLine struct {
-	ID           int64        `json:"id"`
-	Role         string       `json:"role"`
-	Content      string       `json:"content"`
-	ToolCalls    []exportCall `json:"tool_calls"`
-	ToolCallID   string       `json:"tool_call_id"`
-	ToolName     string       `json:"tool_name"`
-	Model        string       `json:"model"`
-	InputTokens  int          `json:"input_tokens"`
-	OutputTokens int          `json:"output_tokens"`
-	Timestamp    string       `json:"timestamp"`
+	ID               int64        `json:"id"`
+	Role             string       `json:"role"`
+	Content          string       `json:"content"`
+	ToolCalls        []exportCall `json:"tool_calls"`
+	ToolCallID       string       `json:"tool_call_id"`
+	ToolName         string       `json:"tool_name"`
+	Model            string       `json:"model"`
+	InputTokens      int          `json:"input_tokens"`
+	OutputTokens     int          `json:"output_tokens"`
+	CacheReadTokens  int          `json:"cache_read_tokens"`
+	CacheWriteTokens int          `json:"cache_write_tokens"`
+	Timestamp        string       `json:"timestamp"`
 }
 
 // exportCall is one tool call in an export line. Arguments is the raw JSON text.
@@ -50,15 +52,17 @@ func (s *Store) ExportJSONL(ctx context.Context, id string, w io.Writer) (int, e
 			return n, fmt.Errorf("sessions: export %s: %w", id, err)
 		}
 		line := exportLine{
-			ID:           m.ID,
-			Role:         string(m.Msg.Role),
-			Content:      s.Redactor.Redact(m.Msg.Content),
-			ToolCallID:   m.Msg.ToolCallID,
-			ToolName:     m.Msg.ToolName,
-			Model:        m.Meta.Model,
-			InputTokens:  m.Meta.Usage.InputTokens,
-			OutputTokens: m.Meta.Usage.OutputTokens,
-			Timestamp:    m.At.Format(time.RFC3339),
+			ID:               m.ID,
+			Role:             string(m.Msg.Role),
+			Content:          s.Redactor.Redact(m.Msg.Content),
+			ToolCallID:       m.Msg.ToolCallID,
+			ToolName:         m.Msg.ToolName,
+			Model:            m.Meta.Model,
+			InputTokens:      m.Meta.Usage.InputTokens,
+			OutputTokens:     m.Meta.Usage.OutputTokens,
+			CacheReadTokens:  m.Meta.Usage.CacheReadTokens,
+			CacheWriteTokens: m.Meta.Usage.CacheWriteTokens,
+			Timestamp:        m.At.Format(time.RFC3339),
 		}
 		for _, c := range m.Msg.ToolCalls {
 			line.ToolCalls = append(line.ToolCalls, exportCall{ID: c.ID, Name: c.Name, Arguments: s.Redactor.Redact(c.Args)})

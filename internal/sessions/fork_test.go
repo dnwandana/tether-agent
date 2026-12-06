@@ -293,3 +293,30 @@ func TestForkIntoResetsSourceFields(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A fork copies the cache writes of each row.
+func TestForkKeepsCacheWriteTokens(t *testing.T) {
+	ctx := context.Background()
+	st, sess := newStoreSession(t)
+	if _, err := st.Append(ctx, sess.ID, provider.Message{Role: provider.RoleUser, Content: "q"}, MessageMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Append(ctx, sess.ID, provider.Message{Role: provider.RoleAssistant, Content: "a"},
+		MessageMeta{Usage: provider.Usage{InputTokens: 12, CacheReadTokens: 400, CacheWriteTokens: 1000}, Model: "claude-x"}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := st.Fork(ctx, sess.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.Messages(ctx, f.ID)
+	if err != nil || len(got) != 2 {
+		t.Fatal(got, err)
+	}
+	if u := got[1].Meta.Usage; u.InputTokens != 12 || u.CacheReadTokens != 400 || u.CacheWriteTokens != 1000 {
+		t.Fatalf("fork: %+v", u)
+	}
+	if got[0].Meta.Usage.CacheWriteTokens != 0 {
+		t.Fatalf("fork user row: %+v", got[0].Meta.Usage)
+	}
+}
