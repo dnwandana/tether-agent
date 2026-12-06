@@ -325,7 +325,8 @@ you do not need to send `/new`.
 provider prompt cache valid. A change to `rules.md`, `memory.md`, or `user_profile.md` shows in the
 prompt only after the prompt is made again. A memory note never loads into the prompt. The
 `## MEMORY TOPICS` section shows a new note from the next session. An entry whose `until` date
-is past does not load.
+is past does not load. A restart of the process also makes the prompt again. When memory and
+skills did not change, the new prompt has the same bytes, so the provider prompt cache stays valid.
 
 **Fix:** send `/new`, or wait for the next compaction of the session. In the current
 session, ask the agent to search its memory. The `search` action of the `memory` tool

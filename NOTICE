@@ -59,6 +59,13 @@ tools/skills_hub.py, tools/skills_guard.py, and hermes_cli/skills_hub.py).
   project folder, the excludes, the restore checks, and the prune
   (internal/checkpoint/, from agent/checkpoints/manager.py,
   agent/checkpoints/maintenance.py, and agent/tool_dispatch_helpers.py).
+- The prompt cache rules: the cache marker layout and the 5-minute and 1-hour
+  cache time tier (internal/provider/anthropic.go, internal/provider/openai.go,
+  internal/agent/cache_tier.go, from agent/prompt_caching.py and
+  agent/prompt_cache_lifecycle/tier.py), and the order of the cache read and
+  cache write fields of the usage and the price of a 1-hour cache write
+  (internal/provider/openai.go, internal/pricing/service.go, from
+  agent/usage_pricing.py).
 - Test cases from the Hermes Agent test suite.
 
 Comments in the source code that name "Hermes" point to the origin of a rule

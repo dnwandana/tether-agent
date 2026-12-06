@@ -127,6 +127,8 @@ PC. A `vps-*` profile needs Linux with `taskset` and a running `systemd --user`.
   `messages.member` is 1 when a member, not an owner, sent the user row.
   `messages.is_error` and `messages.duration_ms` hold the error flag and the run time of a
   tool row. Older rows have NULL there, and each reader treats NULL as no data.
+  `messages.cache_write_tokens` holds the cache writes. In an older Anthropic row, the writes
+  are part of `input_tokens`.
   `approval_log.tool_call_id` links a decision to its tool call. Before a migration of a file
   that has a schema, `db.migrate` copies `state.db` to `snapshots/pre-<NNN>-<time>.db`. The
   `kv` key `rollback_note:<session id>` holds the note of a `/rollback` restore until the
@@ -157,8 +159,17 @@ PC. A `vps-*` profile needs Linux with `taskset` and a running `systemd --user`.
 
 - Keep the system prompt of a session byte-stable. The provider prompt cache needs the same
   bytes. `agent.PromptCache` keys a prompt by session, model override, prompt override,
-  compaction count, MCP generation, and mode. Memory and skill edits do not change a prompt that already exists. The note after a `/rollback` restore goes in front of the next
-  user message, not into the system prompt.
+  compaction count, compaction time (`PromptKey.CompactedAt`), MCP generation, and mode.
+  Memory and skill edits do not change a prompt that already exists. CONTEXT is the last
+  section of the system prompt, and it holds only stored values: the session start or the time
+  of the latest compaction. Do not put the current time or another value that changes into
+  CONTEXT. Put a new section before CONTEXT. The agent splits the system prompt at
+  `"\n\n## CONTEXT\n"` (`agent.contextHeader`) and sends the length of the part before it as
+  `provider.Request.SystemStable`, so a cache marker covers only that part. The observed block
+  of each user message (`agent.withObserved`) is a pure function of the stored rows, so each
+  request starts with the bytes of the request before it. Each block ends with
+  `agent.CurrentHeader` (`[Addressed message]`). The note after a `/rollback` restore goes in
+  front of the next user message, not into the system prompt.
 - A new tool implements `tools.Tool` and registers in `App.registerTools` (or
   `registerDelegation`). Then do these steps:
   1. Put the tool in a toolset from `internal/tools/toolsets.go`. A new set also goes into

@@ -319,6 +319,10 @@ pricing:
       input: 0.5
       output: 1.5
       cache_read: 0.05
+      cache_write: 0.625
 ```
+
+`cache_write` is the price of a cache write with the 5-minute cache time. A cache write with
+the 1-hour cache time costs 2 times `input`.
 
 An override applies to a provider when the name is its `price_key` or its `model`.

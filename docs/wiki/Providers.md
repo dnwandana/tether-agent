@@ -99,14 +99,37 @@ Some presets change the request a little. These changes are the quirks:
 
 | Quirk | Presets | Effect |
 |---|---|---|
-| `prompt_cache_key` | `xai`, `openai`, `opencode-zen` and `opencode-go` (some models) | The request has `prompt_cache_key` with the session id, so the provider can reuse its prompt cache. |
+| `prompt_cache_key` | `xai`, `openai`, `moonshot`, `opencode-zen` and `opencode-go` (some models) | The request has `prompt_cache_key` with the session id, so the provider can reuse its prompt cache. `moonshot` sends it in the chat request. |
 | `conv_id_header` | `xai` | The request has the `x-grok-conv-id` header with the session id. |
 | `openrouter_headers` | `openrouter` | The request has the `HTTP-Referer` and `X-Title` headers that name Tether Agent. |
+| `session_id` | `openrouter` | The chat request has `session_id` with the session id. OpenRouter sends the calls of one session to the same upstream provider, so the upstream can reuse its prompt cache. |
 | `reasoning_content` | `zai`, `zai-coding`, `deepseek`, `moonshot`, `alibaba`, `opencode-zen` and `opencode-go` (some models) | The agent reads the `reasoning_content` of the answer and sends it back with the assistant messages. |
 | `keep_thinking` | `zai` | The request asks Z.AI to keep the thinking of the earlier turns. |
 | `bearer_auth` | `minimax`, `opencode-zen` and `opencode-go` (some models) | The key goes in an `Authorization: Bearer` header, not in `x-api-key`. |
 | `opencode_session` | `opencode-zen`, `opencode-go`, and each entry on `opencode.ai` | The request has the `x-opencode-session` header with the session id. A call with no session, for example the test call of `tether doctor` or a model list call, sends a new random id. OpenCode Go needs the header to route a conversation and to reuse its prompt cache. |
 | `no_encrypted_reasoning` | `opencode-zen`, `opencode-go` (GPT and Grok) | The Responses call does not ask for the encrypted reasoning and sends no stored reasoning back. OpenCode refuses encrypted reasoning that another upstream account issued. |
+
+The `openrouter` and `alibaba` presets also mark the request for the prompt cache of some
+model families. The family comes from the model ID: the text after the last `/`, in lower
+case, that starts with `claude`, `qwen`, or `kimi`. For example,
+`anthropic/claude-sonnet-4.5` is in the `claude` family.
+
+| Preset | Model families |
+|---|---|
+| `openrouter` | `claude`, `qwen`, `kimi` |
+| `alibaba` | `qwen` |
+
+For a model of one of these families, the chat request changes:
+
+- The system prompt is two text parts. The part before the `## CONTEXT` section gets a
+  `cache_control` marker. The CONTEXT part gets no marker.
+- Each of the last 3 messages with text gets a `cache_control` marker on its last text part.
+  An assistant message with only tool calls gets no marker.
+- A `claude` model gets `ttl: "1h"` on each marker when the session uses the 1-hour cache
+  time (`provider.cache_ttl`). A `qwen` or `kimi` model uses the cache time of the provider.
+
+Another model, and an entry that does not use the URL of the preset, gets no marker. With
+`provider.cache_ttl: off`, no request gets a marker.
 
 ### Notes for some providers
 
@@ -247,9 +270,19 @@ These details apply to each wire format:
 - **`openai`** sends `Authorization: Bearer <key>` when the entry has a key. It asks for the usage
   in the last chunk of the stream.
 - **`anthropic`** adds only `/messages` when `base_url` already ends in `/v1`. It sends the
-  `x-api-key` header and `anthropic-version: 2023-06-01`. It marks the last 3 messages for the
-  Anthropic prompt cache. When the request sets no output limit, it sends `max_tokens: 8192`
-  (`provider.anthropic_max_tokens`).
+  `x-api-key` header and `anthropic-version: 2023-06-01`. When the request sets no output
+  limit, it sends `max_tokens: 8192` (`provider.anthropic_max_tokens`). It puts at most 4
+  `cache_control` markers for the Anthropic prompt cache:
+
+  | Host | Model | Markers | `ttl: "1h"` |
+  |---|---|---|---|
+  | `api.anthropic.com` | Claude | The last tool, the system prompt before the `## CONTEXT` section, and the last 2 messages | Yes, when the session uses the 1-hour cache time |
+  | Another host, for example an OpenCode `claude-` route | Claude | The system prompt before the `## CONTEXT` section, and the last 3 messages | No |
+  | Any host | Another model, for example MiniMax | The last 3 messages | No |
+
+  With a system marker, `system` is two text blocks, and the CONTEXT block gets no marker.
+  All the markers of one request have the same cache time. With `provider.cache_ttl: off`,
+  the request has no marker.
 - **`responses`** sends `Authorization: Bearer <key>`. It sends `store: false`, so the provider
   keeps no copy of the conversation. It asks for the encrypted reasoning, so that the next call
   can send it back.
@@ -763,7 +796,12 @@ pricing:
       input: 0      # USD for 1M tokens
       output: 0
       cache_read: 0
+      cache_write: 0
 ```
+
+`cache_write` is the price of a cache write with the 5-minute cache time. `0` uses the input
+price. A cache write with the 1-hour cache time costs 2 times the input price. An override
+replaces all the source prices of the model, so set `input` and `output` too.
 
 A plan entry, for example a Coding Plan, gets the API price. The key `flat_rate` does not exist
 any more. `tether doctor` warns when an entry still has it.
@@ -784,10 +822,10 @@ whichever comes first. The agent gets the window in this order:
 2. The price data of the model.
 3. `provider.default_context_window` (128000).
 
-The size of the context is the prompt tokens of the last answer, as the provider gave them,
-plus the cache read tokens. The agent adds an estimate for each newer message: 4 characters for
-each token. The estimate also counts the saved reasoning, because the next call can send it
-again.
+The size of the context is the prompt tokens of the last answer, as the provider gave them:
+the input tokens, the cache read tokens, and the cache write tokens. The agent adds an
+estimate for each newer message: 4 characters for each token. The estimate also counts the
+saved reasoning, because the next call can send it again.
 
 ## Local models
 

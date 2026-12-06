@@ -678,8 +678,33 @@ Agent. OpenRouter shows this name on its activity page. The headers hold no data
 
 Each provider call sends `User-Agent: tether-agent/<version>`. Each call to `opencode.ai`
 sends the session id in the `x-opencode-session` header, or a new random id for a call with
-no session. The session id holds a time stamp and random hex, with no chat id and no user
-name.
+no session. The compaction call and the goal judge call send the session id of the chat. The
+session id holds a time stamp and random hex, with no chat id and no user name.
+
+Some presets also send the session id as a cache key. `openai` and `xai` send it as
+`prompt_cache_key`, and `xai` also sends it in the `x-grok-conv-id` header. `openrouter`
+sends it as `session_id`, so OpenRouter sends the calls of one session to the same upstream
+provider. `moonshot` sends it as `prompt_cache_key`. The compaction call and the goal judge
+call send no cache key. With `provider.cache_ttl: off`, no call sends a cache key. The
+`x-opencode-session` header stays.
+
+A provider keeps a cache of the start of the prompt, for example the system prompt with the
+memory, for its cache time. When Tether Agent sends cache markers, the cache time is 5
+minutes. It is 1 hour with `provider.cache_ttl: 1h`, or with `auto` after a gap of 300
+seconds or more in a chat. Only `api.anthropic.com` and Claude models on `openrouter` get the
+1-hour time. OpenAI, DeepSeek, and Z.AI cache the prompt by themselves, for the time in their
+docs. `provider.cache_ttl: off` does not stop this automatic cache. The cache docs of the
+providers:
+
+- [Anthropic](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)
+- [OpenAI](https://developers.openai.com/api/docs/guides/prompt-caching)
+- [xAI](https://docs.grok.com/developers/advanced-api-usage/prompt-caching)
+- [OpenRouter](https://openrouter.ai/docs/features/prompt-caching)
+- [DeepSeek](https://api-docs.deepseek.com/guides/kv_cache)
+- [Moonshot](https://platform.kimi.ai/docs/guide/context-caching)
+- [Alibaba](https://www.alibabacloud.com/help/en/model-studio/context-cache)
+- [Z.AI](https://docs.z.ai/guides/capabilities/cache)
+- [OpenCode](https://opencode.ai/docs/go)
 
 ## Telegram access
 

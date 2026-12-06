@@ -99,8 +99,9 @@ the queue, so your waiting messages run first. See [Goals](Goals).
    `primary` and the entries of `agent.fallback`. See [Fallback chain](#fallback-chain).
 2. **Get the system prompt.** The prompt cache gives the frozen prompt of the session. See
    [System prompt](#system-prompt).
-3. **Save the user message at once.** When the date changed after the prompt was frozen, the
-   message gets a `[now: …]` prefix with the current time.
+3. **Save the user message at once.** When the message comes on a later day than the time in
+   CONTEXT (the session start or the last compaction), the message gets a `[now: …]` prefix
+   with the current time.
 4. **Run the rounds.** Each round does these steps:
    1. Add any steer text that waits.
    2. Compact the context if it is too large. See [Compaction](#compaction).
@@ -418,8 +419,8 @@ no header.
    visible.
 6. **`## SKILLS`**: one line for each skill, with its name and description.
 7. **`## TOOL NOTES`**: short fixed notes for some tools, when those tools are visible.
-8. **Context**: the date and time, the time zone, the working directory, the channel, and the
-   chat.
+8. **Context**: the time when the session started, or the time of the latest compaction,
+   the time zone, the working directory, the channel, and the chat.
 
 An entry whose `until` date is before today does not load. The check runs only when the prompt is
 built, so the prompt of a session does not change at midnight.
@@ -431,14 +432,14 @@ There is no persona file. To change the behavior, edit the memory files, write a
 
 The providers have a **prompt cache**. A request that starts with the same bytes as an earlier
 request costs less and starts faster. For this reason, the system prompt of a session stays
-byte-stable.
+byte-stable, and each new request starts with the bytes of the request before it.
 
 The prompt cache of Tether Agent keys a prompt by these values:
 
 - the session
 - the model pin
 - the prompt override
-- the compaction count
+- the compaction count and the time of the latest compaction
 - the MCP generation
 - the mode of the chat or topic (`/mode`)
 
@@ -452,17 +453,73 @@ shows in these cases:
 - after a compaction
 - after `/reload-mcp`
 
+When the agent builds the prompt of a session again because a value of the key changed, the
+log shows the debug line `prompt rebuild` with the session id and the reason: `compaction`,
+`mcp`, `mode`, `model`, `prompt`, or `member`. The line has no prompt text.
+
+**The stored time.** The `## CONTEXT` section is the last part of the system prompt. It holds
+only stored values, not the current time. It shows `- Session start:` with the time when the
+session started, or after a compaction, `- Last compaction:` with the time of the latest
+compaction. The time is in the local time zone. So a restart gives the same prompt bytes when
+memory and skills did not change.
+
+**The observed group messages.** In a group with `observe_unmentioned_group_messages`, the
+agent puts the observed messages in front of the user message that comes after them. Each
+addressed user message gets the observed messages since the addressed message before it, in a
+context-only block. The block ends with the header `[Addressed message]`, and the text of the
+user message comes after it. A block stays on its message in each later request, so the next
+request starts with the same bytes. The block is only in the request. The stored messages do
+not change. The system prompt tells the model to treat only the last user message as a
+request.
+
 The adapters also help the provider prompt cache:
 
-- The `anthropic` adapter puts a `cache_control` marker on the last 3 messages. The system
-  prompt and the tools are part of the cached prefix of each marker.
+- The agent splits the system prompt at the `## CONTEXT` header. The part before it is the
+  stable part. When an adapter marks the system prompt, it marks only the stable part. So a
+  request that changes only CONTEXT, for example the first request after a compaction, still
+  reuses the cache of the stable part.
+- The `anthropic` adapter puts at most 4 `cache_control` markers:
+
+  | Host | Model | Markers |
+  |---|---|---|
+  | `api.anthropic.com` | Claude | The last tool, the stable part, and the last 2 messages |
+  | Another host, for example an OpenCode `claude-` route | Claude | The stable part and the last 3 messages |
+  | Any host | Another model, for example MiniMax | The last 3 messages |
+
+- On the `openrouter` preset with a Claude, Qwen, or Kimi model, and on the `alibaba` preset
+  with a Qwen model, the `openai` adapter sends content parts with a `cache_control` marker:
+  on the stable part and on the last 3 messages with text. Another model gets the plain
+  request.
 - The `responses` adapter sends the session id as `prompt_cache_key` on the `openai` and `xai`
   presets. The `xai` preset also sends it in the `x-grok-conv-id` header.
+- The `openai` adapter sends the session id as `session_id` on the `openrouter` preset, so
+  OpenRouter sends the calls of one session to the same upstream provider. It sends the
+  session id as `prompt_cache_key` on the `moonshot` preset.
 - On the `opencode-zen` and `opencode-go` presets, each adapter sends the session id in the
   `x-opencode-session` header. OpenCode Go uses it to route a conversation and to reuse its
-  prompt cache.
+  prompt cache. The compaction call and the goal judge call send the session id of the chat
+  in this header. They send no cache key, because their prompt does not start with the bytes
+  of the chat prompt.
 - The request body of each adapter has a fixed field order, so the same history gives the same
   bytes.
+
+**The cache time.** `provider.cache_ttl` sets the cache time of the markers. The default is
+`auto`.
+
+| Value | Effect |
+|---|---|
+| `auto` | A chat session starts with the 5-minute cache time. When a new user turn starts 300 seconds or more after the last model call of the session, the session uses the 1-hour cache time until the process stops. |
+| `5m` | Always the 5-minute cache time. |
+| `1h` | The 1-hour cache time for each chat session. |
+| `off` | No cache marker, no content part, no `prompt_cache_key`, no `session_id`, and no `x-grok-conv-id`, for each call. The `x-opencode-session` header stays, because OpenCode Go refuses a call without it. The automatic cache of a provider stays. |
+
+A cron run, a `delegate_task` child, and each call outside a turn, for example the compaction
+summary, the goal judge, and the smart approval judge, always use the 5-minute cache time. A
+background review and a `/memory tidy` run use the cache time of their parent session. A
+restart clears the cache time of each session, so each session starts with 5 minutes again.
+Only the `anthropic` adapter on `api.anthropic.com` and a Claude model on the `openrouter`
+preset send the 1-hour cache time (`ttl: "1h"`). Tether Agent prices a 1-hour cache write at 2
+times the input price.
 
 ## Memory
 
@@ -753,6 +810,7 @@ in name order when the program opens the database:
   `approval_log.tool_call_id`.
 - `017_read_indexes.sql` adds an index on the time of the assistant rows and an index on
   `sessions.parent_id`.
+- `018_cache_write_tokens.sql` adds `messages.cache_write_tokens`.
 
 Before it applies a migration to a database that has a schema, Tether Agent copies the file
 to `snapshots/pre-<NNN>-<time>.db` in the data dir.
@@ -763,7 +821,7 @@ so the second query waits for ever.
 | Table | Content |
 |---|---|
 | `sessions` | One row for each session: kind, key, title, model pin, prompt override, and reasoning effort. |
-| `messages` | Each message, with tool calls, reasoning, token counts, latency, cost, model, and provider entry. A tool row also has the error flag `is_error` and the run time `duration_ms`. Older rows have NULL there. |
+| `messages` | Each message, with tool calls, reasoning, token counts, cache write tokens, latency, cost, model, and provider entry. A tool row also has the error flag `is_error` and the run time `duration_ms`. Older rows have NULL there. |
 | `messages_fts` | The full text index for `session_search`. |
 | `compactions` | The summaries that replace ranges of messages. |
 | `cron_jobs` | The scheduled jobs. |
@@ -783,14 +841,23 @@ so the second query waits for ever.
 
 The agent saves usage data with each assistant message:
 
-- input tokens, output tokens, and cache read tokens
+- input tokens, output tokens, cache read tokens, and cache write tokens
 - latency to the first token and total latency
 - the model and the provider entry that answered
 - the cost in USD
 
-The input tokens are the input that did not come from the cache. A cache write is part of
-them. The "In" column of `/usage` shows the input tokens plus the cache read tokens. The
-cache hit rate is `cache_read ÷ (input + cache_read)`, as a whole percent, rounded down.
+The input tokens are the input that the provider did not read from its cache and did not write
+to its cache. The cache write tokens are the input that the provider wrote to its cache in this
+call. The "In" column of `/usage` shows all the prompt tokens: the input tokens, the cache read
+tokens, and the cache write tokens. The cache hit rate is
+`cache_read ÷ (input + cache_read + cache_write)`, as a whole percent, rounded down. In a row
+from an earlier version, the cache writes of an Anthropic call are part of the input tokens, so
+the sums stay correct for old rows too.
+
+A cache write costs the cache write price of the model, else the input price. A cache write
+with the 1-hour cache time costs 2 times the input price. `tether sessions export` writes
+`cache_read_tokens` and `cache_write_tokens` on each line, so the export keeps the full prompt
+size.
 
 The agent calculates the cost when it saves the message. It does not calculate it again later.
 The cost is empty only when the price is not known. A plan entry, for example the Z.AI Coding
