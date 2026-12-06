@@ -600,7 +600,7 @@ func (a *SessionsAPI) views(ctx context.Context, sessionID string, page []sessio
 		}
 		u := m.Meta.Usage
 		v.Model, v.Provider = m.Meta.Model, m.Meta.Provider
-		v.In, v.Out, v.Cached = int64(u.InputTokens), int64(u.OutputTokens), int64(u.CacheReadTokens)
+		v.In, v.Out, v.Cached = int64(u.PromptTokens()), int64(u.OutputTokens), int64(u.CacheReadTokens)
 		v.LatencyMS, v.FirstMS, v.CostUSD = u.TotalMS, u.FirstTokenMS, m.Meta.CostUSD
 		v.Unpriced = m.Msg.Role == provider.RoleAssistant && m.Meta.Model != "" && m.Meta.CostUSD == 0
 		for _, c := range m.Msg.ToolCalls {

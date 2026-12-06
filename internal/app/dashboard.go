@@ -162,9 +162,9 @@ func (a *App) dashboardStatus(ctx context.Context) dashboard.Status {
 }
 
 // dashboardTurnCost returns the cost footer of a turn: the sum of the assistant rows of the
-// session from since.
+// session from since. In is all prompt tokens: input, cache reads, and cache writes.
 func (a *App) dashboardTurnCost(ctx context.Context, sessionID string, since time.Time) (dashboard.CostView, error) {
-	rows, err := a.DB.QueryContext(ctx, "SELECT model, provider, input_tokens, cache_read_tokens, output_tokens, cost_usd, latency_ms "+
+	rows, err := a.DB.QueryContext(ctx, "SELECT model, provider, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, cost_usd, latency_ms "+
 		"FROM messages WHERE session_id=? AND role='assistant' AND model != '' AND timestamp >= ? ORDER BY id",
 		sessionID, since.UnixMilli())
 	if err != nil {
@@ -174,14 +174,14 @@ func (a *App) dashboardTurnCost(ctx context.Context, sessionID string, since tim
 	var ms int64
 	for rows.Next() {
 		var model, prov string
-		var in, cached, out, lat int64
+		var in, cached, written, out, lat int64
 		var cost sql.NullFloat64
-		if err := rows.Scan(&model, &prov, &in, &cached, &out, &cost, &lat); err != nil {
+		if err := rows.Scan(&model, &prov, &in, &cached, &written, &out, &cost, &lat); err != nil {
 			rows.Close()
 			return dashboard.CostView{}, fmt.Errorf("dashboard: read the turn cost: %w", err)
 		}
 		v.Calls++
-		v.In += in + cached
+		v.In += in + cached + written
 		v.Cached += cached
 		v.Out += out
 		if cost.Valid {

@@ -934,6 +934,7 @@ export interface UsageModelRow {
   calls: number;
   in: number;
   cached: number;
+  write: number;
   out: number;
   hit_pct: number;
   hit_known: boolean;

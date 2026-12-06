@@ -35,13 +35,15 @@ type UsageDeps struct {
 	Redact func(string) string
 }
 
-// UsageModelRow is one row of the usage table. Priced is false when no call has a stored cost.
+// UsageModelRow is one row of the usage table. In counts all prompt tokens, and Write counts the
+// cache writes inside In. Priced is false when no call has a stored cost.
 type UsageModelRow struct {
 	Model     string  `json:"model"`
 	Provider  string  `json:"provider"`
 	Calls     int     `json:"calls"`
 	In        int64   `json:"in"`
 	Cached    int64   `json:"cached"`
+	Write     int64   `json:"write"`
 	Out       int64   `json:"out"`
 	HitPct    int     `json:"hit_pct"`
 	HitKnown  bool    `json:"hit_known"`
@@ -235,7 +237,7 @@ func (a *UsageAPI) usage(w http.ResponseWriter, r *http.Request) {
 		v.Compactions = compactions
 		for _, u := range rows {
 			row := UsageModelRow{Model: u.Model, Provider: u.Provider, Calls: u.Calls, In: int64(u.InTok),
-				Cached: int64(u.CacheTok), Out: int64(u.OutTok), TokPerSec: u.TokPerSec, USD: u.CostUSD, Priced: u.CostKnown}
+				Cached: int64(u.CacheTok), Write: int64(u.WriteTok), Out: int64(u.OutTok), TokPerSec: u.TokPerSec, USD: u.CostUSD, Priced: u.CostKnown}
 			row.HitPct, row.HitKnown = obs.HitRate(u.CacheTok, u.InTok)
 			if u.CostKnown {
 				v.TotalUSD += u.CostUSD

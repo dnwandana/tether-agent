@@ -211,6 +211,22 @@ func TestDashboardTurnCost(t *testing.T) {
 	}
 }
 
+// The In of the turn footer adds the cache reads and the cache writes to the input.
+func TestDashboardTurnCostCountsCacheWrites(t *testing.T) {
+	a := dashApp(t)
+	sess := dashSession(t, a)
+	since := time.Now()
+	if _, err := a.Store.Append(ctx, sess.ID, provider.Message{Role: provider.RoleAssistant, Content: "a"}, sessions.MessageMeta{
+		Usage: provider.Usage{InputTokens: 100, OutputTokens: 20, CacheReadTokens: 900, CacheWriteTokens: 1000, TotalMS: 1000},
+		Model: "claude-x", Provider: "primary", CostUSD: 0.01}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.dashboardTurnCost(ctx, sess.ID, since)
+	if err != nil || got.Calls != 1 || got.In != 2000 || got.Cached != 900 || got.Out != 20 {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
 // fakeSignInCards records the call of SendSignInCard and taps Allow at once.
 type fakeSignInCards struct {
 	label, ip, code string

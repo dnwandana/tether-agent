@@ -135,6 +135,28 @@ func TestUsageAPIRanges(t *testing.T) {
 	}
 }
 
+// A row with cache writes counts them in In and in Write. The hit rate and the daily In use the
+// full prompt.
+func TestUsageAPICacheWrites(t *testing.T) {
+	f := newUsageFixture(t)
+	usageInsert(t, f.d, "other", "claude-x", "backup", 100, 900, 10, 0.5, time.Now())
+	if _, err := f.d.Exec(`UPDATE messages SET cache_write_tokens = 1000 WHERE model = 'claude-x'`); err != nil {
+		t.Fatal(err)
+	}
+	var v UsageView
+	w := usageGet(t, f, "/api/usage", &v)
+	if w.Code != 200 || len(v.Rows) != 1 || !strings.Contains(w.Body.String(), `"write":1000`) {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	if r := v.Rows[0]; r.In != 2000 || r.Cached != 900 || r.Write != 1000 || r.HitPct != 45 || !r.HitKnown {
+		t.Fatalf("%+v", r)
+	}
+	var dv DailyView
+	if w := usageGet(t, f, "/api/usage/daily?range=today", &dv); w.Code != 200 || len(dv.Days) != 1 || dv.Days[0].In != 2000 {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestUsageAPICron(t *testing.T) {
 	ctx := context.Background()
 	f := newUsageFixture(t)

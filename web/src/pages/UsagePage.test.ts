@@ -61,6 +61,7 @@ const usage = {
       calls: 1102,
       in: 27900000,
       cached: 24100000,
+      write: 1200000,
       out: 940000,
       hit_pct: 86,
       hit_known: true,
@@ -74,6 +75,7 @@ const usage = {
       calls: 96,
       in: 2600000,
       cached: 1690000,
+      write: 0,
       out: 110000,
       hit_pct: 65,
       hit_known: true,
@@ -592,6 +594,7 @@ describe("UsagePage", () => {
       "Calls",
       "In",
       "Cached",
+      "Write",
       "Hit",
       "Out",
       "Tok/s",
@@ -606,5 +609,14 @@ describe("UsagePage", () => {
     await mk()
     expect(screen.getByRole("navigation", { name: "Usage by model pages" })).toBeTruthy()
     expect(screen.getByText("1–10 of 12")).toBeTruthy()
+  })
+
+  it("shows the cache writes in the Write column", async () => {
+    await mk()
+    const table = screen.getAllByRole("table")[0]
+    const glm = bodyRows(table).find((r) => r.textContent!.includes("glm-4.6"))!
+    expect(within(glm).getByText("1.20M")).toBeTruthy()
+    const deepseek = bodyRows(table).find((r) => r.textContent!.includes("deepseek-chat"))!
+    expect(within(deepseek).getByText("0.00M")).toBeTruthy()
   })
 })

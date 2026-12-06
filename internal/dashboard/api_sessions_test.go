@@ -201,7 +201,7 @@ func TestTranscriptViews(t *testing.T) {
 	add(provider.Message{Role: provider.RoleUser, Content: "deploy with sk-live-123"}, sessions.MessageMeta{})
 	call := add(provider.Message{Role: provider.RoleAssistant, Reasoning: &provider.Reasoning{Text: "think about it"},
 		ToolCalls: []provider.ToolCall{{ID: "c1", Name: "terminal", Args: `{"command":"echo sk-live-123"}`}}},
-		sessions.MessageMeta{Usage: provider.Usage{InputTokens: 120, OutputTokens: 30, CacheReadTokens: 100, FirstTokenMS: 400, TotalMS: 1500},
+		sessions.MessageMeta{Usage: provider.Usage{InputTokens: 120, OutputTokens: 30, CacheReadTokens: 100, CacheWriteTokens: 30, FirstTokenMS: 400, TotalMS: 1500},
 			Model: "glm-4.7", Provider: "primary", CostUSD: 0.002})
 	toolRow := add(provider.Message{Role: provider.RoleTool, ToolCallID: "c1", ToolName: "terminal", Content: strings.Repeat("x", 20000)},
 		sessions.MessageMeta{Observed: true})
@@ -217,7 +217,7 @@ func TestTranscriptViews(t *testing.T) {
 	}
 	v := views[1]
 	if v.ID != call || v.Reasoning != "think about it" || v.ReasoningTokens != 3 || v.Model != "glm-4.7" || v.Provider != "primary" ||
-		v.In != 120 || v.Out != 30 || v.Cached != 100 || v.FirstMS != 400 || v.LatencyMS != 1500 || v.CostUSD != 0.002 ||
+		v.In != 250 || v.Out != 30 || v.Cached != 100 || v.FirstMS != 400 || v.LatencyMS != 1500 || v.CostUSD != 0.002 ||
 		v.Unpriced || len(v.Tools) != 1 {
 		t.Fatalf("%+v", v)
 	}
