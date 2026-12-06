@@ -43,6 +43,9 @@ type Preset struct {
 	EffortStyle string
 	// Quirks are the provider flags. They apply only on the preset URL.
 	Quirks []string
+	// CacheFamilies are the model families that get cache_control content parts on the chat
+	// format. They apply only on the preset URL.
+	CacheFamilies []string
 	// Routes pick the wire format for each model, in table order. The last route has no
 	// Models and no Prefixes: it is the default route. Format and EffortStyle of the preset
 	// are those of the default route. A preset with no routes has one format for all models.
@@ -98,7 +101,7 @@ var openCodeGoRoutes = []Route{
 // match the Hermes profiles and the docs of each provider.
 var presets = []Preset{
 	{ID: "alibaba", Group: "Alibaba", Format: "openai", BaseURL: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", KeyEnv: "DASHSCOPE_API_KEY",
-		EffortStyle: "qwen", Quirks: []string{"reasoning_content"}},
+		EffortStyle: "qwen", Quirks: []string{"reasoning_content"}, CacheFamilies: []string{"qwen"}},
 	{ID: "anthropic", Group: "Anthropic", Format: "anthropic", BaseURL: "https://api.anthropic.com", KeyEnv: "ANTHROPIC_API_KEY",
 		EffortStyle: "anthropic"},
 	{ID: "deepseek", Group: "DeepSeek", Format: "openai", BaseURL: "https://api.deepseek.com/v1", KeyEnv: "DEEPSEEK_API_KEY",
@@ -106,7 +109,7 @@ var presets = []Preset{
 	{ID: "minimax", Group: "MiniMax", Format: "anthropic", BaseURL: "https://api.minimax.io/anthropic", KeyEnv: "MINIMAX_API_KEY",
 		EffortStyle: "minimax", Quirks: []string{"bearer_auth"}},
 	{ID: "moonshot", Group: "Moonshot", Format: "openai", BaseURL: "https://api.moonshot.ai/v1", KeyEnv: "MOONSHOT_API_KEY",
-		EffortStyle: "glm-think", Quirks: []string{"reasoning_content"}},
+		EffortStyle: "glm-think", Quirks: []string{"reasoning_content", "prompt_cache_key"}},
 	{ID: "ollama-cloud", Group: "Ollama", Format: "openai", BaseURL: "https://ollama.com/v1", KeyEnv: "OLLAMA_API_KEY",
 		EffortStyle: "ollama"},
 	{ID: "openai", Group: "OpenAI", Format: "responses", BaseURL: "https://api.openai.com/v1", KeyEnv: "OPENAI_API_KEY",
@@ -116,7 +119,8 @@ var presets = []Preset{
 	{ID: "opencode-zen", Group: "OpenCode", Choice: "Zen", Format: "openai", BaseURL: "https://opencode.ai/inference", KeyEnv: "OPENCODE_ZEN_API_KEY",
 		EffortStyle: "chat", Quirks: []string{"opencode_session"}, Routes: openCodeZenRoutes},
 	{ID: "openrouter", Group: "OpenRouter", Format: "openai", BaseURL: "https://openrouter.ai/api/v1", KeyEnv: "OPENROUTER_API_KEY",
-		EffortStyle: "openrouter", Quirks: []string{"openrouter_headers"}},
+		EffortStyle: "openrouter", Quirks: []string{"openrouter_headers", "session_id"},
+		CacheFamilies: []string{"claude", "qwen", "kimi"}},
 	{ID: "xai", Group: "xAI", Format: "responses", BaseURL: "https://api.x.ai/v1", KeyEnv: "XAI_API_KEY",
 		EffortStyle: "xai", Quirks: []string{"conv_id_header", "prompt_cache_key"}},
 	{ID: "zai", Group: "Z.AI", Choice: "Pay as you go", Format: "openai", BaseURL: "https://api.z.ai/api/paas/v4", KeyEnv: "ZAI_API_KEY",
@@ -128,6 +132,7 @@ var presets = []Preset{
 // clonePreset returns p with its own copy of each slice, so no caller can change the table.
 func clonePreset(p Preset) Preset {
 	p.Quirks = slices.Clone(p.Quirks)
+	p.CacheFamilies = slices.Clone(p.CacheFamilies)
 	if p.Routes != nil {
 		routes := make([]Route, len(p.Routes))
 		for i, r := range p.Routes {
@@ -182,6 +187,15 @@ func OpenCodeOnURL(p Provider) bool {
 	}
 	_, ok := presetOnURL(p)
 	return ok
+}
+
+// CacheFamiliesOf returns the cache families of the preset of p. It returns nil when p has
+// no preset or when p moves the preset to another host.
+func CacheFamiliesOf(p Provider) []string {
+	if pre, ok := presetOnURL(p); ok {
+		return pre.CacheFamilies
+	}
+	return nil
 }
 
 // CheckModelID returns an error when id cannot be a model ID of the entry p. Today it has one

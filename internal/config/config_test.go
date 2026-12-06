@@ -181,7 +181,7 @@ func TestNewKeyDefaults(t *testing.T) {
 	eq(t, c.Agent.MaxSameToolFailures, 3)
 	eq(t, c.Agent.ToolPreviewChars, 40)
 	eq(t, c.Review, ReviewConfig{MaxRounds: 16, MaxConcurrent: 2, MinUserTurns: 6})
-	eq(t, c.Provider, ProviderConfig{FailureSkipS: 60, AnthropicMaxTokens: 8192, ModelCacheTTLS: 3600,
+	eq(t, c.Provider, ProviderConfig{FailureSkipS: 60, AnthropicMaxTokens: 8192, CacheTTL: "auto", ModelCacheTTLS: 3600,
 		ModelListTimeoutS: 10, DefaultContextWindow: 128000})
 	eq(t, c.Context.SummaryTimeoutS, 300)
 	eq(t, c.Context.SummaryMinTokens, 2000)

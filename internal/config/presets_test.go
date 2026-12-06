@@ -64,13 +64,13 @@ func TestPresetTable(t *testing.T) {
 		quirks                      []string
 	}{
 		{"xai", "responses", "https://api.x.ai/v1", "XAI_API_KEY", "xai", []string{"conv_id_header", "prompt_cache_key"}},
-		{"openrouter", "openai", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", "openrouter", []string{"openrouter_headers"}},
+		{"openrouter", "openai", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", "openrouter", []string{"openrouter_headers", "session_id"}},
 		{"openai", "responses", "https://api.openai.com/v1", "OPENAI_API_KEY", "responses", []string{"prompt_cache_key"}},
 		{"anthropic", "anthropic", "https://api.anthropic.com", "ANTHROPIC_API_KEY", "anthropic", nil},
 		{"zai", "openai", "https://api.z.ai/api/paas/v4", "ZAI_API_KEY", "glm-think", []string{"reasoning_content", "keep_thinking"}},
 		{"zai-coding", "openai", "https://api.z.ai/api/coding/paas/v4", "ZAI_API_KEY", "glm-think", []string{"reasoning_content"}},
 		{"deepseek", "openai", "https://api.deepseek.com/v1", "DEEPSEEK_API_KEY", "glm", []string{"reasoning_content"}},
-		{"moonshot", "openai", "https://api.moonshot.ai/v1", "MOONSHOT_API_KEY", "glm-think", []string{"reasoning_content"}},
+		{"moonshot", "openai", "https://api.moonshot.ai/v1", "MOONSHOT_API_KEY", "glm-think", []string{"reasoning_content", "prompt_cache_key"}},
 		{"alibaba", "openai", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "DASHSCOPE_API_KEY", "qwen", []string{"reasoning_content"}},
 		{"minimax", "anthropic", "https://api.minimax.io/anthropic", "MINIMAX_API_KEY", "minimax", []string{"bearer_auth"}},
 		{"ollama-cloud", "openai", "https://ollama.com/v1", "OLLAMA_API_KEY", "ollama", nil},
@@ -97,6 +97,38 @@ func TestPresetTable(t *testing.T) {
 	}
 	eq(t, strings.Join(PresetIDs(), ","),
 		"alibaba,anthropic,deepseek,minimax,moonshot,ollama-cloud,openai,opencode-go,opencode-zen,openrouter,xai,zai,zai-coding")
+	// Only openrouter and alibaba send cache parts, for these model families.
+	families := map[string][]string{"openrouter": {"claude", "qwen", "kimi"}, "alibaba": {"qwen"}}
+	for _, p := range Presets() {
+		if !slices.Equal(p.CacheFamilies, families[p.ID]) {
+			t.Errorf("%s cache families: got %v, want %v", p.ID, p.CacheFamilies, families[p.ID])
+		}
+	}
+	// The table is a copy.
+	or, _ := PresetByID("openrouter")
+	or.CacheFamilies[0] = "changed"
+	again, _ := PresetByID("openrouter")
+	eq(t, again.CacheFamilies[0], "claude")
+}
+
+func TestCacheFamiliesOf(t *testing.T) {
+	cases := []struct {
+		name string
+		p    Provider
+		want []string
+	}{
+		{"openrouter, empty base_url", Provider{Preset: "openrouter"}, []string{"claude", "qwen", "kimi"}},
+		{"openrouter, trailing slash", Provider{Preset: "openrouter", BaseURL: "https://openrouter.ai/api/v1/"}, []string{"claude", "qwen", "kimi"}},
+		{"openrouter, other URL", Provider{Preset: "openrouter", BaseURL: "https://proxy.example/v1"}, nil},
+		{"alibaba", Provider{Preset: "alibaba", BaseURL: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"}, []string{"qwen"}},
+		{"moonshot", Provider{Preset: "moonshot"}, nil},
+		{"no preset", Provider{Format: "openai", BaseURL: "https://openrouter.ai/api/v1"}, nil},
+	}
+	for _, c := range cases {
+		if got := CacheFamiliesOf(c.p); !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
 }
 
 func TestPresetName(t *testing.T) {

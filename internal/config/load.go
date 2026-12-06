@@ -359,6 +359,9 @@ func (c *Config) Validate() error {
 	errs = append(errs, checkMCPTools(c.MCP.Servers)...)
 	errs = append(errs, c.ACP.validate()...)
 	errs = append(errs, checkHumanOnly(c.Approvals.HumanOnly)...)
+	if v := c.Provider.CacheTTL; v != "" {
+		errs = append(errs, oneOf("provider.cache_ttl", v, "auto", "5m", "1h", "off"))
+	}
 	errs = append(errs,
 		oneOf("approvals.mode", c.Approvals.Mode, "manual", "smart", "off"),
 		oneOf("approvals.cron_mode", c.Approvals.CronMode, "deny", "approve"),

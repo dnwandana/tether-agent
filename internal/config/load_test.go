@@ -168,6 +168,7 @@ func TestValidateEnums(t *testing.T) {
 		{func(c *Config) { c.Telegram.ToolProgress = "x" }, "telegram.tool_progress"},
 		{func(c *Config) { c.Memory.Notifications = "loud" }, "memory.notifications"},
 		{func(c *Config) { c.Providers["fallback"] = Provider{Format: "x"} }, "providers.fallback.format"},
+		{func(c *Config) { c.Provider.CacheTTL = "2h" }, "provider.cache_ttl"},
 	}
 	for _, tc := range cases {
 		c := Default()
@@ -1136,5 +1137,47 @@ func TestResolvePresetRefusesRoutedFormat(t *testing.T) {
 		mapEnv(map[string]string{"OPENCODE_GO_API_KEY": "k"}))
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatal(err)
+	}
+}
+
+// TestCacheTTLValidate accepts each value of provider.cache_ttl, also "" (auto), and lists
+// the values when it refuses one.
+func TestCacheTTLValidate(t *testing.T) {
+	for _, v := range []string{"", "auto", "5m", "1h", "off"} {
+		c := Default()
+		c.Providers["primary"] = Provider{Format: "openai"}
+		c.Provider.CacheTTL = v
+		if err := c.Validate(); err != nil {
+			t.Fatalf("%q: %v", v, err)
+		}
+	}
+	c := Default()
+	c.Providers["primary"] = Provider{Format: "openai"}
+	c.Provider.CacheTTL = "2h"
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "provider.cache_ttl") ||
+		!strings.Contains(err.Error(), `"2h"`) || !strings.Contains(err.Error(), "auto | 5m | 1h | off") {
+		t.Fatal(err)
+	}
+}
+
+// TestCacheTTLLoad loads each value of provider.cache_ttl from YAML text. The plain YAML word
+// off must decode to the string "off", not to a bool.
+func TestCacheTTLLoad(t *testing.T) {
+	c, err := Load(writeTemp(t, minimal), mapEnv(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, c.Provider.CacheTTL, "auto")
+	for _, v := range []string{"auto", "5m", "1h", "off"} {
+		c, err := Load(writeTemp(t, minimal+"provider:\n  cache_ttl: "+v+"\n"), mapEnv(nil))
+		if err != nil {
+			t.Fatalf("%s: %v", v, err)
+		}
+		eq(t, c.Provider.CacheTTL, v)
+	}
+	_, err = Load(writeTemp(t, minimal+"provider:\n  cache_ttl: 2h\n"), mapEnv(nil))
+	if err == nil || !strings.Contains(err.Error(), "provider.cache_ttl") {
+		t.Fatalf("2h: got %v", err)
 	}
 }

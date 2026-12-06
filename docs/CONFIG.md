@@ -63,21 +63,30 @@ ignores the key, and `tether doctor` gives a warning for it.
 | Anthropic | `anthropic` | `anthropic` | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` | none |
 | DeepSeek | `deepseek` | `openai` | `https://api.deepseek.com/v1` | `DEEPSEEK_API_KEY` | `reasoning_content` |
 | MiniMax | `minimax` | `anthropic` | `https://api.minimax.io/anthropic` | `MINIMAX_API_KEY` | `bearer_auth` |
-| Moonshot | `moonshot` | `openai` | `https://api.moonshot.ai/v1` | `MOONSHOT_API_KEY` | `reasoning_content` |
+| Moonshot | `moonshot` | `openai` | `https://api.moonshot.ai/v1` | `MOONSHOT_API_KEY` | `reasoning_content`, `prompt_cache_key` |
 | Ollama | `ollama-cloud` | `openai` | `https://ollama.com/v1` | `OLLAMA_API_KEY` | none |
 | OpenAI | `openai` | `responses` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | `prompt_cache_key` |
 | OpenCode, Go | `opencode-go` | by model (see Providers) | `https://opencode.ai/inference/go` | `OPENCODE_GO_API_KEY` | `opencode_session` |
 | OpenCode, Zen | `opencode-zen` | by model (see Providers) | `https://opencode.ai/inference` | `OPENCODE_ZEN_API_KEY` | `opencode_session` |
-| OpenRouter | `openrouter` | `openai` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `openrouter_headers` |
+| OpenRouter | `openrouter` | `openai` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `openrouter_headers`, `session_id` |
 | xAI | `xai` | `responses` | `https://api.x.ai/v1` | `XAI_API_KEY` | `conv_id_header`, `prompt_cache_key` |
 | Z.AI, Pay as you go | `zai` | `openai` | `https://api.z.ai/api/paas/v4` | `ZAI_API_KEY` | `reasoning_content`, `keep_thinking` |
 | Z.AI, Coding Plan | `zai-coding` | `openai` | `https://api.z.ai/api/coding/paas/v4` | `ZAI_API_KEY` | `reasoning_content` |
 
+The `openrouter` and `alibaba` presets also send prompt cache markers for some model
+families. The family comes from the model ID: the text after the last `/`, in lower case,
+that starts with `claude`, `qwen`, or `kimi`. `openrouter` marks the `claude`, `qwen`, and
+`kimi` families. `alibaba` marks the `qwen` family. Refer to
+[Providers](https://github.com/dnwandana/tether-agent/wiki/Providers#quirks).
+
 The quirks change the requests to one provider:
 
 - `conv_id_header`: the Responses call sends the session id in the `x-grok-conv-id` header.
-- `prompt_cache_key`: the Responses call sends the session id as `prompt_cache_key`. The
-  provider uses the key for its prompt cache.
+- `prompt_cache_key`: the Responses call or the chat call sends the session id as
+  `prompt_cache_key`. The provider uses the key for its prompt cache.
+- `session_id`: the chat call sends the session id as `session_id`. OpenRouter sends the
+  calls of one session to the same upstream provider, so the upstream can reuse its prompt
+  cache.
 - `openrouter_headers`: the chat call and the model list call send `HTTP-Referer` and `X-Title`.
   These headers name Tether Agent to OpenRouter.
 - `reasoning_content`: the adapter reads the reasoning text from the `reasoning_content` field of
@@ -132,6 +141,7 @@ These keys apply to all entries of `providers`.
 |---|---|---|
 | `provider.failure_skip_s` | `60` | The time in seconds that the chain skips an entry after the entry fails before the first byte. A used-up plan quota skips the entry until its reset time instead. The minimum is 1. The maximum is 2592000. |
 | `provider.anthropic_max_tokens` | `8192` | The `max_tokens` value of a call to an `anthropic` entry when the call sets no value. A value above the output limit of the model gives HTTP 400 on each call. The chain then skips the entry and uses the fallback. The minimum is 1. |
+| `provider.cache_ttl` | `auto` | The cache time of the prompt cache markers and keys that Tether Agent sends. `auto` starts each chat session on 5 minutes. When a new user turn starts 300 seconds or more after the last model call of the session, the session uses 1 hour until the process stops. `5m` always uses 5 minutes. `1h` uses 1 hour for each chat session. Only an `anthropic` entry on `api.anthropic.com` and a Claude model on `openrouter` can use 1 hour. Other hosts keep the time of the provider. A machine session (for example cron) and each call outside a turn (compaction, goal judge, guard, smart approval, vision, doctor) always use 5 minutes. `off` sends no cache marker, no cache part, no `prompt_cache_key`, no `session_id`, and no `x-grok-conv-id`, for each call. `off` keeps the `x-opencode-session` header, because OpenCode Go refuses a call without it. `off` does not stop the automatic caches of the providers. An empty value is `auto`. |
 | `provider.model_cache_ttl_s` | `3600` | The time in seconds that `/model` keeps the model list of an entry. The minimum is 1. The maximum is 2592000. |
 | `provider.model_list_timeout_s` | `10` | The time limit of one model list call of `/model`, in seconds. `tether setup` does not use it. The minimum is 1. The maximum is 2592000. |
 | `provider.default_context_window` | `128000` | The context window in tokens when the entry and the price data give no value. The minimum is 1000. |
@@ -607,6 +617,7 @@ an option.
 | `pricing.overrides.<name>.input` | `0` | A manual input price for the model `<name>`, in USD for 1M tokens. |
 | `pricing.overrides.<name>.output` | `0` | A manual output price for the model `<name>`, in USD for 1M tokens. |
 | `pricing.overrides.<name>.cache_read` | `0` | A manual cache read price for the model `<name>`, in USD for 1M tokens. |
+| `pricing.overrides.<name>.cache_write` | `0` | A manual cache write price for the model `<name>`, in USD for 1M tokens. It is the price of a 5-minute cache write. A 1-hour cache write costs 2 times the input price. `0` uses the input price. An override replaces all source prices of the model, so set `input` and `output` too. |
 
 An override applies to a provider when `<name>` is its `price_key` or its `model`.
 

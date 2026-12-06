@@ -87,6 +87,9 @@ type ProviderConfig struct {
 	FailureSkipS int `yaml:"failure_skip_s"`
 	// AnthropicMaxTokens is the max_tokens value of an anthropic call that sets no value.
 	AnthropicMaxTokens int `yaml:"anthropic_max_tokens"`
+	// CacheTTL is the cache time of the prompt cache markers and keys: auto, 5m, 1h, or off.
+	// "" means auto. off removes the markers and the keys of each call at the endpoint.
+	CacheTTL string `yaml:"cache_ttl"`
 	// ModelCacheTTLS is the time in seconds that /model keeps the model list of an entry.
 	ModelCacheTTLS int `yaml:"model_cache_ttl_s"`
 	// ModelListTimeoutS is the time limit of one model list call of /model, in seconds.
@@ -690,9 +693,10 @@ type PricingConfig struct {
 
 // PriceOverride is a manual price for one model, in USD per 1M tokens.
 type PriceOverride struct {
-	Input     float64 `yaml:"input"`
-	Output    float64 `yaml:"output"`
-	CacheRead float64 `yaml:"cache_read"`
+	Input      float64 `yaml:"input"`
+	Output     float64 `yaml:"output"`
+	CacheRead  float64 `yaml:"cache_read"`
+	CacheWrite float64 `yaml:"cache_write"`
 }
 
 // UpdateConfig sets the time limits of tether update.
@@ -740,6 +744,7 @@ func Default() Config {
 		Provider: ProviderConfig{
 			FailureSkipS:         60,
 			AnthropicMaxTokens:   8192,
+			CacheTTL:             "auto",
 			ModelCacheTTLS:       3600,
 			ModelListTimeoutS:    10,
 			DefaultContextWindow: 128000,
