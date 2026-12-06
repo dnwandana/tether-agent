@@ -228,3 +228,21 @@ func TestJudgeLimitFields(t *testing.T) {
 		t.Fatal("the second parse failure must pause with a limit of 2:", got)
 	}
 }
+
+func TestJudgeCallSendsTheSession(t *testing.T) {
+	prov := &judgeFakeProv{reply: `{"verdict": "done", "reason": "ok"}`}
+	j := &Judge{Timeout: time.Second, Session: "chat-session"}
+	if _, err := j.Call(context.Background(), prov, "SYS", "USER"); err != nil {
+		t.Fatal(err)
+	}
+	if prov.last.Session != "chat-session" || prov.last.CacheKey != "" {
+		t.Fatalf("session %q, cache key %q; want session %q and no cache key", prov.last.Session, prov.last.CacheKey, "chat-session")
+	}
+	none := &judgeFakeProv{reply: "x"}
+	if _, err := (&Judge{Timeout: time.Second}).Call(context.Background(), none, "SYS", "USER"); err != nil {
+		t.Fatal(err)
+	}
+	if none.last.Session != "" {
+		t.Fatalf("a judge with no session must send none: %q", none.last.Session)
+	}
+}

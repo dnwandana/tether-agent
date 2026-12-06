@@ -1052,3 +1052,45 @@ func TestCompactionCapStopFallsBackToTheRatio(t *testing.T) {
 		t.Fatalf("a view at the cap must clear the fall back: TriggerFor = %d, want 200000", got)
 	}
 }
+
+func TestCompactionSummarySendsTheSessionHeader(t *testing.T) {
+	c, sess, fp := compactorWithSession(t, 80)
+	if did, err := c.Maybe(ctx, sess, fp, 2000, false); !did || err != nil {
+		t.Fatal(did, err)
+	}
+	req := fp.requests[0]
+	// The session id goes only to the OpenCode header. It is not a cache key.
+	if req.Session != sess.ID || req.CacheKey != "" {
+		t.Fatalf("session %q, cache key %q; want session %q and no cache key", req.Session, req.CacheKey, sess.ID)
+	}
+}
+
+func TestLastPromptCountsCacheWrites(t *testing.T) {
+	at := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+	asst := func(id int64, u provider.Usage) sessions.StoredMessage {
+		return sessions.StoredMessage{ID: id, Msg: provider.Message{Role: provider.RoleAssistant, Content: "a"},
+			Meta: sessions.MessageMeta{Usage: u}, At: at}
+	}
+	cases := []struct {
+		name   string
+		stored []sessions.StoredMessage
+		tokens int
+		at     int64
+	}{
+		{"input, read, and write",
+			[]sessions.StoredMessage{asst(5, provider.Usage{InputTokens: 100, CacheReadTokens: 300, CacheWriteTokens: 600})},
+			1000, 4},
+		// A response with only cache writes is the last prompt. It is not skipped.
+		{"writes only",
+			[]sessions.StoredMessage{asst(3, provider.Usage{InputTokens: 50}), asst(9, provider.Usage{CacheWriteTokens: 500})},
+			500, 8},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			tokens, atMsg := lastPrompt(c.stored, nil)
+			if tokens != c.tokens || atMsg != c.at {
+				t.Fatalf("got %d tokens at %d, want %d at %d", tokens, atMsg, c.tokens, c.at)
+			}
+		})
+	}
+}

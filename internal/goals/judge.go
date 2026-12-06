@@ -275,6 +275,9 @@ type Judge struct {
 	// Chars holds the cuts of the judge input. Evaluate uses them when the input has none.
 	Chars  config.GoalsJudgeChars
 	Record func(ctx context.Context, prompt string, prov provider.Provider, out provider.Result)
+	// Session is the id of the chat session. Call sends it as provider.Request.Session, so
+	// OpenCode routes the call with the chat. It is not a cache key.
+	Session string
 }
 
 // Call sends one judge request with the low effort and the Hermes output limit. It sends no
@@ -296,6 +299,7 @@ func (j *Judge) Call(ctx context.Context, prov provider.Provider, system, user s
 		Messages:  []provider.Message{{Role: provider.RoleUser, Content: user}},
 		MaxTokens: maxTokens,
 		Effort:    judgeEffort,
+		Session:   j.Session,
 	})
 	if err != nil {
 		return provider.Result{}, err

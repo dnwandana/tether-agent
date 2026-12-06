@@ -216,14 +216,15 @@ func (m *Manager) JudgeProvider(sess *sessions.Session) provider.Provider {
 }
 
 // Judge returns a judge with the timeout of the config. Its Record writes each call to the
-// judge session of st. A failed record logs a warning and does not stop the step.
+// judge session of st. The judge sends the id of sess, the chat session, as the OpenCode
+// session. A failed record logs a warning and does not stop the step.
 func (m *Manager) Judge(sess *sessions.Session, st *State) *Judge {
 	cfg := m.cfg()
 	timeout := time.Duration(cfg.JudgeTimeoutS) * time.Second
 	if timeout <= 0 {
 		timeout = defaultJudgeTimeout
 	}
-	j := &Judge{Timeout: timeout, MaxTokens: cfg.JudgeMaxTokens, DraftChars: cfg.DraftObjectiveChars, Chars: cfg.JudgeChars}
+	j := &Judge{Timeout: timeout, MaxTokens: cfg.JudgeMaxTokens, DraftChars: cfg.DraftObjectiveChars, Chars: cfg.JudgeChars, Session: sess.ID}
 	if m.d.Sessions != nil {
 		j.Record = func(ctx context.Context, prompt string, prov provider.Provider, out provider.Result) {
 			if err := m.judgeLog.Record(ctx, sess, st, prompt, prov, out); err != nil {

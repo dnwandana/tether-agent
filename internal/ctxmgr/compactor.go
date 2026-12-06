@@ -411,7 +411,8 @@ func (c *Compactor) View(ctx context.Context, sessionID string) ([]StoredView, e
 }
 
 // summarize sends msgs to prov and returns the summary text. sessionID is the session
-// that the summary call records its usage to.
+// that the summary call records its usage to. The call also sends it as the OpenCode
+// session, not as a cache key, because the summary prefix differs from the chat prefix.
 func (c *Compactor) summarize(ctx context.Context, prov provider.Provider, sessionID string, msgs []provider.Message, trigger int) (string, error) {
 	lo, hi := c.summaryTokenLimits()
 	target := min(max(int(c.Cfg.SummaryTargetRatio*float64(trigger)), lo), hi)
@@ -423,6 +424,7 @@ func (c *Compactor) summarize(ctx context.Context, prov provider.Provider, sessi
 		System:    SummaryPrompt,
 		Messages:  []provider.Message{{Role: provider.RoleUser, Content: body}},
 		MaxTokens: target * 13 / 10,
+		Session:   sessionID,
 	})
 	if err != nil {
 		return "", err
@@ -574,7 +576,7 @@ func StoredSize(stored []sessions.StoredMessage, comps []Compaction, fixed int) 
 // lastPrompt returns the prompt tokens of the last response, and the id before that
 // response, so ViewSize also counts the response text. A response from before the latest
 // compaction does not count, because its prompt held the messages that the summary
-// replaced.
+// replaced. The prompt tokens are the input, the cache reads, and the cache writes.
 func lastPrompt(stored []sessions.StoredMessage, comps []Compaction) (tokens int, atMessage int64) {
 	var after time.Time
 	if len(comps) > 0 {
@@ -588,7 +590,7 @@ func lastPrompt(stored []sessions.StoredMessage, comps []Compaction) (tokens int
 		if m.Msg.Role != provider.RoleAssistant {
 			continue
 		}
-		if n := m.Meta.Usage.InputTokens + m.Meta.Usage.CacheReadTokens; n > 0 {
+		if n := m.Meta.Usage.PromptTokens(); n > 0 {
 			return n, m.ID - 1
 		}
 	}

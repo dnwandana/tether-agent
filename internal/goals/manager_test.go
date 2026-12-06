@@ -326,3 +326,24 @@ func TestManagerChangedNil(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestManagerJudgeSendsTheChatSession(t *testing.T) {
+	ctx := context.Background()
+	m, _, sess := mgrFix(t, Deps{})
+	st := mgrState("ship it")
+	j := m.Judge(sess, &st)
+	if j.Session != sess.ID {
+		t.Fatalf("judge session %q, want the chat session %q", j.Session, sess.ID)
+	}
+	// Evaluate and DraftContract both go through Call, so both send the chat session.
+	ev := &judgeFakeProv{reply: `{"verdict": "done", "reason": "ok"}`}
+	j.Evaluate(ctx, ev, JudgeInput{Goal: "ship it", Response: "shipped", Now: time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)})
+	if ev.last.Session != sess.ID || ev.last.CacheKey != "" {
+		t.Fatalf("Evaluate: session %q, cache key %q", ev.last.Session, ev.last.CacheKey)
+	}
+	dr := &draftProv{reply: `{"outcome": "shipped", "verification": "tests green"}`}
+	DraftContract(ctx, j, dr, "ship it")
+	if len(dr.reqs) != 1 || dr.reqs[0].Session != sess.ID || dr.reqs[0].CacheKey != "" {
+		t.Fatalf("DraftContract: %+v", dr.reqs)
+	}
+}
