@@ -16,6 +16,7 @@ import (
 type usageRow struct {
 	session, model, prov string
 	in, out, cache       int
+	write                int
 	latency, first       int64
 	cost                 any // nil stores NULL
 	at                   time.Time
@@ -35,9 +36,9 @@ func insertUsage(t *testing.T, d *db.DB, r usageRow) {
 		r.at = time.Now()
 	}
 	_, err := d.Exec(`INSERT INTO messages (session_id, role, content, input_tokens, output_tokens,
-		cache_read_tokens, latency_ms, latency_first_ms, cost_usd, model, provider, timestamp)
-		VALUES (?, 'assistant', 'x', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.session, r.in, r.out, r.cache, r.latency, r.first, r.cost, r.model, r.prov, r.at.UnixMilli())
+		cache_read_tokens, cache_write_tokens, latency_ms, latency_first_ms, cost_usd, model, provider, timestamp)
+		VALUES (?, 'assistant', 'x', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.session, r.in, r.out, r.cache, r.write, r.latency, r.first, r.cost, r.model, r.prov, r.at.UnixMilli())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,11 +335,17 @@ func TestFormatUsageNarrow(t *testing.T) {
 	}
 }
 
-// checkNarrowWidths checks that each table line has 34 runes, and that the last line is the
-// summary line with 34 runes or fewer.
+// checkNarrowWidths checks that each table line has 34 runes, and that the summary line has
+// 34 runes or fewer. An optional write line after the summary line has 34 runes or fewer.
 func checkNarrowWidths(t *testing.T, got string) {
 	t.Helper()
 	lines := strings.Split(got, "\n")
+	if last := lines[len(lines)-1]; strings.HasPrefix(last, "write ") {
+		if n := utf8.RuneCountInString(last); n > 34 {
+			t.Fatalf("write line %q has %d runes", last, n)
+		}
+		lines = lines[:len(lines)-1]
+	}
 	for _, line := range lines[:len(lines)-1] {
 		if n := utf8.RuneCountInString(line); n != 34 {
 			t.Fatalf("%q has %d runes", line, n)
@@ -673,4 +680,70 @@ func TestDailyCostUsesTheOffsetOfEachDay(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("%+v", got)
 	}
+}
+
+// An old row has its cache writes inside input_tokens and 0 in cache_write_tokens. A new row
+// has them in cache_write_tokens. Both rows give the same in tok, the same hit rate, and the
+// same daily In.
+func TestReportCountsCacheWritesAsInput(t *testing.T) {
+	ctx := context.Background()
+	d := openUsageDB(t)
+	insertUsage(t, d, usageRow{model: "old", prov: "anthropic", in: 1100, cache: 900, out: 1})
+	insertUsage(t, d, usageRow{model: "new", prov: "anthropic", in: 100, cache: 900, write: 1000, out: 1})
+	rows, _, err := UsageReport(ctx, d, time.Now().Add(-time.Hour), "")
+	if err != nil || len(rows) != 2 {
+		t.Fatal(rows, err)
+	}
+	for _, r := range rows {
+		wantWrite := 0
+		if r.Model == "new" {
+			wantWrite = 1000
+		}
+		if r.InTok != 2000 || r.CacheTok != 900 || r.WriteTok != wantWrite {
+			t.Fatalf("%+v", r)
+		}
+		if pct, ok := HitRate(r.CacheTok, r.InTok); !ok || pct != 45 {
+			t.Fatalf("%s: hit %d %v", r.Model, pct, ok)
+		}
+	}
+	days, err := DailyCost(ctx, d, time.Now().Add(-time.Hour))
+	if err != nil || len(days) != 2 || days[0].In != 2000 || days[1].In != 2000 {
+		t.Fatalf("%+v %v", days, err)
+	}
+}
+
+// writeRows returns tableRows with 32,000 cache writes on the first row.
+func writeRows() []UsageRow {
+	rows := tableRows()
+	rows[0].WriteTok = 32000
+	return rows
+}
+
+func TestFormatUsageCacheWrites(t *testing.T) {
+	if got := FormatUsage(writeRows()); !strings.HasSuffix(got, "\ncache 380k · hit 75% · write 32k") {
+		t.Fatalf("got:\n%s", got)
+	}
+	if got := FormatUsageMarkdown(writeRows()); !strings.HasSuffix(got,
+		"| **Total** | **25** | **500.4k** | **380.0k** | **75%** | **25.9k** | **$1.67** |\n\nCache writes: 32.0k") {
+		t.Fatalf("got:\n%s", got)
+	}
+	got := FormatUsageNarrow(writeRows())
+	if !strings.HasSuffix(got, "\ncache 380.0k · hit 75%\nwrite 32.0k") {
+		t.Fatalf("got:\n%s", got)
+	}
+	checkNarrowWidths(t, got)
+	// With no writes, no form shows a write text.
+	for _, out := range []string{FormatUsage(tableRows()), FormatUsageMarkdown(tableRows()), FormatUsageNarrow(tableRows())} {
+		if strings.Contains(strings.ToLower(out), "write") {
+			t.Fatalf("got:\n%s", out)
+		}
+	}
+	// A large write total stays in 34 runes.
+	big := []UsageRow{{Model: "anthropic/claude-sonnet-5", Calls: 50000, InTok: 900_000_000, CacheTok: 600_000_000,
+		WriteTok: 250_000_000, OutTok: 3_000_000, CostUSD: 123.45, CostKnown: true}}
+	got = FormatUsageNarrow(big)
+	if !strings.HasSuffix(got, "\nwrite 250.0M") {
+		t.Fatalf("got:\n%s", got)
+	}
+	checkNarrowWidths(t, got)
 }

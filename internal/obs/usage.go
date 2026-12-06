@@ -19,10 +19,13 @@ type UsageRow struct {
 	Model string
 	// Provider is the provider entry name of the calls.
 	Provider string
-	// InTok counts the input tokens and the cache read tokens.
+	// InTok counts the input tokens, the cache read tokens, and the cache write tokens.
 	Calls, InTok, OutTok int
 	// CacheTok counts the cache read tokens. InTok includes them.
 	CacheTok int
+	// WriteTok counts the cache write tokens. InTok includes them. An old row has its writes
+	// in input_tokens and 0 here.
+	WriteTok int
 	// TokPerSec is 0 when the rows have no latency data.
 	TokPerSec float64
 	// CostUSD is the sum of the stored costs. It is valid only when CostKnown is true.
@@ -47,7 +50,8 @@ func usageReportQuery(sinceMS int64, sessionID string) (string, []any) {
 	// tok/s uses only the calls that have latency data, and it excludes the time to the
 	// first token.
 	q := `SELECT m.model, m.provider, COUNT(*),
-		SUM(m.input_tokens + m.cache_read_tokens), SUM(m.cache_read_tokens), SUM(m.output_tokens),
+		SUM(m.input_tokens + m.cache_read_tokens + m.cache_write_tokens), SUM(m.cache_read_tokens),
+			SUM(m.cache_write_tokens), SUM(m.output_tokens),
 		SUM(CASE WHEN m.latency_ms > m.latency_first_ms THEN m.output_tokens ELSE 0 END),
 		SUM(CASE WHEN m.latency_ms > m.latency_first_ms THEN m.latency_ms - m.latency_first_ms ELSE 0 END),
 		COUNT(m.cost_usd), COALESCE(SUM(m.cost_usd), 0)
@@ -82,7 +86,8 @@ func spendSinceQuery(sinceMS int64) (string, []any) {
 // the index messages_assistant_at.
 func dailyCostQuery(sinceMS int64) (string, []any) {
 	q := `SELECT m.timestamp, m.model, m.cost_usd,
-		COALESCE(m.input_tokens, 0) + COALESCE(m.cache_read_tokens, 0), COALESCE(m.output_tokens, 0)
+		COALESCE(m.input_tokens, 0) + COALESCE(m.cache_read_tokens, 0) + COALESCE(m.cache_write_tokens, 0),
+			COALESCE(m.output_tokens, 0)
 		FROM messages m
 		WHERE m.role = 'assistant' AND m.model != '' AND m.timestamp >= ?`
 	filter, fargs := usageScope("m.session_id", "m.timestamp", "")
@@ -113,7 +118,7 @@ func UsageReport(ctx context.Context, d *db.DB, since time.Time, sessionID strin
 	for rows.Next() {
 		var r UsageRow
 		var timedOut, genMS, costCount int64
-		if err := rows.Scan(&r.Model, &r.Provider, &r.Calls, &r.InTok, &r.CacheTok, &r.OutTok, &timedOut, &genMS, &costCount, &r.CostUSD); err != nil {
+		if err := rows.Scan(&r.Model, &r.Provider, &r.Calls, &r.InTok, &r.CacheTok, &r.WriteTok, &r.OutTok, &timedOut, &genMS, &costCount, &r.CostUSD); err != nil {
 			rows.Close()
 			return nil, 0, fmt.Errorf("usage report: %w", err)
 		}
@@ -152,7 +157,7 @@ func SpendSince(ctx context.Context, d *db.DB, since time.Time) (usd float64, un
 }
 
 // DayCost is the cost and the tokens of one model on one local day. Unpriced is true when one
-// or more calls of the day have no stored cost. In counts the input and the cache read tokens.
+// or more calls of the day have no stored cost. In counts the input, the cache read, and the cache write tokens.
 type DayCost struct {
 	Day      string
 	Model    string
@@ -257,13 +262,14 @@ const noValue = "—"
 
 // FormatUsage returns the rows as a fixed-width table with the columns model, calls,
 // in tok, cached, hit, out tok, tok/s, and cost. A summary line with the total cache and the
-// total hit rate follows the table.
+// total hit rate follows the table. When the rows have cache writes, the line ends with
+// " · write Z".
 func FormatUsage(rows []UsageRow) string {
 	if len(rows) == 0 {
 		return "No model calls in this range."
 	}
 	table := [][]string{{"model", "calls", "in tok", "cached", "hit", "out tok", "tok/s", "cost"}}
-	var cache, in int
+	var cache, in, write int
 	for _, r := range rows {
 		tps := noValue
 		if r.TokPerSec > 0 {
@@ -275,7 +281,7 @@ func FormatUsage(rows []UsageRow) string {
 		}
 		table = append(table, []string{r.Model, strconv.Itoa(r.Calls), HumanTokens(r.InTok),
 			HumanTokens(r.CacheTok), hitText(r.CacheTok, r.InTok, noValue), HumanTokens(r.OutTok), tps, cost})
-		cache, in = cache+r.CacheTok, in+r.InTok
+		cache, in, write = cache+r.CacheTok, in+r.InTok, write+r.WriteTok
 	}
 	widths := make([]int, len(table[0]))
 	for _, line := range table {
@@ -303,6 +309,10 @@ func FormatUsage(rows []UsageRow) string {
 	}
 	b.WriteByte('\n')
 	b.WriteString(cacheLine(cache, in, HumanTokens, noValue))
+	if write > 0 {
+		b.WriteString(" · write ")
+		b.WriteString(HumanTokens(write))
+	}
 	return b.String()
 }
 
@@ -327,21 +337,27 @@ func cacheLine(cache, in int, tokens func(int) string, empty string) string {
 
 // FormatUsageMarkdown returns the rows as a GitHub Flavored Markdown table with a bold Total
 // row. The model column shows the short model names. The cells escape the Markdown markers,
-// so a model name shows literally.
+// so a model name shows literally. When the rows have cache writes, a line "Cache writes: n"
+// follows the Total row after a blank line.
 func FormatUsageMarkdown(rows []UsageRow) string {
 	names := shortNames(rows)
 	var b strings.Builder
 	b.WriteString("| Model | Calls | In | Cached | Hit | Out | Cost |\n|:--|--:|--:|--:|--:|--:|--:|\n")
-	var calls, in, cache, out int
+	var calls, in, cache, out, write int
 	for i, r := range rows {
 		fmt.Fprintf(&b, "| %s | %d | %s | %s | %s | %s | %s |\n", escapeCell(names[i]), r.Calls,
 			tableTokens(r.InTok), tableTokens(r.CacheTok), hitText(r.CacheTok, r.InTok, noCell),
 			tableTokens(r.OutTok), escapeCell(rowCost(r)))
 		calls, in, cache, out = calls+r.Calls, in+r.InTok, cache+r.CacheTok, out+r.OutTok
+		write += r.WriteTok
 	}
 	fmt.Fprintf(&b, "| **Total** | **%d** | **%s** | **%s** | **%s** | **%s** | **%s** |", calls,
 		tableTokens(in), tableTokens(cache), hitText(cache, in, noCell), tableTokens(out),
 		escapeCell(totalCost(rows)))
+	if write > 0 {
+		b.WriteString("\n\nCache writes: ")
+		b.WriteString(tableTokens(write))
+	}
 	return b.String()
 }
 
@@ -358,19 +374,23 @@ const (
 // FormatUsageNarrow returns a fixed-width table, 34 characters wide, with a total row. The
 // columns are model, calls, tokens (in plus out), and cost. A long model name ends with "…".
 // A summary line with the total cache and the total hit rate follows the table. It is 34
-// characters or fewer and has no padding.
+// characters or fewer and has no padding. When the rows have cache writes, a last line
+// "write n" follows it, also 34 characters or fewer.
 func FormatUsageNarrow(rows []UsageRow) string {
 	names := shortNames(rows)
 	lines := []string{narrowLine("model", "calls", "tokens", "cost")}
-	var calls, tokens, in, cache int
+	var calls, tokens, in, cache, write int
 	for i, r := range rows {
 		lines = append(lines, narrowLine(names[i], strconv.Itoa(r.Calls), tableTokens(r.InTok+r.OutTok), rowCost(r)))
 		calls, tokens = calls+r.Calls, tokens+r.InTok+r.OutTok
-		in, cache = in+r.InTok, cache+r.CacheTok
+		in, cache, write = in+r.InTok, cache+r.CacheTok, write+r.WriteTok
 	}
 	lines = append(lines, strings.Repeat("─", narrowModel+narrowCalls+narrowTokens+narrowCost),
 		narrowLine("total", strconv.Itoa(calls), tableTokens(tokens), totalCost(rows)),
 		cacheLine(cache, in, tableTokens, noCell))
+	if write > 0 {
+		lines = append(lines, "write "+tableTokens(write))
+	}
 	return strings.Join(lines, "\n")
 }
 

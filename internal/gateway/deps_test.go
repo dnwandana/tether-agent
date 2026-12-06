@@ -122,6 +122,46 @@ func TestTurnEndLogHasCacheReadTokens(t *testing.T) {
 	}
 }
 
+// cacheWriteProv answers "ok" with a fixed usage that has cache reads and cache writes.
+type cacheWriteProv struct{}
+
+func (cacheWriteProv) Name() string  { return "primary" }
+func (cacheWriteProv) Model() string { return "fake-model" }
+func (cacheWriteProv) Stream(context.Context, provider.Request) (<-chan provider.Event, error) {
+	ch := make(chan provider.Event, 2)
+	ch <- provider.Event{Type: provider.EventText, Delta: "ok"}
+	ch <- provider.Event{Type: provider.EventDone, FinishReason: "stop",
+		Usage: &provider.Usage{InputTokens: 100, CacheReadTokens: 900, CacheWriteTokens: 50, OutputTokens: 7}}
+	close(ch)
+	return ch, nil
+}
+
+func TestTurnEndLogHasCacheWriteTokens(t *testing.T) {
+	ctx := context.Background()
+	d := providerDeps(t, sessions.New(openTestDB(t)), cacheWriteProv{})
+	var logs bytes.Buffer
+	d.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	sess, err := d.Store.Create(ctx, sessions.Session{Key: "cli:test", Source: "cli"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Turn(ctx, sess, TurnInput{Text: "hi", Channel: "cli", Sink: &CLISink{W: io.Discard}, Owner: true}); err != nil {
+		t.Fatal(err)
+	}
+	var end string
+	for line := range strings.SplitSeq(logs.String(), "\n") {
+		if strings.Contains(line, `msg="turn end"`) {
+			end = line
+		}
+	}
+	// input_tokens is all prompt tokens: the input, the cache reads, and the cache writes.
+	for _, want := range []string{" input_tokens=1050 ", " cache_read_tokens=900 ", " cache_write_tokens=50 ", " output_tokens=7 "} {
+		if !strings.Contains(end, want) {
+			t.Fatalf("want %q in the turn end line: %q", want, end)
+		}
+	}
+}
+
 // plainTool is a tool with a name and no MCP class.
 type plainTool struct{ name string }
 
