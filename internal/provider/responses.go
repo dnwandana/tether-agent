@@ -89,10 +89,10 @@ func (p *responses) Stream(ctx context.Context, req Request) (<-chan Event, erro
 	if p.apiKey != "" {
 		h.Set("Authorization", "Bearer "+p.apiKey)
 	}
-	if req.CacheKey != "" && p.has("conv_id_header") {
+	if req.CacheKey != "" && p.has("conv_id_header") && !p.noCache {
 		h.Set("x-grok-conv-id", req.CacheKey)
 	}
-	p.setSession(h, req.CacheKey)
+	p.setSession(h, req.CacheKey, req.Session)
 	resp, err := postJSON(ctx, p.hc, p.name, joinURL(p.baseURL, "/responses"), h, body, p.apiKey)
 	if err != nil {
 		return nil, err
@@ -133,7 +133,7 @@ func (p *responses) buildRequest(req Request) (*rsRequest, error) {
 	if req.MaxTokens > 0 {
 		out.MaxOutputTokens = max(req.MaxTokens, minOutputTokens)
 	}
-	if req.CacheKey != "" && p.has("prompt_cache_key") {
+	if req.CacheKey != "" && p.has("prompt_cache_key") && !p.noCache {
 		out.PromptCacheKey = req.CacheKey
 	}
 	for _, m := range req.Messages {
@@ -254,7 +254,8 @@ type (
 		InputTokens        int `json:"input_tokens"`
 		OutputTokens       int `json:"output_tokens"`
 		InputTokensDetails *struct {
-			CachedTokens int `json:"cached_tokens"`
+			CachedTokens     int `json:"cached_tokens"`
+			CacheWriteTokens int `json:"cache_write_tokens"`
 		} `json:"input_tokens_details"`
 	}
 	rsOutputItem struct {
@@ -298,12 +299,13 @@ func (p *responses) parse(e *emitter, resp *http.Response, start time.Time, mode
 		if r == nil || r.Usage == nil {
 			return
 		}
-		usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens = r.Usage.InputTokens, r.Usage.OutputTokens, 0
+		usage.OutputTokens = r.Usage.OutputTokens
+		var read, write int
 		if d := r.Usage.InputTokensDetails; d != nil {
-			// input_tokens includes the cache reads. Usage keeps them apart.
-			usage.CacheReadTokens = d.CachedTokens
-			usage.InputTokens = max(r.Usage.InputTokens-d.CachedTokens, 0)
+			read, write = d.CachedTokens, d.CacheWriteTokens
 		}
+		// The Responses format sends no ttl, so no write is a 1-hour write.
+		splitPrompt(&usage, r.Usage.InputTokens, read, write, false)
 	}
 	err := ReadSSE(resp.Body, func(_, data string) error {
 		data = strings.TrimSpace(data)

@@ -27,14 +27,19 @@ func isOpenCodeHost(baseURL string) bool {
 }
 
 // setSession sets x-opencode-session on h when the endpoint has the quirk
-// opencode_session. The value is cacheKey, or a new random id when cacheKey is empty,
+// opencode_session. The value is cacheKey, else session, else a new random id,
 // because OpenCode Go refuses a call with no session (HTTP 400 MissingSessionID).
-func (e endpoint) setSession(h http.Header, cacheKey string) {
+// session is the chat session of a call outside a turn, for example the compactor.
+func (e endpoint) setSession(h http.Header, cacheKey, session string) {
 	if !e.has("opencode_session") {
 		return
 	}
-	if cacheKey == "" {
-		cacheKey = newSessionID()
+	id := cacheKey
+	if id == "" {
+		id = session
 	}
-	h.Set("x-opencode-session", cacheKey)
+	if id == "" {
+		id = newSessionID()
+	}
+	h.Set("x-opencode-session", id)
 }

@@ -118,3 +118,45 @@ func TestOpenCodeSessionHeaderOtherFormats(t *testing.T) {
 		}
 	}
 }
+
+func TestSetSessionOrder(t *testing.T) {
+	e := endpoint{quirks: map[string]bool{"opencode_session": true}}
+	for _, c := range []struct{ key, session, want string }{
+		{"sess-1", "chat-1", "sess-1"}, // the cache key wins
+		{"", "chat-1", "chat-1"},       // a call with no cache key uses Request.Session
+	} {
+		h := http.Header{}
+		e.setSession(h, c.key, c.session)
+		eq(t, h.Get("x-opencode-session"), c.want)
+	}
+	h := http.Header{}
+	e.setSession(h, "", "")
+	if !sessionIDPattern.MatchString(h.Get("x-opencode-session")) {
+		t.Fatalf("no key and no session: %q", h.Get("x-opencode-session"))
+	}
+	// The flag off keeps the header, because OpenCode Go refuses a call without it.
+	e.noCache = true
+	h = http.Header{}
+	e.setSession(h, "sess-1", "")
+	eq(t, h.Get("x-opencode-session"), "sess-1")
+	// Without the quirk, no header.
+	h = http.Header{}
+	endpoint{}.setSession(h, "sess-1", "chat-1")
+	eq(t, h.Get("x-opencode-session"), "")
+}
+
+// TestOpenCodeSessionFromRequestSession checks that each format passes Request.Session to
+// setSession.
+func TestOpenCodeSessionFromRequestSession(t *testing.T) {
+	send := map[string]func(endpoint, Request) http.Header{
+		"openai":    func(e endpoint, r Request) http.Header { _, h := chatBody(t, e, r); return h },
+		"anthropic": func(e endpoint, r Request) http.Header { return anHeader(t, e, r) },
+		"responses": func(e endpoint, r Request) http.Header { _, h := rsBody(t, e, r); return h },
+	}
+	for format, call := range send {
+		e := endpoint{name: "p", format: format, apiKey: "k", model: "m", quirks: map[string]bool{"opencode_session": true}}
+		if got := call(e, Request{Session: "chat-1"}).Get("x-opencode-session"); got != "chat-1" {
+			t.Errorf("%s: got %q, want chat-1", format, got)
+		}
+	}
+}

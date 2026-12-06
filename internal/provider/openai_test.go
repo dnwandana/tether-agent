@@ -428,3 +428,96 @@ func TestOpenRouterHeaders(t *testing.T) {
 		t.Fatal("headers without the quirk")
 	}
 }
+
+// chatParseUsage parses a chat stream with one usage chunk for each item of usages and
+// returns the usage. ttl1h tells parse that the body had a 1-hour TTL on its markers.
+func chatParseUsage(t *testing.T, ttl1h bool, usages ...string) Usage {
+	t.Helper()
+	stream := `data: {"choices":[{"delta":{"content":"x"},"finish_reason":"stop"}]}` + "\n\n"
+	for _, u := range usages {
+		stream += `data: {"choices":[],"usage":` + u + "}\n\n"
+	}
+	stream += "data: [DONE]\n\n"
+	p := &openAI{endpoint: endpoint{name: "o", format: "openai", model: "m"}}
+	ch := make(chan Event, 16)
+	go func() {
+		defer close(ch)
+		e := &emitter{ctx: ctx, ch: ch, provider: "o", model: "m"}
+		resp := &http.Response{Body: io.NopCloser(strings.NewReader(stream))}
+		if err := p.parse(e, resp, time.Now(), "m", ttl1h); err != nil {
+			e.fail(err)
+		}
+	}()
+	r, err := Collect(ch, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.Usage
+}
+
+func TestChatCacheUsageFields(t *testing.T) {
+	cases := []struct {
+		name, usage                string
+		input, read, write, prompt int
+	}{
+		{"openrouter", `{"prompt_tokens":1000,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":600,"cache_write_tokens":300}}`, 100, 600, 300, 1000},
+		{"deepseek", `{"prompt_tokens":1000,"completion_tokens":5,"prompt_cache_hit_tokens":700,"prompt_cache_miss_tokens":300}`, 300, 700, 0, 1000},
+		{"moonshot", `{"prompt_tokens":1000,"completion_tokens":5,"cached_tokens":500,"prompt_tokens_details":{"cache_write_tokens":200}}`, 300, 500, 200, 1000},
+		{"top-level write", `{"prompt_tokens":1000,"completion_tokens":5,"cached_tokens":500,"cache_write_tokens":250}`, 250, 500, 250, 1000},
+		{"alibaba", `{"prompt_tokens":2000,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":0,"cache_creation_input_tokens":1500}}`, 500, 0, 1500, 2000},
+		{"anthropic names", `{"prompt_tokens":1000,"completion_tokens":5,"cache_read_input_tokens":400,"cache_creation_input_tokens":100}`, 500, 400, 100, 1000},
+		{"no cache", `{"prompt_tokens":120,"completion_tokens":5}`, 120, 0, 0, 120},
+	}
+	for _, c := range cases {
+		u := chatParseUsage(t, false, c.usage)
+		if u.InputTokens != c.input || u.CacheReadTokens != c.read || u.CacheWriteTokens != c.write || u.OutputTokens != 5 {
+			t.Errorf("%s: %+v", c.name, u)
+		}
+		if u.PromptTokens() != c.prompt || u.CacheWrite1hTokens != 0 {
+			t.Errorf("%s: prompt %d, 1h %d", c.name, u.PromptTokens(), u.CacheWrite1hTokens)
+		}
+	}
+}
+
+// TestChatCacheUsageOrder checks the Hermes order: the first value > 0 wins.
+func TestChatCacheUsageOrder(t *testing.T) {
+	u := chatParseUsage(t, false, `{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":300,"cache_write_tokens":0,"cache_creation_input_tokens":50},"prompt_cache_hit_tokens":900,"cache_write_tokens":70}`)
+	if u.CacheReadTokens != 300 || u.CacheWriteTokens != 50 || u.InputTokens != 650 {
+		t.Fatalf("%+v", u)
+	}
+	u = chatParseUsage(t, false, `{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":0},"prompt_cache_hit_tokens":900}`)
+	if u.CacheReadTokens != 900 || u.InputTokens != 100 {
+		t.Fatalf("%+v", u)
+	}
+}
+
+// TestChatCacheUsageReset checks that each usage chunk sets both cache counts again.
+func TestChatCacheUsageReset(t *testing.T) {
+	u := chatParseUsage(t, false,
+		`{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":600,"cache_write_tokens":300}}`,
+		`{"prompt_tokens":800,"completion_tokens":5}`)
+	if u.InputTokens != 800 || u.CacheReadTokens != 0 || u.CacheWriteTokens != 0 {
+		t.Fatalf("%+v", u)
+	}
+}
+
+func TestChatCacheUsageClamps(t *testing.T) {
+	// Reads and writes above the prompt: the writes shrink to the rest, and the input is 0.
+	u := chatParseUsage(t, false, `{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":80,"cache_write_tokens":50}}`)
+	if u.CacheReadTokens != 80 || u.CacheWriteTokens != 20 || u.InputTokens != 0 {
+		t.Fatalf("%+v", u)
+	}
+	// Reads above the prompt: no writes and no input.
+	u = chatParseUsage(t, false, `{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":120,"cache_write_tokens":50}}`)
+	if u.CacheReadTokens != 120 || u.CacheWriteTokens != 0 || u.InputTokens != 0 {
+		t.Fatalf("%+v", u)
+	}
+}
+
+func TestChatCacheWrite1h(t *testing.T) {
+	usage := `{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":600,"cache_write_tokens":300}}`
+	eq(t, chatParseUsage(t, true, usage).CacheWrite1hTokens, 300)
+	eq(t, chatParseUsage(t, false, usage).CacheWrite1hTokens, 0)
+	// The clamp of the writes also limits the 1-hour part.
+	eq(t, chatParseUsage(t, true, `{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":80,"cache_write_tokens":50}}`).CacheWrite1hTokens, 20)
+}

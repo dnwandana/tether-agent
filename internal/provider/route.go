@@ -21,7 +21,7 @@ type routed struct {
 // newRouted returns the routed adapter of the entry p. It makes no network call.
 // The endpoint of each route comes from p, which is on the preset URL, so each
 // route keeps the quirks of the preset and adds the quirks of the route.
-func newRouted(name string, p config.Provider, hc *http.Client, anthropicMaxTokens int, routes []config.Route) *routed {
+func newRouted(name string, p config.Provider, hc *http.Client, opt Options, routes []config.Route) *routed {
 	r := &routed{
 		name: name, model: p.Model, entry: p, routes: routes,
 		adapters: make([]Provider, len(routes)),
@@ -29,7 +29,8 @@ func newRouted(name string, p config.Provider, hc *http.Client, anthropicMaxToke
 	base := strings.TrimRight(p.BaseURL, "/")
 	for i, rt := range routes {
 		e := newEndpoint(name, p, hc) // the preset quirks; a new map on each call
-		e.format, e.baseURL, e.effortStyle, e.maxTokens = rt.Format, base+rt.Path, rt.EffortStyle, anthropicMaxTokens
+		e.format, e.baseURL, e.effortStyle = rt.Format, base+rt.Path, rt.EffortStyle
+		e.maxTokens, e.noCache = opt.AnthropicMaxTokens, opt.NoCache
 		if e.quirks == nil && len(rt.Quirks) > 0 {
 			e.quirks = make(map[string]bool, len(rt.Quirks))
 		}

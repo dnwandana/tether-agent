@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dnwandana/tether-agent/internal/config"
 )
@@ -262,4 +263,50 @@ func TestResponsesNoEncryptedReasoning(t *testing.T) {
 		!strings.Contains(s, `{"type":"reasoning","id":"rs_1","encrypted_content":"ENC"},{"type":"function_call","id":"fc_1"`) {
 		t.Errorf("without the quirk: %s", s)
 	}
+}
+
+// rsParseUsage parses a Responses stream that ends with the usage object usage, and returns
+// the usage.
+func rsParseUsage(t *testing.T, usage string) Usage {
+	t.Helper()
+	stream := `data: {"type":"response.completed","response":{"status":"completed","usage":` + usage + "}}\n\n"
+	p := &responses{endpoint: endpoint{name: "r", format: "responses", model: "m"}}
+	ch := make(chan Event, 16)
+	go func() {
+		defer close(ch)
+		e := &emitter{ctx: ctx, ch: ch, provider: "r", model: "m"}
+		resp := &http.Response{Body: io.NopCloser(strings.NewReader(stream))}
+		if err := p.parse(e, resp, time.Now(), "m"); err != nil {
+			e.fail(err)
+		}
+	}()
+	r, err := Collect(ch, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.Usage
+}
+
+func TestResponsesCacheWriteUsage(t *testing.T) {
+	u := rsParseUsage(t, `{"input_tokens":1000,"input_tokens_details":{"cached_tokens":600,"cache_write_tokens":300},"output_tokens":7}`)
+	if u.InputTokens != 100 || u.CacheReadTokens != 600 || u.CacheWriteTokens != 300 || u.CacheWrite1hTokens != 0 || u.OutputTokens != 7 {
+		t.Fatalf("%+v", u)
+	}
+	eq(t, u.PromptTokens(), 1000)
+	// The clamps of the chat format apply too.
+	u = rsParseUsage(t, `{"input_tokens":100,"input_tokens_details":{"cached_tokens":80,"cache_write_tokens":50},"output_tokens":7}`)
+	if u.CacheReadTokens != 80 || u.CacheWriteTokens != 20 || u.InputTokens != 0 {
+		t.Fatalf("%+v", u)
+	}
+}
+
+func TestResponsesNoCacheDropsKeys(t *testing.T) {
+	xai := endpoint{name: "xai", format: "responses", model: "grok", noCache: true,
+		quirks: map[string]bool{"conv_id_header": true, "prompt_cache_key": true, "opencode_session": true}}
+	raw, hdr := rsBody(t, xai, Request{CacheKey: "sess-1"})
+	if hdr.Get("x-grok-conv-id") != "" || strings.Contains(string(raw), "prompt_cache_key") {
+		t.Fatalf("off: %s %v", raw, hdr)
+	}
+	// The OpenCode session header stays, because OpenCode Go refuses a call without it.
+	eq(t, hdr.Get("x-opencode-session"), "sess-1")
 }

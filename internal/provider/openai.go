@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,6 +47,11 @@ type (
 		Reasoning       *oaReasoning `json:"reasoning,omitempty"`
 		Thinking        *oaThinking  `json:"thinking,omitempty"`
 		EnableThinking  *bool        `json:"enable_thinking,omitempty"`
+		// ttl1h is true when a marker of the body has ttl 1h. It is not sent.
+		ttl1h bool
+		// PromptCacheKey and SessionID carry the session id, each one only with its quirk.
+		PromptCacheKey string `json:"prompt_cache_key,omitempty"`
+		SessionID      string `json:"session_id,omitempty"`
 	}
 	// oaReasoning is the OpenRouter reasoning object.
 	oaReasoning struct {
@@ -72,6 +78,14 @@ type (
 		Type     string      `json:"type"`
 		Text     string      `json:"text,omitempty"`
 		ImageURL *oaImageURL `json:"image_url,omitempty"`
+		// CacheControl is the cache marker of the part. It is the last field, so an image
+		// part keeps its bytes.
+		CacheControl *oaCache `json:"cache_control,omitempty"`
+	}
+	// oaCache is the cache_control object of a content part.
+	oaCache struct {
+		Type string `json:"type"`
+		TTL  string `json:"ttl,omitempty"`
 	}
 	oaImageURL struct {
 		URL string `json:"url"`
@@ -123,10 +137,53 @@ type (
 		PromptTokens        int `json:"prompt_tokens"`
 		CompletionTokens    int `json:"completion_tokens"`
 		PromptTokensDetails *struct {
-			CachedTokens int `json:"cached_tokens"`
+			CachedTokens             int `json:"cached_tokens"`
+			CacheWriteTokens         int `json:"cache_write_tokens"`
+			CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 		} `json:"prompt_tokens_details"`
+		CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+		PromptCacheHitTokens     int `json:"prompt_cache_hit_tokens"`
+		CachedTokens             int `json:"cached_tokens"`
+		CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+		CacheWriteTokens         int `json:"cache_write_tokens"`
 	}
 )
+
+// firstPositive returns the first value > 0, or 0 when there is none.
+func firstPositive(vs ...int) int {
+	for _, v := range vs {
+		if v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+// cacheCounts returns the cache reads and the cache writes of u. Each count is the
+// first value > 0 of its fields, in the Hermes order (agent/usage_pricing.py).
+func (u *oaUsage) cacheCounts() (read, write int) {
+	var dRead, dWrite, dCreate int
+	if d := u.PromptTokensDetails; d != nil {
+		dRead, dWrite, dCreate = d.CachedTokens, d.CacheWriteTokens, d.CacheCreationInputTokens
+	}
+	read = firstPositive(dRead, u.CacheReadInputTokens, u.PromptCacheHitTokens, u.CachedTokens)
+	write = firstPositive(dWrite, dCreate, u.CacheCreationInputTokens, u.CacheWriteTokens)
+	return read, write
+}
+
+// splitPrompt sets the input, the cache reads, and the cache writes of u from the prompt
+// total of a call. It clamps the provider numbers, so no count is negative and the
+// input and the writes never go above the prompt. ttl1h marks all writes as 1-hour writes.
+func splitPrompt(u *Usage, prompt, read, write int, ttl1h bool) {
+	read = max(read, 0)
+	u.CacheReadTokens = read
+	u.CacheWriteTokens = min(max(write, 0), max(prompt-read, 0))
+	u.CacheWrite1hTokens = 0
+	if ttl1h {
+		u.CacheWrite1hTokens = u.CacheWriteTokens
+	}
+	u.InputTokens = max(prompt-read-u.CacheWriteTokens, 0)
+}
 
 // emptySchema is the parameters schema for a tool that has none.
 var emptySchema = json.RawMessage(`{"type":"object","properties":{}}`)
@@ -156,7 +213,7 @@ func (p *openAI) Stream(ctx context.Context, req Request) (<-chan Event, error) 
 		h.Set("HTTP-Referer", openRouterReferer)
 		h.Set("X-Title", openRouterTitle)
 	}
-	p.setSession(h, req.CacheKey)
+	p.setSession(h, req.CacheKey, req.Session)
 	resp, err := postJSON(ctx, p.hc, p.name, joinURL(p.baseURL, "/chat/completions"), h, body, p.apiKey)
 	if err != nil {
 		return nil, err
@@ -166,7 +223,7 @@ func (p *openAI) Stream(ctx context.Context, req Request) (<-chan Event, error) 
 		defer close(ch)
 		defer resp.Body.Close()
 		e := &emitter{ctx: ctx, ch: ch, provider: p.name, model: body.Model}
-		if err := p.parse(e, resp, start, body.Model); err != nil {
+		if err := p.parse(e, resp, start, body.Model, body.ttl1h); err != nil {
 			e.fail(err)
 		}
 	}()
@@ -230,7 +287,65 @@ func (p *openAI) buildRequest(req Request) (*oaRequest, error) {
 		out.Tools = append(out.Tools, oaTool{Type: "function", Function: oaToolFuncDef{Name: t.Name, Description: t.Description, Parameters: params}})
 	}
 	p.setEffort(out, req.Effort)
+	if req.CacheKey != "" && !p.noCache {
+		if p.has("prompt_cache_key") {
+			out.PromptCacheKey = req.CacheKey
+		}
+		if p.has("session_id") {
+			out.SessionID = req.CacheKey
+		}
+	}
+	out.ttl1h = p.markCache(out, req)
 	return out, nil
+}
+
+// markCache puts the cache parts on out. It returns true when it wrote a marker with ttl
+// "1h". It changes nothing when the cache is off or the model family is not in the list of
+// the endpoint.
+func (p *openAI) markCache(out *oaRequest, req Request) bool {
+	family := cacheFamily(p.modelOf(req))
+	if p.noCache || family == "" || !slices.Contains(p.families, family) {
+		return false
+	}
+	long := family == "claude" && req.CacheTTL == TTL1h
+	mark := &oaCache{Type: "ephemeral"}
+	if long {
+		mark.TTL = TTL1h
+	}
+	first, split := 0, false
+	if req.System != "" && len(out.Messages) > 0 {
+		first = 1
+		if validSplit(req.System, req.SystemStable) {
+			split = true
+			out.Messages[0].Content = []oaPart{
+				{Type: "text", Text: req.System[:req.SystemStable], CacheControl: mark},
+				{Type: "text", Text: req.System[req.SystemStable:]},
+			}
+		}
+	}
+	marked := 0
+	for i := len(out.Messages) - 1; i >= first && marked < 3; i-- {
+		switch c := out.Messages[i].Content.(type) {
+		case string:
+			if c == "" {
+				continue
+			}
+			out.Messages[i].Content = []oaPart{{Type: "text", Text: c, CacheControl: mark}}
+		case []oaPart:
+			j := len(c) - 1
+			for j >= 0 && (c[j].Type != "text" || c[j].Text == "") {
+				j--
+			}
+			if j < 0 {
+				continue
+			}
+			c[j].CacheControl = mark
+		default:
+			continue
+		}
+		marked++
+	}
+	return long && (split || marked > 0)
 }
 
 // setEffort puts the effort fields of level on out. The quirk keep_thinking
@@ -275,8 +390,9 @@ type oaToolAcc struct {
 
 // parse reads the SSE body, sends the text deltas at once, and sends the
 // tool calls and the done event at the end of the stream. With the quirk
-// reasoning_content, the done event carries the reasoning text of model.
-func (p *openAI) parse(e *emitter, resp *http.Response, start time.Time, model string) error {
+// reasoning_content, the done event carries the reasoning text of model. ttl1h
+// reports whether the body had ttl "1h" on its markers.
+func (p *openAI) parse(e *emitter, resp *http.Response, start time.Time, model string, ttl1h bool) error {
 	var (
 		thinking   strings.Builder
 		acc        = map[int]*oaToolAcc{}
@@ -308,14 +424,9 @@ func (p *openAI) parse(e *emitter, resp *http.Response, start time.Time, model s
 			return fmt.Errorf("provider %s: stream error: %s", p.name, shortBody(redact(errorText(c.Error), p.apiKey)))
 		}
 		if c.Usage != nil {
-			usage.InputTokens = c.Usage.PromptTokens
 			usage.OutputTokens = c.Usage.CompletionTokens
-			usage.CacheReadTokens = 0
-			if d := c.Usage.PromptTokensDetails; d != nil {
-				usage.CacheReadTokens = d.CachedTokens
-				// prompt_tokens includes the cache reads. Usage keeps them apart.
-				usage.InputTokens = max(c.Usage.PromptTokens-d.CachedTokens, 0)
-			}
+			read, write := c.Usage.cacheCounts()
+			splitPrompt(&usage, c.Usage.PromptTokens, read, write, ttl1h)
 		}
 		if len(c.Choices) == 0 {
 			return nil

@@ -215,3 +215,73 @@ func TestChainForAnyEffortReject(t *testing.T) {
 		t.Fatalf("%+v", e)
 	}
 }
+
+// endpointOf returns the endpoint of an adapter of one wire format.
+func endpointOf(t *testing.T, p Provider) endpoint {
+	t.Helper()
+	switch a := p.(type) {
+	case *openAI:
+		return a.endpoint
+	case *anthropic:
+		return a.endpoint
+	case *responses:
+		return a.endpoint
+	}
+	t.Fatalf("%T has no endpoint", p)
+	return endpoint{}
+}
+
+func TestNewWithOptionsNoCache(t *testing.T) {
+	for _, f := range []string{"openai", "anthropic", "responses"} {
+		pc := config.Provider{Format: f, BaseURL: "http://x", APIKey: "k", Model: "m"}
+		p, err := NewWithOptions("a", pc, nil, Options{AnthropicMaxTokens: 1234, NoCache: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e := endpointOf(t, p); !e.noCache || (f == "anthropic" && e.maxTokens != 1234) {
+			t.Fatalf("%s: %+v", f, e)
+		}
+		// NewWith keeps the cache on.
+		p, err = NewWith("a", pc, nil, 1234)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if endpointOf(t, p).noCache {
+			t.Fatalf("%s: NewWith must not set noCache", f)
+		}
+	}
+	// Each route adapter of an OpenCode entry gets the options.
+	p, err := NewWithOptions("a", routeEntry("opencode-zen", routeZenURL, "gpt-5.5"), nil,
+		Options{AnthropicMaxTokens: 1234, NoCache: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, ok := p.(*routed)
+	if !ok {
+		t.Fatalf("%T", p)
+	}
+	for i, a := range r.adapters {
+		if _, bad := a.(*unusable); bad {
+			continue
+		}
+		if e := endpointOf(t, a); !e.noCache || e.maxTokens != 1234 {
+			t.Fatalf("route %d: %+v", i, e)
+		}
+	}
+}
+
+func TestFromConfigCacheTTLOff(t *testing.T) {
+	for v, want := range map[string]bool{"off": true, "auto": false, "": false, "5m": false, "1h": false} {
+		c := setConfig("old")
+		c.Provider.CacheTTL = v
+		c.Provider.AnthropicMaxTokens = 2048
+		s, err := FromConfig(c, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if endpointOf(t, s.Raw["primary"]).noCache != want || endpointOf(t, s.Raw["fallback"]).noCache != want {
+			t.Fatalf("%q: noCache must be %v", v, want)
+		}
+		eq(t, endpointOf(t, s.Raw["fallback"]).maxTokens, 2048)
+	}
+}

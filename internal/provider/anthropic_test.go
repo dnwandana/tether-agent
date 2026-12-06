@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dnwandana/tether-agent/internal/config"
 )
@@ -129,28 +130,201 @@ func TestAnthropicImageBlock(t *testing.T) {
 	}
 }
 
-func TestAnthropicCacheBreakpointsOnLastMessages(t *testing.T) {
-	var body map[string]any
-	srv := anthropicCapture(t, &body)
+// anSystem is a system prompt with a CONTEXT section. anStable is the length of its stable
+// start.
+const anSystem = "BASE RULES\n\n## CONTEXT\n- Session start: 2026-12-06 10:00"
+
+var anStable = strings.Index(anSystem, "\n\n## CONTEXT\n")
+
+// anTurns returns 5 user and assistant pairs: 10 messages.
+func anTurns() []Message {
 	var msgs []Message
 	for i := range 5 {
 		msgs = append(msgs, Message{Role: RoleUser, Content: fmt.Sprint("u", i)}, Message{Role: RoleAssistant, Content: fmt.Sprint("a", i)})
 	}
-	ch, _ := NewAnthropic("a", srv.URL, "k", "m", srv.Client()).Stream(ctx, Request{System: "S", Messages: msgs})
-	_, _ = Collect(ch, nil)
-	n := 0
-	for i, m := range body["messages"].([]any) {
-		blocks := m.(map[string]any)["content"].([]any)
-		if _, ok := blocks[len(blocks)-1].(map[string]any)["cache_control"]; ok {
-			n++
-			if i < 7 {
-				t.Fatal("breakpoint on an early message", i)
-			}
+	return msgs
+}
+
+// anBuild returns the body that the Anthropic adapter of e builds for req, as JSON text and
+// as a map.
+func anBuild(t *testing.T, e endpoint, req Request) (string, map[string]any) {
+	t.Helper()
+	body, err := (&anthropic{endpoint: e}).buildRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	return string(raw), m
+}
+
+// anMarks returns the places of the cache markers in the body m: "tool<i>" for tool i,
+// "system" for a system block, and "m<i>" for message i. It also returns each ttl value.
+func anMarks(m map[string]any) (marks, ttls []string) {
+	see := func(name string, v any) {
+		cc, ok := v.(map[string]any)["cache_control"].(map[string]any)
+		if !ok {
+			return
+		}
+		marks = append(marks, name)
+		if s, ok := cc["ttl"].(string); ok {
+			ttls = append(ttls, s)
 		}
 	}
-	if n != 3 {
-		t.Fatal(n)
+	tools, _ := m["tools"].([]any)
+	for i, tl := range tools {
+		see(fmt.Sprint("tool", i), tl)
 	}
+	blocks, _ := m["system"].([]any)
+	for _, b := range blocks {
+		see("system", b)
+	}
+	for i, msg := range m["messages"].([]any) {
+		for _, b := range msg.(map[string]any)["content"].([]any) {
+			see(fmt.Sprint("m", i), b)
+		}
+	}
+	return marks, ttls
+}
+
+func TestAnthropicCacheBreakpointsOnLastMessages(t *testing.T) {
+	const direct, other = "https://api.anthropic.com", "https://opencode.ai/inference/anthropic"
+	tools := []ToolSchema{{Name: "a"}, {Name: "b"}}
+	cases := []struct {
+		name, baseURL, model string
+		tools                []ToolSchema
+		stable               int
+		want                 string // the marks, joined with ","
+	}{
+		{"direct claude with tools", direct, "claude-sonnet-4-5", tools, anStable, "tool1,system,m8,m9"},
+		{"direct claude", direct, "claude-sonnet-4-5", nil, anStable, "system,m7,m8,m9"},
+		{"direct claude, no split", direct, "claude-sonnet-4-5", tools, 0, "tool1,m7,m8,m9"},
+		{"other host claude", other, "claude-haiku-5-5", tools, anStable, "system,m7,m8,m9"},
+		{"other host minimax", other, "minimax-m3", tools, anStable, "m7,m8,m9"},
+		{"no family", "http://x", "m", nil, anStable, "m7,m8,m9"},
+	}
+	for _, c := range cases {
+		e := endpoint{name: "a", format: "anthropic", baseURL: c.baseURL, model: c.model}
+		_, m := anBuild(t, e, Request{System: anSystem, SystemStable: c.stable, Messages: anTurns(), Tools: c.tools})
+		marks, _ := anMarks(m)
+		if got := strings.Join(marks, ","); got != c.want {
+			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+func TestAnthropicSystemSplit(t *testing.T) {
+	e := endpoint{name: "a", format: "anthropic", baseURL: "http://x", model: "claude-x"}
+	hi := []Message{{Role: RoleUser, Content: "hi"}}
+	_, m := anBuild(t, e, Request{System: anSystem, SystemStable: anStable, Messages: hi})
+	blocks, ok := m["system"].([]any)
+	if !ok || len(blocks) != 2 {
+		t.Fatal(m["system"])
+	}
+	b0, b1 := blocks[0].(map[string]any), blocks[1].(map[string]any)
+	if b0["type"] != "text" || b0["cache_control"] == nil || b1["type"] != "text" || b1["cache_control"] != nil {
+		t.Fatal(blocks)
+	}
+	// The second block keeps the "\n\n", so the joined blocks are the bytes of the string.
+	if b0["text"].(string)+b1["text"].(string) != anSystem || !strings.HasPrefix(b1["text"].(string), "\n\n") {
+		t.Fatal(blocks)
+	}
+	// A system note goes to the end of the last block.
+	_, m = anBuild(t, e, Request{System: anSystem, SystemStable: anStable,
+		Messages: append(hi, Message{Role: RoleSystem, Content: "Stop now."})})
+	eq(t, m["system"].([]any)[1].(map[string]any)["text"].(string), anSystem[anStable:]+"\n\nStop now.")
+	// The model of the request wins over the model of the entry.
+	e.model = "m"
+	_, m = anBuild(t, e, Request{Model: "anthropic/claude-x", System: anSystem, SystemStable: anStable, Messages: hi})
+	if _, ok := m["system"].([]any); !ok {
+		t.Fatal("a claude request model must split:", m["system"])
+	}
+	// The system stays a string for another family, for SystemStable 0, and for a bad value.
+	for _, c := range []struct {
+		model  string
+		stable int
+	}{{"minimax-m3", anStable}, {"claude-x", 0}, {"claude-x", 2}, {"claude-x", len(anSystem)}} {
+		e.model = c.model
+		_, m = anBuild(t, e, Request{System: anSystem, SystemStable: c.stable, Messages: hi})
+		if m["system"] != anSystem {
+			t.Errorf("%s %d: %v", c.model, c.stable, m["system"])
+		}
+	}
+	// An empty system stays out of the body.
+	e.model = "claude-x"
+	if _, m = anBuild(t, e, Request{Messages: hi}); m["system"] != nil {
+		t.Fatal(m["system"])
+	}
+}
+
+func TestAnthropicCacheTTL(t *testing.T) {
+	req := Request{System: anSystem, SystemStable: anStable, Messages: anTurns(), Tools: []ToolSchema{{Name: "a"}}, CacheTTL: TTL1h}
+	direct := endpoint{name: "a", format: "anthropic", baseURL: "https://api.anthropic.com", model: "claude-sonnet-4-5"}
+	_, m := anBuild(t, direct, req)
+	if marks, ttls := anMarks(m); len(marks) != 4 || strings.Join(ttls, ",") != "1h,1h,1h,1h" {
+		t.Fatal(marks, ttls)
+	}
+	// The 5-minute TTL is the provider default, so the markers carry no ttl.
+	req.CacheTTL = ""
+	_, m = anBuild(t, direct, req)
+	if _, ttls := anMarks(m); len(ttls) != 0 {
+		t.Fatal(ttls)
+	}
+	// Another host gets no ttl.
+	req.CacheTTL = TTL1h
+	other := direct
+	other.baseURL = "https://proxy.example.com"
+	if raw, _ := anBuild(t, other, req); strings.Contains(raw, `"ttl"`) {
+		t.Fatal(raw)
+	}
+}
+
+func TestAnthropicNoCache(t *testing.T) {
+	e := endpoint{name: "a", format: "anthropic", baseURL: "https://api.anthropic.com", model: "claude-x", noCache: true}
+	raw, m := anBuild(t, e, Request{System: anSystem, SystemStable: anStable, Messages: anTurns(),
+		Tools: []ToolSchema{{Name: "a"}}, CacheTTL: TTL1h})
+	if strings.Contains(raw, "cache_control") || strings.Contains(raw, `"ttl"`) || m["system"] != anSystem {
+		t.Fatal(raw)
+	}
+}
+
+// anWriteStream is an Anthropic stream with 300 cache write tokens and no cache_creation
+// object.
+const anWriteStream = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":20,\"cache_creation_input_tokens\":300,\"cache_read_input_tokens\":0,\"output_tokens\":1}}}\n\n" +
+	"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\n" +
+	"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+
+// TestAnthropicStreamCacheWrite1h checks that Stream tells parse about a body with ttl "1h".
+func TestAnthropicStreamCacheWrite1h(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, anWriteStream)
+	}))
+	t.Cleanup(srv.Close)
+	w1h := func(baseURL string, hc *http.Client, ttl string) int {
+		t.Helper()
+		e := endpoint{name: "a", format: "anthropic", baseURL: baseURL, apiKey: "k", model: "claude-x", hc: hc}
+		ch, err := newAnthropic(e).Stream(ctx, Request{Messages: []Message{{Role: RoleUser, Content: "hi"}}, CacheTTL: ttl})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := Collect(ch, nil)
+		if err != nil || r.Usage.CacheWriteTokens != 300 {
+			t.Fatal(r.Usage, err)
+		}
+		return r.Usage.CacheWrite1hTokens
+	}
+	// orClient sends each request for api.anthropic.com to the fake server.
+	eq(t, w1h("https://api.anthropic.com", orClient(srv.URL), TTL1h), 300)
+	eq(t, w1h("https://api.anthropic.com", orClient(srv.URL), ""), 0)
+	// Another host gets no ttl, so its writes stay 5-minute writes.
+	eq(t, w1h(srv.URL, srv.Client(), TTL1h), 0)
 }
 
 func TestAnthropicSystemNoteGoesToSystem(t *testing.T) {
@@ -347,5 +521,68 @@ func TestAnthropicMaxTokensFromNewWith(t *testing.T) {
 	p, _ = New("a", pc, nil)
 	if got := maxTokens(p, Request{Messages: hi}); got != float64(8192) {
 		t.Fatal("New keeps 8192:", got)
+	}
+}
+
+// anUsageStream returns an Anthropic stream. Its message_start carries the usage object
+// start, and its message_delta carries the usage object delta.
+func anUsageStream(start, delta string) string {
+	return "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":" + start + "}}\n\n" +
+		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":" + delta + "}\n\n" +
+		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+}
+
+// anParseUsage parses stream with the Anthropic adapter and returns the usage. ttl1h tells
+// parse that the body had a 1-hour TTL on its markers.
+func anParseUsage(t *testing.T, stream string, ttl1h bool) Usage {
+	t.Helper()
+	p := &anthropic{endpoint: endpoint{name: "a", format: "anthropic", model: "m"}}
+	ch := make(chan Event, 16)
+	go func() {
+		defer close(ch)
+		e := &emitter{ctx: ctx, ch: ch, provider: "a", model: "m"}
+		resp := &http.Response{Body: io.NopCloser(strings.NewReader(stream))}
+		if err := p.parse(e, resp, time.Now(), "m", ttl1h); err != nil {
+			e.fail(err)
+		}
+	}()
+	r, err := Collect(ch, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.Usage
+}
+
+func TestAnthropicCacheWriteUsage(t *testing.T) {
+	cases := []struct {
+		name                    string
+		start, delta            string
+		ttl1h                   bool
+		input, read, write, w1h int
+	}{
+		// A present cache_creation object wins over the flag of the body, also with 0.
+		{"5m write", `{"input_tokens":50,"cache_read_input_tokens":100,"cache_creation_input_tokens":200,"cache_creation":{"ephemeral_5m_input_tokens":200,"ephemeral_1h_input_tokens":0}}`,
+			`{"output_tokens":9}`, true, 50, 100, 200, 0},
+		{"1h write object", `{"input_tokens":50,"cache_creation_input_tokens":300,"cache_creation":{"ephemeral_5m_input_tokens":100,"ephemeral_1h_input_tokens":200}}`,
+			`{"output_tokens":9}`, false, 50, 0, 300, 200},
+		// With no object, the flag of the body decides.
+		{"no object, 1h body", `{"input_tokens":50,"cache_creation_input_tokens":120}`, `{"output_tokens":9}`, true, 50, 0, 120, 120},
+		{"no object, 5m body", `{"input_tokens":50,"cache_creation_input_tokens":120}`, `{"output_tokens":9}`, false, 50, 0, 120, 0},
+		// The clamp: the 1-hour part is never more than the writes.
+		{"1h above the writes", `{"input_tokens":50,"cache_creation_input_tokens":300,"cache_creation":{"ephemeral_1h_input_tokens":500}}`,
+			`{"output_tokens":9}`, false, 50, 0, 300, 300},
+		// Some compatible servers send the input counts in message_delta.
+		{"counts in message_delta", `{"input_tokens":0}`,
+			`{"input_tokens":40,"cache_read_input_tokens":10,"cache_creation_input_tokens":60,"output_tokens":9}`, false, 40, 10, 60, 0},
+	}
+	for _, c := range cases {
+		u := anParseUsage(t, anUsageStream(c.start, c.delta), c.ttl1h)
+		if u.InputTokens != c.input || u.CacheReadTokens != c.read || u.CacheWriteTokens != c.write ||
+			u.CacheWrite1hTokens != c.w1h || u.OutputTokens != 9 {
+			t.Errorf("%s: %+v", c.name, u)
+		}
+		if u.PromptTokens() != c.input+c.read+c.write {
+			t.Errorf("%s: PromptTokens %d", c.name, u.PromptTokens())
+		}
 	}
 }

@@ -70,12 +70,26 @@ type ToolSchema struct {
 }
 
 // Usage holds the token counts and the timings of one model call.
+// InputTokens is the uncached input only. The prompt tokens of a call are
+// InputTokens + CacheReadTokens + CacheWriteTokens.
 type Usage struct {
 	InputTokens     int
 	OutputTokens    int
 	CacheReadTokens int
-	FirstTokenMS    int64
-	TotalMS         int64
+	// CacheWriteTokens is the count of prompt tokens that the provider wrote to its cache
+	// in this call. InputTokens does not include them.
+	CacheWriteTokens int
+	// CacheWrite1hTokens is the part of CacheWriteTokens that went to the cache with a
+	// 1-hour TTL. It is never more than CacheWriteTokens.
+	CacheWrite1hTokens int
+	FirstTokenMS       int64
+	TotalMS            int64
+}
+
+// PromptTokens returns all prompt tokens of the call: the uncached input, the cache reads,
+// and the cache writes.
+func (u Usage) PromptTokens() int {
+	return u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens
 }
 
 // EventType is the kind of a stream event.
@@ -106,6 +120,9 @@ type Event struct {
 	Model        string
 }
 
+// TTL1h is the Request.CacheTTL value of the 1-hour prompt cache.
+const TTL1h = "1h"
+
 // Request is one model call. An empty Model uses the model of the
 // provider. A zero MaxTokens uses the default of the adapter.
 type Request struct {
@@ -127,6 +144,15 @@ type Request struct {
 	// NeedVision is true when the call has no use without its images, for
 	// example view_image. A chain then skips each entry with no vision.
 	NeedVision bool
+	// SystemStable is the length of the stable start of System, the part before the
+	// CONTEXT section. 0 means no split. An adapter uses it only when validSplit is true.
+	SystemStable int
+	// CacheTTL is the cache time of the cache markers: "" (5 minutes, the provider
+	// default) or TTL1h.
+	CacheTTL string
+	// Session is the session id for the x-opencode-session header of a call with no
+	// CacheKey. No other adapter reads it.
+	Session string
 }
 
 // Result is the assembled result of one stream. Reasoning comes from the

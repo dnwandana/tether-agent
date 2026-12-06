@@ -43,6 +43,11 @@ type endpoint struct {
 	effortStyle                          string
 	// maxTokens is max_tokens of an Anthropic call that sets none. 0 uses 8192.
 	maxTokens int
+	// noCache is true with provider.cache_ttl: off. The adapter then sends no cache marker,
+	// no cache part, and no cache key. The x-opencode-session header stays.
+	noCache bool
+	// families are the model families that get cache parts on the chat format.
+	families []string
 }
 
 // newEndpoint returns the endpoint of the config entry p. The quirks and
@@ -65,6 +70,7 @@ func newEndpoint(name string, p config.Provider, hc *http.Client) endpoint {
 		}
 		e.quirks["opencode_session"] = true
 	}
+	e.families = config.CacheFamiliesOf(p)
 	return e
 }
 
@@ -100,27 +106,48 @@ func New(name string, p config.Provider, hc *http.Client) (Provider, error) {
 	return NewWith(name, p, hc, 0)
 }
 
-// NewWith returns the adapter for one config entry. An entry with Unusable
-// set gets an adapter that fails each call. A nil hc uses http.DefaultClient.
-// anthropicMaxTokens is max_tokens of an Anthropic call that sets none. A
-// value of 0 or less uses 8192. An entry whose preset has routes, on the preset
-// URL, gets a routed adapter with one adapter for each route.
+// Options holds the settings of the config that apply to each entry.
+type Options struct {
+	// AnthropicMaxTokens is max_tokens of an Anthropic call that sets none. A value of 0
+	// or less uses 8192.
+	AnthropicMaxTokens int
+	// NoCache is true with provider.cache_ttl: off.
+	NoCache bool
+}
+
+// NewWith returns NewWithOptions with the cache on. anthropicMaxTokens is max_tokens of an
+// Anthropic call that sets none.
 func NewWith(name string, p config.Provider, hc *http.Client, anthropicMaxTokens int) (Provider, error) {
+	return NewWithOptions(name, p, hc, Options{AnthropicMaxTokens: anthropicMaxTokens})
+}
+
+// NewWithOptions returns the adapter for one config entry. An entry with Unusable
+// set gets an adapter that fails each call. A nil hc uses http.DefaultClient.
+// opt.AnthropicMaxTokens is max_tokens of an Anthropic call that sets none. A
+// value of 0 or less uses 8192. opt.NoCache turns off each cache marker and key of
+// the adapter. An entry whose preset has routes, on the preset
+// URL, gets a routed adapter with one adapter for each route.
+func NewWithOptions(name string, p config.Provider, hc *http.Client, opt Options) (Provider, error) {
 	if p.Unusable != "" {
 		return &unusable{name: name, model: p.Model, reason: p.Unusable}, nil
 	}
 	if routes := config.RoutesOf(p); len(routes) > 0 {
-		return newRouted(name, p, hc, anthropicMaxTokens, routes), nil
+		return newRouted(name, p, hc, opt, routes), nil
 	}
 	switch p.Format {
 	case "openai":
-		return newOpenAI(newEndpoint(name, p, hc)), nil
+		e := newEndpoint(name, p, hc)
+		e.noCache = opt.NoCache
+		return newOpenAI(e), nil
 	case "anthropic":
 		e := newEndpoint(name, p, hc)
-		e.maxTokens = anthropicMaxTokens
+		e.maxTokens = opt.AnthropicMaxTokens
+		e.noCache = opt.NoCache
 		return newAnthropic(e), nil
 	case "responses":
-		return newResponses(newEndpoint(name, p, hc)), nil
+		e := newEndpoint(name, p, hc)
+		e.noCache = opt.NoCache
+		return newResponses(e), nil
 	default:
 		return nil, fmt.Errorf("provider %s: format must be openai | anthropic | responses, not %q", name, p.Format)
 	}
@@ -165,7 +192,10 @@ func FromConfig(cfg *config.Config, hc *http.Client, log *slog.Logger) (*Set, er
 		routed:     make(map[string]bool, len(cfg.Providers)),
 	}
 	for name, pc := range cfg.Providers {
-		p, err := NewWith(name, pc, hc, cfg.Provider.AnthropicMaxTokens)
+		p, err := NewWithOptions(name, pc, hc, Options{
+			AnthropicMaxTokens: cfg.Provider.AnthropicMaxTokens,
+			NoCache:            cfg.Provider.CacheTTL == "off",
+		})
 		if err != nil {
 			return nil, err
 		}
