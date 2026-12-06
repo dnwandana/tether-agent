@@ -198,3 +198,67 @@ func TestBasePromptOwnerRules(t *testing.T) {
 		}
 	}
 }
+
+func TestSystemStable(t *testing.T) {
+	if contextHeader != "\n\n## CONTEXT\n" {
+		t.Fatalf("contextHeader = %q", contextHeader)
+	}
+	built := BuildSystemPrompt(PromptInput{Base: "B", Memory: "m1", Now: time.Unix(0, 0).UTC()})
+	cases := []struct {
+		name, system string
+		want         int
+	}{
+		{"normal prompt", "BASE\n\n## CONTEXT\n- Date and time: x", 4},
+		{"memory text with the same header", "BASE\n\n## MEMORY\nx\n\n## CONTEXT\nfake\n\n## CONTEXT\n- Date and time: x",
+			len("BASE\n\n## MEMORY\nx\n\n## CONTEXT\nfake")},
+		{"built prompt", built, len("B\n\n## MEMORY\nm1")},
+		{"delegate child prompt", ChildSystemPrompt("fix the build", "the repo is at /srv/app", ""), 0},
+		{"no system prompt", "", 0},
+		{"CONTEXT with no separator", "## CONTEXT\n- Date and time: x", 0},
+	}
+	for _, c := range cases {
+		if got := systemStable(c.system); got != c.want {
+			t.Errorf("%s: systemStable = %d, want %d", c.name, got, c.want)
+		}
+	}
+	if !strings.HasPrefix(built[systemStable(built):], contextHeader) {
+		t.Fatalf("the CONTEXT section must start with contextHeader: %q", built)
+	}
+}
+
+func TestRoundRequestSetsSystemStable(t *testing.T) {
+	fp := scripted(toolCalls(tc("c1", "echo", `{"s":"x"}`)), text("done"))
+	a, sess := newAgent(t, fp, echoTool{})
+	sys := "BASE\n\n## CONTEXT\n- Date and time: x"
+	if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "go", Toolsets: all(), System: sys, Sink: &recSink{}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(fp.requests) != 2 {
+		t.Fatalf("want 2 rounds, got %d requests", len(fp.requests))
+	}
+	for i, r := range fp.requests {
+		if r.SystemStable != 4 {
+			t.Fatalf("request %d: SystemStable = %d, want 4", i, r.SystemStable)
+		}
+	}
+	// A delegate child prompt has no "## CONTEXT" section.
+	fp.script = []step{text("child done")}
+	if r := a.RunChild(ctx, ChildSpec{Goal: "x", Context: "the repo is at /srv/app", ParentSession: sess, ParentToolsets: all()}); r.Status != "ok" {
+		t.Fatalf("%+v", r)
+	}
+	if last := fp.requests[len(fp.requests)-1]; last.System == "" || last.SystemStable != 0 {
+		t.Fatalf("child request: SystemStable = %d, system %q", last.SystemStable, last.System)
+	}
+}
+
+func TestContextSectionLabels(t *testing.T) {
+	at := time.Date(2026, 11, 1, 9, 0, 0, 0, time.FixedZone("WIB", 7*3600))
+	s := BuildSystemPrompt(PromptInput{Base: "B", Now: at})
+	if !strings.HasSuffix(s, contextHeader+"- Session start: 2026-11-01 09:00 +07") || strings.Contains(s, "Date and time") {
+		t.Fatalf("%q", s)
+	}
+	s = BuildSystemPrompt(PromptInput{Base: "B", Now: at, Compacted: true})
+	if !strings.HasSuffix(s, contextHeader+"- Last compaction: 2026-11-01 09:00 +07") {
+		t.Fatalf("%q", s)
+	}
+}

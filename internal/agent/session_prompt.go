@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -26,7 +27,10 @@ const nowPrefixFormat = "[now: 2006-01-02 15:04 -07] "
 type PromptKey struct {
 	SessionID, ModelOverride, PromptOverride string
 	Compactions                              int
-	MCPGeneration                            uint64
+	// CompactedAt is the created_at of the latest compaction, in unix milliseconds. It is 0
+	// when the session has no compaction or the row has no time.
+	CompactedAt   int64
+	MCPGeneration uint64
 	// Member is true for the prompt of a member session, which has no owner memory.
 	Member bool
 	// Mode is the /mode value of the turn. A read-only prompt has no notes of the hidden tools.
@@ -51,13 +55,15 @@ type PromptCache struct {
 }
 
 // NewPromptCache returns a cache that calls build to make a prompt. build returns the
-// prompt and the time at which the prompt was frozen.
+// prompt and the time that its CONTEXT section shows.
 func NewPromptCache(build func(ctx context.Context, s *sessions.Session, key PromptKey, channel string) (string, time.Time)) *PromptCache {
 	return &PromptCache{build: build, entries: map[string]*promptEntry{}}
 }
 
 // Get returns the frozen prompt of the session and the time at which it was frozen. It
-// builds the prompt only when the session has no entry or when key changed.
+// builds the prompt only when the session has no entry or when key changed. When it replaces
+// an entry that has another key, it logs one debug line "prompt rebuild" with the session id
+// and the reason. The line has no prompt text.
 func (c *PromptCache) Get(ctx context.Context, s *sessions.Session, key PromptKey, channel string) (prompt string, frozenAt time.Time) {
 	if e, ok := c.lookup(key); ok {
 		return e.prompt, e.frozenAt
@@ -65,15 +71,24 @@ func (c *PromptCache) Get(ctx context.Context, s *sessions.Session, key PromptKe
 	// The build reads files, so it runs without the lock.
 	prompt, frozenAt = c.build(ctx, s, key, channel)
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	// A concurrent Get can store the same key first. Keep that entry, so the two callers
 	// get the same bytes.
-	if e, ok := c.entries[key.SessionID]; ok && e.key == key {
-		return e.prompt, e.frozenAt
+	reason := ""
+	if e, ok := c.entries[key.SessionID]; ok {
+		if e.key == key {
+			p, t := e.prompt, e.frozenAt
+			c.mu.Unlock()
+			return p, t
+		}
+		reason = rebuildReason(e.key, key)
 	}
 	c.tick++
 	c.entries[key.SessionID] = &promptEntry{key: key, prompt: prompt, frozenAt: frozenAt, used: c.tick}
 	c.evict()
+	c.mu.Unlock()
+	if reason != "" {
+		slog.Default().Debug("prompt rebuild", "session", key.SessionID, "reason", reason)
+	}
 	return prompt, frozenAt
 }
 
@@ -88,6 +103,26 @@ func (c *PromptCache) lookup(key PromptKey) (promptEntry, bool) {
 	c.tick++
 	e.used = c.tick
 	return *e, true
+}
+
+// rebuildReason returns the first PromptKey field that differs between old and key, in this
+// order: compaction (Compactions or CompactedAt), mcp, mode, model, prompt, member.
+func rebuildReason(old, key PromptKey) string {
+	switch {
+	case old.Compactions != key.Compactions || old.CompactedAt != key.CompactedAt:
+		return "compaction"
+	case old.MCPGeneration != key.MCPGeneration:
+		return "mcp"
+	case old.Mode != key.Mode:
+		return "mode"
+	case old.ModelOverride != key.ModelOverride:
+		return "model"
+	case old.PromptOverride != key.PromptOverride:
+		return "prompt"
+	case old.Member != key.Member:
+		return "member"
+	}
+	return "key"
 }
 
 // storedMember returns key.Member of the entry of the session. It returns false when the
@@ -161,12 +196,20 @@ var promptNow = time.Now
 // SessionPrompt builds the system prompt of the session. It reads memory, the note topics,
 // and the skills from disk. A session prompt override replaces the base prompt. A member
 // session prompt has no memory sections and no topic list. The second result
-// is the time at which the prompt is frozen. The expiry check of the memory entries runs only
+// is the time that CONTEXT shows: the time of the latest compaction, else the session start,
+// else the build time. The expiry check of the memory entries runs only
 // here, so the prompt of a session keeps its bytes. Use it as the build function of NewPromptCache.
 func (a *Agent) SessionPrompt(_ context.Context, s *sessions.Session, key PromptKey, channel string) (string, time.Time) {
 	now := promptNow()
 	today := now.Format("2006-01-02")
-	in := PromptInput{Base: BasePrompt(), Now: now, TZ: zoneName(now), WorkDir: a.workDir(), Channel: channel}
+	shown, compacted := now, false
+	if key.CompactedAt > 0 {
+		shown, compacted = time.UnixMilli(key.CompactedAt), true
+	} else if s != nil && !s.StartedAt.IsZero() {
+		shown = s.StartedAt
+	}
+	shown = shown.In(now.Location())
+	in := PromptInput{Base: BasePrompt(), Now: shown, Compacted: compacted, TZ: zoneName(now), WorkDir: a.workDir(), Channel: channel}
 	if s != nil && strings.TrimSpace(s.PromptOverride) != "" {
 		in.Base = s.PromptOverride
 	}
@@ -243,7 +286,7 @@ func (a *Agent) SessionPrompt(_ context.Context, s *sessions.Session, key Prompt
 	if a.ChatInfo != nil && s != nil {
 		in.ChatInfo = a.ChatInfo(s)
 	}
-	return BuildSystemPrompt(in), now
+	return BuildSystemPrompt(in), shown
 }
 
 // workDir returns Agent.WorkDir, or the working directory of the process.
@@ -285,25 +328,24 @@ func (a *Agent) turnSystem(ctx context.Context, t Turn, channel string) (string,
 // compactions, and the MCP generation.
 func (a *Agent) promptKey(ctx context.Context, s *sessions.Session, member bool, mode string) PromptKey {
 	k := PromptKey{SessionID: s.ID, ModelOverride: s.ModelOverride, PromptOverride: s.PromptOverride, Member: member, Mode: mode}
-	k.Compactions = a.compactionCount(ctx, s.ID)
+	k.Compactions, k.CompactedAt = a.compactionState(ctx, s.ID)
 	if a.MCPGen != nil {
 		k.MCPGeneration = a.MCPGen()
 	}
 	return k
 }
 
-// compactionCount returns the number of compactions of the session. With no database, or
-// after a read error, it returns 0.
-func (a *Agent) compactionCount(ctx context.Context, sessionID string) int {
+// compactionState returns the number of compactions of the session and the created_at of
+// the latest one. With no database, or after a read error, it returns 0, 0.
+func (a *Agent) compactionState(ctx context.Context, sessionID string) (count int, at int64) {
 	if a.DB == nil {
-		return 0
+		return 0, 0
 	}
-	var n int
-	if err := a.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM compactions WHERE session_id = ?`, sessionID).Scan(&n); err != nil {
+	if err := a.DB.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(created_at), 0) FROM compactions WHERE session_id = ?`, sessionID).Scan(&count, &at); err != nil {
 		a.logger().Warn("agent: cannot count the compactions", "session", sessionID, "err", err.Error())
-		return 0
+		return 0, 0
 	}
-	return n
+	return count, at
 }
 
 // secretNote returns the bound-secrets entry for a prompt of s, or "". The entry needs the

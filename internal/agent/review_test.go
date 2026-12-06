@@ -1167,3 +1167,28 @@ func TestFullReviewKeepsTheStoredMode(t *testing.T) {
 		t.Fatal("a stored read-only key must start no review:", n)
 	}
 }
+
+func TestReviewSendsParentSystemStable(t *testing.T) {
+	m, err := memory.Open(t.TempDir(), 2200, 1375, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp := scripted(text("Here is the answer."))
+	a, sess := newAgent(t, fp, echoTool{}, tools.MemoryTool{Store: m, Quotes: acceptQuotes{}})
+	a.Memory = m
+	sys := "BASE\n\n## MEMORY\nx\n\n## CONTEXT\n- Date and time: x"
+	if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "I prefer Go.", Toolsets: all(), System: sys, Sink: &recSink{}}); err != nil {
+		t.Fatal(err)
+	}
+	parentReq := fp.requests[len(fp.requests)-1]
+	fp.script = []step{text("done")}
+	if _, err := a.RunReview(ctx, ReviewRequest{Session: sess, View: reviewView(t, a, sess), System: parentReq.System,
+		Tools: parentReq.Tools, Memory: true, Notify: func(string) {}}); err != nil {
+		t.Fatal(err)
+	}
+	req := fp.requests[len(fp.requests)-1]
+	if req.System != parentReq.System || parentReq.SystemStable != len("BASE\n\n## MEMORY\nx") ||
+		req.SystemStable != parentReq.SystemStable {
+		t.Fatalf("review SystemStable = %d, parent = %d", req.SystemStable, parentReq.SystemStable)
+	}
+}

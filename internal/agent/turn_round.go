@@ -79,7 +79,8 @@ func (a *Agent) roundRequest(ctx context.Context, run *turnRun, round int, summa
 		return provider.Request{}, err
 	}
 	req := provider.Request{System: run.system, Messages: msgs, Tools: run.schemas,
-		CacheKey: run.cacheKey, Effort: t.Session.Effort, StartAt: ts.served}
+		CacheKey: run.cacheKey, Effort: t.Session.Effort, StartAt: ts.served,
+		SystemStable: systemStable(run.system), CacheTTL: a.roundCacheTTL(t.Session, round)}
 	if summary {
 		// The nudge goes only into the request. It is never saved.
 		req.Messages = append(req.Messages, provider.Message{Role: provider.RoleUser, Content: NoteSummaryRequest})

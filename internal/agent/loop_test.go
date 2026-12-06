@@ -1470,6 +1470,46 @@ func TestMaxTurnsSummaryUsageEmptyTwice(t *testing.T) {
 	}
 }
 
+// The turn result sums the cache writes and the 1-hour writes of each round.
+func TestUsageSummedCacheWrites(t *testing.T) {
+	fp := scripted(
+		step{calls: []provider.ToolCall{tc("c1", "echo", `{"s":"x"}`)}, usage: provider.Usage{InputTokens: 10, OutputTokens: 2,
+			CacheReadTokens: 100, CacheWriteTokens: 40, CacheWrite1hTokens: 30, FirstTokenMS: 5, TotalMS: 50}},
+		step{text: "ok", usage: provider.Usage{InputTokens: 20, OutputTokens: 3, CacheReadTokens: 140, CacheWriteTokens: 8,
+			FirstTokenMS: 7, TotalMS: 60}},
+	)
+	a, sess := newAgent(t, fp, echoTool{})
+	res, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "q", Toolsets: all(), Sink: &recSink{}})
+	u := res.Usage
+	if err != nil || u.InputTokens != 30 || u.CacheReadTokens != 240 || u.CacheWriteTokens != 48 ||
+		u.CacheWrite1hTokens != 30 || u.OutputTokens != 5 || u.TotalMS != 110 || u.FirstTokenMS != 5 {
+		t.Fatalf("%+v %v", u, err)
+	}
+}
+
+// After two empty summary attempts, the one empty assistant row stores the cache writes of
+// both attempts.
+func TestMaxTurnsSummaryUsageCacheWrites(t *testing.T) {
+	u1 := provider.Usage{InputTokens: 500, OutputTokens: 3, CacheReadTokens: 400, CacheWriteTokens: 60, CacheWrite1hTokens: 60}
+	u2 := provider.Usage{InputTokens: 600, OutputTokens: 4, CacheReadTokens: 450, CacheWriteTokens: 40}
+	fp := scripted(toolCalls(tc("c1", "echo", `{"s":"x"}`)), step{usage: u1}, step{usage: u2})
+	a, sess := newAgent(t, fp, echoTool{})
+	res, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "go", Toolsets: all(), Sink: &recSink{}, MaxTurns: 1})
+	if err != nil || !res.NoSummary {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if res.Usage.CacheWriteTokens != 100 || res.Usage.CacheWrite1hTokens != 60 {
+		t.Fatalf("the turn result has U1 + U2: %+v", res.Usage)
+	}
+	msgs := messages(t, a, sess.ID) // user, assistant(tool call), tool, empty assistant
+	if len(msgs) != 4 {
+		t.Fatal(msgs)
+	}
+	if u := msgs[3].Meta.Usage; u.InputTokens != 1100 || u.CacheReadTokens != 850 || u.CacheWriteTokens != 100 {
+		t.Fatalf("the empty row has U1 + U2: %+v", u)
+	}
+}
+
 func TestConfigOfZeroAgentHasNoRace(t *testing.T) {
 	a := &Agent{}
 	var wg sync.WaitGroup

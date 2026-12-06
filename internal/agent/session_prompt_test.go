@@ -599,3 +599,162 @@ func TestPromptKeepsExpiredEntryWithinSession(t *testing.T) {
 		t.Fatal("the next session drops the expired entries:", p3)
 	}
 }
+
+// plus7 is a fixed zone of +07, so the tests do not depend on the zone of the machine.
+var plus7 = time.FixedZone("WIB", 7*3600)
+
+// fixPromptNow makes promptNow return at until the test ends.
+func fixPromptNow(t *testing.T, at time.Time) {
+	t.Helper()
+	promptNow = func() time.Time { return at }
+	t.Cleanup(func() { promptNow = time.Now })
+}
+
+func TestContextShowsSessionStartInLocalTime(t *testing.T) {
+	a, sess := agentWithMemory(t)
+	fixPromptNow(t, time.Date(2026, 12, 6, 9, 30, 0, 0, plus7))
+	sess.StartedAt = time.Date(2026, 11, 1, 2, 0, 0, 0, time.UTC)
+	p, frozen := a.Prompts.Get(ctx, sess, keyFor(sess, 0), "cli")
+	if !strings.Contains(p, "\n\n## CONTEXT\n- Session start: 2026-11-01 09:00 +07") || strings.Contains(p, "Date and time") {
+		t.Fatal(p)
+	}
+	if !frozen.Equal(sess.StartedAt) {
+		t.Fatal("frozenAt must be the session start:", frozen)
+	}
+}
+
+func TestContextShowsLastCompaction(t *testing.T) {
+	a, sess := agentWithMemory(t)
+	fixPromptNow(t, time.Date(2026, 12, 6, 9, 30, 0, 0, plus7))
+	sess.StartedAt = time.Date(2026, 11, 1, 2, 0, 0, 0, time.UTC)
+	at := time.Date(2026, 11, 2, 3, 4, 0, 0, time.UTC)
+	k := keyFor(sess, 1)
+	k.CompactedAt = at.UnixMilli()
+	p, frozen := a.Prompts.Get(ctx, sess, k, "cli")
+	if !strings.Contains(p, "\n\n## CONTEXT\n- Last compaction: 2026-11-02 10:04 +07") || strings.Contains(p, "Session start") {
+		t.Fatal(p)
+	}
+	if !frozen.Equal(at) {
+		t.Fatal("frozenAt must be the compaction time:", frozen)
+	}
+}
+
+func TestContextTimeFallbacks(t *testing.T) {
+	a, sess := agentWithMemory(t)
+	now := time.Date(2026, 12, 6, 9, 30, 0, 0, plus7)
+	fixPromptNow(t, now)
+	sess.StartedAt = time.Date(2026, 11, 1, 2, 0, 0, 0, time.UTC)
+	// A compaction row with created_at 0 gives CompactedAt 0, so the session start shows.
+	if p, _ := a.Prompts.Get(ctx, sess, keyFor(sess, 1), "cli"); !strings.Contains(p, "\n- Session start: 2026-11-01 09:00 +07") {
+		t.Fatal(p)
+	}
+	// A Session literal with no StartedAt uses promptNow.
+	bare := &sessions.Session{ID: "bare", Key: "cli:bare", Source: "cli"}
+	p, frozen := a.Prompts.Get(ctx, bare, keyFor(bare, 0), "cli")
+	if !strings.Contains(p, "\n- Session start: 2026-12-06 09:30 +07") || !frozen.Equal(now) {
+		t.Fatal(frozen, p)
+	}
+}
+
+func TestPromptKeyReadsCompactionTime(t *testing.T) {
+	a, sess := agentWithMemory(t)
+	at := time.Date(2026, 11, 2, 3, 4, 0, 0, time.UTC).UnixMilli()
+	for _, created := range []int64{at - 60_000, at} {
+		if _, err := a.DB.ExecContext(ctx, `INSERT INTO compactions (session_id, summary, created_at) VALUES (?, 's', ?)`, sess.ID, created); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if k := a.promptKey(ctx, sess, false, ""); k.Compactions != 2 || k.CompactedAt != at {
+		t.Fatalf("%+v", k)
+	}
+	other, err := a.Store.Create(ctx, sessions.Session{Key: "cli:other", Source: "cli"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DB.ExecContext(ctx, `INSERT INTO compactions (session_id, summary) VALUES (?, 's')`, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	if k := a.promptKey(ctx, other, false, ""); k.Compactions != 1 || k.CompactedAt != 0 {
+		t.Fatalf("%+v", k)
+	}
+}
+
+// TestPromptRebuildKeepsBytes: a restart clears the cache. A later build on the same day,
+// with the same memory, gives the same bytes.
+func TestPromptRebuildKeepsBytes(t *testing.T) {
+	a, sess := agentWithMemory(t)
+	if _, err := a.Memory.Apply(memory.Op{Action: "add", Target: "memory", Content: "VPS = hetzner"}); err != nil {
+		t.Fatal(err)
+	}
+	sess.StartedAt = time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)
+	fixPromptNow(t, time.Date(2026, 12, 6, 9, 30, 0, 0, plus7))
+	p1, _ := a.Prompts.Get(ctx, sess, keyFor(sess, 0), "cli")
+	a.Prompts = NewPromptCache(a.SessionPrompt)
+	fixPromptNow(t, time.Date(2026, 12, 6, 17, 45, 0, 0, plus7))
+	p2, _ := a.Prompts.Get(ctx, sess, keyFor(sess, 0), "cli")
+	if p1 != p2 {
+		t.Fatalf("a rebuild must give the same bytes:\n%s\n---\n%s", p1, p2)
+	}
+}
+
+// captureDefaultLog sends the default logger to a buffer at the debug level until the test
+// ends.
+func captureDefaultLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return &buf
+}
+
+func TestPromptRebuildLogsReason(t *testing.T) {
+	logs := captureDefaultLog(t)
+	a, sess := agentWithMemory(t)
+	a.Prompts = NewPromptCache(func(context.Context, *sessions.Session, PromptKey, string) (string, time.Time) {
+		return "SECRET PROMPT TEXT", time.Time{}
+	})
+	base := keyFor(sess, 0)
+	a.Prompts.Get(ctx, sess, base, "cli")
+	a.Prompts.Get(ctx, sess, base, "cli")
+	if strings.Contains(logs.String(), "prompt rebuild") {
+		t.Fatal("a build with no entry and a cache hit log nothing:", logs.String())
+	}
+	cases := []struct {
+		change func(*PromptKey)
+		reason string
+	}{
+		{func(k *PromptKey) { k.Compactions = 1 }, "compaction"},
+		{func(k *PromptKey) { k.CompactedAt = 1764000000000 }, "compaction"},
+		{func(k *PromptKey) { k.MCPGeneration = 1 }, "mcp"},
+		{func(k *PromptKey) { k.Mode = security.ModeReadOnly }, "mode"},
+		{func(k *PromptKey) { k.ModelOverride = "cheap" }, "model"},
+		{func(k *PromptKey) { k.PromptOverride = "x" }, "prompt"},
+		{func(k *PromptKey) { k.Member = true }, "member"},
+		{func(k *PromptKey) { k.Compactions = 2; k.Mode = security.ModeReadOnly; k.Member = true }, "compaction"},
+		{func(k *PromptKey) { k.MCPGeneration = 3; k.ModelOverride = "cheap" }, "mcp"},
+	}
+	for _, c := range cases {
+		a.Prompts.Forget(sess.ID)
+		a.Prompts.Get(ctx, sess, base, "cli")
+		logs.Reset()
+		k := base
+		c.change(&k)
+		a.Prompts.Get(ctx, sess, k, "cli")
+		out := logs.String()
+		if strings.Count(out, `msg="prompt rebuild"`) != 1 || !strings.Contains(out, "level=DEBUG") ||
+			!strings.Contains(out, "session="+sess.ID) || !strings.Contains(out, "reason="+c.reason+"\n") {
+			t.Errorf("want reason %s, got %q", c.reason, out)
+		}
+		if strings.Contains(out, "SECRET") {
+			t.Fatal("the log line must not hold prompt text:", out)
+		}
+	}
+	// After Forget, the session has no entry, so the build logs nothing.
+	a.Prompts.Forget(sess.ID)
+	logs.Reset()
+	a.Prompts.Get(ctx, sess, base, "cli")
+	if strings.Contains(logs.String(), "prompt rebuild") {
+		t.Fatal("a build with no entry logs nothing:", logs.String())
+	}
+}

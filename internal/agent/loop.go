@@ -153,6 +153,8 @@ type Agent struct {
 	// Prompts holds the frozen system prompt of each session. RunTurn uses it when
 	// Turn.System is empty. A nil Prompts sends no system prompt.
 	Prompts *PromptCache
+	// Tiers holds the cache tier of each chat session for provider.cache_ttl auto.
+	Tiers cacheTiers
 	// Memory gives the MEMORY and USER PROFILE sections of the system prompt.
 	Memory *memory.Store
 	// Notices saves each held card as a notices row. A nil Notices gives held cards with no ID.
@@ -1435,6 +1437,8 @@ func addUsage(sum *provider.Usage, u provider.Usage, first bool) {
 	sum.InputTokens += u.InputTokens
 	sum.OutputTokens += u.OutputTokens
 	sum.CacheReadTokens += u.CacheReadTokens
+	sum.CacheWriteTokens += u.CacheWriteTokens
+	sum.CacheWrite1hTokens += u.CacheWrite1hTokens
 	sum.TotalMS += u.TotalMS
 	if first {
 		sum.FirstTokenMS = u.FirstTokenMS

@@ -21,6 +21,19 @@ const skillDescMax = 1024
 // promptTimeFormat is the time format of the CONTEXT section.
 const promptTimeFormat = "2006-01-02 15:04 -07"
 
+// contextHeader starts the CONTEXT section in the joined system prompt. The CONTEXT
+// section is always the last part, so its last match marks the end of the stable part.
+const contextHeader = "\n\n## CONTEXT\n"
+
+// systemStable returns the length of the stable part of system: the bytes before the
+// last CONTEXT section. A prompt with no CONTEXT section gives 0.
+func systemStable(system string) int {
+	if i := strings.LastIndex(system, contextHeader); i > 0 {
+		return i
+	}
+	return 0
+}
+
 // promptTopicsMax is the maximum number of note topics in the MEMORY TOPICS section.
 const promptTopicsMax = 40
 
@@ -37,7 +50,11 @@ type PromptInput struct {
 	// MaxTopics is the maximum number of topics in the MEMORY TOPICS section. 0 or less uses
 	// promptTopicsMax.
 	MaxTopics int
-	Now       time.Time
+	// Now is the time that CONTEXT shows: the session start, or the time of the latest
+	// compaction when Compacted is true.
+	Now time.Time
+	// Compacted is true when Now is the time of the latest compaction.
+	Compacted bool
 	// TZ is the name of the time zone, for example "Asia/Jakarta". It can be empty.
 	TZ, WorkDir, Channel string
 	// ChatInfo describes the chat, for example the chat type and the topic on Telegram.
@@ -120,11 +137,16 @@ func joinTopics(names []string, max int) string {
 	return strings.Join(names[:max], ", ") + ", and " + strconv.Itoa(len(names)-max) + " more"
 }
 
-// contextSection returns the CONTEXT section: the date, the time zone, the working
-// directory, the channel, and the chat.
+// contextSection returns the CONTEXT section: the session start or the last compaction
+// time, the time zone, the working directory, the channel, and the chat.
 func contextSection(in PromptInput) string {
 	var b strings.Builder
-	b.WriteString("## CONTEXT\n- Date and time: ")
+	b.WriteString(strings.TrimPrefix(contextHeader, "\n\n"))
+	if in.Compacted {
+		b.WriteString("- Last compaction: ")
+	} else {
+		b.WriteString("- Session start: ")
+	}
 	b.WriteString(in.Now.Format(promptTimeFormat))
 	if in.TZ != "" {
 		b.WriteString("\n- Time zone: ")
