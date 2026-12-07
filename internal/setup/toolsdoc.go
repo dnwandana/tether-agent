@@ -56,19 +56,26 @@ func ToolsDocRegistry(ctx context.Context) (r *tools.Registry, done func(), err 
 		return nil, nil, fmt.Errorf("gen-tools-doc: %w", err)
 	}
 	if _, ok := a.Registry.Get("execute_code"); !ok {
-		c := a.Cfg.CodeExecution
-		a.RegisterTool(tools.ExecuteCodeTool{
-			Reg:         a.Registry,
-			ScratchRoot: filepath.Join(dir, "cache"),
-			TimeoutS:    c.TimeoutS,
-			MaxCalls:    c.MaxToolCalls,
-			MaxStdout:   c.MaxStdoutBytes,
-			Python:      "python3",
-			Passthrough: func(*tools.Env) []string { return slices.Clone(a.Cfg.Terminal.EnvPassthrough) },
-		})
+		a.RegisterTool(fallbackExecuteCode(a, dir))
 	}
 	return a.Registry, func() {
 		a.Close()
 		os.RemoveAll(dir)
 	}, nil
+}
+
+// fallbackExecuteCode returns the execute_code tool of the doc when python3 is not on PATH.
+// It leaves Callable, Concurrency, and MaxPauseS empty. Their defaults core, 4, and 600 are
+// the values of the default config, so the schema is the same as on a host with python3.
+func fallbackExecuteCode(a *app.App, dir string) tools.ExecuteCodeTool {
+	c := a.Cfg.CodeExecution
+	return tools.ExecuteCodeTool{
+		Reg:         a.Registry,
+		ScratchRoot: filepath.Join(dir, "cache"),
+		TimeoutS:    c.TimeoutS,
+		MaxCalls:    c.MaxToolCalls,
+		MaxStdout:   c.MaxStdoutBytes,
+		Python:      "python3",
+		Passthrough: func(*tools.Env) []string { return slices.Clone(a.Cfg.Terminal.EnvPassthrough) },
+	}
 }

@@ -4,10 +4,16 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net"
 	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -265,10 +271,69 @@ func TestStopClosesOpenConnections(t *testing.T) {
 	}
 }
 
-func TestScriptCallableToolsList(t *testing.T) {
-	want := []string{"web_search", "web_fetch", "read_file", "write_file", "patch", "terminal"}
-	if strings.Join(ScriptCallableTools, ",") != strings.Join(want, ",") {
-		t.Fatal(ScriptCallableTools)
+// codeTier0 holds the built-in tools that a script can never call.
+var codeTier0 = []string{"memory", "todo_list", "skill_manage", "clarify", "request_secret",
+	"delegate_task", "acp_delegate", "cronjob", "execute_code", "browser_navigate", "browser_read",
+	"browser_click", "browser_fill", "browser_run_js", "browser_take_screenshot", "browser_cookies",
+	"generate_image", "text_to_speech", "transcribe_audio"}
+
+func TestCallableTierLists(t *testing.T) {
+	wantCore := []string{"web_search", "web_fetch", "read_file", "write_file", "patch", "terminal", "session_search", "skills_list", "skill_view"}
+	if !slices.Equal(CoreCallableTools, wantCore) {
+		t.Fatal(CoreCallableTools)
+	}
+	if !slices.Equal(AllCallableTools, []string{"view_image"}) {
+		t.Fatal(AllCallableTools)
+	}
+	if CallableCore != "core" || CallableAll != "all" {
+		t.Fatal(CallableCore, CallableAll)
+	}
+}
+
+func TestCodeCallablePolicy(t *testing.T) {
+	keys := func(m map[string]bool) []string { return slices.Sorted(maps.Keys(m)) }
+	sorted := func(s ...string) []string { return slices.Sorted(slices.Values(s)) }
+	every := vis(slices.Concat(CoreCallableTools, codeTier0, []string{"view_image", "mcp_gh_issues", "mcp_dex-screener_pairs"})...)
+
+	for _, mode := range []string{CallableCore, "", "unknown"} {
+		if got := keys(CodeCallable(mode, every)); !slices.Equal(got, sorted(CoreCallableTools...)) {
+			t.Fatalf("%q: %v", mode, got)
+		}
+	}
+	wantAll := sorted(slices.Concat(CoreCallableTools, []string{"view_image", "mcp_gh_issues", "mcp_dex-screener_pairs"})...)
+	if got := keys(CodeCallable(CallableAll, every)); !slices.Equal(got, wantAll) {
+		t.Fatal(got)
+	}
+	// A member turn sees fewer tools. A script never reaches more than its turn.
+	member := vis("web_fetch", "read_file", "memory", "mcp_gh_issues")
+	if got := keys(CodeCallable(CallableAll, member)); !slices.Equal(got, []string{"mcp_gh_issues", "read_file", "web_fetch"}) {
+		t.Fatal(got)
+	}
+	if got := keys(CodeCallable(CallableCore, member)); !slices.Equal(got, []string{"read_file", "web_fetch"}) {
+		t.Fatal(got)
+	}
+	if got := CodeCallable(CallableAll, nil); len(got) != 0 {
+		t.Fatal(got)
+	}
+	for _, name := range codeTier0 {
+		if CodeCallable(CallableAll, every)[name] {
+			t.Fatalf("%s must never be callable from a script", name)
+		}
+	}
+}
+
+func TestRPCAllowedSetsThePolicy(t *testing.T) {
+	reg := regWith(echoAs("mcp_gh_issues"), echoAs("web_fetch"))
+	visible := vis("mcp_gh_issues", "web_fetch")
+	s := &RPCServer{Reg: reg, Env: &Env{}, Visible: visible, Allowed: CodeCallable(CallableAll, visible), MaxCalls: 50}
+	if resp := rpc(t, listenRPC(t, s), `{"id":1,"tool":"mcp_gh_issues","args":{}}`); !resp.OK || resp.Result != "mcp_gh_issues:{}" {
+		t.Fatal(resp)
+	}
+	// A nil Allowed gives the core tier of Visible.
+	s = &RPCServer{Reg: reg, Env: &Env{}, Visible: visible, MaxCalls: 50}
+	resp := rpc(t, listenRPC(t, s), `{"id":2,"tool":"mcp_gh_issues","args":{}}`)
+	if resp.OK || resp.Error != `tool "mcp_gh_issues" is not callable from execute_code; the callable tools are [web_fetch]` {
+		t.Fatal(resp)
 	}
 }
 
@@ -288,5 +353,239 @@ func TestRPCUnknownArgsNoteOnError(t *testing.T) {
 	resp := rpc(t, listenRPC(t, s), `{"id":1,"tool":"web_fetch","args":{"x":1}}`)
 	if resp.OK || !strings.Contains(resp.Error, "Tether ignored these unknown arguments: x.") {
 		t.Fatalf("response = %+v", resp)
+	}
+}
+
+// peakTool is a fake tool that keeps the highest number of calls that run at the same time.
+type peakTool struct {
+	name    string
+	safe    bool
+	active  *atomic.Int32 // the calls that run now; tools can share it
+	peak    *atomic.Int32 // the highest value of active at the start and at the end of a call
+	entered chan struct{} // gets one value at each start; nil sends nothing
+	hold    chan struct{} // a call waits until it closes; nil does not wait
+	ran     *atomic.Bool  // set at each start; nil sets nothing
+	path    string        // when set, a call writes this file
+}
+
+func (c peakTool) Name() string       { return c.name }
+func (c peakTool) Toolset() string    { return SetWeb }
+func (c peakTool) ParallelSafe() bool { return c.safe }
+func (c peakTool) Schema() provider.ToolSchema {
+	return provider.ToolSchema{Name: c.name, Parameters: json.RawMessage(`{"type":"object"}`)}
+}
+
+func (c peakTool) note() {
+	n := c.active.Load()
+	for p := c.peak.Load(); n > p && !c.peak.CompareAndSwap(p, n); p = c.peak.Load() {
+	}
+}
+
+func (c peakTool) Run(context.Context, json.RawMessage, *Env) (string, error) {
+	c.active.Add(1)
+	defer c.active.Add(-1)
+	c.note()
+	if c.ran != nil {
+		c.ran.Store(true)
+	}
+	if c.path != "" {
+		if err := os.WriteFile(c.path, []byte("changed"), 0o600); err != nil {
+			return "", err
+		}
+	}
+	if c.entered != nil {
+		c.entered <- struct{}{}
+	}
+	if c.hold != nil {
+		<-c.hold
+	}
+	for range 100 {
+		runtime.Gosched()
+	}
+	c.note()
+	return c.name + ":ok", nil
+}
+
+// rpcGo sends one request on a new connection in a goroutine. The channel gets the response.
+func rpcGo(t *testing.T, sock, req string) <-chan rpcResp {
+	t.Helper()
+	ch := make(chan rpcResp, 1)
+	go func() {
+		var resp rpcResp
+		defer func() { ch <- resp }()
+		c, err := net.Dial("unix", sock)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(20 * time.Second))
+		if _, err := c.Write([]byte(req + "\n")); err != nil {
+			t.Error(err)
+			return
+		}
+		line, err := bufio.NewReader(c).ReadBytes('\n')
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if err := json.Unmarshal(line, &resp); err != nil {
+			t.Error(err)
+		}
+	}()
+	return ch
+}
+
+// waitEntered receives n start signals. The time limit only stops a hung test.
+func waitEntered(t *testing.T, ch <-chan struct{}, n int) {
+	t.Helper()
+	for i := range n {
+		select {
+		case <-ch:
+		case <-time.After(20 * time.Second):
+			t.Fatalf("only %d of %d calls started", i, n)
+		}
+	}
+}
+
+func TestRPCParallelSafeCallsUseTheSlots(t *testing.T) {
+	for _, c := range []struct{ conc, want int32 }{{4, 4}, {0, 4}, {-1, 4}, {100, 8}} {
+		t.Run(fmt.Sprint(c.conc), func(t *testing.T) {
+			var active, peak atomic.Int32
+			entered, hold := make(chan struct{}, 8), make(chan struct{})
+			tool := peakTool{name: "web_fetch", safe: true, active: &active, peak: &peak, entered: entered, hold: hold}
+			s := &RPCServer{Reg: regWith(tool), Env: &Env{Values: map[string]any{}}, Visible: vis("web_fetch"),
+				MaxCalls: 50, Concurrency: int(c.conc)}
+			sock := listenRPC(t, s)
+			var out []<-chan rpcResp
+			for range 8 {
+				out = append(out, rpcGo(t, sock, `{"id":1,"tool":"web_fetch","args":{}}`))
+			}
+			waitEntered(t, entered, int(c.want))
+			close(hold)
+			for _, ch := range out {
+				if r := <-ch; !r.OK {
+					t.Fatal(r)
+				}
+			}
+			if got := peak.Load(); got != c.want {
+				t.Fatalf("Concurrency %d: %d calls ran at the same time, want %d", c.conc, got, c.want)
+			}
+		})
+	}
+}
+
+func TestRPCUnsafeCallRunsAlone(t *testing.T) {
+	var active, safePeak, unsafePeak atomic.Int32
+	safe := peakTool{name: "web_fetch", safe: true, active: &active, peak: &safePeak}
+	unsafe := peakTool{name: "write_file", active: &active, peak: &unsafePeak}
+	s := &RPCServer{Reg: regWith(safe, unsafe), Env: &Env{Values: map[string]any{}},
+		Visible: vis("web_fetch", "write_file"), MaxCalls: 50, Concurrency: 4}
+	sock := listenRPC(t, s)
+	var out []<-chan rpcResp
+	for range 8 {
+		out = append(out, rpcGo(t, sock, `{"id":1,"tool":"web_fetch","args":{}}`))
+		out = append(out, rpcGo(t, sock, `{"id":2,"tool":"write_file","args":{}}`))
+	}
+	for _, ch := range out {
+		if r := <-ch; !r.OK {
+			t.Fatal(r)
+		}
+	}
+	if got := unsafePeak.Load(); got != 1 {
+		t.Fatalf("an unsafe call saw %d calls at the same time, want 1", got)
+	}
+}
+
+func TestRPCLimitWith200Threads(t *testing.T) {
+	s := &RPCServer{Reg: regWith(echoAs("web_fetch")), Env: &Env{Values: map[string]any{}}, Visible: vis("web_fetch"), MaxCalls: 50}
+	sock := listenRPC(t, s)
+	var out []<-chan rpcResp
+	for range 200 {
+		out = append(out, rpcGo(t, sock, `{"id":1,"tool":"web_fetch","args":{}}`))
+	}
+	ok, over := 0, 0
+	for _, ch := range out {
+		switch r := <-ch; {
+		case r.OK:
+			ok++
+		case r.Error == "tool call limit (50) reached":
+			over++
+		default:
+			t.Fatal(r)
+		}
+	}
+	if ok != 50 || over != 150 {
+		t.Fatalf("%d calls ran and %d hit the limit, want 50 and 150", ok, over)
+	}
+}
+
+func TestRPCRefusedNameDoesNotCount(t *testing.T) {
+	s := &RPCServer{Reg: regWith(echoAs("web_fetch"), echoAs("memory")), Env: &Env{Values: map[string]any{}},
+		Visible: vis("web_fetch", "memory"), MaxCalls: 2}
+	sock := listenRPC(t, s)
+	c, r := rpcConn(t, sock)
+	for range 3 {
+		if resp := rpcSend(t, c, r, `{"id":1,"tool":"memory","args":{}}`); resp.OK || !strings.Contains(resp.Error, "not callable from execute_code") {
+			t.Fatal(resp)
+		}
+	}
+	for i := range 2 {
+		if resp := rpcSend(t, c, r, `{"id":2,"tool":"web_fetch","args":{}}`); !resp.OK {
+			t.Fatal(i, resp)
+		}
+	}
+	if resp := rpcSend(t, c, r, `{"id":3,"tool":"web_fetch","args":{}}`); resp.OK || resp.Error != "tool call limit (2) reached" {
+		t.Fatal(resp)
+	}
+}
+
+func TestRPCStopWhileWriterWaitsForTheLock(t *testing.T) {
+	var active, peak atomic.Int32
+	var wrote atomic.Bool
+	entered, hold := make(chan struct{}, 1), make(chan struct{})
+	path := filepath.Join(t.TempDir(), "target.txt")
+	reader := peakTool{name: "web_fetch", safe: true, active: &active, peak: &peak, entered: entered, hold: hold}
+	writer := peakTool{name: "write_file", active: &active, peak: &peak, ran: &wrote, path: path}
+	cctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &RPCServer{Reg: regWith(reader, writer), Env: &Env{Values: map[string]any{}},
+		Visible: vis("web_fetch", "write_file"), MaxCalls: 50, Concurrency: 4, Ctx: cctx}
+	sock := listenRPC(t, s)
+	first := rpcGo(t, sock, `{"id":1,"tool":"web_fetch","args":{}}`)
+	waitEntered(t, entered, 1)
+	second := rpcGo(t, sock, `{"id":2,"tool":"write_file","args":{}}`)
+	// TryRLock fails when a writer waits, so the loop ends when the writer waits for the lock.
+	deadline := time.Now().Add(20 * time.Second)
+	for s.lock.TryRLock() {
+		s.lock.RUnlock()
+		if time.Now().After(deadline) {
+			t.Fatal("the writer never waited for the lock")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel() // like /stop
+	close(hold)
+	<-first
+	resp := <-second
+	if resp.OK || !strings.Contains(resp.Error, "the execute_code call ended") {
+		t.Fatal(resp)
+	}
+	if wrote.Load() {
+		t.Fatal("a call that waited through a stop ran")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("the file changed:", err)
+	}
+}
+
+func TestRPCCutsALargeResponse(t *testing.T) {
+	big := strings.Repeat("a", rpcMaxLine+10)
+	s := &RPCServer{Reg: regWith(fakeTool{name: "web_fetch", out: big}), Env: &Env{Values: map[string]any{}},
+		Visible: vis("web_fetch"), MaxCalls: 50}
+	resp := rpc(t, listenRPC(t, s), `{"id":1,"tool":"web_fetch","args":{}}`)
+	note := "\n[the tool result was cut at 4194304 bytes]"
+	if !resp.OK || len(resp.Result) != rpcMaxLine+len(note) || !strings.HasSuffix(resp.Result, note) {
+		t.Fatalf("ok %v, %d bytes, end %q", resp.OK, len(resp.Result), resp.Result[max(len(resp.Result)-60, 0):])
 	}
 }

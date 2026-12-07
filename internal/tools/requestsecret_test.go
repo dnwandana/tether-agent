@@ -110,7 +110,7 @@ func TestRequestSecretLists(t *testing.T) {
 	if secretTool.Name() != "request_secret" || secretTool.Toolset() != SetTerminal || secretTool.ParallelSafe() {
 		t.Fatal("name, toolset, or parallel flag")
 	}
-	if !slices.Contains(ReadOnlyDenied(), "request_secret") || slices.Contains(ScriptCallableTools, "request_secret") {
+	if !slices.Contains(ReadOnlyDenied(), "request_secret") || CodeCallable(CallableAll, vis("request_secret"))["request_secret"] {
 		t.Fatal("request_secret is denied in read-only mode and no script can call it")
 	}
 	if got := toolNeeds("request_secret"); got != "a chat turn of the owner (CLI, or Telegram with interactive buttons)." {

@@ -488,17 +488,16 @@ func (a *Agent) RunTurn(ctx context.Context, t Turn) (res TurnResult, err error)
 	}
 }
 
-// toolRowMeta returns the stored data of one tool row. A failed call has the error flag: an
-// error result, or a terminal call that ended with an exit code other than 0, a timeout, or a
-// kill. The duration does not count the time of a file checkpoint, because the checkpoint runs
-// before the tool. A round that a stop cut saves NULL in both columns, because its values are
-// not complete.
+// toolRowMeta returns the stored data of one tool row. A failed call has the error flag
+// (tools.CallFailed). The duration does not count the time of a file checkpoint, because the
+// checkpoint runs before the tool. A round that a stop cut saves NULL in both columns, because
+// its values are not complete.
 func toolRowMeta(name string, r tools.Result, d time.Duration, interrupted bool, outside []string) sessions.MessageMeta {
 	m := sessions.MessageMeta{Outside: outside}
 	if interrupted {
 		return m
 	}
-	failed := r.IsError || (name == "terminal" && tools.CommandFailed(r.Text))
+	failed := tools.CallFailed(name, r)
 	ms := max(d-r.CheckpointDur, 0).Milliseconds()
 	m.IsError, m.DurationMS = &failed, &ms
 	return m

@@ -216,3 +216,20 @@ func TestRoundLimitFinishReason(t *testing.T) {
 		t.Fatalf("%+v", last)
 	}
 }
+
+func TestToolRowMetaMatchesCallFailed(t *testing.T) {
+	for _, c := range []struct {
+		tool string
+		r    tools.Result
+	}{
+		{"terminal", tools.Result{Text: "boom\n[exit code: 2]"}},
+		{"terminal", tools.Result{Text: "ok"}},
+		{"read_file", tools.Result{Text: "[exit code: 1]"}},
+		{"web_fetch", tools.Result{Text: "no page", IsError: true}},
+	} {
+		m := toolRowMeta(c.tool, c.r, time.Second, false, nil)
+		if m.IsError == nil || *m.IsError != tools.CallFailed(c.tool, c.r) {
+			t.Fatalf("%s %q: toolRowMeta and CallFailed differ", c.tool, c.r.Text)
+		}
+	}
+}

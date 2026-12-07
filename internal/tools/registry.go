@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/ctxmgr"
@@ -78,6 +79,9 @@ type Env struct {
 	// ScriptCall is true for a call from an execute_code script. The script reads a
 	// successful result as data, so the result gets no note.
 	ScriptCall bool
+	// ScriptOutside is the outside flag of an execute_code script. The Env copy of each
+	// script call holds it, and MarkOutside sets it. Nil for each other call.
+	ScriptOutside *atomic.Bool
 	// Member is true for the tool context of a member turn. The zero value means owner,
 	// so each Env of a member turn must set it.
 	Member bool
@@ -235,6 +239,13 @@ type Result struct {
 	// CheckpointDur is the time of the checkpoint before the call. The duration of the call
 	// leaves it out.
 	CheckpointDur time.Duration
+}
+
+// OutsideRunner is a tool that also reports whether its result holds outside content.
+// Dispatch calls RunOutside in place of Run. When the bool is true, Dispatch marks the
+// result as outside, also an error result.
+type OutsideRunner interface {
+	RunOutside(ctx context.Context, args json.RawMessage, env *Env) (string, bool, error)
 }
 
 // RemoteError is an error whose text comes from outside: an MCP error result, an HTTP error
@@ -419,11 +430,20 @@ func (r *Registry) Dispatch(ctx context.Context, name string, args json.RawMessa
 	// The checkpoint runs after the read-only check and before the tool. The approval gate of
 	// a command runs inside t.Run, so a denied command leaves one unused checkpoint.
 	cpDur = r.checkpoint(ctx, env, name, args)
-	out, err := t.Run(ctx, args, env)
+	var (
+		out     string
+		err     error
+		flagged bool
+	)
+	if or, ok := t.(OutsideRunner); ok {
+		out, flagged, err = or.RunOutside(ctx, args, env)
+	} else {
+		out, err = t.Run(ctx, args, env)
+	}
 	countTool(env, name)
 	noteOutside(name, t, args, env, err)
 	var remote *RemoteError
-	outside := !env.ScriptCall && IsOutsideTool(name) && (err == nil || errors.As(err, &remote))
+	outside := flagged || (!env.ScriptCall && IsOutsideTool(name) && (err == nil || errors.As(err, &remote)))
 	if err != nil {
 		text := errorText(name, err)
 		if outside {

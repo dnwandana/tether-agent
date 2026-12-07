@@ -236,9 +236,11 @@ Run a Python script that calls tools in a loop, and get back only what the scrip
 Import the tools from the tether_tools module, for example:
   from tether_tools import web_fetch, ToolError
   page = web_fetch(urls=['https://example.com'])
-Each function takes the same arguments as the tool, returns the result text, and raises ToolError when the call fails. The callable tools are web_search, web_fetch, read_file, write_file, patch, terminal, when they are available in this session.
+Each function takes the same arguments as the tool, returns the result text, and raises ToolError when the call fails. The callable tools are web_search, web_fetch, read_file, write_file, patch, terminal, session_search, skills_list, skill_view, when they are available in this session.
 
-LIMITS: 300 s, 50 tool calls, and 50000 bytes of stdout. The script runs in a scratch folder without secrets in its environment. Print only the result that you need.
+Helpers: call(tool, **args) parses a JSON result, attempt(tool, **args) returns a ToolResult and never raises, and parallel([(tool, args), ...]) runs independent calls at the same time.
+
+LIMITS: 300 s, 50 tool calls (up to 4 at a time), and 50000 bytes of stdout. The time at an approval prompt does not count. The script runs in a scratch folder without secrets in its environment. Print only the result that you need.
 
 **Needs:** python3 on PATH. Without it, the tool is not registered.
 

@@ -3,6 +3,7 @@ package tools
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"unicode/utf8"
 )
@@ -95,6 +96,21 @@ func ArgPreview(tool, args string, limit int) string {
 		}
 	}
 	return ""
+}
+
+// ArgMain returns the main argument of a call of tool on one line, with no cut. It picks the
+// argument as ArgPreview does. write_file and patch give their path only, because the other
+// arguments hold file content. It returns "" when args is not a JSON object or has no
+// argument to show.
+func ArgMain(tool, args string) string {
+	if tool == "write_file" || tool == "patch" {
+		list, ok := previewArgs(args)
+		if !ok {
+			return ""
+		}
+		return stringPreview(argValue(list, "path"), math.MaxInt)
+	}
+	return ArgPreview(tool, args, math.MaxInt)
 }
 
 // previewArgs returns the arguments of the JSON object args in JSON order. It returns false

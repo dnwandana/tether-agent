@@ -74,10 +74,13 @@ func validHost(h string) string {
 }
 
 // MarkOutside adds source, and host when it is valid, to the outside set of the run. An
-// empty source does nothing.
+// empty source does nothing. It also sets the outside flag of the script when env has one.
 func MarkOutside(env *Env, source, host string) {
 	if env == nil || source == "" {
 		return
+	}
+	if env.ScriptOutside != nil {
+		env.ScriptOutside.Store(true)
 	}
 	valuesMu.Lock()
 	defer valuesMu.Unlock()

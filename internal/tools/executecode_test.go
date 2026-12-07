@@ -112,10 +112,10 @@ func TestScriptStubKeywordArguments(t *testing.T) {
 
 func TestScriptStubsOnlyForVisibleCallableTools(t *testing.T) {
 	pythonOrSkip(t)
-	reg := regWith(fakeFetch(nil), echoAs("web_search"), echoAs("memory"))
-	src := "import tether_tools as tt\nprint(hasattr(tt, 'web_fetch'), hasattr(tt, 'web_search'), hasattr(tt, 'memory'))"
-	out := runToolEnv(t, scriptTool(t, reg), code(src), visEnv("web_search", "memory"))
-	if strings.TrimSpace(out) != "False True False" {
+	reg := regWith(fakeFetch(nil), echoAs("web_search"), echoAs("session_search"), echoAs("memory"), echoAs("view_image"))
+	src := "import tether_tools as tt\nprint(*(hasattr(tt, n) for n in ('web_fetch', 'web_search', 'session_search', 'memory', 'view_image')))"
+	out := runToolEnv(t, scriptTool(t, reg), code(src), visEnv("web_search", "session_search", "memory", "view_image"))
+	if strings.TrimSpace(out) != "False True True False False" {
 		t.Fatalf("%q", out)
 	}
 }
@@ -319,6 +319,27 @@ func TestExecuteCodeArgsAndSchema(t *testing.T) {
 	}
 }
 
+func TestExecuteCodeDescriptionNamesTheTier(t *testing.T) {
+	const coreText = "The callable tools are web_search, web_fetch, read_file, write_file, patch, terminal, session_search, skills_list, skill_view, when they are available in this session.\n\n"
+	const allText = "The callable tools are web_search, web_fetch, read_file, write_file, patch, terminal, session_search, skills_list, skill_view, view_image, when they are available in this session. " +
+		"The MCP tools of this session are callable too. In a function name, each character that Python does not accept becomes '_'.\n\n"
+	core := ExecuteCodeTool{}.Schema().Description
+	if !strings.Contains(core, coreText) || strings.Contains(core, "view_image") || strings.Contains(core, "MCP tools") {
+		t.Fatal(core)
+	}
+	if (ExecuteCodeTool{Callable: CallableCore}).Schema().Description != core {
+		t.Fatal("an empty Callable must give the core description")
+	}
+	all := ExecuteCodeTool{Callable: CallableAll}.Schema().Description
+	if !strings.Contains(all, allText) {
+		t.Fatal(all)
+	}
+	// The bytes are in the cached prompt prefix, so they must not change between calls.
+	if (ExecuteCodeTool{Callable: CallableAll}).Schema().Description != all {
+		t.Fatal("the description must be stable")
+	}
+}
+
 func TestExecuteCodeChildEnvInGateway(t *testing.T) {
 	t.Setenv("TETHER_GATEWAY", "")
 	tt := ExecuteCodeTool{InGateway: true}
@@ -403,5 +424,29 @@ func TestScriptStderrCapField(t *testing.T) {
 	out = runToolEnv(t, tool, code(src), visEnv())
 	if !strings.Contains(out, "--- stderr ---\n"+strings.Repeat("e", 500)+"\n[exit code: 3]") {
 		t.Fatalf("%q", out)
+	}
+}
+
+func TestScriptGetsConcurrency(t *testing.T) {
+	pythonOrSkip(t)
+	for _, c := range []struct {
+		conc int
+		want string
+	}{{0, "4"}, {-1, "4"}, {2, "2"}} {
+		tool := scriptTool(t, NewRegistry())
+		tool.Concurrency = c.conc
+		out := runToolEnv(t, tool, code("import os\nprint(os.environ['TETHER_RPC_CONCURRENCY'])"), visEnv())
+		if strings.TrimSpace(out) != c.want {
+			t.Fatalf("Concurrency %d: %q", c.conc, out)
+		}
+	}
+}
+
+func TestExecuteCodeSchemaNamesConcurrency(t *testing.T) {
+	if d := (ExecuteCodeTool{}).Schema().Description; !strings.Contains(d, "50 tool calls (up to 4 at a time)") {
+		t.Fatal(d)
+	}
+	if d := (ExecuteCodeTool{Concurrency: 2}).Schema().Description; !strings.Contains(d, "(up to 2 at a time)") {
+		t.Fatal(d)
 	}
 }

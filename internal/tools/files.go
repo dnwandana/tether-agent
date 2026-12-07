@@ -209,6 +209,7 @@ func (t ReadFileTool) Run(_ context.Context, raw json.RawMessage, env *Env) (str
 	}
 	text := b.String()
 	if source := outsideSpillSource(env, path); source != "" {
+		MarkOutside(env, source, "")
 		text = security.WrapUntrusted(source, strings.TrimSuffix(text, "\n")) + "\n"
 	}
 	if more {
@@ -219,6 +220,10 @@ func (t ReadFileTool) Run(_ context.Context, raw json.RawMessage, env *Env) (str
 
 // cronScriptSpillName is the source in the spill file name of a long cron data script stdout.
 const cronScriptSpillName = "cron_data_script"
+
+// scriptSpillName is the source in the spill file name of a long execute_code result. Only an
+// outside result spills with a tool name, so the file holds outside text.
+const scriptSpillName = "execute_code"
 
 var spillNameRE = regexp.MustCompile(`^(.+)-\d{8}-\d{6}[0-9a-f]{6}\.txt$`)
 
@@ -238,6 +243,9 @@ func outsideSpillSource(env *Env, path string) string {
 	// text as the inline part of the script output.
 	if m[1] == cronScriptSpillName {
 		return security.UntrustedCronSource
+	}
+	if m[1] == scriptSpillName {
+		return scriptSpillName
 	}
 	if !IsOutsideTool(m[1]) {
 		return ""

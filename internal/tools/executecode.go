@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -31,6 +32,11 @@ const (
 	scriptStderrMax = 10000
 	// maxSockPath keeps the socket path below the sun_path limit (104 bytes on macOS).
 	maxSockPath = 100
+	// defaultMaxPauseS limits the paused time of one script, in seconds. It is the default of
+	// approvals.timeout_s.
+	defaultMaxPauseS = 600
+	// clockRecheck is the shortest wait of the clock loop of a script.
+	clockRecheck = 100 * time.Millisecond
 )
 
 //go:embed tether_tools.py.tmpl
@@ -50,6 +56,19 @@ type ExecuteCodeTool struct {
 	TimeoutS, MaxCalls, MaxStdout int
 	// MaxStderrChars limits the stderr text of a failed script. Zero uses scriptStderrMax.
 	MaxStderrChars int
+	// Concurrency limits the tool calls of one script that run at the same time. Zero or less
+	// means 4. app passes max(agent.tool_concurrency, 1).
+	Concurrency int
+	// MaxPauseS limits the time, in seconds, that the approval prompts of one script do not count
+	// against the timeout. Zero or less means 600. app passes approvals.timeout_s.
+	MaxPauseS int
+	// Callable is code_execution.callable: CallableCore or CallableAll. Empty means CallableCore.
+	Callable string
+	// CodeCalls gets one row for each tool call of a script. Nil writes no row.
+	CodeCalls CodeCallLog
+	// Redactor masks the known secrets in the args of a row. app gives it the redactor of
+	// the approval gate.
+	Redactor *security.Redactor
 	// Python is the python3 program (exec.LookPath("python3")). Empty refuses each call.
 	Python string
 	// DotEnv holds the .env values. The script gets no secret.
@@ -67,6 +86,23 @@ type executeCodeArgs struct {
 	// Description is the summary for the approval message. It is model text, so
 	// Run cleans it before the gate gets it.
 	Description string `json:"description"`
+}
+
+const callableAllNote = "The MCP tools of this session are callable too. In a function name, each character that Python does not accept becomes '_'."
+
+// callableText returns the sentence of the description that lists the callable tools. It reads
+// only the two slices in their declared order, because the schema bytes are part of the cached
+// prompt prefix.
+func (t ExecuteCodeTool) callableText() string {
+	names := CoreCallableTools
+	if t.Callable == CallableAll {
+		names = slices.Concat(CoreCallableTools, AllCallableTools)
+	}
+	text := "The callable tools are " + strings.Join(names, ", ") + ", when they are available in this session."
+	if t.Callable == CallableAll {
+		text += " " + callableAllNote
+	}
+	return text
 }
 
 // Name returns "execute_code".
@@ -90,11 +126,12 @@ func (t ExecuteCodeTool) Schema() provider.ToolSchema {
 			"  from tether_tools import web_fetch, ToolError\n" +
 			"  page = web_fetch(urls=['https://example.com'])\n" +
 			"Each function takes the same arguments as the tool, returns the result text, and raises ToolError " +
-			"when the call fails. The callable tools are " + strings.Join(ScriptCallableTools, ", ") +
-			", when they are available in this session.\n\n" +
-			fmt.Sprintf("LIMITS: %d s, %d tool calls, and %d bytes of stdout. The script runs in a scratch folder "+
+			"when the call fails. " + t.callableText() + "\n\n" +
+			"Helpers: call(tool, **args) parses a JSON result, attempt(tool, **args) returns a ToolResult and never raises, " +
+			"and parallel([(tool, args), ...]) runs independent calls at the same time.\n\n" +
+			fmt.Sprintf("LIMITS: %d s, %d tool calls (up to %d at a time), and %d bytes of stdout. The time at an approval prompt does not count. The script runs in a scratch folder "+
 				"without secrets in its environment. Print only the result that you need.",
-				timeout, positiveOr(t.MaxCalls, defaultRPCMaxCalls), positiveOr(t.MaxStdout, defaultScriptStdout)),
+				timeout, positiveOr(t.MaxCalls, defaultRPCMaxCalls), positiveOr(t.Concurrency, defaultRPCConcurrency), positiveOr(t.MaxStdout, defaultScriptStdout)),
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -117,67 +154,80 @@ func (t ExecuteCodeTool) timeout(requested int) time.Duration {
 	return time.Duration(requested) * time.Second
 }
 
-// Run checks the script with the approval gate, then runs it.
-func (t ExecuteCodeTool) Run(ctx context.Context, raw json.RawMessage, env *Env) (string, error) {
+// RunOutside checks the script with the approval gate, runs it, and reports whether an inner
+// call read outside content.
+func (t ExecuteCodeTool) RunOutside(ctx context.Context, raw json.RawMessage, env *Env) (string, bool, error) {
 	var a executeCodeArgs
 	if err := decodeArgs(raw, &a); err != nil {
-		return "", err
+		return "", false, err
 	}
 	if strings.TrimSpace(a.Code) == "" {
-		return "", toolErr("code is required")
+		return "", false, toolErr("code is required")
 	}
 	if t.Python == "" {
-		return "", toolErr("python3 is not installed, so execute_code cannot run. Use the tools directly")
+		return "", false, toolErr("python3 is not installed, so execute_code cannot run. Use the tools directly")
 	}
 	// A script can start processes without the terminal tool, so the gate checks the whole
 	// script text with one approval for each script. With no gate, or with a gate that cannot
 	// check scripts, the script does not run (fail closed). The script gate gets no workdir,
 	// because the run folder is made after the gate and has a random name.
 	if env == nil || env.Gate == nil {
-		return "", toolErr("approval gate missing: execute_code cannot run a script without the approval gate")
+		return "", false, toolErr("approval gate missing: execute_code cannot run a script without the approval gate")
 	}
 	sa, ok := env.Gate.(ScriptApprover)
 	if !ok {
-		return "", toolErr("approval gate missing: execute_code cannot run a script without a gate that checks scripts")
+		return "", false, toolErr("approval gate missing: execute_code cannot run a script without a gate that checks scripts")
 	}
 	if err := sa.CheckScript(ctx, env, a.Code, security.CleanSummary(a.Description)); err != nil {
-		return "", toolErr("%s", err.Error())
+		return "", false, toolErr("%s", err.Error())
 	}
 
 	if err := os.MkdirAll(t.ScratchRoot, 0o700); err != nil {
-		return "", toolErr("cannot create the scratch root %s: %v", t.ScratchRoot, err)
+		return "", false, toolErr("cannot create the scratch root %s: %v", t.ScratchRoot, err)
 	}
 	dir, err := os.MkdirTemp(t.ScratchRoot, "rs-")
 	if err != nil {
-		return "", toolErr("cannot create the scratch folder: %v", err)
+		return "", false, toolErr("cannot create the scratch folder: %v", err)
 	}
 	defer os.RemoveAll(dir)
 
 	_, names := TurnTools(env)
-	stub, err := t.stubModule(names)
+	allowed := CodeCallable(t.Callable, names)
+	stub, err := t.stubModule(allowed)
 	if err != nil {
-		return "", toolErr("cannot write the tether_tools module: %v", err)
+		return "", false, toolErr("cannot write the tether_tools module: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "tether_tools.py"), stub, 0o600); err != nil {
-		return "", toolErr("cannot write the tether_tools module: %v", err)
+		return "", false, toolErr("cannot write the tether_tools module: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "main.py"), []byte(a.Code), 0o600); err != nil {
-		return "", toolErr("cannot write the script: %v", err)
+		return "", false, toolErr("cannot write the script: %v", err)
 	}
 
 	sockDir, cleanup, err := socketDir(dir)
 	if err != nil {
-		return "", toolErr("cannot create the socket folder: %v", err)
+		return "", false, toolErr("cannot create the socket folder: %v", err)
 	}
 	defer cleanup()
-	srv := &RPCServer{Reg: t.Reg, Env: env, Visible: names, MaxCalls: t.MaxCalls, Ctx: ctx}
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	srv := &RPCServer{Reg: t.Reg, Env: env, Visible: names, Allowed: allowed, MaxCalls: t.MaxCalls, Concurrency: t.Concurrency, Ctx: sctx, CodeCalls: t.CodeCalls, Redactor: t.Redactor}
 	sock, stop, err := srv.Listen(sockDir)
 	if err != nil {
-		return "", toolErr("%v", err)
+		return "", false, toolErr("%v", err)
 	}
 	defer stop()
 
-	return t.runPython(ctx, env, dir, sock, t.timeout(a.TimeoutS))
+	out, err := t.runPython(ctx, env, dir, sock, t.timeout(a.TimeoutS), srv, cancel)
+	// Stop first, so that each inner call in progress ends before the flag is read.
+	stop()
+	return out, srv.outside.Load(), err
+}
+
+// Run runs the script like RunOutside and drops the outside flag.
+func (t ExecuteCodeTool) Run(ctx context.Context, args json.RawMessage, env *Env) (string, error) {
+	out, _, err := t.RunOutside(ctx, args, env)
+	return out, err
 }
 
 // socketDir returns the folder for the socket. When dir would give a socket path that is
@@ -196,7 +246,7 @@ func socketDir(dir string) (string, func(), error) {
 
 // runPython runs main.py in dir and returns the result text: the stdout, cut at MaxStdout,
 // and notes for a timeout or a failure.
-func (t ExecuteCodeTool) runPython(ctx context.Context, env *Env, dir, sock string, timeout time.Duration) (string, error) {
+func (t ExecuteCodeTool) runPython(ctx context.Context, env *Env, dir, sock string, timeout time.Duration, srv *RPCServer, cancel context.CancelFunc) (string, error) {
 	maxOut := positiveOr(t.MaxStdout, defaultScriptStdout)
 	stdout := &headBuffer{max: maxOut}
 	stderr := &headBuffer{max: positiveOr(t.MaxStderrChars, scriptStderrMax)}
@@ -204,6 +254,7 @@ func (t ExecuteCodeTool) runPython(ctx context.Context, env *Env, dir, sock stri
 	cmd.Dir = dir
 	cmd.Env = append(t.childEnv(env),
 		"TETHER_RPC_SOCK="+sock,
+		"TETHER_RPC_CONCURRENCY="+strconv.Itoa(srv.slots()),
 		"PYTHONDONTWRITEBYTECODE=1",
 		"PYTHONIOENCODING=utf-8",
 		"PYTHONUTF8=1",
@@ -218,20 +269,33 @@ func (t ExecuteCodeTool) runPython(ctx context.Context, env *Env, dir, sock stri
 	pgid := cmd.Process.Pid
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
+	maxPause := time.Duration(positiveOr(t.MaxPauseS, defaultMaxPauseS)) * time.Second
+	start := time.Now()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 
 	timedOut := false
-	select {
-	case <-done:
-	case <-timer.C:
-		timedOut = true
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
-		<-done
-	case <-ctx.Done():
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
-		<-done
-		return "", fmt.Errorf("script stopped: %w", ctx.Err())
+wait:
+	for {
+		select {
+		case <-done:
+			break wait
+		case <-timer.C:
+			// The run time is the wall time minus the paused time. The paused time counts up to maxPause.
+			if left := timeout - (time.Since(start) - min(srv.Paused(), maxPause)); left > 0 {
+				timer.Reset(max(left, clockRecheck))
+				continue
+			}
+			timedOut = true
+			cancel() // stop the queued calls at once
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			<-done
+			break wait
+		case <-ctx.Done():
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			<-done
+			return "", fmt.Errorf("script stopped: %w", ctx.Err())
+		}
 	}
 
 	var b strings.Builder
@@ -252,6 +316,10 @@ func (t ExecuteCodeTool) runPython(ctx context.Context, env *Env, dir, sock stri
 		}
 		appendNote(&b, fmt.Sprintf("[exit code: %d]", exitCode))
 	}
+	if timedOut || exitCode != 0 {
+		ran, failed := srv.Counts()
+		appendNote(&b, fmt.Sprintf("[%d tool calls ran, %d failed]", ran, failed))
+	}
 	if b.Len() == 0 {
 		b.WriteString("[no output]")
 	}
@@ -271,9 +339,18 @@ func (t ExecuteCodeTool) childEnv(env *Env) []string {
 	return out
 }
 
-// stubFunc is one function of the tether_tools module.
+// stubFunc is one function of the tether_tools module. PyName is the Python name.
+// NameLit is the real tool name, and Doc is the first line of the description, each as
+// a Python string literal.
 type stubFunc struct {
-	Name, Signature, Doc string
+	PyName, NameLit, Signature, Doc string
+}
+
+// stubData is the input of the module template. Skipped holds the escaped names of the
+// tools that have no function.
+type stubData struct {
+	Funcs   []stubFunc
+	Skipped []string
 }
 
 // pyIdent matches a Python identifier that can be a parameter name.
@@ -290,23 +367,99 @@ var pyKeywords = map[string]bool{
 	"kwargs": true,
 }
 
-// stubModule returns the tether_tools module with one function for each tool that is in
-// ScriptCallableTools, registered, and in visible.
-func (t ExecuteCodeTool) stubModule(visible map[string]bool) ([]byte, error) {
-	var funcs []stubFunc
-	for _, name := range ScriptCallableTools {
-		if !visible[name] || t.Reg == nil {
-			continue
+// pyFuncName returns the Python function name of a tool. Each character that is not a
+// letter, a digit, or "_" becomes "_". A Python keyword gets a "_" at the end.
+func pyFuncName(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		if r < 0x80 && (r == '_' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	out := b.String()
+	if pyKeywords[out] {
+		out += "_"
+	}
+	return out
+}
+
+// pyEscape returns s as the body of a Python string literal, with no quotes.
+func pyEscape(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\\':
+			b.WriteString(`\\`)
+		case r == '"':
+			b.WriteString(`\"`)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r < 0x20, r == 0x7f, r >= 0x80 && r <= 0x9f:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// pyLit returns s as one Python string literal in double quotes.
+func pyLit(s string) string { return `"` + pyEscape(s) + `"` }
+
+// stubModule returns the tether_tools module with one function for each tool in allowed
+// that the registry has. A tool whose Python name collides with another name, is not an
+// identifier, or starts with "_" gets no function. The module docstring lists it.
+func (t ExecuteCodeTool) stubModule(allowed map[string]bool) ([]byte, error) {
+	var names []string
+	for _, name := range slices.Concat(CoreCallableTools, AllCallableTools) {
+		if allowed[name] {
+			names = append(names, name)
+		}
+	}
+	var mcp []string
+	for name := range allowed {
+		if allowed[name] && strings.HasPrefix(name, mcpPrefix) {
+			mcp = append(mcp, name)
+		}
+	}
+	slices.Sort(mcp)
+	names = append(names, mcp...)
+
+	type kept struct {
+		name string
+		tool Tool
+	}
+	var found []kept
+	count := map[string]int{}
+	for _, name := range names {
+		if t.Reg == nil {
+			break
 		}
 		tool, ok := t.Reg.Get(name)
 		if !ok {
 			continue
 		}
-		s := tool.Schema()
-		funcs = append(funcs, stubFunc{Name: name, Signature: pySignature(s.Parameters), Doc: pyDoc(s.Description)})
+		found = append(found, kept{name, tool})
+		count[pyFuncName(name)]++
+	}
+	var data stubData
+	for _, k := range found {
+		py := pyFuncName(k.name)
+		if count[py] > 1 || !pyIdent.MatchString(py) || strings.HasPrefix(py, "_") {
+			data.Skipped = append(data.Skipped, pyEscape(k.name))
+			continue
+		}
+		s := k.tool.Schema()
+		data.Funcs = append(data.Funcs, stubFunc{PyName: py, NameLit: pyLit(k.name), Signature: pySignature(s.Parameters), Doc: pyDoc(s.Description)})
 	}
 	var b bytes.Buffer
-	if err := stubTemplate.Execute(&b, funcs); err != nil {
+	if err := stubTemplate.Execute(&b, data); err != nil {
 		return nil, err
 	}
 	return b.Bytes(), nil
@@ -322,7 +475,7 @@ func pySignature(schema json.RawMessage) string {
 	_ = json.Unmarshal(schema, &s)
 	var req, opt []string
 	for _, k := range s.Properties {
-		if !pyIdent.MatchString(k) || pyKeywords[k] {
+		if !pyIdent.MatchString(k) || pyKeywords[k] || k == "dict" || k == "locals" || strings.HasPrefix(k, "_") {
 			continue
 		}
 		if slices.Contains(s.Required, k) {
@@ -334,14 +487,13 @@ func pySignature(schema json.RawMessage) string {
 	return strings.Join(append(append(req, opt...), "**kwargs"), ", ")
 }
 
-// pyDoc returns the first line of a tool description for a Python docstring.
+// pyDoc returns the first line of a tool description as a Python string literal.
 func pyDoc(desc string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(desc), "\n")
-	line = strings.NewReplacer(`\`, `\\`, `"""`, `'''`).Replace(line)
 	if utf8.RuneCountInString(line) > 200 {
 		line = string([]rune(line)[:200]) + "..."
 	}
-	return line
+	return pyLit(line)
 }
 
 // orderedKeys decodes the keys of a JSON object in their order.
