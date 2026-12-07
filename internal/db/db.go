@@ -72,67 +72,14 @@ func Open(path string) (*DB, error) {
 // OpenWith does the work of Open with the changes in o. A zero Options gives the same result
 // as Open.
 func OpenWith(path string, o Options) (*DB, error) {
-	if strings.ContainsRune(path, '?') {
-		return nil, fmt.Errorf("db: open %s: the path must not contain '?'", path)
-	}
-	lock, err := lockShared(path)
-	if err != nil {
-		if errors.Is(err, ErrRestoreRunning) {
-			return nil, fmt.Errorf("db: %w in %s. Wait for it to end, then try again", ErrRestoreRunning, filepath.Dir(path))
-		}
-		return nil, err
-	}
-	var dsn strings.Builder
-	dsn.WriteString(path)
-	dsn.WriteString(dsnParams)
-	for _, p := range o.Pragmas {
-		dsn.WriteString("&_pragma=")
-		dsn.WriteString(url.QueryEscape(p))
-	}
-	conn, err := sqlite.NewConnector(dsn.String())
-	if err != nil {
-		unlock(lock)
-		return nil, fmt.Errorf("db: open %s: %w", path, err)
-	}
-	if o.Wrap != nil {
-		conn = o.Wrap(conn)
-	}
-	sdb := sql.OpenDB(conn)
-	sdb.SetMaxOpenConns(1)
-	d := &DB{DB: sdb, lock: lock}
-	if err := d.migrate(context.Background(), SnapshotsDir(filepath.Dir(path))); err != nil {
-		d.Close()
-		return nil, fmt.Errorf("db: open %s: %w", path, err)
-	}
-	return d, nil
+	return open(path, modeMigrate, o)
 }
 
 // OpenExisting opens the database at path with the shared lock and runs no migrations. backup
 // and restore use it, because they must not change the schema of the file that they read.
 // A missing file is an error.
 func OpenExisting(path string) (*DB, error) {
-	if strings.ContainsRune(path, '?') {
-		return nil, fmt.Errorf("db: open %s: the path must not contain '?'", path)
-	}
-	// Check the file before the lock and before sql.Open, because the driver creates a
-	// missing file.
-	if _, err := os.Stat(path); err != nil {
-		return nil, fmt.Errorf("db: open %s: %w", path, err)
-	}
-	lock, err := lockShared(path)
-	if err != nil {
-		if errors.Is(err, ErrRestoreRunning) {
-			return nil, fmt.Errorf("db: %w in %s. Wait for it to end, then try again", ErrRestoreRunning, filepath.Dir(path))
-		}
-		return nil, err
-	}
-	sdb, err := sql.Open("sqlite", path+dsnParams)
-	if err != nil {
-		unlock(lock)
-		return nil, fmt.Errorf("db: open %s: %w", path, err)
-	}
-	sdb.SetMaxOpenConns(1)
-	return &DB{DB: sdb, lock: lock}, nil
+	return open(path, modeExisting, Options{})
 }
 
 // LatestVersion returns the highest version of the embedded migrations. This is the schema
@@ -165,12 +112,33 @@ func (d *DB) SchemaVersion(ctx context.Context) (int, error) {
 // state.db of a running gateway and never change it. It takes the shared lock
 // like Open, so tether restore does not replace the file under the reader.
 func OpenReadOnly(path string) (*DB, error) {
+	return open(path, modeReadOnly, Options{})
+}
+
+// openMode selects how open connects to the database.
+type openMode int
+
+const (
+	// modeMigrate creates the file when needed and applies the migrations.
+	modeMigrate openMode = iota
+	// modeExisting opens a file that exists and runs no migrations.
+	modeExisting
+	// modeReadOnly opens a file that exists for reads only.
+	modeReadOnly
+)
+
+// open does the work of the three Open functions. Only o.Wrap and o.Pragmas of modeMigrate
+// have an effect.
+func open(path string, m openMode, o Options) (*DB, error) {
 	if strings.ContainsRune(path, '?') {
 		return nil, fmt.Errorf("db: open %s: the path must not contain '?'", path)
 	}
-	// Check the file before the lock, so a missing state.db leaves no lock file.
-	if _, err := os.Stat(path); err != nil {
-		return nil, fmt.Errorf("db: open %s: %w", path, err)
+	if m != modeMigrate {
+		// Check the file before the lock and before sql.Open, because the driver creates a
+		// missing file. A missing state.db also leaves no lock file.
+		if _, err := os.Stat(path); err != nil {
+			return nil, fmt.Errorf("db: open %s: %w", path, err)
+		}
 	}
 	lock, err := lockShared(path)
 	if err != nil {
@@ -179,19 +147,51 @@ func OpenReadOnly(path string) (*DB, error) {
 		}
 		return nil, err
 	}
-	sdb, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)")
+	var sdb *sql.DB
+	switch m {
+	case modeMigrate:
+		var dsn strings.Builder
+		dsn.WriteString(path)
+		dsn.WriteString(dsnParams)
+		for _, p := range o.Pragmas {
+			dsn.WriteString("&_pragma=")
+			dsn.WriteString(url.QueryEscape(p))
+		}
+		conn, err := sqlite.NewConnector(dsn.String())
+		if err != nil {
+			unlock(lock)
+			return nil, fmt.Errorf("db: open %s: %w", path, err)
+		}
+		if o.Wrap != nil {
+			conn = o.Wrap(conn)
+		}
+		sdb = sql.OpenDB(conn)
+	case modeExisting:
+		sdb, err = sql.Open("sqlite", path+dsnParams)
+	case modeReadOnly:
+		sdb, err = sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)")
+	}
 	if err != nil {
 		unlock(lock)
 		return nil, fmt.Errorf("db: open %s: %w", path, err)
 	}
 	sdb.SetMaxOpenConns(1)
-	// sql.Open does not connect, so a missing file shows only at the first use.
-	if err := sdb.Ping(); err != nil {
-		sdb.Close()
-		unlock(lock)
-		return nil, fmt.Errorf("db: open %s: %w", path, err)
+	d := &DB{DB: sdb, lock: lock}
+	switch m {
+	case modeMigrate:
+		if err := d.migrate(context.Background(), SnapshotsDir(filepath.Dir(path))); err != nil {
+			d.Close()
+			return nil, fmt.Errorf("db: open %s: %w", path, err)
+		}
+	case modeReadOnly:
+		// sql.Open does not connect, so a missing file shows only at the first use.
+		if err := sdb.Ping(); err != nil {
+			sdb.Close()
+			unlock(lock)
+			return nil, fmt.Errorf("db: open %s: %w", path, err)
+		}
 	}
-	return &DB{DB: sdb, lock: lock}, nil
+	return d, nil
 }
 
 type migration struct {

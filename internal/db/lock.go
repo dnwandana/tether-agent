@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"syscall"
+
+	"github.com/dnwandana/tether-agent/internal/fsutil"
 )
 
 // The lock on <db path>.lock is a flock. It is independent of the fcntl locks of SQLite, so
@@ -26,11 +28,14 @@ func LockPath(dbPath string) string {
 // processes can use the DB at the same time. When a restore holds the exclusive lock, the
 // error wraps both ErrRestoreRunning and syscall.EWOULDBLOCK.
 func lockShared(dbPath string) (*os.File, error) {
-	f, err := flockFile(dbPath, syscall.LOCK_SH)
-	if errors.Is(err, syscall.EWOULDBLOCK) {
-		return nil, fmt.Errorf("%w: %w", ErrRestoreRunning, err)
+	h, err := fsutil.TryLock(LockPath(dbPath), fsutil.LockOptions{Shared: true})
+	if errors.Is(err, fsutil.ErrLocked) {
+		return nil, fmt.Errorf("%w: %w", ErrRestoreRunning, syscall.EWOULDBLOCK)
 	}
-	return f, err
+	if err != nil {
+		return nil, lockError(LockPath(dbPath), err)
+	}
+	return h.File(), nil
 }
 
 // LockExclusive takes the exclusive lock on the lock file of dbPath, and creates the file
@@ -38,32 +43,23 @@ func lockShared(dbPath string) (*os.File, error) {
 // the DB open. It wraps ErrInUse when another process holds a lock. release unlocks and
 // closes the file, and keeps the file.
 func LockExclusive(dbPath string) (release func() error, err error) {
-	f, err := flockFile(dbPath, syscall.LOCK_EX)
-	if errors.Is(err, syscall.EWOULDBLOCK) {
+	h, err := fsutil.TryLock(LockPath(dbPath), fsutil.LockOptions{})
+	if errors.Is(err, fsutil.ErrLocked) {
 		return nil, fmt.Errorf("db: %w", ErrInUse)
 	}
 	if err != nil {
-		return nil, err
+		return nil, lockError(LockPath(dbPath), err)
 	}
-	return func() error { return unlock(f) }, nil
+	return h.Release, nil
 }
 
-// flockFile opens or creates the lock file of dbPath with mode 0600 and locks it without a
-// wait. On EWOULDBLOCK it returns the raw syscall error, so the callers can map it.
-func flockFile(dbPath string, how int) (*os.File, error) {
-	path := LockPath(dbPath)
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("db: cannot open the lock file %s: %w", path, err)
+// lockError gives the error of fsutil.TryLock the text of the db package.
+func lockError(path string, err error) error {
+	var pe *os.PathError
+	if errors.As(err, &pe) && pe.Op == "flock" {
+		return fmt.Errorf("db: cannot lock %s: %w", path, pe.Err)
 	}
-	if err := syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB); err != nil {
-		f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("db: cannot lock %s: %w", path, err)
-	}
-	return f, nil
+	return fmt.Errorf("db: cannot open the lock file %s: %w", path, err)
 }
 
 // unlock releases the flock on f and closes f.

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -190,5 +192,73 @@ func TestOpenReadOnlyMissingFileNoLock(t *testing.T) {
 	}
 	if _, err := os.Stat(LockPath(p)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("OpenReadOnly made the lock file: %v", err)
+	}
+}
+
+func TestLockSharedDuringRestoreKeepsErrors(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "state.db")
+	release, err := LockExclusive(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	_, err = lockShared(p)
+	if !errors.Is(err, ErrRestoreRunning) || !errors.Is(err, syscall.EWOULDBLOCK) ||
+		err.Error() != "a restore is running: resource temporarily unavailable" {
+		t.Fatal(err)
+	}
+}
+
+func TestLockExclusiveKeepsTexts(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "state.db")
+	f, err := lockShared(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock(f)
+	if _, err := LockExclusive(p); !errors.Is(err, ErrInUse) || err.Error() != "db: state.db is open in another tether process" {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(LockPath(p)); st.Mode().Perm() != 0o600 {
+		t.Fatal(st.Mode())
+	}
+	missing := filepath.Join(dir, "missing", "state.db")
+	if _, err := LockExclusive(missing); err == nil || !strings.HasPrefix(err.Error(), "db: cannot open the lock file "+missing+".lock: ") {
+		t.Fatal(err)
+	}
+}
+
+func TestOpenModesKeepChecks(t *testing.T) {
+	opens := map[string]func(string) (*DB, error){"Open": Open, "OpenExisting": OpenExisting, "OpenReadOnly": OpenReadOnly}
+	for name, open := range opens {
+		dir := t.TempDir()
+		bad := filepath.Join(dir, "a?b.db")
+		if _, err := open(bad); err == nil || err.Error() != "db: open "+bad+": the path must not contain '?'" {
+			t.Fatalf("%s: %v", name, err)
+		}
+		p := filepath.Join(dir, "state.db")
+		d, err := Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.Close()
+		rel, err := LockExclusive(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = open(p)
+		rel()
+		want := "db: a restore is running in " + dir + ". Wait for it to end, then try again"
+		if !errors.Is(err, ErrRestoreRunning) || err.Error() != want {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	p := filepath.Join(t.TempDir(), "state.db")
+	if _, err := OpenExisting(p); err == nil || !strings.HasPrefix(err.Error(), "db: open "+p+": ") {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(LockPath(p)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("OpenExisting made the lock file of a missing database")
 	}
 }
