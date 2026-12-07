@@ -90,15 +90,15 @@ func runSessions(args []string, stdout, stderr io.Writer) int {
 	if rest[0] == "list" {
 		return sessionsList(ctx, st, stdout, stderr)
 	}
-	if rest[0] == "trace" {
-		return sessionsTrace(ctx, st, rest[1], *turnFlag, stdout, stderr)
-	}
 	dotenv, err := security.LoadDotEnv(filepath.Join(dir, ".env"))
 	if err != nil {
-		fmt.Fprintf(stderr, "sessions export: %v\n", err)
+		fmt.Fprintf(stderr, "sessions %s: %v\n", rest[0], err)
 		return 1
 	}
 	st.Redactor = newRedactor(dotenv)
+	if rest[0] == "trace" {
+		return sessionsTrace(ctx, st, rest[1], *turnFlag, stdout, stderr)
+	}
 	id := rest[1]
 	out := *outFlag
 	if out == "" {
@@ -129,7 +129,8 @@ func sessionsList(ctx context.Context, st *sessions.Store, stdout, stderr io.Wri
 }
 
 // sessionsTrace prints one finished turn of the session in tab-separated lines, with
-// each model call and each tool call. A turn that still runs is skipped.
+// each model call and each tool call. It also prints each inner call of a script after its
+// execute_code line. A turn that still runs is skipped.
 func sessionsTrace(ctx context.Context, st *sessions.Store, id string, back int, stdout, stderr io.Writer) int {
 	markers, err := st.Markers(ctx)
 	if err != nil {
@@ -228,8 +229,21 @@ func sessionsTrace(ctx context.Context, st *sessions.Store, id string, back int,
 		if c.IsError {
 			failed = "yes"
 		}
+		if c.Interrupted {
+			failed = "interrupted"
+		}
 		w("%s\t", c.At.Local().Format("15:04:05"))
 		fmt.Fprintln(stdout, strings.TrimRight(strings.Join([]string{kind, name, elapsed, cost, failed}, "\t"), "\t"))
+		for _, in := range c.Inner {
+			failed := ""
+			if in.IsError {
+				failed = "yes"
+			}
+			w("%s\t", in.At.Local().Format("15:04:05"))
+			fmt.Fprintln(stdout, strings.TrimRight(strings.Join([]string{"script", fmt.Sprintf("#%d %s", in.Seq, in.Tool),
+				obs.FormatElapsed(time.Duration(in.DurationMS) * time.Millisecond), "", failed,
+				st.Redactor.Redact(in.ArgsHead)}, "\t"), "\t"))
+		}
 	}
 	return 0
 }

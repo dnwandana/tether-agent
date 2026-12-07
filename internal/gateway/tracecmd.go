@@ -97,7 +97,9 @@ func traceReply(tr sessions.Trace, back int) string {
 	if tr.Reviews.Count > 0 {
 		fmt.Fprintln(&b, tracePartLine("reviews", tr.Reviews.Count, "run", "runs", tr.Reviews.Time, tr.Reviews.Cost))
 	}
-	if len(tr.Tools) > 0 {
+	// The script line is part of the tools block. A turn whose only script has no tool row
+	// still gets the header.
+	if len(tr.Tools) > 0 || tr.Script.Calls > 0 {
 		if tr.NoTimes {
 			b.WriteString("tools (time: no data)\n")
 		} else {
@@ -109,6 +111,13 @@ func traceReply(tr sessions.Trace, back int) string {
 			}
 			fmt.Fprintln(&b, traceToolLine(t, tr.NoTimes))
 		}
+	}
+	if tr.Script.Calls > 0 {
+		unit := "calls"
+		if tr.Script.Calls == 1 {
+			unit = "call"
+		}
+		fmt.Fprintf(&b, "  script: %d %s, %d failed\n", tr.Script.Calls, unit, tr.Script.Failed)
 	}
 	if len(tr.Approvals) > 0 {
 		type part struct {

@@ -161,3 +161,39 @@ func TestTraceOwnerOnly(t *testing.T) {
 		}
 	}
 }
+
+// TestTraceScriptLine shows the count of the inner calls of the scripts after the tools block.
+func TestTraceScriptLine(t *testing.T) {
+	start := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	tr := sessions.Trace{UserText: "run the scripts", Start: start, End: start.Add(5 * time.Second),
+		Tools:     []sessions.TraceTool{{Name: "execute_code", Count: 1, Time: 4 * time.Second}},
+		Approvals: map[string]int{"owner": 1}}
+	if strings.Contains(traceReply(tr, 1), "script:") {
+		t.Fatal("no inner call → no script line")
+	}
+	tr.Script = sessions.TraceScript{Calls: 42, Failed: 1}
+	if out := traceReply(tr, 1); !strings.Contains(out, "\n  script: 42 calls, 1 failed\napprovals: 1 by owner\n```") {
+		t.Fatalf("got:\n%s", out)
+	}
+	tr.Script = sessions.TraceScript{Calls: 1}
+	if out := traceReply(tr, 1); !strings.Contains(out, "\n  script: 1 call, 0 failed\n") {
+		t.Fatalf("got:\n%s", out)
+	}
+	tr.Script = sessions.TraceScript{Calls: 200, Failed: 200}
+	for line := range strings.SplitSeq(traceReply(tr, 1), "\n") {
+		if strings.Contains(line, "script:") && len(line) > 34 {
+			t.Fatalf("the line is wider than the block: %q", line)
+		}
+	}
+}
+
+// TestTraceScriptLineWithNoToolRow checks a turn whose only script has no tool row: the
+// indented script line still comes under the tools header.
+func TestTraceScriptLineWithNoToolRow(t *testing.T) {
+	start := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	tr := sessions.Trace{UserText: "run", Start: start, End: start.Add(time.Second),
+		Script: sessions.TraceScript{Calls: 2}}
+	if out := traceReply(tr, 1); !strings.Contains(out, "\ntools (slowest)\n  script: 2 calls, 0 failed\n") {
+		t.Fatalf("got:\n%s", out)
+	}
+}

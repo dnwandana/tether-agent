@@ -404,6 +404,68 @@ func TestSessionsTrace(t *testing.T) {
 	}
 }
 
+// TestSessionsTraceScriptCalls prints the inner calls of a script after its execute_code line,
+// with the args redacted at read time.
+func TestSessionsTraceScriptCalls(t *testing.T) {
+	t.Setenv("TETHER_HOME", t.TempDir())
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("MY_SECRET=hunter2-super-secret-value\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	d, err := db.Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := sessions.New(d)
+	sess, err := st.Create(ctx, sessions.Session{Key: "cli:user", Source: "cli", Title: "scripts"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	at := func(sec int) int64 { return t0.Add(time.Duration(sec) * time.Second).UnixMilli() }
+	calls := `[{"ID":"call_0","Name":"execute_code","Args":"{}"}]`
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, 'user', 'run the scripts', ?)`, []any{sess.ID, at(0)}},
+		{`INSERT INTO messages (session_id, role, model, cost_usd, latency_ms, tool_calls, timestamp)
+			VALUES (?, 'assistant', 'm1', 0.10, 1000, ?, ?)`, []any{sess.ID, calls, at(1)}},
+		{`INSERT INTO messages (session_id, role, content, tool_call_id, tool_name, is_error, duration_ms, timestamp)
+			VALUES (?, 'tool', 'done', 'call_0', 'execute_code', 0, 3000, ?)`, []any{sess.ID, at(4)}},
+		{`INSERT INTO messages (session_id, role, model, cost_usd, latency_ms, timestamp) VALUES (?, 'assistant', 'm1', 0.05, 1000, ?)`, []any{sess.ID, at(5)}},
+	} {
+		if _, err := d.ExecContext(ctx, q.sql, q.args...); err != nil {
+			t.Fatal(q.sql, err)
+		}
+	}
+	for _, c := range []sessions.CodeCall{
+		{SessionID: sess.ID, ToolCallID: "call_0", Seq: 1, Tool: "web_fetch", ArgsHead: "https://a.test/page",
+			ResultBytes: 10, DurationMS: 1000, At: time.UnixMilli(at(2))},
+		{SessionID: sess.ID, ToolCallID: "call_0", Seq: 2, Tool: "terminal", ArgsHead: "echo hunter2-super-secret-value",
+			ResultBytes: 5, IsError: true, DurationMS: 200, At: time.UnixMilli(at(3))},
+	} {
+		if err := st.RecordCodeCall(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.Close()
+
+	clock := func(sec int) string { return time.UnixMilli(at(sec)).Local().Format("15:04:05") }
+	want := clock(4) + "\ttool\texecute_code\t3s\n" +
+		clock(2) + "\tscript\t#1 web_fetch\t1s\t\t\thttps://a.test/page\n" +
+		clock(3) + "\tscript\t#2 terminal\t0s\t\tyes\techo «MY_SECRET»\n" +
+		clock(5) + "\tmodel\tm1\t1s\t$0.05\n"
+	var out, errb bytes.Buffer
+	if code := run([]string{"sessions", "trace", sess.ID, "--data-dir", dir}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), want) || strings.Contains(out.String(), "hunter2") {
+		t.Fatalf("got:\n%s\nwant a part:\n%s", out.String(), want)
+	}
+}
+
 func TestChatSubcommand(t *testing.T) {
 	sse, err := os.ReadFile("../../internal/provider/testdata/openai_text_stream.sse")
 	if err != nil {

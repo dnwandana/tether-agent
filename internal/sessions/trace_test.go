@@ -3,6 +3,7 @@ package sessions
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"testing"
@@ -132,9 +133,9 @@ func TestTraceTurnB(t *testing.T) {
 	}
 	wantCalls := []TraceCall{
 		{At: time.UnixMilli(ts(101)).UTC(), Role: "assistant", Model: "m1", Cost: 1.00, Time: 6 * time.Second, HasTime: true},
-		{At: time.UnixMilli(ts(110)).UTC(), Role: "tool", Name: "terminal", Time: 9 * time.Second, HasTime: true, IsError: true},
-		{At: time.UnixMilli(ts(111)).UTC(), Role: "tool", Name: "patch", Time: 4 * time.Second, HasTime: true},
-		{At: time.UnixMilli(ts(112)).UTC(), Role: "tool", Name: "patch", Time: 500 * time.Millisecond, HasTime: true, IsError: true},
+		{At: time.UnixMilli(ts(110)).UTC(), Role: "tool", Name: "terminal", ToolCallID: "c2", Time: 9 * time.Second, HasTime: true, IsError: true},
+		{At: time.UnixMilli(ts(111)).UTC(), Role: "tool", Name: "patch", ToolCallID: "c3", Time: 4 * time.Second, HasTime: true},
+		{At: time.UnixMilli(ts(112)).UTC(), Role: "tool", Name: "patch", ToolCallID: "c4", Time: 500 * time.Millisecond, HasTime: true, IsError: true},
 		{At: time.UnixMilli(ts(120)).UTC(), Role: "assistant", Model: "m1", Cost: 0.50, Time: 2 * time.Second, HasTime: true},
 	}
 	if !reflect.DeepEqual(tr.Calls, wantCalls) {
@@ -192,5 +193,142 @@ func TestTraceNullRows(t *testing.T) {
 		if c.HasTime || c.IsError {
 			t.Fatalf("a NULL row has no time and no error flag: %+v", c)
 		}
+	}
+}
+
+// TestTraceScriptCalls reads the inner calls of each execute_code call of a turn. Two calls share
+// the id call_0 in two rounds, and a third call_0 has no tool row (a crash). Each call shows only
+// the rows of its own window, and a row of the next turn does not count.
+func TestTraceScriptCalls(t *testing.T) {
+	ctx := context.Background()
+	st := New(openTestDB(t))
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := st.db.ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	exec(`INSERT INTO sessions (id, parent_id, kind, started_at) VALUES ('s4', '', 'chat', ?)`, ts(300))
+	calls := `[{"ID":"call_0","Name":"execute_code","Args":"{\"code\":\"print(1)\"}"}]`
+	user := func(text string, at int64) {
+		exec(`INSERT INTO messages (session_id, role, content, timestamp) VALUES ('s4', 'user', ?, ?)`, text, at)
+	}
+	assistant := func(at int64) {
+		exec(`INSERT INTO messages (session_id, role, content, model, tool_calls, timestamp)
+			VALUES ('s4', 'assistant', '', 'm1', ?, ?)`, calls, at)
+	}
+	toolRow := func(dur, at int64) {
+		exec(`INSERT INTO messages (session_id, role, content, tool_call_id, tool_name, is_error, duration_ms, timestamp)
+			VALUES ('s4', 'tool', 'out', 'call_0', 'execute_code', 0, ?, ?)`, dur, at)
+	}
+	user("run the scripts", ts(300))
+	assistant(ts(301))
+	toolRow(3000, ts(304))
+	assistant(ts(305))
+	toolRow(1000, ts(307))
+	assistant(ts(308)) // no tool row: the gateway stopped during the script
+	user("next", ts(400))
+	for _, c := range []CodeCall{
+		{Seq: 1, Tool: "web_fetch", ArgsHead: "https://a.test", DurationMS: 1000, At: time.UnixMilli(ts(302))},
+		{Seq: 2, Tool: "terminal", ArgsHead: "curl x", IsError: true, DurationMS: 200, At: time.UnixMilli(ts(303))},
+		{Seq: 1, Tool: "read_file", ArgsHead: "notes.txt", DurationMS: 100, At: time.UnixMilli(ts(306))},
+		{Seq: 1, Tool: "patch", ArgsHead: "main.go", DurationMS: 100, At: time.UnixMilli(ts(309))},
+		{Seq: 1, Tool: "web_search", ArgsHead: "next turn", DurationMS: 100, At: time.UnixMilli(ts(401))},
+	} {
+		c.SessionID, c.ToolCallID, c.ResultBytes = "s4", "call_0", 10
+		if err := st.RecordCodeCall(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inner := func(c TraceCall) []string {
+		var out []string
+		for _, r := range c.Inner {
+			out = append(out, fmt.Sprintf("%d %s", r.Seq, r.Tool))
+		}
+		return out
+	}
+	tr, err := st.Trace(ctx, "s4", 2, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr.Script != (TraceScript{Calls: 4, Failed: 1}) {
+		t.Fatalf("script %+v", tr.Script)
+	}
+	if !reflect.DeepEqual(tr.Tools, []TraceTool{{Name: "execute_code", Count: 2, Time: 4 * time.Second}}) {
+		t.Fatalf("tools %+v", tr.Tools)
+	}
+	if len(tr.Calls) != 6 {
+		t.Fatalf("%+v", tr.Calls)
+	}
+	first, second, crashed := tr.Calls[1], tr.Calls[3], tr.Calls[5]
+	if first.ToolCallID != "call_0" || first.Interrupted ||
+		!reflect.DeepEqual(inner(first), []string{"1 web_fetch", "2 terminal"}) || !first.Inner[1].IsError {
+		t.Fatalf("first %+v", first)
+	}
+	if second.ToolCallID != "call_0" || second.Interrupted || !reflect.DeepEqual(inner(second), []string{"1 read_file"}) {
+		t.Fatalf("second %+v", second)
+	}
+	if crashed.Role != "tool" || crashed.Name != "execute_code" || crashed.ToolCallID != "call_0" || !crashed.Interrupted ||
+		crashed.HasTime || !crashed.At.Equal(time.UnixMilli(ts(308))) || !reflect.DeepEqual(inner(crashed), []string{"1 patch"}) {
+		t.Fatalf("crashed %+v", crashed)
+	}
+	// The next turn has no execute_code call, so its row does not show.
+	tr, err = st.Trace(ctx, "s4", 1, false)
+	if err != nil || tr.Script != (TraceScript{}) {
+		t.Fatalf("%+v %v", tr.Script, err)
+	}
+}
+
+// TestTraceOpenScriptEndsAtTheNextSameID checks the window of a script with no tool row when a
+// later script of the same turn has the same id. Each row counts once.
+func TestTraceOpenScriptEndsAtTheNextSameID(t *testing.T) {
+	ctx := context.Background()
+	st := New(openTestDB(t))
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := st.db.ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	exec(`INSERT INTO sessions (id, parent_id, kind, started_at) VALUES ('s5', '', 'chat', ?)`, ts(500))
+	calls := `[{"ID":"call_0","Name":"execute_code","Args":"{\"code\":\"print(1)\"}"}]`
+	exec(`INSERT INTO messages (session_id, role, content, timestamp) VALUES ('s5', 'user', 'go', ?)`, ts(500))
+	for _, at := range []int64{ts(501), ts(505)} {
+		exec(`INSERT INTO messages (session_id, role, content, model, tool_calls, timestamp)
+			VALUES ('s5', 'assistant', '', 'm1', ?, ?)`, calls, at)
+	}
+	exec(`INSERT INTO messages (session_id, role, content, tool_call_id, tool_name, is_error, duration_ms, timestamp)
+		VALUES ('s5', 'tool', 'out', 'call_0', 'execute_code', 0, 1000, ?)`, ts(507))
+	for _, c := range []CodeCall{
+		{Seq: 1, Tool: "web_fetch", At: time.UnixMilli(ts(502))},
+		{Seq: 1, Tool: "read_file", At: time.UnixMilli(ts(506))},
+	} {
+		c.SessionID, c.ToolCallID = "s5", "call_0"
+		if err := st.RecordCodeCall(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tr, err := st.Trace(ctx, "s5", 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr.Script.Calls != 2 {
+		t.Fatalf("script %+v", tr.Script)
+	}
+	var open, done *TraceCall
+	for i := range tr.Calls {
+		c := &tr.Calls[i]
+		switch {
+		case c.Interrupted:
+			open = c
+		case c.Role == "tool":
+			done = c
+		}
+	}
+	if open == nil || len(open.Inner) != 1 || open.Inner[0].Tool != "web_fetch" {
+		t.Fatalf("open %+v", open)
+	}
+	if done == nil || len(done.Inner) != 1 || done.Inner[0].Tool != "read_file" {
+		t.Fatalf("done %+v", done)
 	}
 }
