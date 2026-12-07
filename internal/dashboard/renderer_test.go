@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -107,7 +108,7 @@ func TestRendererToolLines(t *testing.T) {
 	d.ToolCall("c1", "terminal", json.RawMessage(`{"command":"echo `+testSecret+`"}`))
 	r.ToolStart("terminal", "echo "+testSecret)
 	start := toolView(t, nextEvent(t, ev), "tool.start")
-	if start != (ToolView{Call: "c1", Name: "terminal", Emoji: "💻", Preview: "echo «API_KEY»",
+	if !reflect.DeepEqual(start, ToolView{Call: "c1", Name: "terminal", Emoji: "💻", Preview: "echo «API_KEY»",
 		Args: `{"command":"echo «API_KEY»"}`, State: "running"}) {
 		t.Fatalf("%+v", start)
 	}
@@ -122,7 +123,7 @@ func TestRendererToolLines(t *testing.T) {
 		!utf8.ValidString(res.Text) {
 		t.Fatalf("%+v", res.Call)
 	}
-	if v := turn.View(); len(v.Tools) != 1 || v.Tools[0] != res {
+	if v := turn.View(); len(v.Tools) != 1 || !reflect.DeepEqual(v.Tools[0], res) {
 		t.Fatalf("%+v", v.Tools)
 	}
 	// A failed call, and a ToolStart with no ToolCall.

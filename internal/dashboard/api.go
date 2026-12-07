@@ -58,10 +58,21 @@ type ToolView struct {
 	Emoji      string `json:"emoji"`
 	Preview    string `json:"preview"`
 	Args       string `json:"args"`
-	State      string `json:"state"` // running, done, error
+	State      string `json:"state"` // running, done, error, interrupted
 	DurationMS int64  `json:"duration_ms"`
 	Text       string `json:"text"`
 	Cut        bool   `json:"cut"`
+	// Calls holds the inner tool calls of an execute_code call. Only the tool route fills it.
+	Calls []CodeCallView `json:"calls,omitempty"`
+}
+
+// CodeCallView is one inner tool call of an execute_code script.
+type CodeCallView struct {
+	Seq        int    `json:"seq"`
+	Tool       string `json:"tool"`
+	Args       string `json:"args"`
+	DurationMS int64  `json:"duration_ms"`
+	Failed     bool   `json:"failed"`
 }
 
 // PlanItem is one line of the plan of a turn.

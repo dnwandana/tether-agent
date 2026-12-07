@@ -37,7 +37,8 @@ function width(px: number) {
     return { matches, media: q, addEventListener() {}, removeEventListener() {} }
   }) as any
 }
-// The stub shows the text of the tool and sends show-all on a click.
+// The stub shows the text of the tool and the count of its inner calls, and it sends show-all on a
+// click.
 const ToolResult = defineComponent({
   props: ["tool"],
   emits: ["show-all"],
@@ -47,7 +48,7 @@ const ToolResult = defineComponent({
       h(
         "button",
         { type: "button", onClick: () => emit("show-all", p.tool) },
-        "show all " + p.tool.text,
+        "show all " + p.tool.text + (p.tool.calls ? " calls " + p.tool.calls.length : ""),
       ),
 })
 const mk = (t: ToolView | null = tool, open = true) =>
@@ -175,4 +176,84 @@ it("docks at 1024 px and wider, is modal below, and is a sheet below 600 px", ()
   width(390)
   mk()
   expect(mode()).toBe("sheet")
+})
+
+const script = {
+  ...tool,
+  call: "call_9",
+  name: "execute_code",
+  args: '{"code":"print(1)"}',
+  text: "from list",
+} as ToolView
+const inner = [
+  { seq: 1, tool: "web_fetch", args: "https://example.com", duration_ms: 5, failed: false },
+]
+
+it("loads the inner calls of a finished execute_code call and keeps its own text", async () => {
+  session.id = "s1"
+  vi.mocked(api).mockClear()
+  vi.mocked(api).mockResolvedValueOnce({ ...script, text: "FROM DETAIL", calls: inner })
+  mk(script)
+  await flushPromises()
+  expect(api).toHaveBeenCalledWith("GET", "/api/sessions/s1/tools/call_9")
+  expect(screen.getByRole("button", { name: "show all from list calls 1" })).toBeTruthy()
+})
+
+it("shows the text that comes after an early answer of the detail route", async () => {
+  session.id = "s1"
+  // The route answers before the agent saves the tool row: no text yet.
+  vi.mocked(api).mockResolvedValueOnce({ ...script, state: "running", text: "", calls: inner })
+  const r = mk({ ...script, text: "" })
+  await flushPromises()
+  await r.rerender({ open: true, tool: { ...script, text: "late text" } })
+  expect(screen.getByRole("button", { name: "show all late text calls 1" })).toBeTruthy()
+  expect(screen.getByText("done")).toBeTruthy()
+})
+
+it("takes no inner calls from the detail route of another call with the same id", async () => {
+  session.id = "s1"
+  vi.mocked(api).mockResolvedValueOnce({
+    ...script,
+    args: '{"code":"print(2)"}',
+    text: "FIRST CALL",
+    calls: inner,
+  })
+  mk(script)
+  await flushPromises()
+  expect(screen.getByRole("button", { name: "show all from list" })).toBeTruthy()
+})
+
+it("drops a late answer of the detail route after a change of the session", async () => {
+  session.id = "s1"
+  let answer: (v: ToolView) => void = () => {}
+  vi.mocked(api).mockReturnValueOnce(new Promise<ToolView>((r) => (answer = r)) as never)
+  mk(script)
+  session.id = "s2"
+  answer({ ...script, calls: inner })
+  await flushPromises()
+  expect(screen.getByRole("button", { name: "show all from list" })).toBeTruthy()
+  session.id = "s1"
+})
+
+it("does not load the detail route for a running script or for another tool", async () => {
+  vi.mocked(api).mockClear()
+  const a = mk({ ...tool, call: "call_8", name: "execute_code", state: "running" })
+  await flushPromises()
+  a.unmount()
+  mk(tool)
+  await flushPromises()
+  expect(api).not.toHaveBeenCalled()
+})
+
+it("shows interrupted when the detail route has no tool row for the script", async () => {
+  session.id = "s1"
+  vi.mocked(api).mockResolvedValueOnce({
+    ...script,
+    call: "call_7",
+    state: "interrupted",
+    text: "",
+  })
+  mk({ ...script, call: "call_7" })
+  await flushPromises()
+  expect(screen.getByText("interrupted")).toBeTruthy()
 })

@@ -16,30 +16,55 @@ import ToolResult from "./ToolResult.vue"
 const props = defineProps<{ open: boolean; tool: ToolView | null }>()
 const emit = defineEmits<{ close: [] }>()
 
-// The full copy of the selected tool, after "Show all". It is null for another call.
+// The detail copy of the selected tool: after "Show all", or for a finished execute_code
+// call, because only the detail route has the inner calls. It is null for another call.
 const full = ref<ToolView | null>(null)
-const shownTool = computed(() =>
-  full.value && full.value.call === props.tool?.call ? full.value : props.tool,
-)
-watch(
-  () => props.tool?.call,
-  () => {
-    full.value = null
-  },
-)
+// True after "Show all": the drawer then shows the full text of the detail copy.
+const fullText = ref(false)
+const shownTool = computed(() => {
+  const t = props.tool
+  const d = full.value
+  if (!t || !d || d.call !== t.call) return t
+  if (fullText.value) return d
+  // A script keeps its own text and takes only the inner calls and the interrupted state. The
+  // route can answer before the agent saves the tool row, and then its text is empty. The
+  // route also answers for the first call of a repeated id, so other args mean another call.
+  if (d.args !== t.args) return t
+  return { ...t, calls: d.calls, state: d.state === "interrupted" ? d.state : t.state }
+})
 
-// Loads the full text of a tool result that the server cut at 16 KB.
-async function showAll(t: ToolView): Promise<void> {
+// Loads the detail route of a tool call: the full text of a cut result, and the inner
+// calls of a script.
+async function load(call: string, all: boolean): Promise<void> {
+  const sid = session.id
   try {
     const v = await api<ToolView>(
       "GET",
-      "/api/sessions/" + encodeURIComponent(session.id) + "/tools/" + encodeURIComponent(t.call),
+      "/api/sessions/" + encodeURIComponent(sid) + "/tools/" + encodeURIComponent(call),
     )
-    if (props.tool?.call === t.call) full.value = v
+    // A late answer for another call or another session does not replace the copy.
+    if (props.tool?.call !== call || session.id !== sid) return
+    full.value = v
+    if (all) fullText.value = true
   } catch (e) {
     toast(e instanceof Error ? e.message : String(e), "error")
   }
 }
+
+// Loads the full text of a tool result that the server cut at 16 KB.
+function showAll(t: ToolView): Promise<void> {
+  return load(t.call, true)
+}
+
+watch(
+  [() => props.tool?.call, () => props.tool?.name, () => props.tool?.state],
+  ([call, name, state]) => {
+    full.value = null
+    fullText.value = false
+    if (call && name === "execute_code" && state !== "running") void load(call, false)
+  },
+  { immediate: true },
+)
 
 const argsText = computed(() => {
   const raw = props.tool?.args ?? ""
@@ -49,13 +74,19 @@ const argsText = computed(() => {
     return raw
   }
 })
+// The state of the call. "interrupted" is a script with no tool row and no running turn.
+const state = computed(() =>
+  shownTool.value?.state === "interrupted" ? "interrupted" : (props.tool?.state ?? ""),
+)
 const stateText = computed(() =>
-  props.tool?.state === "running" ? "running" : props.tool?.state === "error" ? "error" : "done",
+  state.value === "running" || state.value === "error" || state.value === "interrupted"
+    ? state.value
+    : "done",
 )
 const stateClass = computed(() =>
-  props.tool?.state === "running"
+  state.value === "running"
     ? "text-info"
-    : props.tool?.state === "error"
+    : state.value === "error" || state.value === "interrupted"
       ? "text-destructive"
       : "text-success",
 )

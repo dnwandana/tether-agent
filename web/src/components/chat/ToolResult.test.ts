@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { render, screen } from "@testing-library/vue"
+import { render, screen, within } from "@testing-library/vue"
 import userEvent from "@testing-library/user-event"
 import ToolResult from "./ToolResult.vue"
 
@@ -142,5 +142,70 @@ describe("ToolResult", () => {
     expect(r.container.textContent).toContain("The text is cut at 16 KB.")
     await userEvent.setup().click(screen.getByRole("button", { name: "Show all" }))
     expect(r.emitted()["show-all"]).toEqual([[t]])
+  })
+
+  it("shows the inner calls of a script in a table", () => {
+    render(ToolResult, {
+      props: {
+        tool: tool("execute_code", "2\n[exit code: 0]", {
+          args: '{"code":"print(2)"}',
+          calls: [
+            {
+              seq: 1,
+              tool: "web_fetch",
+              args: "https://example.com",
+              duration_ms: 1200,
+              failed: false,
+            },
+            { seq: 2, tool: "terminal", args: "false", duration_ms: 30, failed: true },
+          ],
+        }),
+      },
+    })
+    const table = screen.getByRole("table")
+    expect(within(table).getByText("web_fetch")).toBeTruthy()
+    expect(within(table).getByText("https://example.com")).toBeTruthy()
+    expect(within(table).getByText("1.2 s")).toBeTruthy()
+    expect(within(table).getByText("ok")).toBeTruthy()
+    expect(within(table).getByText("error")).toBeTruthy()
+  })
+
+  it("shows the pager of the inner calls when there are more than 10", () => {
+    const calls = Array.from({ length: 11 }, (_, i) => ({
+      seq: i + 1,
+      tool: "read_file",
+      args: "a.go",
+      duration_ms: 10,
+      failed: false,
+    }))
+    render(ToolResult, {
+      props: { tool: tool("execute_code", "ok\n[exit code: 0]", { args: '{"code":"x"}', calls }) },
+    })
+    expect(screen.getByLabelText("Script calls pages")).toBeTruthy()
+  })
+
+  it("shows no table and no untrusted mark for a plain script with no inner calls", () => {
+    const r = render(ToolResult, {
+      props: { tool: tool("execute_code", "42\n[exit code: 0]", { args: '{"code":"print(42)"}' }) },
+    })
+    expect(screen.queryByRole("table")).toBeNull()
+    expect(r.container.querySelector("[data-untrusted]")).toBeNull()
+  })
+
+  it("unwraps the stdout of a script after outside content and marks it", () => {
+    const r = render(ToolResult, {
+      props: {
+        tool: tool(
+          "execute_code",
+          '<untrusted_tool_result source="execute_code">\nWarning.\n\ntitle: Example\n[exit code: 0]\n</untrusted_tool_result>',
+          { args: '{"code":"print(1)"}' },
+        ),
+      },
+    })
+    expect(r.container.textContent).not.toContain("untrusted_tool_result")
+    expect(r.container.textContent).not.toContain("Warning.")
+    expect(screen.getByText(/title: Example/).closest("[data-untrusted]")).not.toBeNull()
+    expect(screen.getByText("Untrusted content")).toBeTruthy()
+    expect(screen.getByText("exit 0")).toBeTruthy()
   })
 })

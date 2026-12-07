@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed } from "vue"
 import { TriangleAlertIcon } from "@lucide/vue"
-import type { ToolView } from "../../api/types.gen"
+import type { CodeCallView, ToolView } from "../../api/types.gen"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
   CodeBlock,
@@ -10,6 +11,8 @@ import {
   CodeBlockHeader,
   CodeBlockTitle,
 } from "@/components/ui/code-block"
+import DataTable from "@/components/DataTable.vue"
+import type { Column } from "@/lib/table"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { renderMarkdown } from "../../lib/markdown"
 import DiffView from "./DiffView.vue"
@@ -53,6 +56,24 @@ const name = computed(() => props.tool.name)
 const text = computed(() => props.tool.text)
 const firstLine = computed(() => text.value.split("\n")[0])
 const unwrapped = computed(() => unwrapUntrusted(text.value))
+// The columns of the inner calls of a script. The args column hides in a narrow container.
+const callCols: Column[] = [
+  { key: "seq", label: "#", type: "num" },
+  { key: "tool", label: "Tool", type: "text" },
+  { key: "args", label: "Args", type: "wrap", optional: true },
+  { key: "time", label: "Time", type: "num" },
+  { key: "state", label: "State", type: "badge" },
+]
+// The rows of the inner calls. Only the detail route sends calls, so the field can be absent.
+const callRows = computed(() =>
+  (props.tool.calls ?? []).map((c: CodeCallView) => ({
+    seq: c.seq,
+    tool: c.tool,
+    args: c.args,
+    time: (c.duration_ms / 1000).toFixed(1) + " s",
+    state: c.failed ? "error" : "ok",
+  })),
+)
 const html = computed(() => renderMarkdown(unwrapped.value.body))
 const nav = computed(() => parseNavigate(text.value))
 const link = computed(() => fileLink(text.value))
@@ -91,7 +112,35 @@ const known = computed(
       <CodeBlock size="sm">
         <CodeBlockContent wrap>{{ str(a.code) }}</CodeBlockContent>
       </CodeBlock>
-      <TerminalView command="python" :text="text" />
+      <div
+        :data-untrusted="unwrapped.untrusted || undefined"
+        :class="
+          unwrapped.untrusted
+            ? 'flex flex-col gap-1 rounded-md border border-dashed border-warning p-1'
+            : undefined
+        "
+      >
+        <p v-if="unwrapped.untrusted" class="flex items-center gap-1 text-xs text-muted-foreground">
+          <TriangleAlertIcon class="size-3 text-warning" /><span>Untrusted content</span>
+        </p>
+        <TerminalView command="python" :text="unwrapped.body" />
+      </div>
+      <DataTable
+        v-if="callRows.length > 0"
+        :columns="callCols"
+        :rows="callRows"
+        row-key="seq"
+        page-key="code-calls"
+        page-label="Script calls"
+      >
+        <template #cell-state="{ row }">
+          <Badge
+            variant="outline"
+            :class="row.state === 'error' ? 'text-destructive' : 'text-success'"
+            >{{ row.state }}</Badge
+          >
+        </template>
+      </DataTable>
     </template>
     <DiffView v-else-if="name === 'patch'" :text="text" />
     <CodeBlock v-else-if="oneLine.includes(name)" size="sm">

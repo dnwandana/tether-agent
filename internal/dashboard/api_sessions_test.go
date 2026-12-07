@@ -410,6 +410,125 @@ func TestTranscriptToolPreviewAndFullResult(t *testing.T) {
 	}
 }
 
+// scriptRows writes the rows of a script session through d and returns a function that writes
+// the code_calls rows of call_0. at gives the Unix ms time sec seconds after a fixed start.
+func scriptRows(t *testing.T, st *sessions.Store, d *db.DB, sessID string) (exec func(string, ...any), at func(int) int64, record func(...sessions.CodeCall)) {
+	t.Helper()
+	ctx := context.Background()
+	base := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	at = func(sec int) int64 { return base.Add(time.Duration(sec) * time.Second).UnixMilli() }
+	exec = func(q string, args ...any) {
+		t.Helper()
+		if _, err := d.ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	record = func(cs ...sessions.CodeCall) {
+		t.Helper()
+		for _, c := range cs {
+			c.SessionID, c.ToolCallID, c.ResultBytes = sessID, "call_0", 10
+			if err := st.RecordCodeCall(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return exec, at, record
+}
+
+// scriptCalls returns the tool_calls value of one execute_code call with the id call_0.
+func scriptCalls(code string) string {
+	return `[{"ID":"call_0","Name":"execute_code","Args":"{\"code\":\"` + code + `\"}"}]`
+}
+
+// Two execute_code calls share the id call_0 in two rounds. The route answer of call_0 has the
+// rows of its own window only, and a call of another tool has no calls field.
+func TestToolRouteScriptCalls(t *testing.T) {
+	mux, st, d := sessionsTestMux(t)
+	ctx := context.Background()
+	sess, err := st.Create(ctx, sessions.Session{Key: SessionKey, Source: ChannelName, ChatID: OwnerChatID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec, at, record := scriptRows(t, st, d, sess.ID)
+	exec(`INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, 'user', 'go', ?)`, sess.ID, at(0))
+	exec(`INSERT INTO messages (session_id, role, content, tool_calls, timestamp) VALUES (?, 'assistant', '', ?, ?)`,
+		sess.ID, scriptCalls("print(1)"), at(1))
+	exec(`INSERT INTO messages (session_id, role, content, tool_call_id, tool_name, timestamp)
+		VALUES (?, 'tool', 'first', 'call_0', 'execute_code', ?)`, sess.ID, at(5))
+	exec(`INSERT INTO messages (session_id, role, content, tool_calls, timestamp) VALUES (?, 'assistant', '', ?, ?)`,
+		sess.ID, scriptCalls("print(2)"), at(6))
+	exec(`INSERT INTO messages (session_id, role, content, tool_call_id, tool_name, timestamp)
+		VALUES (?, 'tool', 'second', 'call_0', 'execute_code', ?)`, sess.ID, at(9))
+	exec(`INSERT INTO messages (session_id, role, content, tool_calls, timestamp) VALUES (?, 'assistant', '', ?, ?)`,
+		sess.ID, `[{"ID":"c1","Name":"terminal","Args":"{\"command\":\"ls\"}"}]`, at(10))
+	exec(`INSERT INTO messages (session_id, role, content, tool_call_id, tool_name, timestamp)
+		VALUES (?, 'tool', 'out', 'c1', 'terminal', ?)`, sess.ID, at(11))
+	record(
+		sessions.CodeCall{Seq: 1, Tool: "web_fetch", ArgsHead: "https://a.test", DurationMS: 1000, At: time.UnixMilli(at(2))},
+		sessions.CodeCall{Seq: 2, Tool: "terminal", ArgsHead: "echo sk-live-123", IsError: true, DurationMS: 200, At: time.UnixMilli(at(3))},
+		sessions.CodeCall{Seq: 1, Tool: "read_file", ArgsHead: "notes.txt", DurationMS: 100, At: time.UnixMilli(at(7))},
+	)
+	var tv ToolView
+	if code := sessGet(t, mux, "/api/sessions/"+sess.ID+"/tools/call_0", &tv); code != 200 || tv.Name != "execute_code" ||
+		tv.State != "done" || tv.Text != "first" || !strings.Contains(tv.Args, "print(1)") {
+		t.Fatalf("%d %+v", code, tv)
+	}
+	want := []CodeCallView{
+		{Seq: 1, Tool: "web_fetch", Args: "https://a.test", DurationMS: 1000},
+		{Seq: 2, Tool: "terminal", Args: "echo ***", DurationMS: 200, Failed: true},
+	}
+	if !slices.Equal(tv.Calls, want) {
+		t.Fatalf("the first call shows only its own rows, redacted: %+v", tv.Calls)
+	}
+	var raw map[string]any
+	if code := sessGet(t, mux, "/api/sessions/"+sess.ID+"/tools/c1", &raw); code != 200 {
+		t.Fatal(code)
+	}
+	if _, ok := raw["calls"]; ok {
+		t.Fatal("a terminal call has no calls field:", raw)
+	}
+}
+
+// A script with no tool row: after a crash the state is interrupted, and in a running turn it is
+// running. Both answers have the inner calls. A call of another tool with no tool row gives 404.
+func TestToolRouteScriptWithNoToolRow(t *testing.T) {
+	mux, st, d := sessionsTestMux(t)
+	ctx := context.Background()
+	sess, err := st.Create(ctx, sessions.Session{Key: SessionKey, Source: ChannelName, ChatID: OwnerChatID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec, at, record := scriptRows(t, st, d, sess.ID)
+	exec(`INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, 'user', 'go', ?)`, sess.ID, at(0))
+	exec(`INSERT INTO messages (session_id, role, content, tool_calls, timestamp) VALUES (?, 'assistant', '', ?, ?)`,
+		sess.ID, scriptCalls("print(1)"), at(1))
+	exec(`INSERT INTO messages (session_id, role, content, tool_calls, timestamp) VALUES (?, 'assistant', '', ?, ?)`,
+		sess.ID, `[{"ID":"c9","Name":"terminal","Args":"{}"}]`, at(4))
+	record(
+		sessions.CodeCall{Seq: 1, Tool: "web_fetch", ArgsHead: "https://a.test", DurationMS: 1000, At: time.UnixMilli(at(2))},
+		sessions.CodeCall{Seq: 2, Tool: "patch", ArgsHead: "main.go", DurationMS: 100, At: time.UnixMilli(at(3))},
+	)
+	path := "/api/sessions/" + sess.ID + "/tools/call_0"
+	var tv ToolView
+	if code := sessGet(t, mux, path, &tv); code != 200 || tv.Call != "call_0" || tv.Name != "execute_code" ||
+		tv.State != "interrupted" || tv.Text != "" || !strings.Contains(tv.Args, "print(1)") ||
+		len(tv.Calls) != 2 || tv.Calls[1].Tool != "patch" {
+		t.Fatalf("%d %+v", code, tv)
+	}
+	if err := st.UpsertMarker(ctx, SessionKey, sess.ID, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	tv = ToolView{}
+	if code := sessGet(t, mux, path, &tv); code != 200 || tv.State != "running" || len(tv.Calls) != 2 {
+		t.Fatalf("%d %+v", code, tv)
+	}
+	for _, call := range []string{"c9", "nope"} {
+		if code := sessGet(t, mux, "/api/sessions/"+sess.ID+"/tools/"+call, nil); code != http.StatusNotFound {
+			t.Fatal(call, code)
+		}
+	}
+}
+
 // toolTurnSession saves one user message, then calls tool calls, each in its own assistant
 // message when parallel is false, or all in one assistant message when parallel is true. Each
 // call has its result row. A final answer ends the turn.

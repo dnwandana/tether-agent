@@ -439,13 +439,67 @@ func (a *SessionsAPI) message(w http.ResponseWriter, r *http.Request) {
 	authError(w, http.StatusNotFound, "Not found.")
 }
 
-// tool answers with one ToolView that has the full result text of the tool call.
+// codeCalls returns the inner calls of one execute_code call in the window from to to (Unix ms;
+// a to of 0 has no upper bound), with the args redacted.
+func (a *SessionsAPI) codeCalls(ctx context.Context, sessionID, call string, from, to int64) ([]CodeCallView, error) {
+	rows, err := a.D.Sessions.CodeCalls(ctx, sessionID, call, from, to)
+	if err != nil {
+		return nil, err
+	}
+	var out []CodeCallView
+	for _, c := range rows {
+		out = append(out, CodeCallView{Seq: c.Seq, Tool: c.Tool, Args: a.red(c.ArgsHead), DurationMS: c.DurationMS, Failed: c.IsError})
+	}
+	return out, nil
+}
+
+// tool answers with one ToolView that has the full result text of the tool call. An execute_code
+// call also has its inner calls. A script with no tool row gets the state running or interrupted,
+// its inner calls, and no text.
 func (a *SessionsAPI) tool(w http.ResponseWriter, r *http.Request) {
 	id, call := r.PathValue("id"), r.PathValue("call")
 	ctx := r.Context()
 	var name, text string
-	err := a.D.DB.QueryRowContext(ctx, `SELECT tool_name, content FROM messages
-		WHERE session_id = ? AND role = 'tool' AND tool_call_id = ? ORDER BY id LIMIT 1`, id, call).Scan(&name, &text)
+	var rowID, rowAt int64
+	err := a.D.DB.QueryRowContext(ctx, `SELECT id, tool_name, content, timestamp FROM messages
+		WHERE session_id = ? AND role = 'tool' AND tool_call_id = ? ORDER BY id LIMIT 1`, id, call).Scan(&rowID, &name, &text, &rowAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		a.scriptNoRow(w, r, id, call)
+		return
+	}
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	var args string
+	var from int64
+	err = a.D.DB.QueryRowContext(ctx, `SELECT json_extract(j.value, '$.Args'), a.timestamp FROM messages a, json_each(a.tool_calls) j
+		WHERE a.session_id = ? AND a.role = 'assistant' AND a.id < ? AND json_extract(j.value, '$.ID') = ?
+		ORDER BY a.id DESC LIMIT 1`, id, rowID, call).Scan(&args, &from)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		a.fail(w, err)
+		return
+	}
+	v := ToolView{Call: call, Name: name, Emoji: tools.Emoji(name), Preview: a.red(tools.ArgPreview(name, args, 0)),
+		Args: a.red(args), State: "done", Text: a.red(text)}
+	if name == "execute_code" {
+		if v.Calls, err = a.codeCalls(ctx, id, call, from, rowAt); err != nil {
+			a.fail(w, err)
+			return
+		}
+	}
+	writeJSON(w, v)
+}
+
+// scriptNoRow answers the tool route for a call with no tool row. Only an execute_code call
+// answers. Another tool gives 404.
+func (a *SessionsAPI) scriptNoRow(w http.ResponseWriter, r *http.Request, id, call string) {
+	ctx := r.Context()
+	var args string
+	var from int64
+	err := a.D.DB.QueryRowContext(ctx, `SELECT json_extract(j.value, '$.Args'), a.timestamp FROM messages a, json_each(a.tool_calls) j
+		WHERE a.session_id = ? AND a.role = 'assistant' AND json_extract(j.value, '$.ID') = ?
+		AND json_extract(j.value, '$.Name') = 'execute_code' ORDER BY a.id DESC LIMIT 1`, id, call).Scan(&args, &from)
 	if errors.Is(err, sql.ErrNoRows) {
 		authError(w, http.StatusNotFound, "Not found.")
 		return
@@ -454,15 +508,25 @@ func (a *SessionsAPI) tool(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	var args string
-	err = a.D.DB.QueryRowContext(ctx, `SELECT json_extract(j.value, '$.Args') FROM messages a, json_each(a.tool_calls) j
-		WHERE a.session_id = ? AND a.role = 'assistant' AND json_extract(j.value, '$.ID') = ? LIMIT 1`, id, call).Scan(&args)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	markers, err := a.D.Sessions.Markers(ctx)
+	if err != nil {
 		a.fail(w, err)
 		return
 	}
-	writeJSON(w, ToolView{Call: call, Name: name, Emoji: tools.Emoji(name), Preview: a.red(tools.ArgPreview(name, args, 0)),
-		Args: a.red(args), State: "done", Text: a.red(text)})
+	state := "interrupted"
+	for _, m := range markers {
+		if m.SessionID == id {
+			state = "running"
+			break
+		}
+	}
+	calls, err := a.codeCalls(ctx, id, call, from, 0)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	writeJSON(w, ToolView{Call: call, Name: "execute_code", Emoji: tools.Emoji("execute_code"),
+		Preview: a.red(tools.ArgPreview("execute_code", args, 0)), Args: a.red(args), State: state, Calls: calls})
 }
 
 func (a *SessionsAPI) export(w http.ResponseWriter, r *http.Request) {

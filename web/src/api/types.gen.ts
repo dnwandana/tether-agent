@@ -153,6 +153,14 @@ export interface CatalogRow {
   source_trust: string;
 }
 
+export interface CodeCallView {
+  seq: number;
+  tool: string;
+  args: string;
+  duration_ms: number;
+  failed: boolean;
+}
+
 export interface CommandRequest {
   text: string;
   button: number;
@@ -888,6 +896,7 @@ export interface ToolView {
   duration_ms: number;
   text: string;
   cut: boolean;
+  calls?: CodeCallView[];
 }
 
 export interface TopicRow {
