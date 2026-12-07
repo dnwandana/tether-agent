@@ -943,3 +943,49 @@ func TestMigrationCacheWriteTokensFrom017(t *testing.T) {
 		t.Fatal("want one pre-018 copy:", files, err)
 	}
 }
+
+// A database at schema version 18 gains the code_calls table and its index of migration 019,
+// and the open copies the file first.
+func TestMigrationCodeCallsFrom018(t *testing.T) {
+	ctx := context.Background()
+	p := oldDB(t, 18)
+	d, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	var cols []string
+	rows, err := d.QueryContext(ctx, `SELECT name FROM pragma_table_info('code_calls') ORDER BY cid`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		cols = append(cols, c)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "id,session_id,tool_call_id,seq,tool,args_head,result_bytes,is_error,duration_ms,at"
+	if strings.Join(cols, ",") != want {
+		t.Fatalf("columns %v, want %s", cols, want)
+	}
+	var idx string
+	if err := d.QueryRowContext(ctx, `SELECT group_concat(name) FROM pragma_index_info('code_calls_call')`).
+		Scan(&idx); err != nil || idx != "session_id,tool_call_id,at" {
+		t.Fatal(idx, err)
+	}
+	if v, err := d.SchemaVersion(ctx); err != nil || v != LatestVersion() || LatestVersion() < 19 {
+		t.Fatal(v, LatestVersion(), err)
+	}
+	files, err := ListSnapshots(SnapshotsDir(filepath.Dir(p)))
+	if err != nil || len(files) != 1 || !strings.HasPrefix(files[0].Name, "pre-019-") {
+		t.Fatal("want one pre-019 copy:", files, err)
+	}
+}

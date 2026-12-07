@@ -57,7 +57,8 @@ func related(t *testing.T, d *db.DB, id string) int {
 		rowCount(t, d, `SELECT count(*) FROM compactions WHERE session_id = ?`, id) +
 		rowCount(t, d, `SELECT count(*) FROM active_session WHERE session_id = ?`, id) +
 		rowCount(t, d, `SELECT count(*) FROM delegation_batches WHERE parent_session_id = ?`, id) +
-		rowCount(t, d, `SELECT count(*) FROM goals WHERE session_id = ?`, id)
+		rowCount(t, d, `SELECT count(*) FROM goals WHERE session_id = ?`, id) +
+		rowCount(t, d, `SELECT count(*) FROM code_calls WHERE session_id = ?`, id)
 }
 
 func addBatch(t *testing.T, d *db.DB, id, parentID, status string) {
@@ -377,5 +378,55 @@ func TestPruneRemovesACPSessionRows(t *testing.T) {
 	}
 	if n := rowCount(t, d, `SELECT count(*) FROM acp_sessions WHERE session_id = ?`, chat.ID); n != 1 {
 		t.Fatal("the prune must keep the acp_sessions row of a chat session")
+	}
+}
+
+// addCodeCall inserts one code_calls row of the session and the call.
+func addCodeCall(t *testing.T, d *db.DB, sessionID, callID string, seq int, at int64) {
+	t.Helper()
+	if _, err := d.ExecContext(context.Background(), `INSERT INTO code_calls (session_id, tool_call_id, seq,
+		tool, args_head, result_bytes, is_error, duration_ms, at) VALUES (?, ?, ?, 'web_fetch', 'https://x.io', 12, 0, 7, ?)`,
+		sessionID, callID, seq, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeleteRemovesCodeCallRows(t *testing.T) {
+	d := openTestDB(t)
+	s := New(d)
+	ctx := context.Background()
+	sess, _ := s.Create(ctx, Session{Key: "telegram:1", Source: "telegram"})
+	other, _ := s.Create(ctx, Session{Key: "telegram:2", Source: "telegram"})
+	addCodeCall(t, d, sess.ID, "call_0", 1, 1000)
+	addCodeCall(t, d, sess.ID, "call_0", 2, 1001)
+	addCodeCall(t, d, other.ID, "call_0", 1, 1000)
+	if err := s.Delete(ctx, sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := rowCount(t, d, `SELECT count(*) FROM code_calls WHERE session_id = ?`, sess.ID); n != 0 {
+		t.Fatalf("Delete left %d code_calls rows", n)
+	}
+	if n := rowCount(t, d, `SELECT count(*) FROM code_calls WHERE session_id = ?`, other.ID); n != 1 {
+		t.Fatal("Delete must keep the code_calls rows of another session")
+	}
+}
+
+func TestPruneRemovesCodeCallRows(t *testing.T) {
+	d := openTestDB(t)
+	s := New(d)
+	day := 24 * time.Hour
+	old := agedSession(t, d, s, "cron", "telegram", 40*day)
+	chat := agedSession(t, d, s, "chat", "telegram", 400*day)
+	addCodeCall(t, d, old.ID, "call_0", 1, 1000)
+	addCodeCall(t, d, chat.ID, "call_0", 1, 1000)
+	got, err := s.PruneAutomatic(context.Background(), retNow.Add(-30*day))
+	if err != nil || len(got) != 1 || got[0] != old.ID {
+		t.Fatalf("pruned %v, want [%s]: %v", got, old.ID, err)
+	}
+	if n := rowCount(t, d, `SELECT count(*) FROM code_calls WHERE session_id = ?`, old.ID); n != 0 {
+		t.Fatalf("the prune left %d code_calls rows", n)
+	}
+	if n := rowCount(t, d, `SELECT count(*) FROM code_calls WHERE session_id = ?`, chat.ID); n != 1 {
+		t.Fatal("the prune must keep the code_calls rows of a chat session")
 	}
 }

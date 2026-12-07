@@ -320,3 +320,80 @@ func TestForkKeepsCacheWriteTokens(t *testing.T) {
 		t.Fatalf("fork user row: %+v", got[0].Meta.Usage)
 	}
 }
+
+// codeCallRow is one code_calls row with no id and no session.
+type codeCallRow struct {
+	call, tool, args  string
+	seq, bytes, isErr int
+	dur, at           int64
+}
+
+// codeCallRows returns the code_calls rows of the session in the order of seq.
+func codeCallRows(t *testing.T, s *Store, sessionID string) []codeCallRow {
+	t.Helper()
+	rows, err := s.db.QueryContext(context.Background(), `SELECT tool_call_id, tool, args_head, seq,
+		result_bytes, is_error, duration_ms, at FROM code_calls WHERE session_id = ? ORDER BY seq, id`, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []codeCallRow
+	for rows.Next() {
+		var r codeCallRow
+		if err := rows.Scan(&r.call, &r.tool, &r.args, &r.seq, &r.bytes, &r.isErr, &r.dur, &r.at); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestForkCopiesCodeCalls(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	s := New(d)
+	orig := seedSession(t, s, 2)
+	other := seedSession(t, s, 1)
+	for _, q := range []struct {
+		session, call, tool, args string
+		seq, isErr                int
+		at                        int64
+	}{
+		{orig.ID, "call_0", "web_fetch", "https://a.io", 1, 0, 1000},
+		{orig.ID, "call_0", "terminal", "ls -la", 2, 1, 1005},
+		{other.ID, "call_0", "read_file", "/tmp/x", 1, 0, 1000},
+	} {
+		if _, err := d.ExecContext(ctx, `INSERT INTO code_calls (session_id, tool_call_id, seq, tool, args_head,
+			result_bytes, is_error, duration_ms, at) VALUES (?, ?, ?, ?, ?, 42, ?, 9, ?)`,
+			q.session, q.call, q.seq, q.tool, q.args, q.isErr, q.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []codeCallRow{
+		{call: "call_0", tool: "web_fetch", args: "https://a.io", seq: 1, bytes: 42, isErr: 0, dur: 9, at: 1000},
+		{call: "call_0", tool: "terminal", args: "ls -la", seq: 2, bytes: 42, isErr: 1, dur: 9, at: 1005},
+	}
+	f, err := s.Fork(ctx, orig.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := codeCallRows(t, s, f.ID); !reflect.DeepEqual(got, want) {
+		t.Fatalf("fork rows %+v, want %+v (the copy keeps at)", got, want)
+	}
+	if got := codeCallRows(t, s, orig.ID); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the source keeps its rows: %+v", got)
+	}
+	if got := codeCallRows(t, s, other.ID); len(got) != 1 || got[0].tool != "read_file" {
+		t.Fatalf("another session keeps its rows: %+v", got)
+	}
+	into, err := s.ForkInto(ctx, orig.ID, "telegram:9", "telegram", "9", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := codeCallRows(t, s, into.ID); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ForkInto rows %+v, want %+v", got, want)
+	}
+}

@@ -12,9 +12,10 @@ import (
 var forkBeforeTx func()
 
 // Fork copies the session with the id into a new session with parent_id set to id. The
-// copy has all the messages in order and all the compaction rows, with their message ids
-// changed to the ids of the copies. An empty title gives "<old title> (fork)", or
-// "New session (fork)" when the old session has no title, so no title shows an id.
+// copy has all the messages in order, all the compaction rows, and all the script call rows.
+// The compaction rows get the message ids of the copies. An empty title gives
+// "<old title> (fork)", or "New session (fork)" when the old session has no title, so no
+// title shows an id.
 // All copies happen in one transaction, so a failure leaves no partial session.
 // The copies keep their old timestamps and their token counts. The compactor reads the
 // counts. The usage report does not count a copy, because the copy is older than the fork.
@@ -107,6 +108,15 @@ func (s *Store) fork(ctx context.Context, id, title string, set func(f *Session)
 		if newIDs[old], err = res.LastInsertId(); err != nil {
 			return nil, fmt.Errorf("sessions: fork %s: copy message %d: %w", id, old, err)
 		}
+	}
+
+	// One statement copies the script calls, so no rows stay open. The copies keep at, so the
+	// time windows of the readers still match the copied messages.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO code_calls (session_id, tool_call_id, seq, tool,
+		args_head, result_bytes, is_error, duration_ms, at)
+		SELECT ?, tool_call_id, seq, tool, args_head, result_bytes, is_error, duration_ms, at
+		FROM code_calls WHERE session_id = ?`, f.ID, id); err != nil {
+		return nil, fmt.Errorf("sessions: fork %s: copy the script calls: %w", id, err)
 	}
 
 	type compaction struct {

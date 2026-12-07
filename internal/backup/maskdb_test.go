@@ -304,6 +304,23 @@ func TestMaskDBMasksCronRuns(t *testing.T) {
 	}
 }
 
+func TestMaskDBMasksCodeCallArgs(t *testing.T) {
+	d := maskOpenDB(t)
+	maskExec(t, d, `INSERT INTO code_calls (session_id, tool_call_id, seq, tool, args_head, result_bytes,
+		is_error, duration_ms, at) VALUES ('s1', 'call_0', 1, 'terminal', ?, 3, 0, 4, 5)`,
+		"curl -H "+maskSecret+" https://x.io")
+	n, err := maskDB(context.Background(), d, map[string]string{maskSecret: "OPENAI_API_KEY"})
+	if err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	maskAssertNoCell(t, d, maskSecret)
+	var sid, call, tool string
+	if err := d.QueryRow(`SELECT session_id, tool_call_id, tool FROM code_calls`).Scan(&sid, &call, &tool); err != nil ||
+		sid != "s1" || call != "call_0" || tool != "terminal" {
+		t.Fatal("the state columns must stay unchanged:", sid, call, tool, err)
+	}
+}
+
 // A cell that holds only the JSON form of a value is masked too.
 func TestMaskDBJSONForm(t *testing.T) {
 	const pw = `pa"ss\word-123456`

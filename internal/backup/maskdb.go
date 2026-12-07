@@ -33,6 +33,7 @@ var freeTextColumns = map[string][]string{
 	"memory_blocks":      {"text"},
 	"memory_held":        {"op"},
 	"notices":            {"text"},
+	"code_calls":         {"args_head"},
 }
 
 // stateColumns lists every other TEXT column of the schema. maskDB never masks these columns.
@@ -67,6 +68,7 @@ var stateColumns = map[string][]string{
 	"dashboard_codes":    {"code_hash"},
 	"memory_edits":       {"stamp", "target", "dest", "action", "source", "session_id", "outside"},
 	"memory_blocks":      {"text_norm"},
+	"code_calls":         {"session_id", "tool_call_id", "tool"},
 	"memory_held":        {"stamp", "source", "session_id", "session_key", "sources", "state"},
 	"notices":            {"stamp", "session_key", "items", "state"},
 	"skill_reads":        {"name", "source", "session_id"},
