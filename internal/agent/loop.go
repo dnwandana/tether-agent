@@ -8,10 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
-	"os"
-	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -23,7 +19,6 @@ import (
 	"github.com/dnwandana/tether-agent/internal/ctxmgr"
 	"github.com/dnwandana/tether-agent/internal/db"
 	"github.com/dnwandana/tether-agent/internal/memory"
-	"github.com/dnwandana/tether-agent/internal/obs"
 	"github.com/dnwandana/tether-agent/internal/pricing"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/security"
@@ -126,12 +121,7 @@ func (t sinkTail) Start(read func() ([]byte, bool)) (stop func()) { return t.s.T
 
 // Agent runs the turns of all sessions. One Agent is shared by all channels.
 type Agent struct {
-	// Prov is the default provider.
-	Prov provider.Provider
-	// Providers holds every provider entry by name, for a session model override.
-	Providers map[string]provider.Provider
-	// Chains builds the chain of each session from the raw adapters. A nil Chains uses
-	// Prov and Providers, for the tests that build an Agent by hand.
+	// Chains builds the chain of each session from the raw adapters. It is required.
 	Chains *provider.Set
 	Tools  *tools.Registry
 	Store  *sessions.Store
@@ -186,6 +176,9 @@ type Agent struct {
 
 	// Checkpoints starts and ends the checkpoint turn of each run. Nil takes no checkpoint.
 	Checkpoints CheckpointTurns
+
+	// endTrace is a test hook. It gets the name of each end step of a turn when the step runs.
+	endTrace func(step string)
 
 	// ckEndMu guards ckEndRun and ckEndIdle.
 	ckEndMu sync.Mutex
@@ -257,7 +250,7 @@ type Turn struct {
 	// Mode is the /mode value of the scope of the turn, read one time at turn start.
 	// Read-only hides the denied tools in the prompt and starts no review.
 	Mode string
-	// Env is the tool context. Its Values map must stay the same for a session across turns.
+	// Env is the tool context. Its Session must stay the same for a session across turns.
 	Env  *tools.Env
 	Sink Sink
 	// System is the system prompt. When it is empty, RunTurn uses the frozen prompt of
@@ -375,6 +368,9 @@ type turnRun struct {
 	cacheKey    string
 	lastText    string
 	failures    failureTracker
+	policy      turnPolicy
+	// ckEnd ends the checkpoint turn. It is nil when the run owns no checkpoint turn.
+	ckEnd func(context.Context)
 }
 
 // RunTurn runs one user turn. It saves each message when the message is
@@ -390,65 +386,34 @@ func (a *Agent) RunTurn(ctx context.Context, t Turn) (res TurnResult, err error)
 	// A child turn runs in the context of a tool call of its parent. The notify function of
 	// the parent must not reach the calls of the child.
 	ctx = provider.WithNotify(ctx, nil)
-	if t.Member || t.Mode == security.ModeReadOnly {
-		ctx = WithNoReview(ctx)
-	}
 	run := &turnRun{t: t, res: &res}
 	defer func() {
 		// The turn returns the steer also after a cancel. The gateway applies the Hermes
 		// rule "a stop supersedes the steer", or keeps the text for a take-over.
 		res.PendingSteer = t.Steer.Drain()
 	}()
-	// A review can write the owner memory and the skills, so a member turn starts none.
-	if t.review == nil && !t.Member && t.Mode != security.ModeReadOnly {
-		defer func() {
-			counted := res
-			if err != nil {
-				counted.Final = ""
-			}
-			// The review runs in its own goroutine, so this does not block the turn.
-			a.MaybeStartReviews(context.WithoutCancel(ctx), t.Session, run.lastReq, counted, t.Notify, t.Card)
-		}()
-	}
 	a.turnSetup(ctx, run)
-	env := run.env
-	// One checkpoint turn covers the turn and its foreground children. The "after" snapshot
-	// runs also after an error or a stop. It runs in its own goroutine, so the answer and
-	// the next message do not wait for the git snapshots. The project lock of the
-	// checkpoint manager keeps it apart from a take, a prune, and a restore of the same
-	// project.
-	if end := a.beginCheckpointTurn(t, env); end != nil {
-		defer a.goCheckpointEnd(context.WithoutCancel(ctx), end)
+	if !run.policy.startReviews {
+		ctx = WithNoReview(ctx)
 	}
+	// The writes use a context without cancel, so a /stop does not lose a finished message.
+	run.dbCtx = context.WithoutCancel(ctx)
+	// endTurn runs before the steer drain above, also after a panic of a later step.
+	defer a.endTurn(ctx, run, &err)
+	env := run.env
+	// One checkpoint turn covers the turn and its foreground children.
+	a.beginCheckpointTurn(run)
 	for _, src := range t.Outside {
 		tools.MarkOutside(env, src, "")
 	}
 	tools.AddOutside(env, a.takeOutside(t.Session.Key))
-	defer func() { res.Outside = tools.Outside(env) }()
-	// The writes use a context without cancel, so a /stop does not lose a finished message.
-	dbCtx := context.WithoutCancel(ctx)
-	run.dbCtx = dbCtx
-	// With memory.notifications: verbose, a chat turn sends one change line with the memory
-	// edits of the turn. A held write sends its card. A skill change makes no chat line. The
-	// defer runs after the answer is saved.
-	if t.review == nil && t.Session.Kind == "chat" {
-		defer func() {
-			var refs []tools.EditRef
-			for _, ref := range tools.Edits(env) {
-				if ref.Kind != "skill" {
-					refs = append(refs, ref)
-				}
-			}
-			a.sendCard(dbCtx, t.Session.Key, callerChatTurn, refs, nil, run.heldCalls, tools.Outside(env), t.Card, t.Notify)
-		}()
-	}
 	a.turnTools(ctx, run)
 
 	// A restore note of /rollback goes into the saved user row, so the system prompt stays
 	// byte-stable and a later turn and a compaction see the note.
 	note := ""
-	if t.review == nil {
-		note = a.rollbackNote(dbCtx, t.Session.ID)
+	if run.policy.rollbackNote {
+		note = a.rollbackNote(run.dbCtx, t.Session.ID)
 	}
 	// The stored user message keeps only the image markers. The images go inline only to a
 	// vision model.
@@ -456,27 +421,23 @@ func (a *Agent) RunTurn(ctx context.Context, t Turn) (res TurnResult, err error)
 	content = note + content
 	ts := &turnState{sessionID: t.Session.ID, images: images, patched: map[int64]string{}}
 	run.ts = ts
-	if t.review != nil {
+	if run.policy.review {
 		ts.history = t.review.history
-	} else {
-		// ts.msgs holds only the messages of this turn, so a file of an earlier turn is
-		// never sent again.
-		defer func() { res.Media = turnMedia(ts.msgs) }()
 	}
 	// A message on a later day than the frozen prompt tells the model the date.
 	user := provider.Message{Role: provider.RoleUser, Content: NowPrefix(run.frozenAt, time.Now()) + content}
 	// The member flag keeps the words of a member out of the owner quote check.
-	if ts.userID, err = a.save(dbCtx, ts, user, sessions.MessageMeta{Outside: tools.Outside(env).Sources, Member: t.Member}); err != nil {
+	if ts.userID, err = a.save(run.dbCtx, ts, user, sessions.MessageMeta{Outside: tools.Outside(env).Sources, Member: t.Member}); err != nil {
 		return res, err
 	}
 	if note != "" {
-		a.clearRollbackNote(dbCtx, t.Session.ID)
+		a.clearRollbackNote(run.dbCtx, t.Session.ID)
 	}
 
 	// A review run sends the copy of the parent view, so it uses the cache key of the
 	// parent.
 	run.cacheKey = t.Session.ID
-	if t.review != nil && t.Session.ParentID != "" {
+	if run.policy.review && t.Session.ParentID != "" {
 		run.cacheKey = t.Session.ParentID
 	}
 	run.failures = failureTracker{limit: a.config().Agent.MaxSameToolFailures}
@@ -485,6 +446,57 @@ func (a *Agent) RunTurn(ctx context.Context, t Turn) (res TurnResult, err error)
 		if done, err := a.turnRound(ctx, run, round); done {
 			return res, err
 		}
+	}
+}
+
+// endTurn runs the end steps of a turn in a fixed order. Each step runs only when its setup ran.
+// It does not recover a panic, so the recovery of the gateway still logs it.
+func (a *Agent) endTurn(ctx context.Context, run *turnRun, errp *error) {
+	step := func(name string) {
+		if a.endTrace != nil {
+			a.endTrace(name)
+		}
+	}
+	if run.ts != nil && !run.policy.review {
+		step("media")
+		// ts.msgs holds only the messages of this turn, so a file of an earlier turn is
+		// never sent again.
+		run.res.Media = turnMedia(run.ts.msgs)
+	}
+	// With memory.notifications: verbose, a chat turn sends one change line with the memory
+	// edits of the turn. A held write sends its card. A skill change makes no chat line. The
+	// step runs after the answer is saved.
+	if run.env != nil && run.policy.chatCard {
+		step("card")
+		var refs []tools.EditRef
+		for _, ref := range tools.Edits(run.env) {
+			if ref.Kind != "skill" {
+				refs = append(refs, ref)
+			}
+		}
+		a.sendCard(run.dbCtx, run.t.Session.Key, callerChatTurn, refs, nil, run.heldCalls, tools.Outside(run.env), run.t.Card, run.t.Notify)
+	}
+	if run.env != nil {
+		step("outside")
+		run.res.Outside = tools.Outside(run.env)
+	}
+	// The "after" snapshot runs also after an error or a stop. It runs in its own goroutine,
+	// so the answer and the next message do not wait for the git snapshots. The project lock
+	// of the checkpoint manager keeps it apart from a take, a prune, and a restore of the
+	// same project.
+	if run.ckEnd != nil {
+		step("checkpoint")
+		a.goCheckpointEnd(context.WithoutCancel(ctx), run.ckEnd)
+	}
+	// A review can write the owner memory and the skills. A member turn has WithNoReview in ctx.
+	if run.env != nil {
+		step("reviews")
+		counted := *run.res
+		if *errp != nil {
+			counted.Final = ""
+		}
+		// The review runs in its own goroutine, so this does not block the turn.
+		a.MaybeStartReviews(context.WithoutCancel(ctx), run.t.Session, run.lastReq, counted, run.t.Notify, run.t.Card)
 	}
 }
 
@@ -548,304 +560,6 @@ func memoryUse(c provider.ToolCall) bool {
 		return true
 	}
 	return args.Action != "search" && args.Action != "read"
-}
-
-// View returns the model view of the session history, as the last turn sent it: the
-// observed group messages are in the block of the last addressed user message (withObserved).
-func (a *Agent) View(ctx context.Context, sessionID string) ([]provider.Message, error) {
-	stored, err := a.viewStored(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	return plain(withObserved(stored, lastAddressed(stored))), nil
-}
-
-func plain(stored []sessions.StoredMessage) []provider.Message {
-	out := make([]provider.Message, len(stored))
-	for i, m := range stored {
-		out[i] = m.Msg
-	}
-	return out
-}
-
-// viewStored returns the messages of the model view, with their stored ids. The latest
-// compaction replaces the messages that it covers with one summary message, which has id 0.
-// Meta.Observed is the only metadata that each message keeps. A tool call with no result
-// gets a synthetic result with id 0.
-func (a *Agent) viewStored(ctx context.Context, sessionID string) ([]sessions.StoredMessage, error) {
-	msgs, err := a.Store.Messages(ctx, sessionID)
-	if err != nil {
-		return nil, fmt.Errorf("agent: read the history: %w", err)
-	}
-	return a.viewOf(ctx, sessionID, msgs, nil)
-}
-
-// viewOf is viewStored with the stored messages of the session that the caller read. A
-// non-nil comps holds the latest compaction that the caller read, so viewOf does not read
-// it again. A nil comps makes viewOf read the latest compaction.
-func (a *Agent) viewOf(ctx context.Context, sessionID string, msgs []sessions.StoredMessage, comps *[]ctxmgr.Compaction) ([]sessions.StoredMessage, error) {
-	if comps == nil {
-		if a.compactionRead != nil {
-			a.compactionRead()
-		}
-		read, err := ctxmgr.LatestCompaction(ctx, a.DB, sessionID)
-		if err != nil {
-			return nil, fmt.Errorf("agent: read the history: %w", err)
-		}
-		comps = &read
-	}
-	if len(*comps) == 0 {
-		return repairToolCalls(msgs), nil
-	}
-	latest := (*comps)[len(*comps)-1]
-	observed := map[int64]bool{}
-	outside := map[int64][]string{}
-	for _, m := range msgs {
-		if m.Meta.Observed {
-			observed[m.ID] = true
-		}
-		outside[m.ID] = m.Meta.Outside
-	}
-	view := ctxmgr.BuildStoredView(msgs, *comps)
-	out := make([]sessions.StoredMessage, len(view))
-	for i, v := range view {
-		out[i] = sessions.StoredMessage{ID: v.ID, Msg: v.Msg, Meta: sessions.MessageMeta{Observed: observed[v.ID], Outside: outside[v.ID]}}
-		if v.ID == 0 && strings.HasPrefix(v.Msg.Content, ctxmgr.SummaryPrefix) {
-			out[i].Meta.Outside = ctxmgr.OutsideIn(msgs, latest.FromMessageID, latest.UptoMessageID)
-		}
-	}
-	return repairToolCalls(out), nil
-}
-
-// compact runs the compactor before a model call. did is true when the session was
-// compacted. When read is true, comps is the latest compaction of the session that the
-// check read. A failure does not stop the turn. After a compaction, the sink gets a notice
-// with the numbers when context.compact_notice is true. When automatic compaction stops,
-// the sink gets a warning. After the third failure in a row, the sink tells the user. In a
-// chat turn, the summary call sends the notices of the chain to sink.
-func (a *Agent) compact(ctx context.Context, t Turn, prov provider.Provider, sink Sink, stored []sessions.StoredMessage, fixed int) (did bool, comps []ctxmgr.Compaction, read bool) {
-	// A review run reads a copy of the parent view, so it does not compact.
-	if a.Compactor == nil || t.review != nil {
-		return false, nil, false
-	}
-	ctx = withNotices(ctx, liveNotices(t), sink)
-	res, comps, err := a.Compactor.MaybeStoredView(ctx, t.Session, prov, a.servedWindow(prov), false, stored, fixed)
-	did = res.Replaced > 0
-	switch {
-	case errors.Is(err, ctxmgr.ErrCompactionStopped):
-		// context.compact_notice does not stop this warning. The comps of the check are valid.
-		// A cap stop also wraps ErrCompactionStopped, so test it first.
-		limit := a.Compactor.IneffectiveLimit()
-		capStop := errors.Is(err, ctxmgr.ErrCompactionCapStopped)
-		var text string
-		switch {
-		case capStop && limit == 1:
-			text = NoteCompactionCapStoppedOne
-		case capStop:
-			text = fmt.Sprintf(NoteCompactionCapStopped, limit)
-		case limit == 1:
-			text = NoteCompactionStoppedOne
-		default:
-			text = fmt.Sprintf(NoteCompactionStopped, limit)
-		}
-		sink.Notice(text)
-		return false, comps, true
-	case errors.Is(err, ctxmgr.ErrCompactionFailed):
-		sink.Notice("⚠️ " + err.Error())
-	case err != nil:
-		a.logger().Warn("agent: cannot check the compaction", "session", t.Session.ID, "err", err.Error())
-	case did && a.config().Context.CompactNotice:
-		sink.Notice(fmt.Sprintf(NoteCompacted, res.Replaced, obs.HumanTokens(res.TokensBefore), obs.HumanTokens(res.TokensAfter)))
-	}
-	// After an error, the read can be absent. After a compaction, the new row makes the
-	// read old.
-	if err != nil || did {
-		return did, nil, false
-	}
-	return false, comps, true
-}
-
-// ErrNoCompactor is the error of CompactNow when the agent has no compactor.
-var ErrNoCompactor = errors.New("agent: compaction is not configured")
-
-// CompactNow compacts the session now, below the compaction trigger too (the /compact command). It
-// returns what the compaction did. The result is the zero value and the error is nil when
-// the session is too short to compact. A summary call that fails is an error.
-func (a *Agent) CompactNow(ctx context.Context, s *sessions.Session) (ctxmgr.Result, error) {
-	if a.Compactor == nil {
-		return ctxmgr.Result{}, ErrNoCompactor
-	}
-	stored, err := a.Store.Messages(ctx, s.ID)
-	if err != nil {
-		return ctxmgr.Result{}, fmt.Errorf("agent: read the history: %w", err)
-	}
-	view, err := a.viewOf(ctx, s.ID, stored, nil)
-	if err != nil {
-		return ctxmgr.Result{}, err
-	}
-	cfg := a.Compactor.Cfg
-	if _, _, ok := ctxmgr.SelectRange(plain(view), cfg.ProtectFirstN, cfg.ProtectLastN); !ok {
-		return ctxmgr.Result{}, nil
-	}
-	// The shape that the last turn of the session remembered gives the size of the system
-	// prompt and the tools. With no shape, for example after a restart, fixed is 0.
-	fixed := 0
-	if sh := a.Reviews.shape(s.ID); sh.haveShape {
-		fixed = ctxmgr.EstimateFixed(sh.system, sh.schemas)
-	}
-	prov := a.providerFor(s)
-	res, _, err := a.Compactor.MaybeStoredView(ctx, s, prov, a.servedWindow(prov), true, stored, fixed)
-	if err != nil {
-		return ctxmgr.Result{}, err
-	}
-	if res.Replaced == 0 {
-		// MaybeStoredView logs the cause of a failed summary call and returns no error for it.
-		return ctxmgr.Result{}, errors.New("agent: the compaction did not complete. The log has the cause")
-	}
-	return res, nil
-}
-
-// DefaultModel returns the model of the default provider and its context window. When the
-// provider has no model name, the model comes from the config entry of the provider.
-func (a *Agent) DefaultModel() (model string, contextWindow int) {
-	if a.Prov == nil {
-		return "", 0
-	}
-	model = a.Prov.Model()
-	if model == "" {
-		model = a.config().Providers[a.Prov.Name()].Model
-	}
-	return model, a.contextWindow(a.Prov)
-}
-
-// ModelState is the entry and the model that answer now for a session.
-type ModelState struct {
-	// Name is the entry that answers now. It is "" when the agent has no provider.
-	Name          string
-	Model         string
-	ContextWindow int
-	// Fallback.Active is false when the first entry of the chain answers.
-	Fallback provider.FallbackStatus
-}
-
-// CurrentModel returns the entry and the model that answer now for the chain of s. A nil
-// s gives the default chain. When the first entry is in its wait time, the result names
-// the served entry, its model, and its context window.
-func (a *Agent) CurrentModel(s *sessions.Session) ModelState {
-	if a.Chains != nil {
-		st := a.chainFor(s).FallbackStatus()
-		name, model := st.FirstName, st.PrimaryModel
-		if st.Active {
-			name, model = st.FallbackName, st.FallbackModel
-		}
-		if model == "" {
-			model = a.config().Providers[name].Model
-		}
-		return ModelState{Name: name, Model: model, ContextWindow: a.modelWindow(name, model), Fallback: st}
-	}
-	prov := a.providerFor(s)
-	if prov == nil {
-		return ModelState{}
-	}
-	name := a.providerEntry(s)
-	st, _ := provider.StatusOf(prov)
-	if !st.Active {
-		model := prov.Model()
-		if model == "" {
-			model = a.config().Providers[name].Model
-		}
-		return ModelState{Name: name, Model: model, ContextWindow: a.contextWindow(prov), Fallback: st}
-	}
-	var window int
-	if p, ok := a.Providers[st.FallbackName]; ok {
-		window = a.contextWindow(p)
-	} else {
-		window = a.modelWindow(st.FallbackName, st.FallbackModel)
-	}
-	return ModelState{Name: st.FallbackName, Model: st.FallbackModel, ContextWindow: window, Fallback: st}
-}
-
-// The sources of EffortState.Source.
-const (
-	EffortFromSession = "this session"
-	EffortFromConfig  = "from config"
-	EffortDefault     = "provider default"
-)
-
-// EffortState is the reasoning effort of a session for the first entry of its chain.
-type EffortState struct {
-	// Level is the effort level. "" is the provider default.
-	Level string
-	// Source is EffortFromSession, EffortFromConfig, or EffortDefault.
-	Source string
-	// Entry and Model name the first entry of the chain of the session and its model.
-	Entry, Model string
-	// Rejected is true when the entry and the model rejected a non-empty level. Then the
-	// calls send no effort, and the provider default applies.
-	Rejected bool
-}
-
-// EffortState returns the effort of the session s: the value of /effort, else the config
-// value of the first entry of its chain, else the provider default. A nil s gives the
-// default chain.
-func (a *Agent) EffortState(s *sessions.Session) EffortState {
-	var st EffortState
-	if a.Chains != nil {
-		c := a.chainFor(s)
-		st.Entry, st.Model = c.Name(), c.Model()
-	} else if p := a.providerFor(s); p != nil {
-		st.Entry, st.Model = a.providerEntry(s), p.Model()
-	}
-	pc := a.config().Providers[st.Entry]
-	if st.Model == "" {
-		st.Model = pc.Model
-	}
-	switch {
-	case s != nil && s.Effort != "":
-		st.Level, st.Source = s.Effort, EffortFromSession
-	case pc.Effort != "":
-		st.Level, st.Source = pc.Effort, EffortFromConfig
-	default:
-		st.Source = EffortDefault
-	}
-	if st.Level != "" && a.Chains != nil {
-		st.Rejected = a.Chains.Health.RejectsEffort(st.Entry, st.Model)
-	}
-	return st
-}
-
-// contextWindow returns the context window of the model of prov.
-func (a *Agent) contextWindow(prov provider.Provider) int {
-	return a.modelWindow(prov.Name(), prov.Model())
-}
-
-// servedWindow returns the context window of the entry that serves the calls of prov. When
-// the first entry of the chain is in its wait time, it is the window of the served entry,
-// as in CurrentModel.
-func (a *Agent) servedWindow(prov provider.Provider) int {
-	if st, ok := provider.StatusOf(prov); ok && st.Active {
-		return a.modelWindow(st.FallbackName, st.FallbackModel)
-	}
-	return a.contextWindow(prov)
-}
-
-// modelWindow returns the context window of model in the config entry name. An empty
-// model uses the model of the entry.
-func (a *Agent) modelWindow(name, model string) int {
-	pc := a.config().Providers[name]
-	if model != "" {
-		pc.Model = model
-	}
-	if a.Prices != nil {
-		return a.Prices.ContextWindow(name, pc)
-	}
-	if pc.ContextWindow > 0 {
-		return pc.ContextWindow
-	}
-	if w := a.config().Provider.DefaultContextWindow; w > 0 {
-		return w
-	}
-	return pricing.DefaultContextWindow
 }
 
 // steerStored delivers the pending steer text into the last tool message of the turn,
@@ -981,275 +695,6 @@ func (a *Agent) callSummary(ctx context.Context, prov provider.Provider, req pro
 	}
 }
 
-// meta returns the stored data of one model response. The row names the provider that
-// served the call, which can be the fallback of prov. The adapter stamps that provider on
-// the stream. With no stamp, the row names prov. The cost is stamped now, so a later price
-// change does not change the stored row.
-func (a *Agent) meta(prov provider.Provider, out provider.Result) sessions.MessageMeta {
-	m := sessions.MessageMeta{
-		Usage:        out.Usage,
-		Model:        prov.Model(),
-		Provider:     prov.Name(),
-		FinishReason: out.FinishReason,
-	}
-	if out.Provider != "" {
-		m.Provider, m.Model = out.Provider, out.Model
-	}
-	if a.Prices == nil {
-		return m
-	}
-	pc, ok := a.config().Providers[m.Provider]
-	if !ok {
-		return m
-	}
-	// A model override replaces the model of the entry, so the price is for that model.
-	if m.Model != "" {
-		pc.Model = m.Model
-	}
-	if usd, known := a.Prices.Cost(m.Provider, pc, out.Usage); known {
-		m.CostUSD = usd
-	}
-	return m
-}
-
-// Meta returns the stored data of one model response, with the cost. The goal judge uses
-// it for the rows of its hidden session.
-func (a *Agent) Meta(prov provider.Provider, out provider.Result) sessions.MessageMeta {
-	return a.meta(prov, out)
-}
-
-// bgLogTool is the tool name that handleTool gives to a read_file call of a background log.
-const bgLogTool = "read_file:bg-log"
-
-// handleTool returns bgLogTool for a read_file call of <SpillDir>/bg-<pid>.log, else the name
-// of the call.
-func (a *Agent) handleTool(c provider.ToolCall, env *tools.Env) string {
-	if c.Name != "read_file" || a.SpillDir == "" {
-		return c.Name
-	}
-	var args struct {
-		Path string `json:"path"`
-	}
-	if json.Unmarshal([]byte(c.Args), &args) != nil || args.Path == "" {
-		return c.Name
-	}
-	p := args.Path
-	switch {
-	case p == "~" || strings.HasPrefix(p, "~/"):
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return c.Name
-		}
-		p = filepath.Join(home, strings.TrimPrefix(p, "~"))
-	case !filepath.IsAbs(p):
-		if env == nil || env.WorkDir == "" {
-			return c.Name
-		}
-		p = filepath.Join(env.WorkDir, p)
-	}
-	p = filepath.Clean(p)
-	if filepath.Dir(p) != filepath.Clean(a.SpillDir) {
-		return c.Name
-	}
-	if bgLogName.MatchString(filepath.Base(p)) {
-		return bgLogTool
-	}
-	return c.Name
-}
-
-// bgLogName matches the file name of a background log.
-var bgLogName = regexp.MustCompile(`^bg-[0-9]+\.log$`)
-
-// toolText returns the stored text of one tool result. A terminal result and a background
-// log read get the handles of root first. Then the text is redacted and truncated. The text of an
-// outside result goes into the untrusted block last, so the spill note is inside the block and the
-// close tag is never cut. The note of Tether Agent follows the block.
-func (a *Agent) toolText(tool, root string, r tools.Result) string {
-	s := r.Text
-	if a.Handles != nil && (tool == "terminal" || tool == bgLogTool) {
-		s = a.Handles.Swap(root, s, a.Redactor)
-	}
-	s = a.Redactor.Redact(s)
-	max := a.config().Context.ToolOutputMaxChars
-	var out string
-	var err error
-	if r.Outside {
-		out, err = ctxmgr.TruncateNamed(s, max, a.SpillDir, tool)
-	} else {
-		out, err = ctxmgr.Truncate(s, max, a.SpillDir)
-	}
-	if err != nil {
-		a.logger().Warn("agent: cannot write the spill file; the tool output is cut without a copy",
-			"dir", a.SpillDir, "err", err.Error())
-		out = cutNoSpill(ctxmgr.SanitizeUTF8(s), max)
-	}
-	if r.Outside {
-		out = security.WrapUntrusted(tool, out)
-	}
-	if r.Note != "" {
-		out += "\n\n" + r.Note
-	}
-	return out
-}
-
-// cutNoSpill keeps the head (60%) and the tail (30%) of s when no spill file can be written.
-func cutNoSpill(s string, max int) string {
-	r := []rune(s)
-	head, tail := max*6/10, max*3/10
-	return string(r[:head]) + fmt.Sprintf("\n[… %d chars omitted. The full output could not be saved.]\n", len(r)-head-tail) +
-		string(r[len(r)-tail:])
-}
-
-// providerFor returns the provider of the session. ModelOverride is "name" or
-// "name:model", where name is a key of Providers. An unknown name uses the default. With
-// Chains, the result is the chain of the session.
-func (a *Agent) providerFor(s *sessions.Session) provider.Provider {
-	if a.Chains != nil {
-		return a.chainFor(s)
-	}
-	if s == nil || s.ModelOverride == "" {
-		return a.Prov
-	}
-	name, model, _ := strings.Cut(s.ModelOverride, ":")
-	p, ok := a.Providers[name]
-	if !ok || p == nil {
-		a.logger().Warn("agent: the model override names an unknown provider; the default provider is used",
-			"session", s.ID, "override", s.ModelOverride)
-		return a.Prov
-	}
-	if model == "" {
-		return p
-	}
-	return pinned{Provider: p, model: model}
-}
-
-// ProviderFor returns the provider of the session s, with its /model pin. The goal judge
-// uses it when goals.judge_provider is empty.
-func (a *Agent) ProviderFor(s *sessions.Session) provider.Provider {
-	return a.providerFor(s)
-}
-
-// chainFor returns the chain of the session s from Chains. A pin "name:model" puts name
-// first with model, then the default chain. No pin, a nil s, or an unknown name gives the
-// default chain. A chain keeps its state in the shared Health, so a new chain on each call
-// is cheap.
-func (a *Agent) chainFor(s *sessions.Session) *provider.Chain {
-	if s == nil || s.ModelOverride == "" {
-		return a.Chains.ChainFor("primary", "")
-	}
-	name, model, _ := strings.Cut(s.ModelOverride, ":")
-	if _, ok := a.Chains.Raw[name]; !ok {
-		a.logger().Warn("agent: the model override names an unknown provider; the default provider is used",
-			"session", s.ID, "override", s.ModelOverride)
-		return a.Chains.ChainFor("primary", "")
-	}
-	return a.Chains.ChainFor(name, model)
-}
-
-// providerEntry returns the name of the provider entry of the session: the name of the
-// model override when it names a known provider, else "primary".
-func (a *Agent) providerEntry(s *sessions.Session) string {
-	if s != nil && s.ModelOverride != "" {
-		name, _, _ := strings.Cut(s.ModelOverride, ":")
-		if a.Chains != nil {
-			if _, ok := a.Chains.Raw[name]; ok {
-				return name
-			}
-		} else if p, ok := a.Providers[name]; ok && p != nil {
-			return name
-		}
-	}
-	return "primary"
-}
-
-// visionInput applies the vision rule to the user message of a turn. It returns
-// the text to save and the images to send inline. Each image of the turn gets an
-// "[image: <path>]" marker in the text, so the transcript keeps only the paths.
-//   - The provider entry of the session has vision: true. The images of the turn and the
-//     files of the markers in text go inline.
-//   - Else no image goes inline, and the markers stay as text for view_image.
-//   - When no vision provider exists, each marker becomes NoVisionMarker.
-func (a *Agent) visionInput(s *sessions.Session, text string, images []provider.Image) (string, []provider.Image) {
-	cfg := a.config()
-	content := text
-	for _, img := range images {
-		marker := "[image]"
-		if img.Path != "" {
-			marker = "[image: " + img.Path + "]"
-		}
-		if img.Path == "" || !strings.Contains(content, marker) {
-			if content != "" {
-				content += "\n"
-			}
-			content += marker
-		}
-	}
-	if cfg.Providers[a.providerEntry(s)].Vision {
-		out := append([]provider.Image(nil), images...)
-		have := map[string]bool{}
-		for _, img := range images {
-			have[img.Path] = true
-		}
-		for _, p := range tools.ImagesFromMarkers(text) {
-			if have[p] {
-				continue
-			}
-			have[p] = true
-			if !inFolder(a.MediaInbox, p) {
-				a.logger().Debug("agent: an image marker is outside the media inbox, so it does not load", "path", p)
-				continue
-			}
-			img, err := tools.LoadImageFile(p, int64(cfg.Media.VisionMaxBytes))
-			if err != nil {
-				a.logger().Warn("agent: the image of a marker does not go inline", "path", p, "err", err.Error())
-				continue
-			}
-			out = append(out, img)
-		}
-		return content, out
-	}
-	if _, ok := tools.VisionProvider(cfg, a.Providers); !ok {
-		content = tools.ReplaceImageMarkers(content, tools.NoVisionMarker)
-	}
-	return content, nil
-}
-
-// inFolder reports whether the file p is inside the folder dir, after the
-// symbolic links of both paths are resolved.
-func inFolder(dir, p string) bool {
-	if dir == "" || !filepath.IsAbs(p) {
-		return false
-	}
-	real, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		real = filepath.Clean(dir)
-	}
-	target, err := filepath.EvalSymlinks(filepath.Clean(p))
-	if err != nil {
-		return false
-	}
-	rel, err := filepath.Rel(real, target)
-	if err != nil {
-		return false
-	}
-	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-// pinned is a provider entry with a model that replaces the model of the entry.
-type pinned struct {
-	provider.Provider
-	model string
-}
-
-func (p pinned) Model() string { return p.model }
-
-func (p pinned) Stream(ctx context.Context, req provider.Request) (<-chan provider.Event, error) {
-	if req.Model == "" {
-		req.Model = p.model
-	}
-	return p.Provider.Stream(ctx, req)
-}
-
 // memberDeny returns the refusal text for a call of a tool that a member cannot use.
 func memberDeny(visible map[string]bool) string {
 	names := make([]string, 0, len(visible))
@@ -1272,140 +717,19 @@ func (a *Agent) visible(t Turn) (map[string]bool, []provider.ToolSchema) {
 	return a.Tools.Visible(t.Toolsets, t.RemoveTools)
 }
 
-// queueOutside keeps f for the next turn of sessionKey. An empty key keeps nothing.
-func (a *Agent) queueOutside(sessionKey string, f tools.OutsideFacts) {
-	if sessionKey == "" {
-		return
-	}
-	a.outsideMu.Lock()
-	defer a.outsideMu.Unlock()
-	if a.pendingOutside == nil {
-		a.pendingOutside = map[string]tools.OutsideFacts{}
-	}
-	cur := a.pendingOutside[sessionKey]
-	cur.Sources = unionStrings(cur.Sources, f.Sources)
-	cur.Hosts = unionStrings(cur.Hosts, f.Hosts)
-	if len(f.ToolCounts) > 0 {
-		counts := make(map[string]int, len(cur.ToolCounts)+len(f.ToolCounts))
-		maps.Copy(counts, cur.ToolCounts)
-		for k, v := range f.ToolCounts {
-			counts[k] += v
-		}
-		cur.ToolCounts = counts
-	}
-	a.pendingOutside[sessionKey] = cur
-}
-
-// takeOutside returns and deletes the kept facts of sessionKey.
-func (a *Agent) takeOutside(sessionKey string) tools.OutsideFacts {
-	a.outsideMu.Lock()
-	defer a.outsideMu.Unlock()
-	f := a.pendingOutside[sessionKey]
-	delete(a.pendingOutside, sessionKey)
-	return f
-}
-
-// unionStrings returns a and b with no repeats. It keeps the order of first use.
-func unionStrings(a, b []string) []string {
-	out := append([]string(nil), a...)
-	for _, v := range b {
-		if !slices.Contains(out, v) {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
 // turnEnv returns the tool context of the turn.
 func (a *Agent) turnEnv(t Turn) *tools.Env {
 	env := t.Env
 	if env == nil {
-		env = &tools.Env{SessionID: t.Session.ID, SessionKey: t.Session.Key, Kind: t.Session.Kind, Channel: t.Session.Source, Member: t.Member}
-	}
-	if env.Values == nil {
-		env.Values = map[string]any{}
+		env = &tools.Env{
+			SessionID: t.Session.ID, SessionKey: t.Session.Key, Kind: t.Session.Kind, Channel: t.Session.Source, Member: t.Member,
+			Session: tools.NewSessionState(tools.TodoLimits{MaxItems: a.config().Todo.MaxItems, MaxChars: a.config().Todo.MaxItemChars}),
+		}
 	}
 	if env.Log == nil {
 		env.Log = a.logger()
 	}
 	return env
-}
-
-// checkpointLabelMax is the maximum number of runes of the task text in a checkpoint label.
-const checkpointLabelMax = 40
-
-// beginCheckpointTurn starts the checkpoint turn of t and puts its id into env. It returns
-// the function that ends the turn, or nil when the run owns no turn.
-func (a *Agent) beginCheckpointTurn(t Turn, env *tools.Env) func(ctx context.Context) {
-	if t.review != nil {
-		env.CheckpointTurn = ""
-		return nil
-	}
-	if t.Session.Kind == KindSubagent && env.CheckpointTurn != "" {
-		return nil
-	}
-	env.CheckpointTurn = ""
-	if a.Checkpoints == nil {
-		return nil
-	}
-	id := a.Checkpoints.BeginTurn(t.Session.ID, checkpointLabel(t))
-	if id == "" {
-		return nil
-	}
-	env.CheckpointTurn = id
-	return func(ctx context.Context) { a.Checkpoints.EndTurn(ctx, id) }
-}
-
-// goCheckpointEnd runs end in a new goroutine and counts it until it returns.
-func (a *Agent) goCheckpointEnd(ctx context.Context, end func(context.Context)) {
-	a.ckEndMu.Lock()
-	a.ckEndRun++
-	a.ckEndMu.Unlock()
-	go func() {
-		defer func() {
-			a.ckEndMu.Lock()
-			a.ckEndRun--
-			if a.ckEndRun == 0 && a.ckEndIdle != nil {
-				close(a.ckEndIdle)
-				a.ckEndIdle = nil
-			}
-			a.ckEndMu.Unlock()
-		}()
-		end(ctx)
-	}()
-}
-
-// WaitCheckpointEnds waits until the "after" snapshot of each returned turn ends, or until
-// timeout. It returns false at the timeout. Call it before the process exits, else the
-// last snapshot can stop half done.
-func (a *Agent) WaitCheckpointEnds(timeout time.Duration) bool {
-	a.ckEndMu.Lock()
-	if a.ckEndRun == 0 {
-		a.ckEndMu.Unlock()
-		return true
-	}
-	if a.ckEndIdle == nil {
-		a.ckEndIdle = make(chan struct{})
-	}
-	idle := a.ckEndIdle
-	a.ckEndMu.Unlock()
-	t := time.NewTimer(timeout)
-	defer t.Stop()
-	select {
-	case <-idle:
-		return true
-	case <-t.C:
-		return false
-	}
-}
-
-// checkpointLabel returns the label of the checkpoint turn of t: the owner words of the
-// user text, or "subagent: " and the task text for a child.
-func checkpointLabel(t Turn) string {
-	if t.Session.Kind == KindSubagent {
-		return "subagent: " + capRunes(oneLine(t.UserText), checkpointLabelMax)
-	}
-	return capRunes(oneLine(OwnerWords(t.UserText)), checkpointLabelMax)
 }
 
 // defaultConfig is the config of an Agent with no Cfg. The value is made once and shared.

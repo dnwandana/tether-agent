@@ -59,7 +59,7 @@ func (a *App) dashboardRoutes(ch *dashboard.Channel, f DashboardFuncs) []dashboa
 		jobs.Tool = t.Run
 	}
 
-	usage := dashboard.UsageDeps{DB: a.DB, Sessions: a.Store, Cron: a.Cron, Cfg: a.Cfg, Now: now, Redact: redact}
+	usage := dashboard.UsageDeps{DB: a.DB, Sessions: a.Store, Cron: a.Cron, Cfg: a.Cfg, Now: now, Redact: redact, Log: a.Log}
 	if a.Prices != nil {
 		usage.ContextWindow = a.Prices.ContextWindow
 	}
@@ -96,6 +96,7 @@ func (a *App) dashboardRoutes(ch *dashboard.Channel, f DashboardFuncs) []dashboa
 		Version:     a.bootVersion(),
 		DotEnv:      func() (map[string]string, error) { return a.DotEnv.Snapshot(), nil },
 		Redact:      redact,
+		Log:         a.Log,
 		Tasks:       tasks,
 		UpdateCheck: f.UpdateCheck,
 		UpdateRun:   f.UpdateRun,
@@ -104,7 +105,10 @@ func (a *App) dashboardRoutes(ch *dashboard.Channel, f DashboardFuncs) []dashboa
 	sec := dashboard.NewSecurityAPI(a.Gate, a.secretsDeps(), a.bootSecurityFixed(), devices, now)
 	sec.ChatTitle = a.bootChatTitle
 	sec.Redact = redact
+	sec.Log = a.Log
 
+	skillsAPI := dashboard.NewSkillsAPI(a.DataDir, a.Cfg, ch.Cards(), tasks, dashboard.CronSkillUsers(a.Cron), redact, appSkillInfo{a: a})
+	skillsAPI.Log = a.Log
 	routes := []dashboard.Routes{
 		dashboard.NewBootstrap(dashboard.BootstrapDeps{
 			Commands: a.bootCommands, Skills: a.bootSkills, Version: a.bootVersion(),
@@ -119,11 +123,11 @@ func (a *App) dashboardRoutes(ch *dashboard.Channel, f DashboardFuncs) []dashboa
 		dashboard.NewJobsAPI(jobs),
 		dashboard.NewGoalsAPI(&goals.Store{DB: a.DB}, a.Store, redact, now),
 		sec,
-		dashboard.NewSkillsAPI(a.DataDir, a.Cfg, ch.Cards(), tasks, dashboard.CronSkillUsers(a.Cron), redact, appSkillInfo{a: a}),
+		skillsAPI,
 		dashboard.NewUsageAPI(usage),
 		dashboard.NewSystemAPI(sys, tasks, redact),
 		dashboard.NewOpsAPI(ops),
-		dashboard.NewAccessAPI(f.Pairing, f.SetupState),
+		dashboard.NewAccessAPI(f.Pairing, f.SetupState, redact, a.Log),
 	}
 	if a.Memory != nil {
 		routes = append(routes, dashboard.NewMemoryAPI(a.Memory, redact))
@@ -222,7 +226,7 @@ func (a *App) bootChatTitle(chatID, threadID string) (chat, topic string, ok boo
 	if err != nil {
 		thread = 0
 	}
-	return a.titles.names(context.Background(), id, thread)
+	return a.titles.Names(context.Background(), id, thread)
 }
 
 // bootSecurityFixed builds the view-only lists of the Security page from the running config.

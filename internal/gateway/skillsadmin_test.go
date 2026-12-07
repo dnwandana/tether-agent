@@ -10,8 +10,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/skills"
 )
+
+// curatorTestConfig returns the default curator config with the curator on, so a test
+// curator has no zero limit.
+func curatorTestConfig() config.CuratorConfig {
+	cfg := config.Default().Skills.Curator
+	cfg.Enabled = true
+	return cfg
+}
 
 func TestCuratorCardText(t *testing.T) {
 	got := CuratorCardText(skills.CuratorReport{
@@ -140,7 +149,8 @@ func newSAEnv(t *testing.T, interactive bool) *saEnv {
 		e.c, e.sent = c, &sent
 	}
 	e.c.Deps.Learn = &LearnDeps{
-		Curator:     &skills.Curator{Dir: e.dir, Store: e.store, Now: func() time.Time { return saNow }},
+		Curator: &skills.Curator{Dir: e.dir, Store: e.store, Cfg: curatorTestConfig(),
+			Now: func() time.Time { return saNow }},
 		Skills:      &skills.Manager{Dir: e.dir, Copies: e.copies},
 		Copies:      e.copies,
 		RefreshMenu: func(context.Context) { e.refresh++ },

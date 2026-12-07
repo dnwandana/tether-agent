@@ -21,7 +21,7 @@ func TestSaveSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { a.Close(); security.SetBoundSecretNames(nil) })
+	t.Cleanup(func() { a.Close(); security.ResetPolicy() })
 	if err := a.DB.KVSet(ctx, "secret_check:PYPI_TOKEN", "1763469060000"); err != nil {
 		t.Fatal(err)
 	}
@@ -80,14 +80,14 @@ func TestSecretsHasValueSeesSetupSave(t *testing.T) {
 // /secrets set from the dashboard opens a secret card. The answer saves the value.
 func TestStartSecretDashboardCard(t *testing.T) {
 	a := gatewayApp(t, "", dashOn+"exec_secrets:\n  PYPI_TOKEN:\n    commands: [\"twine upload\"]\n")
-	t.Cleanup(func() { security.SetBoundSecretNames(nil) })
+	t.Cleanup(security.ResetPolicy)
 	ch, err := a.AddDashboard(ctx, DashboardFuncs{})
 	if err != nil || ch == nil {
 		t.Fatal(ch, err)
 	}
 	ch.SetTurnContext(ctx)
 	sess := &sessions.Session{ID: "s1", Key: dashboard.SessionKey, Source: "dashboard", ChatID: dashboard.OwnerChatID}
-	c := &gateway.CommandCtx{Key: dashboard.SessionKey, Owner: true, Session: sess}
+	c := &gateway.CommandCtx{Source: "dashboard", Key: dashboard.SessionKey, Owner: true, Session: sess}
 	if err := a.startSecret(ctx, c, "PYPI_TOKEN"); err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestStartSecretDashboardCard(t *testing.T) {
 // With no dashboard channel, a dashboard key gets the error of every channel with no card.
 func TestStartSecretDashboardOff(t *testing.T) {
 	a := gatewayApp(t, "", "")
-	c := &gateway.CommandCtx{Key: "dashboard:owner", Owner: true,
+	c := &gateway.CommandCtx{Source: "dashboard", Key: "dashboard:owner", Owner: true,
 		Session: &sessions.Session{ID: "s1", Key: "dashboard:owner", Source: "dashboard", ChatID: "owner"}}
 	if err := a.startSecret(ctx, c, "PYPI_TOKEN"); err == nil || err.Error() != "no channel can ask for the value" {
 		t.Fatal(err)

@@ -2,9 +2,10 @@ package sessions
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"time"
+
+	"github.com/dnwandana/tether-agent/internal/db"
 )
 
 // forkBeforeTx runs just before Fork starts its transaction. Tests set it to write in
@@ -88,7 +89,7 @@ func (s *Store) fork(ctx context.Context, id, title string, set func(f *Session)
 
 	// Read all the ids first: the connection pool has one connection, so the rows must
 	// close before the next statement.
-	ids, err := queryIDs(ctx, tx, `SELECT id FROM messages WHERE session_id = ? ORDER BY id`, id)
+	ids, err := db.Column[int64](ctx, tx, `SELECT id FROM messages WHERE session_id = ? ORDER BY id`, id)
 	if err != nil {
 		return nil, fmt.Errorf("sessions: fork %s: %w", id, err)
 	}
@@ -152,27 +153,4 @@ func (s *Store) fork(ctx context.Context, id, title string, set func(f *Session)
 		return nil, fmt.Errorf("sessions: fork %s: %w", id, err)
 	}
 	return &f, nil
-}
-
-// querier is a *sql.Tx or a *sql.DB.
-type querier interface {
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-}
-
-// queryIDs returns the int64 column of each row of the query.
-func queryIDs(ctx context.Context, q querier, query string, args ...any) ([]int64, error) {
-	rows, err := q.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
-	}
-	return out, rows.Err()
 }

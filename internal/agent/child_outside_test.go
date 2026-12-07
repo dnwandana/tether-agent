@@ -12,11 +12,11 @@ import (
 
 func TestChildEnvCopiesRunFields(t *testing.T) {
 	parent := &tools.Env{SessionID: "p1", Kind: "cron", UserID: "5", JobName: "n", JobPurpose: "p", DraftOnly: true}
-	child := childEnv(parent, &sessions.Session{ID: "c1", Kind: KindSubagent})
+	child := childEnv(parent, &sessions.Session{ID: "c1", Kind: KindSubagent}, tools.TodoLimits{})
 	if child.UserID != "5" || child.JobName != "n" || child.JobPurpose != "p" || !child.DraftOnly || child.RootSessionID != "p1" {
 		t.Fatalf("%+v", child)
 	}
-	grand := childEnv(child, &sessions.Session{ID: "c2", Kind: KindSubagent})
+	grand := childEnv(child, &sessions.Session{ID: "c2", Kind: KindSubagent}, tools.TodoLimits{})
 	if grand.RootSessionID != "p1" || !grand.DraftOnly {
 		t.Fatalf("%+v", grand)
 	}
@@ -26,7 +26,7 @@ func TestChildInheritsAndReturnsSources(t *testing.T) {
 	rec := newNamed("rec", tools.SetFile)
 	fp := scripted(toolCalls(tc("c1", "rec", `{}`), tc("c2", "web_search", `{}`)), text("done"))
 	a, parent := newAgent(t, fp, rec, newNamed("web_search", tools.SetWeb))
-	parentEnv := &tools.Env{SessionID: parent.ID, SessionKey: parent.Key, Values: map[string]any{}}
+	parentEnv := &tools.Env{SessionID: parent.ID, SessionKey: parent.Key}
 	tools.MarkOutside(parentEnv, "web_fetch", "pastebin.com")
 	r := a.RunChild(ctx, ChildSpec{Goal: "x", ParentSession: parent, ParentToolsets: all(), Name: "1/1", ParentEnv: parentEnv})
 	if r.Status != ChildOK {
@@ -52,12 +52,12 @@ func TestBackgroundChildQueuesSources(t *testing.T) {
 	q := &enqueued{}
 	dl.Batches.Enqueue = q.fn
 	parent, _ := a.Store.Create(ctx, sessionsFor("telegram:dm:1"))
-	env := &tools.Env{SessionID: parent.ID, SessionKey: parent.Key, Values: map[string]any{}}
+	env := &tools.Env{SessionID: parent.ID, SessionKey: parent.Key}
 	if _, err := dl.StartBackground(ctx, env, []tools.ChildSpecLite{{Goal: "a", ParentEnv: env}}); err != nil {
 		t.Fatal(err)
 	}
 	waitUntil(t, func() bool { return len(q.list()) == 1 })
-	turnEnv := &tools.Env{SessionID: parent.ID, SessionKey: parent.Key, Values: map[string]any{}}
+	turnEnv := &tools.Env{SessionID: parent.ID, SessionKey: parent.Key}
 	res, err := a.RunTurn(ctx, Turn{Session: parent, UserText: "[Background delegation finished]", Toolsets: all(), Env: turnEnv})
 	if err != nil || !reflect.DeepEqual(res.Outside.Sources, []string{"web_fetch"}) {
 		t.Fatalf("%+v %v", res.Outside, err)

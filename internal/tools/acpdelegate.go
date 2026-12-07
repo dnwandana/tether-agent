@@ -185,20 +185,18 @@ func (t *acpDelegateTool) hooks(agent string, env *Env) acp.Hooks {
 	// The bridge refuses the same paths as the write_file tool.
 	home, _ := os.UserHomeDir()
 	h.Protected = security.ProtectedPaths(env.DataDir, home)
-	if af, ok := env.Gate.(ACPFloor); ok {
-		h.Floor = func(command string) (string, error) { return af.ACPFloor(env, command) }
-	}
+	g := GateOf(env)
+	h.Floor = func(command string) (string, error) { return g.ACPFloor(env, command) }
 	if env.Progress != nil {
 		progress := env.Progress
 		h.Progress = func(kind, title string) { progress(0, agent, kind, title) }
 	}
-	pa, _ := env.Gate.(PermissionAsker)
 	h.Approve = func(ctx context.Context, req security.ApprovalRequest) (security.Scope, error) {
-		// With no PermissionAsker, a deny makes the bridge select the reject option.
-		if pa == nil {
+		// With no gate, a deny makes the bridge select the reject option.
+		if env.Gate == nil {
 			return security.ScopeDeny, nil
 		}
-		return pa.AskPermission(ctx, env, req)
+		return g.AskPermission(ctx, env, req)
 	}
 	if env.Ask != nil {
 		asker := env.Ask

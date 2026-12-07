@@ -45,7 +45,7 @@ func TestTurnEnvTailOnlyForTailSink(t *testing.T) {
 		probe := newNamed("probe", tools.SetTerminal)
 		a, sess := newAgent(t, scripted(toolCalls(tc("c1", "probe", `{}`)), text("done")), probe)
 		// An env from the caller with an old tail must not keep it for a sink with no tail.
-		env := &tools.Env{SessionID: sess.ID, SessionKey: sess.Key, Values: map[string]any{}, Tail: staleTail{}}
+		env := &tools.Env{SessionID: sess.ID, SessionKey: sess.Key, Tail: staleTail{}}
 		if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "go", Toolsets: all(), Sink: c.sink, Env: env, System: "SYS"}); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
@@ -69,7 +69,7 @@ func TestTurnEnvTailOnlyForTailSink(t *testing.T) {
 func TestChildEnvCopiesChildTimeNotTail(t *testing.T) {
 	ct := tools.ChildTimeFunc(func(uint64, string) func() { return func() {} })
 	parent := &tools.Env{SessionID: "p", Tail: staleTail{}, ChildTime: ct}
-	child := childEnv(parent, &sessions.Session{ID: "c1", Kind: KindSubagent})
+	child := childEnv(parent, &sessions.Session{ID: "c1", Kind: KindSubagent}, tools.TodoLimits{})
 	if child.Tail != nil {
 		t.Fatal("a child run shows no output tail")
 	}

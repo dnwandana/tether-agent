@@ -51,7 +51,7 @@ func recordTurnOwners(g *Gateway) func() []bool {
 	var mu sync.Mutex
 	var envs []*tools.Env
 	g.Deps.NewTurnEnv = func(sess *sessions.Session, _ string, _ string) *tools.Env {
-		env := &tools.Env{SessionID: sess.ID, SessionKey: sess.Key, Values: map[string]any{}}
+		env := &tools.Env{SessionID: sess.ID, SessionKey: sess.Key}
 		mu.Lock()
 		envs = append(envs, env)
 		mu.Unlock()
@@ -89,7 +89,7 @@ func memberTurn(t *testing.T, in TurnInput) (*tools.Env, []string) {
 	d.Agent.Tools.Register(webProbe{})
 	var env *tools.Env
 	d.NewEnv = func(s *sessions.Session, _ string) *tools.Env {
-		env = &tools.Env{SessionID: s.ID, SessionKey: s.Key, Values: map[string]any{}}
+		env = &tools.Env{SessionID: s.ID, SessionKey: s.Key}
 		return env
 	}
 	sess, err := d.Store.Create(ctx, sessions.Session{Key: "telegram:group:-100", Source: "telegram"})
@@ -168,7 +168,7 @@ func TestCLITurnIsOwner(t *testing.T) {
 	d := testDeps(t, &fakeProv{})
 	var env *tools.Env
 	d.NewEnv = func(s *sessions.Session, _ string) *tools.Env {
-		env = &tools.Env{SessionID: s.ID, SessionKey: s.Key, Values: map[string]any{}}
+		env = &tools.Env{SessionID: s.ID, SessionKey: s.Key}
 		return env
 	}
 	c := &CLI{Deps: d, Key: "cli:test"}
@@ -328,7 +328,7 @@ func TestEnqueueOwnerFlag(t *testing.T) {
 	if !g.Wait(5 * time.Second) {
 		t.Fatal("the turns did not end")
 	}
-	if err := g.Enqueue(ctx, "k", "batch result"); err != nil {
+	if err := g.EnqueueAs(ctx, "k", "batch result", true); err != nil {
 		t.Fatal(err)
 	}
 	if !g.Wait(5 * time.Second) {
@@ -364,7 +364,7 @@ func TestGoalTurnIsOwnerTurn(t *testing.T) {
 	}
 	g.mu.Lock()
 	q := g.key("k").queue
-	ok := len(q) > 0 && q[len(q)-1].goalTurn && q[len(q)-1].in.Owner
+	ok := len(q) > 0 && q[len(q)-1].isGoal() && q[len(q)-1].in.Owner
 	g.mu.Unlock()
 	if !ok {
 		t.Fatal("the queued goal turn is not an owner turn")

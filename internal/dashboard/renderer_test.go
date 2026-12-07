@@ -59,8 +59,8 @@ func toolView(t *testing.T, e sseEvent, name string) ToolView {
 
 func TestRendererDeltaRedaction(t *testing.T) {
 	r, turn, ev, costs := rendererFixture(t)
-	r.(gateway.SessionRenderer).SetSession("s1")
-	r.(gateway.TurnContextRenderer).TurnContext(context.Background())
+	r.SetSession("s1")
+	r.TurnContext(context.Background())
 	r.Delta("key Zq7L")
 	r.Delta("m4Np9Rt2Vx8K ok")
 	if v := turn.View(); v == nil || !v.Running || v.Text != "key «API_KEY» ok" {
@@ -103,7 +103,7 @@ func TestRendererDeltaRedaction(t *testing.T) {
 
 func TestRendererToolLines(t *testing.T) {
 	r, turn, ev, _ := rendererFixture(t)
-	r.(gateway.TurnContextRenderer).TurnContext(context.Background())
+	r.TurnContext(context.Background())
 	d := r.(agent.ToolDetailSink)
 	d.ToolCall("c1", "terminal", json.RawMessage(`{"command":"echo `+testSecret+`"}`))
 	r.ToolStart("terminal", "echo "+testSecret)
@@ -172,7 +172,7 @@ func TestRendererAcks(t *testing.T) {
 	if turn.View() != nil {
 		t.Fatal("a command reply must not start a turn")
 	}
-	hd := r.(gateway.HandleRenderer).AckReplyHandle(gateway.Reply{Text: "⏳ Queued"})
+	hd := r.AckReplyHandle(gateway.Reply{Text: "⏳ Queued"})
 	var busy AckView
 	_ = json.Unmarshal(nextEvent(t, ev).Data, &busy)
 	if busy.Kind != "busy" || busy.Text != "⏳ Queued" || hd.MsgID() == 0 {
@@ -190,7 +190,7 @@ func TestRendererAcks(t *testing.T) {
 
 func TestRendererPlanGoalNotice(t *testing.T) {
 	r, turn, ev, _ := rendererFixture(t)
-	r.(gateway.TurnContextRenderer).TurnContext(context.Background())
+	r.TurnContext(context.Background())
 	r.(agent.PlanSink).Plan(nil, []tools.TodoItem{
 		{ID: "1", Content: "Read " + testSecret, Status: "in_progress"},
 		{ID: "2", Content: "Sub", Status: "pending", Parent: "1"},
@@ -206,7 +206,7 @@ func TestRendererPlanGoalNotice(t *testing.T) {
 	if v := turn.View(); len(v.Plan) != 2 || v.Plan[1] != want[1] {
 		t.Fatalf("%+v", v.Plan)
 	}
-	r.(gateway.GoalLineRenderer).GoalLine("↻ Goal 8/20: reason")
+	r.GoalLine("↻ Goal 8/20: reason")
 	if e := nextEvent(t, ev); e.Name != "goal" || string(e.Data) != `{"line":"↻ Goal 8/20: reason"}` {
 		t.Fatalf("%s %s", e.Name, e.Data)
 	}
@@ -231,7 +231,7 @@ func TestRendererDoneTexts(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r, _, ev, _ := rendererFixture(t)
-			r.(gateway.TurnContextRenderer).TurnContext(context.Background())
+			r.TurnContext(context.Background())
 			r.Done(c.final, c.err)
 			e := nextEvent(t, ev)
 			if c.wantDelta != "" {
@@ -257,7 +257,7 @@ func TestTurnStateQueue(t *testing.T) {
 	r := NewRenderer(RendererDeps{Hub: NewHub(1 << 10), Turn: ts, Redact: func(s string) string { return s },
 		Partial:  func(string) int { return 0 },
 		TurnCost: func(context.Context, string, time.Time) (CostView, error) { return CostView{}, nil }})
-	r.(gateway.TurnContextRenderer).TurnContext(context.Background())
+	r.TurnContext(context.Background())
 	v := ts.View()
 	if v == nil || len(v.Queue) != 1 || v.Queue[0].Preview != "hello" {
 		t.Fatalf("%+v", v)
@@ -281,7 +281,7 @@ func TestRendererDoneRewrite(t *testing.T) {
 			return "rewritten:" + s, []FileRef{{ID: "f1", Name: "a.png", Kind: "image"}}
 		},
 		Context: func(context.Context, string) *ContextView { return &ContextView{Tokens: 5, Window: 10} }})
-	r.(gateway.TurnContextRenderer).TurnContext(context.Background())
+	r.TurnContext(context.Background())
 	r.Done("MEDIA:/x/a.png", nil)
 	if e := nextEvent(t, ev); e.Name != "delta" || !strings.Contains(string(e.Data), "rewritten:MEDIA:/x/a.png") {
 		t.Fatalf("%s %s", e.Name, e.Data)

@@ -103,3 +103,15 @@ func TestFallbackPartsFindsHumanOnlyLine(t *testing.T) {
 		t.Fatal(pattern, line, more)
 	}
 }
+
+func TestCutRunesKeepsEllipsisRule(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		n    int
+		want string
+	}{{"abcdef", 4, "abc…"}, {"abcd", 4, "abcd"}, {"ééééé", 3, "éé…"}} {
+		if got := cutRunes(c.in, c.n); got != c.want {
+			t.Errorf("cutRunes(%q, %d) = %q, want %q", c.in, c.n, got, c.want)
+		}
+	}
+}

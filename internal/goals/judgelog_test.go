@@ -19,7 +19,7 @@ func TestJudgeLogRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := &JudgeLog{Sessions: store, Meta: func(p provider.Provider, out provider.Result) sessions.MessageMeta {
-		return sessions.MessageMeta{Usage: out.Usage, Model: p.Model(), Provider: p.Name(), FinishReason: out.FinishReason, CostUSD: 0.002}
+		return sessions.MessageMeta{Usage: out.Usage, Model: p.Model(), Provider: p.Name(), FinishReason: out.FinishReason, CostUSD: new(0.002)}
 	}}
 	st := State{Goal: "Fix the flaky cron test", Status: StatusActive}
 	out := provider.Result{Text: `{"verdict": "continue", "reason": "not verified"}`, FinishReason: "stop",
@@ -51,7 +51,7 @@ func TestJudgeLogRecord(t *testing.T) {
 	}
 	a := ms[1]
 	if a.Msg.Role != provider.RoleAssistant || a.Msg.Content != out.Text || a.Meta.Model != "fake-model" ||
-		a.Meta.Provider != "fake" || a.Meta.Usage.OutputTokens != 40 || a.Meta.CostUSD != 0.002 {
+		a.Meta.Provider != "fake" || a.Meta.Usage.OutputTokens != 40 || a.Meta.CostUSD == nil || *a.Meta.CostUSD != 0.002 {
 		t.Fatalf("%+v", a)
 	}
 	rows, _, err := obs.UsageReport(ctx, d, time.Time{}, goal.ID)

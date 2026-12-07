@@ -29,7 +29,7 @@ func TestSkillSecretNeedsEnvPassthrough(t *testing.T) {
 	}
 	// A skill_view of the skill adds no name.
 	view := tools.SkillViewTool{Catalog: &tools.SkillCatalog{Dir: dir}}
-	env := &tools.Env{Values: map[string]any{}}
+	env := &tools.Env{}
 	if _, err := view.Run(context.Background(), json.RawMessage(`{"name":"cloud"}`), env); err != nil {
 		t.Fatal(err)
 	}

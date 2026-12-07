@@ -12,7 +12,7 @@ import (
 func TestTurnOutsideIsForOneTurn(t *testing.T) {
 	fp := scripted(toolCalls(tc("c1", "web_fetch", `{}`)), text("done"), text("again"))
 	a, sess := newAgent(t, fp, newNamed("web_fetch", tools.SetWeb))
-	env := &tools.Env{SessionID: sess.ID, SessionKey: sess.Key, Values: map[string]any{}}
+	env := &tools.Env{SessionID: sess.ID, SessionKey: sess.Key}
 	res, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "x", Toolsets: all(), Env: env})
 	if err != nil {
 		t.Fatal(err)
@@ -30,7 +30,7 @@ func TestTurnOutsideStartsWithTurnSources(t *testing.T) {
 	rec := newNamed("rec", tools.SetFile)
 	fp := scripted(toolCalls(tc("c1", "rec", `{}`)), text("done"))
 	a, sess := newAgent(t, fp, rec)
-	env := &tools.Env{SessionID: sess.ID, SessionKey: sess.Key, Values: map[string]any{}}
+	env := &tools.Env{SessionID: sess.ID, SessionKey: sess.Key}
 	res, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "x", Toolsets: all(), Env: env, Outside: []string{"browser_navigate"}})
 	if err != nil {
 		t.Fatal(err)
@@ -49,7 +49,7 @@ func TestTurnOutsideTakesQueuedFacts(t *testing.T) {
 	a.queueOutside(sess.Key, tools.OutsideFacts{Sources: []string{"web_search"}, Hosts: []string{"x.io"}})
 	a.queueOutside(sess.Key, tools.OutsideFacts{Sources: []string{"mcp_gh_search"}})
 	a.queueOutside("", tools.OutsideFacts{Sources: []string{"web_fetch"}})
-	env := &tools.Env{SessionID: sess.ID, SessionKey: sess.Key, Values: map[string]any{}}
+	env := &tools.Env{SessionID: sess.ID, SessionKey: sess.Key}
 	res, _ := a.RunTurn(ctx, Turn{Session: sess, UserText: "x", Toolsets: all(), Env: env})
 	if !reflect.DeepEqual(res.Outside.Sources, []string{"mcp_gh_search", "web_search"}) || !reflect.DeepEqual(res.Outside.Hosts, []string{"x.io"}) {
 		t.Fatalf("%+v", res.Outside)
@@ -63,7 +63,7 @@ func TestTurnOutsideTakesQueuedFacts(t *testing.T) {
 func TestTurnOutsideAfterCancel(t *testing.T) {
 	fp := scripted(toolCalls(tc("c1", "web_fetch", `{}`)), step{text: "half", stall: true})
 	a, sess := newAgent(t, fp, newNamed("web_fetch", tools.SetWeb))
-	env := &tools.Env{SessionID: sess.ID, SessionKey: sess.Key, Values: map[string]any{}}
+	env := &tools.Env{SessionID: sess.ID, SessionKey: sess.Key}
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	fp.onRequest = func(n int) {

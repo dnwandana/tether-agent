@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/agent"
@@ -36,8 +35,7 @@ type LearnParts struct {
 	Skills   *skills.Manager
 	Curator  *skills.Curator
 
-	curatorMu sync.Mutex
-	curatorAt time.Time // the time of the last curator check
+	curator throttle // the curator check runs at most once an hour
 }
 
 // newLearn builds the learning parts. It runs no query and reads no file.
@@ -48,16 +46,15 @@ func (a *App) newLearn(skillsDir string) *LearnParts {
 		Notices:  learn.NewNotices(a.DB),
 		Held:     learn.NewHeld(a.DB),
 		SkillLog: learn.NewSkillLog(a.DB),
+		curator:  throttle{every: time.Hour},
 	}
 	l.Owners = learn.NewOwnerTexts(a.DB, a.isOwnerUser, agent.OwnerWords)
-	l.Skills = &skills.Manager{Dir: skillsDir, Guard: cfg.Skills.Guard,
-		SkillMDMaxChars: cfg.Skills.SkillMDMaxChars, SupportFileMaxBytes: cfg.Skills.SupportFileMaxBytes,
-		Copies: l.SkillLog, HistoryKeep: cfg.Skills.HistoryKeep}
-	l.Curator = &skills.Curator{Dir: skillsDir, External: cfg.Skills.ExternalDirs, Store: l.SkillLog,
-		CronUsers: func(ctx context.Context, names []string) (map[string][]string, error) {
+	l.Skills = learn.NewSkillManager(cfg.Skills, skillsDir, a.DB)
+	l.Skills.Copies = l.SkillLog
+	l.Curator = learn.NewCurator(cfg.Skills, skillsDir, l.SkillLog, a.now,
+		func(ctx context.Context, names []string) (map[string][]string, error) {
 			return cron.SkillUsers(ctx, a.Cron, names)
-		},
-		Cfg: cfg.Skills.Curator, Now: a.now}
+		})
 	return l
 }
 
@@ -187,8 +184,8 @@ func (a *App) refreshMenu(ctx context.Context) {
 	}
 }
 
-// sweepLearn moves the due held memory writes to a note, keeps the old cards, and runs the
-// curator check. A failed step does not stop the next step.
+// sweepLearn moves the due held memory writes to a note and keeps the old cards. A failed
+// step does not stop the next step.
 func (a *App) sweepLearn(ctx context.Context) {
 	now := a.now()
 	rows, err := a.Learn.Held.Due(ctx, now)
@@ -211,7 +208,6 @@ func (a *App) sweepLearn(ctx context.Context) {
 	if _, err := a.Learn.Notices.ExpireOpen(ctx, now.Add(-noticeLife)); err != nil {
 		a.Log.Warn("cannot keep the old change cards", "err", err.Error())
 	}
-	a.curatorTick(ctx, now)
 }
 
 // heldNoteText returns the note text of a held write that nobody answered.
@@ -226,13 +222,10 @@ func (a *App) curatorTick(ctx context.Context, now time.Time) {
 		return
 	}
 	l := a.Learn
-	l.curatorMu.Lock()
-	if !l.curatorAt.IsZero() && now.Sub(l.curatorAt) < time.Hour {
-		l.curatorMu.Unlock()
+	if !l.curator.start(now) {
 		return
 	}
-	l.curatorAt = now
-	l.curatorMu.Unlock()
+	defer l.curator.done()
 	idle, _, err := newestChatActive(ctx, a.DB)
 	if err != nil {
 		a.Log.Warn("curator: cannot read the last chat time", "err", err.Error())

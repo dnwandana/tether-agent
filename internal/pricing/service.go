@@ -17,6 +17,7 @@ import (
 
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/fsutil"
 	"github.com/dnwandana/tether-agent/internal/provider"
 )
 
@@ -388,27 +389,7 @@ func (s *Service) saveCache() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(s.cacheDir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(s.cacheDir, cacheFileName+".tmp-*")
-	if err != nil {
-		return err
-	}
-	if _, err := tmp.Write(b); err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	if err := os.Rename(tmp.Name(), s.cachePath()); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	return nil
+	return fsutil.WriteAtomic(s.cachePath(), b, fsutil.WriteOptions{MkdirMode: 0o700, TempPattern: cacheFileName + ".tmp-*"})
 }
 
 func toCache(m map[string]Price) map[string]cachePrice {

@@ -51,18 +51,9 @@ func hasToolCalls(m provider.Message) bool {
 	return m.Role == provider.RoleAssistant && len(m.ToolCalls) > 0
 }
 
-// BuildView returns the model view: the stored messages, where one RoleUser message that
-// starts with SummaryPrefix replaces the messages that the latest compaction covers.
-func BuildView(stored []sessions.StoredMessage, compactions []Compaction) []provider.Message {
-	v := BuildStoredView(stored, compactions)
-	out := make([]provider.Message, len(v))
-	for i, sv := range v {
-		out[i] = sv.Msg
-	}
-	return out
-}
-
-// BuildStoredView is BuildView with the stored id of each message. The summary has id 0.
+// BuildStoredView returns the model view with the stored id of each message. One RoleUser
+// message that starts with SummaryPrefix replaces the messages that the latest compaction
+// covers. The summary has id 0.
 func BuildStoredView(stored []sessions.StoredMessage, compactions []Compaction) []StoredView {
 	out := make([]StoredView, 0, len(stored)+1)
 	if len(compactions) == 0 {

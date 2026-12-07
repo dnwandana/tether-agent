@@ -63,7 +63,7 @@ func TestCommandReplyIgnoresTheGroupWindow(t *testing.T) {
 	m := Message{MessageID: 1, Chat: Chat{ID: replyGroup}}
 	n := Normalized{ChatID: "-100", UserID: "7"}
 	ok := false
-	got := fakeElapsed(clk, func() { ok = ch.localCommand(ctx, m, n, "/start") })
+	got := fakeElapsed(clk, func() { ok = ch.localCommand(ctx, ch.newSender(ctx, n), m, n, "/start") })
 	if !ok || got != time.Second || api.count("sendMessage") != 1 {
 		t.Fatalf("handled %v, waited %s, calls %v: a command reply waits only for the 1 s slot",
 			ok, got, api.methods())

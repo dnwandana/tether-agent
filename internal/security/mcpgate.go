@@ -3,13 +3,10 @@ package security
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 )
 
 const (
@@ -219,100 +216,31 @@ func mcpAction(call MCPCall) string {
 // mcpAsk puts the question to the owner and applies the answer. It follows ask, and it saves
 // an Always answer as an MCP row. A "send redacted" answer returns redacted.
 func (g *Gate) mcpAsk(ctx context.Context, req ApprovalRequest, call MCPCall, p Prompter, redacted json.RawMessage) (json.RawMessage, error) {
-	if p == nil {
-		g.record(ctx, req, DecisionBlocked, sourceNoPrompter, "")
+	policy := askPolicy{maxScope: ScopeAlways, redacted: true}
+	if g.DB != nil {
+		policy.saveAlways = func() error { return g.saveMCPAlways(ctx, call) }
+	}
+	out := g.askOwner(ctx, req, p, policy)
+	switch out.reason {
+	case askNoPrompter:
 		return nil, blocked("BLOCKED: MCP call flagged for approval (%s), and no user is present to approve it. "+
 			"Find an alternative approach that avoids this call.", req.Description)
-	}
-	if text, ok := noPromptText(ctx); ok {
-		g.record(ctx, req, DecisionDenied, sourceScriptDenied, "")
-		return nil, blocked("%s", text)
-	}
-	scope, err := g.prompt(ctx, req, p)
-	switch {
-	case ctx.Err() != nil:
-		g.record(ctx, req, DecisionDenied, sourceStopped, "")
-		return nil, blocked("BLOCKED: the approval request for %s stopped (%v). Do NOT retry.", req.Description, ctx.Err())
-	case scope == ScopeTimeout || errors.Is(err, context.DeadlineExceeded):
-		g.record(ctx, req, DecisionDenied, sourceTimeout, "")
+	case askScriptDenied:
+		return nil, out.err
+	case askStopped:
+		return nil, blocked("BLOCKED: the approval request for %s stopped (%v). Do NOT retry.", req.Description, out.err)
+	case askTimeout:
 		return nil, blocked("BLOCKED: approval denied (timeout): %s. The user did not answer in time. %s "+
 			"Silence is not consent.", req.Description, noConsent)
-	case err != nil:
-		g.record(ctx, req, DecisionDenied, sourcePromptError, "")
-		return nil, blocked("BLOCKED: Failed to send the approval request to the user (%v). Do NOT retry.", err)
-	}
-	if scope == ScopeOnce || scope == ScopeSession || scope == ScopeAlways || scope == ScopeRedacted {
-		// The owner can change the mode while the prompt waits.
-		if g.ModeOf(ctx, req.Scope) == ModeReadOnly {
-			g.record(ctx, req, DecisionBlocked, sourceModeReadOnly, "")
-			return nil, blocked("BLOCKED: The mode of this topic changed to read-only while the approval waited.")
-		}
-	}
-	if scope == ScopeRedacted && len(req.Findings) == 0 {
-		scope = ScopeDeny
-	}
-	switch scope {
-	case ScopeRedacted:
-		g.record(ctx, req, DecisionAllowed, sourceOwner, string(ScopeRedacted))
-		return redacted, nil
-	case ScopeOnce:
-		g.record(ctx, req, DecisionAllowed, sourceOwner, string(ScopeOnce))
-	case ScopeSession, ScopeAlways:
-		applied := ScopeOnce
-		if !req.NoSession {
-			g.approveSession(sessionOf(req), sessionKey(req))
-			applied = ScopeSession
-			if scope == ScopeAlways && !req.NoAlways && g.DB != nil {
-				if err := g.saveMCPAlways(ctx, call); err != nil {
-					g.logf("approval: cannot save the Always answer, so it holds for this session only",
-						"pattern", req.PatternID, "err", err)
-				} else {
-					applied = ScopeAlways
-				}
-			}
-		}
-		g.record(ctx, req, DecisionAllowed, sourceOwner, string(applied))
-	default:
-		g.record(ctx, req, DecisionDenied, sourceOwner, "")
+	case askPromptError:
+		return nil, blocked("BLOCKED: Failed to send the approval request to the user (%v). Do NOT retry.", out.err)
+	case askReadOnlyAfterWait:
+		return nil, blocked("BLOCKED: The mode of this topic changed to read-only while the approval waited.")
+	case askOwnerDeny:
 		return nil, endBlock(req, "BLOCKED by user: %s. %s", req.Description, noConsent)
 	}
+	if out.scope == ScopeRedacted {
+		return redacted, nil
+	}
 	return nil, nil
-}
-
-// mcpAlwaysGranted reports whether approval_grants has an Always row for the tool and the
-// config hash. An error that is not damage counts as "no grant", so the gate asks.
-func (g *Gate) mcpAlwaysGranted(ctx context.Context, call MCPCall) bool {
-	if g.DB == nil || g.grantsOff.Load() {
-		return false
-	}
-	pattern := "mcp:" + call.Server + "." + call.Tool
-	var one int
-	err := g.DB.QueryRowContext(ctx, "SELECT 1 FROM approval_grants WHERE id=?",
-		grantID(pattern, call.ConfigHash, "", "")).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false
-	}
-	if err != nil {
-		if grantStoreDamaged(err) {
-			g.setGrantsOff(err.Error())
-		} else {
-			g.logf("approval: cannot read approval_grants", "pattern", pattern, "err", err)
-		}
-		return false
-	}
-	return true
-}
-
-// saveMCPAlways stores an Always answer for an MCP tool and the config hash of its server.
-func (g *Gate) saveMCPAlways(ctx context.Context, call MCPCall) error {
-	pattern := "mcp:" + call.Server + "." + call.Tool
-	_, err := g.DB.ExecContext(ctx, `INSERT INTO approval_grants(id, pattern_id, content_sha256, workdir, via,
-		programs, preview, server, tool_name, created_at) VALUES (?, ?, ?, '', '', '[]', '', ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET created_at=excluded.created_at`,
-		grantID(pattern, call.ConfigHash, "", ""), pattern, call.ConfigHash, call.Server, call.Tool,
-		time.Now().UnixMilli())
-	if err != nil {
-		return fmt.Errorf("approval: save Always answer for %s: %w", pattern, err)
-	}
-	return nil
 }

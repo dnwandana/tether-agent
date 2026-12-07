@@ -27,9 +27,9 @@ func (e *blockedError) Error() string {
 
 func (e *blockedError) Unwrap() error { return ErrBlocked }
 
-// blockMatch reports whether two normalized texts name the same fact. An empty
+// BlockMatch reports whether two normalized texts name the same fact. An empty
 // text never matches. The shorter text of a contained match needs 20 runes.
-func blockMatch(a, b string) bool {
+func BlockMatch(a, b string) bool {
 	if a == "" || b == "" {
 		return false
 	}
@@ -77,10 +77,7 @@ func (s *Store) blockAfter(ctx context.Context, e Edit, id int64) {
 // CheckBlocked refuses an add or a replace of a text that the owner deleted. The
 // owner and a chat write with a valid quote pass.
 func (s *Store) CheckBlocked(ctx context.Context, op Op) error {
-	if s.History == nil || (op.Action != ActionAdd && op.Action != ActionReplace) {
-		return nil
-	}
-	if op.Source == SourceOwner || (op.Source == SourceChat && op.QuoteOK) {
+	if s.History == nil || RulesFor(op.Source, op.Target, op.Action, op.To, op.QuoteOK, op.Quote != "").SkipBlock {
 		return nil
 	}
 	norm := textmatch.Normalize(blockBody(op.Content))
@@ -101,7 +98,7 @@ func (s *Store) blockDay(ctx context.Context, norm string) string {
 		return ""
 	}
 	for _, e := range rows {
-		if addsBlock(e) && blockMatch(textmatch.Normalize(blockBody(e.OldText)), norm) {
+		if addsBlock(e) && BlockMatch(textmatch.Normalize(blockBody(e.OldText)), norm) {
 			return e.At.In(time.Local).Format("2006-01-02")
 		}
 	}

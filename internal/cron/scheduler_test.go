@@ -95,6 +95,7 @@ func scheduler(t *testing.T) (*schedFixture, *clock) {
 			Turn:       f.turn.turn,
 		},
 		Deliver: &Deliverer{
+			IsPrivate: allPrivate,
 			Send: func(_ context.Context, _ Target, text string, _ []string, noSound bool) error {
 				f.mu.Lock()
 				defer f.mu.Unlock()
@@ -1150,15 +1151,15 @@ type runEnds struct {
 	got [][3]string // job id, status, stored LastStatus
 }
 
-func (r *runEnds) hook(s *Store) func(id, status string) {
-	return func(id, status string) {
+func (r *runEnds) hook(s *Store) func(id string, status RunStatus) {
+	return func(id string, status RunStatus) {
 		stored := "read error"
 		if j, err := s.Get(ctx, id); err == nil {
-			stored = j.LastStatus
+			stored = string(j.LastStatus)
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		r.got = append(r.got, [3]string{id, status, stored})
+		r.got = append(r.got, [3]string{id, string(status), stored})
 	}
 }
 
@@ -1293,4 +1294,45 @@ func TestActiveRunsGoesDownAfterAPanic(t *testing.T) {
 	if n := s.ActiveRuns(); n != 0 {
 		t.Fatalf("got %d active runs after a panic, want 0", n)
 	}
+}
+
+// RunEnd gets the recorded status of each run, as a RunStatus.
+func TestRunEndTypedStatus(t *testing.T) {
+	t.Run("error", func(t *testing.T) {
+		s, clk := scheduler(t)
+		writeScript(t, s, "w.sh", "exit 3\n")
+		var got []RunStatus
+		s.RunEnd = func(_ string, st RunStatus) { got = append(got, st) }
+		// A failed script of a watch job fails the run. An agent job without watch gives the
+		// failure to the model, and the fake turn answers ok.
+		mustCreate(t, s.Store, Job{Name: "a", Schedule: "30m", Prompt: "x", Script: "w.sh", Watch: true, Enabled: true})
+		clk.t = clk.t.Add(31 * time.Minute)
+		s.TickOnce(ctx)
+		if len(got) != 1 || got[0] != StatusError {
+			t.Fatal(got)
+		}
+	})
+	t.Run("delivery failed", func(t *testing.T) {
+		s, clk := scheduler(t)
+		s.sendErr = errors.New("telegram down")
+		var got []RunStatus
+		s.RunEnd = func(_ string, st RunStatus) { got = append(got, st) }
+		mustCreate(t, s.Store, Job{Name: "a", Schedule: "30m", Prompt: "x", Deliver: "telegram:123", Enabled: true})
+		clk.t = clk.t.Add(31 * time.Minute)
+		s.TickOnce(ctx)
+		if len(got) != 1 || got[0] != StatusDeliveryFailed {
+			t.Fatal(got)
+		}
+	})
+	t.Run("stopped", func(t *testing.T) {
+		s, clk := scheduler(t)
+		var got []RunStatus
+		s.RunEnd = func(_ string, st RunStatus) { got = append(got, st) }
+		mustCreate(t, s.Store, Job{Name: "a", Schedule: "30m", Prompt: "x", Enabled: true})
+		clk.t = clk.t.Add(31 * time.Minute)
+		shutdownRun(t, s)
+		if len(got) != 1 || got[0] != StatusStopped {
+			t.Fatal(got)
+		}
+	})
 }

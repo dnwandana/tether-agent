@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/config"
+	"github.com/dnwandana/tether-agent/internal/db"
 	"github.com/dnwandana/tether-agent/internal/dbtest"
 )
 
@@ -46,6 +47,7 @@ func (f *fakeNotifier) next(t *testing.T) notified {
 
 // signInFixture is a SignIn with a clock that a test moves.
 type signInFixture struct {
+	db  *db.DB
 	st  *Store
 	mux *http.ServeMux
 	mu  sync.Mutex
@@ -55,7 +57,7 @@ type signInFixture struct {
 func newSignInFixture(t *testing.T, notifiers ...SignInNotifier) (*signInFixture, *SignIn) {
 	t.Helper()
 	d := dbtest.Open(t)
-	f := &signInFixture{st: NewStore(d), mux: http.NewServeMux(), now: time.UnixMilli(1_763_640_000_000)}
+	f := &signInFixture{db: d, st: NewStore(d), mux: http.NewServeMux(), now: time.UnixMilli(1_763_640_000_000)}
 	clock := func() time.Time { f.mu.Lock(); defer f.mu.Unlock(); return f.now }
 	cfg := config.Default().Dashboard
 	s := NewSignIn(f.st, NewAuth(cfg, f.st, clock), cfg, notifiers, clock)
@@ -86,7 +88,7 @@ func (f *signInFixture) do(method, path, peer, body, cookie, header string) *htt
 	return rec
 }
 
-func decodeBody[T any](t *testing.T, rec *httptest.ResponseRecorder) T {
+func readJSON[T any](t *testing.T, rec *httptest.ResponseRecorder) T {
 	t.Helper()
 	var v T
 	if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
@@ -111,7 +113,7 @@ func TestSignInTapAllows(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
-	start := decodeBody[SignInStart](t, rec)
+	start := readJSON[SignInStart](t, rec)
 	if !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(start.ID) || !regexp.MustCompile(`^[0-9]{4}$`).MatchString(start.Code) ||
 		!start.Expires.Equal(f.now.Add(5*time.Minute)) {
 		t.Fatalf("%+v", start)
@@ -126,7 +128,7 @@ func TestSignInTapAllows(t *testing.T) {
 			t.Fatalf("%+v", got)
 		}
 	}
-	if p := decodeBody[SignInPoll](t, f.do("GET", "/auth/request/"+start.ID, "10.8.0.5", "", "", "")); p.State != "pending" || p.Session != "" {
+	if p := readJSON[SignInPoll](t, f.do("GET", "/auth/request/"+start.ID, "10.8.0.5", "", "", "")); p.State != "pending" || p.Session != "" {
 		t.Fatalf("%+v", p)
 	}
 	a.answer(true)
@@ -137,7 +139,7 @@ func TestSignInTapAllows(t *testing.T) {
 	}
 	b.answer(false) // too late
 	rec = f.do("GET", "/auth/request/"+start.ID, "10.8.0.5", "", "", "")
-	p := decodeBody[SignInPoll](t, rec)
+	p := readJSON[SignInPoll](t, rec)
 	cookie := cookieValue(rec)
 	if p.State != "allowed" || p.Session == "" || cookie == "" {
 		t.Fatalf("%+v %q", p, cookie)
@@ -146,7 +148,7 @@ func TestSignInTapAllows(t *testing.T) {
 	if err != nil || d.Label != "Chrome on Android" || d.IP != "10.8.0.5" || !d.Expires.Equal(f.now.Add(24*time.Hour)) {
 		t.Fatalf("%+v %v", d, err)
 	}
-	if p := decodeBody[SignInPoll](t, f.do("GET", "/auth/request/"+start.ID, "10.8.0.5", "", "", "")); p.State != "expired" || p.Session != "" {
+	if p := readJSON[SignInPoll](t, f.do("GET", "/auth/request/"+start.ID, "10.8.0.5", "", "", "")); p.State != "expired" || p.Session != "" {
 		t.Fatalf("a request gives one session: %+v", p)
 	}
 }
@@ -154,25 +156,25 @@ func TestSignInTapAllows(t *testing.T) {
 func TestSignInDenyAndExpiry(t *testing.T) {
 	n := newFakeNotifier()
 	f, _ := newSignInFixture(t, n)
-	denied := decodeBody[SignInStart](t, f.do("POST", "/auth/request", "10.8.0.5", `{"label":"A"}`, "", ""))
+	denied := readJSON[SignInStart](t, f.do("POST", "/auth/request", "10.8.0.5", `{"label":"A"}`, "", ""))
 	n.next(t).answer(false)
-	if p := decodeBody[SignInPoll](t, f.do("GET", "/auth/request/"+denied.ID, "10.8.0.5", "", "", "")); p.State != "denied" {
+	if p := readJSON[SignInPoll](t, f.do("GET", "/auth/request/"+denied.ID, "10.8.0.5", "", "", "")); p.State != "denied" {
 		t.Fatalf("%+v", p)
 	}
-	late := decodeBody[SignInStart](t, f.do("POST", "/auth/request", "10.8.0.6", `{"label":""}`, "", ""))
+	late := readJSON[SignInStart](t, f.do("POST", "/auth/request", "10.8.0.6", `{"label":""}`, "", ""))
 	got := n.next(t)
 	if got.req.Label != "Unknown device" {
 		t.Fatalf("%+v", got.req)
 	}
 	f.advance(5*time.Minute + time.Second)
-	if p := decodeBody[SignInPoll](t, f.do("GET", "/auth/request/"+late.ID, "10.8.0.6", "", "", "")); p.State != "expired" {
+	if p := readJSON[SignInPoll](t, f.do("GET", "/auth/request/"+late.ID, "10.8.0.6", "", "", "")); p.State != "expired" {
 		t.Fatalf("%+v", p)
 	}
 	got.answer(true) // after the expiry
-	if p := decodeBody[SignInPoll](t, f.do("GET", "/auth/request/"+late.ID, "10.8.0.6", "", "", "")); p.State != "expired" || p.Session != "" {
+	if p := readJSON[SignInPoll](t, f.do("GET", "/auth/request/"+late.ID, "10.8.0.6", "", "", "")); p.State != "expired" || p.Session != "" {
 		t.Fatalf("an answer after the expiry must not sign in: %+v", p)
 	}
-	if p := decodeBody[SignInPoll](t, f.do("GET", "/auth/request/unknown", "10.8.0.6", "", "", "")); p.State != "expired" {
+	if p := readJSON[SignInPoll](t, f.do("GET", "/auth/request/unknown", "10.8.0.6", "", "", "")); p.State != "expired" {
 		t.Fatalf("%+v", p)
 	}
 }
@@ -225,7 +227,7 @@ func TestCodeSignIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := f.do("POST", "/auth/signin", "10.8.0.7", `{"code":"`+code+`","label":"Laptop"}`, "", "")
-	p := decodeBody[SignInPoll](t, rec)
+	p := readJSON[SignInPoll](t, rec)
 	if rec.Code != 200 || p.State != "allowed" || p.Session == "" || cookieValue(rec) == "" {
 		t.Fatalf("%d %+v", rec.Code, p)
 	}
@@ -259,7 +261,7 @@ func TestSignOutAndState(t *testing.T) {
 	f, _ := newSignInFixture(t)
 	_, cookie, header, _ := f.st.CreateSession(context.Background(), "Phone", "ua", "10.8.0.5", 24*time.Hour, f.now)
 	rec := f.do("GET", "/auth/state", "10.8.0.5", "", cookie, header)
-	st := decodeBody[SignInState](t, rec)
+	st := readJSON[SignInState](t, rec)
 	if rec.Code != 200 || st.Label != "Phone" || st.DeviceID == "" || st.TLS {
 		t.Fatalf("%d %+v", rec.Code, st)
 	}
@@ -413,5 +415,42 @@ func TestSignInCardClosesWithOtherAnswer(t *testing.T) {
 	n.next(t).answer(true)
 	if done := cardOf(t, nextEvent(t, ev), "card.done"); done.Header != signInAllowed {
 		t.Fatalf("%q", done.Header)
+	}
+}
+
+func TestCleanLabelCutsAt64Runes(t *testing.T) {
+	if got := cleanLabel(strings.Repeat("é", 70)); got != strings.Repeat("é", 64) {
+		t.Fatalf("%q", got)
+	}
+}
+
+// A sign-in route keeps its fixed text when the store fails. The route needs no device
+// session, so the cause must not reach the page. The code has the valid form, so
+// ConsumeCode queries the closed database and does not give ErrBadCode.
+func TestSignInServerErrorKeepsFixedText(t *testing.T) {
+	f, _ := newSignInFixture(t)
+	if err := f.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rec := f.do("POST", "/auth/signin", "10.8.0.5", `{"code":"ABCD-2345"}`, "", "")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+	if got := rec.Body.String(); got != "{\"error\":\"The dashboard could not finish the request.\"}\n" {
+		t.Fatalf("the sign-in route must keep its fixed text: %q", got)
+	}
+}
+
+func TestSignInBodyRules(t *testing.T) {
+	f, _ := newSignInFixture(t)
+	if rec := f.do("POST", "/auth/request", "10.8.0.5", "", "", ""); rec.Code == http.StatusBadRequest {
+		t.Fatal("an empty body must pass", rec.Body.String())
+	}
+	rec := f.do("POST", "/auth/request", "10.8.0.6", "{", "", "")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+	if got := rec.Body.String(); got != "{\"error\":\"The request body is not valid JSON.\"}\n" {
+		t.Fatalf("bad body text: %q", got)
 	}
 }

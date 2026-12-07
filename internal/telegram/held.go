@@ -203,41 +203,35 @@ func (ch *Channel) noteMasked(ctx context.Context, noteChat, chatID int64, threa
 }
 
 // outboundCallback handles an "ob:" tap. It returns false for other data.
-func (ch *Channel) outboundCallback(ctx context.Context, cq CallbackQuery) bool {
+func (ch *Channel) outboundCallback(ctx context.Context, t *tap) bool {
+	cq := t.cq
 	kind, id, _, ok := parseCallback(cq.Data)
 	if !ok || kind != originalPrefix {
 		return false
 	}
-	answer := func(text string) {
-		if err := ch.C.AnswerCallbackQuery(ctx, cq.ID, text, false); err != nil {
-			ch.logger().Debug("telegram: cannot answer the button press", "err", err.Error())
-		}
-	}
 	if ch.Held == nil {
-		answer(originalGoneText)
+		t.answer(originalGoneText)
 		return true
 	}
 	noteChat, noteMsg, found := ch.Held.note(id)
 	if !found {
-		answer(originalGoneText)
+		t.answer(originalGoneText)
 		return true
 	}
-	if !ch.callbackOwner(ctx, cq) {
-		ch.logger().Warn("telegram: a button press from a user that is not an owner was refused", "user", cq.From.ID)
-		answer(notAuthorized)
+	if !t.requireOwner() {
 		return true
 	}
 	if cq.Message == nil || cq.Message.Chat.ID != noteChat {
 		ch.logger().Warn("telegram: a button press from another chat was refused", "prompt", id)
-		answer(wrongChat)
+		t.answer(wrongChat)
 		return true
 	}
 	chatID, threadID, text, files, found := ch.Held.Take(id)
 	if !found {
-		answer(originalGoneText)
+		t.answer(originalGoneText)
 		return true
 	}
-	answer("")
+	t.answer("")
 	if strings.TrimSpace(text) != "" {
 		if _, err := ch.sendText(ctx, chatID, threadID, text, sendOpts{}); err != nil {
 			ch.logger().Warn("telegram: cannot post the original answer", "chat", chatID, "err", err.Error())

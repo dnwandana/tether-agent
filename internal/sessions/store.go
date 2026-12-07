@@ -30,11 +30,12 @@ type Session struct {
 }
 
 // MessageMeta holds the data about one message that does not go to the provider.
-// A CostUSD of 0 means that the price is not known, and the store writes NULL.
+// A nil CostUSD means that the price is not known, and the store writes NULL. A value,
+// also 0, is stored as it is.
 type MessageMeta struct {
 	Usage                         provider.Usage
 	Model, Provider, FinishReason string
-	CostUSD                       float64
+	CostUSD                       *float64
 	Observed                      bool
 	// Outside lists the outside sources of the text that this row brought into the
 	// session, for example web_fetch. The column holds them comma-joined.
@@ -217,8 +218,8 @@ func (s *Store) Append(ctx context.Context, sessionID string, m provider.Message
 		reasoning = string(b)
 	}
 	var cost any
-	if meta.CostUSD != 0 {
-		cost = meta.CostUSD
+	if meta.CostUSD != nil {
+		cost = *meta.CostUSD
 	}
 	var isErr, dur any
 	if meta.IsError != nil {
@@ -228,10 +229,26 @@ func (s *Store) Append(ctx context.Context, sessionID string, m provider.Message
 		dur = *meta.DurationMS
 	}
 	now := time.Now().UnixMilli()
-	tx, err := s.db.BeginTx(ctx, nil)
+	var id int64
+	called := false
+	var inner error
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
+		called = true
+		id, inner = insertMessage(ctx, tx, sessionID, m, meta, content, toolCalls, reasoning, cost, isErr, dur, now)
+		return inner
+	})
 	if err != nil {
+		if called && inner != nil {
+			return 0, inner
+		}
 		return 0, fmt.Errorf("sessions: append to %s: %w", sessionID, err)
 	}
+	return id, nil
+}
+
+// insertMessage writes the message row and the last_active update inside the transaction tx.
+func insertMessage(ctx context.Context, tx *sql.Tx, sessionID string, m provider.Message, meta MessageMeta,
+	content string, toolCalls, reasoning, cost, isErr, dur any, now int64) (int64, error) {
 	res, err := tx.ExecContext(ctx, `INSERT INTO messages (session_id, role, content, tool_call_id,
 		tool_calls, tool_name, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, latency_ms,
 		latency_first_ms, cost_usd, model, provider, finish_reason, observed, timestamp, reasoning, outside, member, is_error, duration_ms)
@@ -242,20 +259,14 @@ func (s *Store) Append(ctx context.Context, sessionID string, m provider.Message
 		meta.FinishReason, boolInt(meta.Observed), now, reasoning, strings.Join(meta.Outside, ","),
 		boolInt(meta.Member), isErr, dur)
 	if err != nil {
-		_ = tx.Rollback()
 		return 0, fmt.Errorf("sessions: append to %s: %w", sessionID, err)
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
-		_ = tx.Rollback()
 		return 0, fmt.Errorf("sessions: append to %s: %w", sessionID, err)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET last_active = ? WHERE id = ?`, now, sessionID); err != nil {
-		_ = tx.Rollback()
 		return 0, fmt.Errorf("sessions: update last_active of %s: %w", sessionID, err)
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("sessions: append to %s: %w", sessionID, err)
 	}
 	return id, nil
 }
@@ -412,11 +423,25 @@ func autoTitle(text string) string {
 // messages from the index. The child sessions (forks, children, reviews) stay with an
 // empty parent_id, as in Hermes.
 func (s *Store) Delete(ctx context.Context, id string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	called := false
+	var inner error
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
+		called = true
+		inner = deleteChecked(ctx, tx, id)
+		return inner
+	})
 	if err != nil {
+		if called && inner != nil {
+			return inner
+		}
 		return fmt.Errorf("sessions: delete %s: %w", id, err)
 	}
-	defer tx.Rollback()
+	return nil
+}
+
+// deleteChecked deletes the session id inside the transaction tx. It returns ErrNotFound
+// for a missing session.
+func deleteChecked(ctx context.Context, tx *sql.Tx, id string) error {
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE id = ?`, id).Scan(&n); err != nil {
 		return fmt.Errorf("sessions: delete %s: %w", id, err)
@@ -425,9 +450,6 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 		return fmt.Errorf("%w %s", ErrNotFound, id)
 	}
 	if err := deleteSessions(ctx, tx, []string{id}); err != nil {
-		return fmt.Errorf("sessions: delete %s: %w", id, err)
-	}
-	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("sessions: delete %s: %w", id, err)
 	}
 	return nil
@@ -586,7 +608,9 @@ func scanMessage(r scanner) (StoredMessage, error) {
 			m.Msg.Reasoning = &rs
 		}
 	}
-	m.Meta.CostUSD = cost.Float64
+	if cost.Valid {
+		m.Meta.CostUSD = &cost.Float64
+	}
 	m.Compacted = compacted != 0
 	m.Meta.Observed = observed != 0
 	m.Meta.Member = member != 0

@@ -26,8 +26,10 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/agent"
+	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/cron"
 	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/gateway"
 	"github.com/dnwandana/tether-agent/internal/gatewaylock"
 	"github.com/dnwandana/tether-agent/internal/memory"
@@ -136,17 +138,16 @@ func TestNewMissingProvider(t *testing.T) {
 	}
 }
 
-func TestNewEnvKeepsValuesPerSession(t *testing.T) {
+func TestNewEnvStateIsPerSession(t *testing.T) {
 	a := newApp(t)
 	s1 := &sessions.Session{ID: "s1", Key: "cli:t", Kind: "chat"}
 	s2 := &sessions.Session{ID: "s2", Key: "cli:t", Kind: "chat"}
 	e1 := a.NewEnv(s1, "cli")
-	e1.Values["x"] = 1
-	if e := a.NewEnv(s1, "cli"); e.Values["x"] != 1 {
-		t.Fatal("the Values map must stay the same across turns")
+	if e := a.NewEnv(s1, "cli"); e.Session != e1.Session {
+		t.Fatal("the session state must stay the same across turns")
 	}
-	if e := a.NewEnv(s2, "cli"); e.Values["x"] != nil {
-		t.Fatal("the Values map is per session")
+	if e := a.NewEnv(s2, "cli"); e.Session == e1.Session {
+		t.Fatal("the session state is per session")
 	}
 	if e1.DataDir != a.DataDir || e1.SessionID != "s1" || e1.SessionKey != "cli:t" || e1.Channel != "cli" || e1.WorkDir == "" {
 		t.Fatalf("%+v", e1)
@@ -561,6 +562,35 @@ func keepCommandTable(t *testing.T) {
 	})
 }
 
+// Only the gateway role gets the scheduler, /restart, and Gate.InGateway. Both roles get
+// /jobs, and only the gateway role gives /jobs the Run now of the scheduler.
+func TestGatewayPartsByRole(t *testing.T) {
+	keepCommandTable(t)
+	for _, role := range []Role{RoleChat, RoleGateway} {
+		for name := range gateway.Commands() {
+			gateway.Unregister(name)
+		}
+		dir := t.TempDir()
+		writeConfig(t, dir, fakeProviderURL(t))
+		a, err := New(ctx, Options{DataDir: dir, Role: role})
+		if err != nil {
+			t.Fatal(err)
+		}
+		gw := role == RoleGateway
+		if (a.Sched != nil) != gw || a.Gate.InGateway != gw || a.role != role {
+			t.Fatalf("role %v: sched %v, InGateway %v, role %v", role, a.Sched != nil, a.Gate.InGateway, a.role)
+		}
+		cmds := gateway.Commands()
+		if _, ok := cmds["restart"]; ok != gw {
+			t.Fatalf("role %v: /restart registered %v", role, ok)
+		}
+		if _, ok := cmds["jobs"]; !ok {
+			t.Fatal("/jobs is registered in each role")
+		}
+		a.Close()
+	}
+}
+
 // gatewayApp returns an App of the gateway role with the Telegram config in extra.
 func gatewayApp(t *testing.T, botURL string, extra string) *App {
 	t.Helper()
@@ -568,7 +598,7 @@ func gatewayApp(t *testing.T, botURL string, extra string) *App {
 	t.Setenv("TELEGRAM_BOT_TOKEN", "")
 	dir := t.TempDir()
 	writeConfig(t, dir, fakeProviderURL(t), extra)
-	a, err := New(ctx, Options{DataDir: dir, Gateway: true, TelegramBaseURL: botURL})
+	a, err := New(ctx, Options{DataDir: dir, Role: RoleGateway, TelegramBaseURL: botURL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -594,18 +624,19 @@ func TestGatewayOptionBuildsScheduler(t *testing.T) {
 	}
 }
 
-// App.Deps copies the doctor of the gateway role into the gateway deps.
+// App.Deps gives the doctor hook only in the gateway role. The chat role gets a nil hook, so
+// /doctor replies at once. The gateway hook gives the result of a.Doctor.
 func TestDepsCopiesDoctor(t *testing.T) {
-	a := newApp(t)
-	if a.Deps().Doctor != nil {
-		t.Fatal("no doctor by default")
+	if d := newApp(t).Deps(); d.Doctor != nil {
+		t.Fatal("the chat role must give a nil doctor hook")
 	}
+	a := gatewayApp(t, "", "")
 	want := []gateway.DoctorCheck{{Status: "ok", Name: "config", Detail: "loads"}}
 	at := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 	a.Doctor = func(context.Context) ([]gateway.DoctorCheck, time.Time, bool) { return want, at, true }
 	d := a.Deps()
 	if d.Doctor == nil {
-		t.Fatal("Deps must copy the doctor")
+		t.Fatal("the gateway role must give the doctor hook")
 	}
 	lines, gotAt, cached := d.Doctor(ctx)
 	if !reflect.DeepEqual(lines, want) || !gotAt.Equal(at) || !cached {
@@ -627,11 +658,11 @@ func TestCronTurnRunsWithCronKind(t *testing.T) {
 	if err != nil || out.Final != "Hello, world." {
 		t.Fatal(out, err)
 	}
-	a.valuesMu.Lock()
-	_, kept := a.values[sess.ID]
-	a.valuesMu.Unlock()
+	a.statesMu.Lock()
+	_, kept := a.states[sess.ID]
+	a.statesMu.Unlock()
 	if kept {
-		t.Fatal("the per-session values of a cron run must be freed")
+		t.Fatal("the per-session state of a cron run must be freed")
 	}
 	// A "This session" answer of the run must not stay in the gate.
 	req := security.ApprovalRequest{SessionID: sess.ID, Kind: "chat", Command: "rm -rf /tmp/tether-app-none"}
@@ -713,19 +744,6 @@ func recordWaits(a *App) *[]time.Duration {
 		return nil
 	}
 	return &waits
-}
-
-func TestGetMeBackoff(t *testing.T) {
-	want := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second,
-		32 * time.Second, 60 * time.Second, 60 * time.Second}
-	for i, w := range want {
-		if got := getMeBackoff(i + 1); got != w {
-			t.Fatalf("try %d: got %v, want %v", i+1, got, w)
-		}
-	}
-	if got := getMeBackoff(500); got != 60*time.Second {
-		t.Fatalf("a long outage must stay at 60 s: %v", got)
-	}
 }
 
 // A network fault or a 5xx answer at start makes the gateway try getMe again. The start
@@ -1064,7 +1082,7 @@ func TestNewAndDeleteFreeSessionState(t *testing.T) {
 	const cmd = "rm -rf /tmp/tether-app-none"
 	req := security.ApprovalRequest{SessionID: old.ID, SessionKey: old.Key, Kind: "chat", Command: cmd}
 	prime := func() {
-		a.NewEnv(old, "cli").Values["x"] = 1
+		_ = a.NewEnv(old, "cli")
 		if err := a.Gate.Check(ctx, req, sessionApprover{}); err != nil {
 			t.Fatal(err)
 		}
@@ -1082,11 +1100,11 @@ func TestNewAndDeleteFreeSessionState(t *testing.T) {
 	}
 	freed := func(how string) {
 		t.Helper()
-		a.valuesMu.Lock()
-		_, kept := a.values[old.ID]
-		a.valuesMu.Unlock()
+		a.statesMu.Lock()
+		_, kept := a.states[old.ID]
+		a.statesMu.Unlock()
 		if kept {
-			t.Fatal(how, "must free the Values map of the session")
+			t.Fatal(how, "must free the state of the session")
 		}
 		if err := a.Gate.Check(ctx, req, nil); err == nil {
 			t.Fatal(how, "must reset the session answers of the approval gate")
@@ -1129,7 +1147,7 @@ func TestHousekeepingPrunesOldAutomaticSessions(t *testing.T) {
 	oldReview := mk(agent.KindReview, "cli", 91*day)
 	newCron := mk("cron", "cron", 89*day)
 	oldChat := mk("chat", "telegram", 500*day)
-	a.NewEnv(oldCron, "cron").Values["x"] = 1
+	_ = a.NewEnv(oldCron, "cron")
 
 	hctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -1145,11 +1163,11 @@ func TestHousekeepingPrunesOldAutomaticSessions(t *testing.T) {
 			t.Fatalf("the %s session must stay: %v", s.Kind, err)
 		}
 	}
-	a.valuesMu.Lock()
-	_, kept := a.values[oldCron.ID]
-	a.valuesMu.Unlock()
+	a.statesMu.Lock()
+	_, kept := a.states[oldCron.ID]
+	a.statesMu.Unlock()
 	if kept {
-		t.Fatal("the prune must free the Values map of a deleted session")
+		t.Fatal("the prune must free the state of a deleted session")
 	}
 }
 
@@ -1184,6 +1202,7 @@ func TestCronChatIDs(t *testing.T) {
 		{Deliver: "origin", Origin: cron.Origin{Source: "telegram", ChatID: "-400"}},
 		{Deliver: "origin", Origin: cron.Origin{Source: "cli"}},
 		{Deliver: "local", Origin: cron.Origin{Source: "telegram", ChatID: "-500"}},
+		{Deliver: "telegram:"},
 	}
 	if got := cronChatIDs(jobs); !slices.Equal(got, []string{"-100", "-200", "-300", "-400"}) {
 		t.Fatal(got)
@@ -1192,14 +1211,14 @@ func TestCronChatIDs(t *testing.T) {
 
 func TestGateInGatewayOnlyForGatewayRole(t *testing.T) {
 	keepCommandTable(t)
-	for _, role := range []bool{true, false} {
+	for _, role := range []Role{RoleGateway, RoleChat} {
 		dir := t.TempDir()
 		writeConfig(t, dir, fakeProviderURL(t))
-		a, err := New(ctx, Options{DataDir: dir, Gateway: role})
+		a, err := New(ctx, Options{DataDir: dir, Role: role})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if a.Gate.InGateway != role {
+		if a.Gate.InGateway != (role == RoleGateway) {
 			t.Fatalf("gateway role %v: Gate.InGateway %v", role, a.Gate.InGateway)
 		}
 		a.Close()
@@ -1208,19 +1227,36 @@ func TestGateInGatewayOnlyForGatewayRole(t *testing.T) {
 
 func TestGatewayToolsGetInGateway(t *testing.T) {
 	keepCommandTable(t)
-	for _, role := range []bool{true, false} {
+	for _, role := range []Role{RoleGateway, RoleChat} {
 		dir := t.TempDir()
 		writeConfig(t, dir, fakeProviderURL(t))
-		a, err := New(ctx, Options{DataDir: dir, Gateway: role})
+		a, err := New(ctx, Options{DataDir: dir, Role: role})
 		if err != nil {
 			t.Fatal(err)
 		}
 		term, ok := a.Registry.Get("terminal")
-		if !ok || term.(*tools.TerminalTool).InGateway != role {
+		if !ok || term.(*tools.TerminalTool).InGateway != (role == RoleGateway) {
 			t.Fatalf("terminal, gateway role %v", role)
 		}
-		if code, ok := a.Registry.Get("execute_code"); ok && code.(tools.ExecuteCodeTool).InGateway != role {
+		if code, ok := a.Registry.Get("execute_code"); ok && code.(tools.ExecuteCodeTool).InGateway != (role == RoleGateway) {
 			t.Fatalf("execute_code, gateway role %v", role)
+		}
+		a.Close()
+	}
+}
+
+// Only the gateway role builds the background batches, and delegate_task gets them.
+func TestBatchesOnlyInGatewayRole(t *testing.T) {
+	keepCommandTable(t)
+	for _, role := range []Role{RoleChat, RoleGateway} {
+		dir := t.TempDir()
+		writeConfig(t, dir, fakeProviderURL(t))
+		a, err := New(ctx, Options{DataDir: dir, Role: role})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (a.Batches != nil) != (role == RoleGateway) || (a.Delegator.Batches != nil) != (role == RoleGateway) {
+			t.Fatalf("role %v: batches %v", role, a.Batches != nil)
 		}
 		a.Close()
 	}
@@ -1309,31 +1345,53 @@ func TestHousekeepingReadsAliveAtBeforeTheHeartbeat(t *testing.T) {
 	}
 }
 
+// The heartbeat functions need only the database.
+func TestAliveAtFunctions(t *testing.T) {
+	d := dbtest.Open(t)
+	if _, ok := AliveAt(ctx, d); ok {
+		t.Fatal("no gateway wrote a heartbeat")
+	}
+	before := time.Now().Truncate(time.Millisecond)
+	if err := WriteAliveAt(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	at, ok := AliveAt(ctx, d)
+	if !ok || at.Before(before) {
+		t.Fatal(at, ok)
+	}
+	if err := d.KVSet(ctx, "gateway.alive_at", "not a number"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := AliveAt(ctx, d); ok {
+		t.Fatal("a value that is not a number gives false")
+	}
+}
+
 func TestHeartbeatWritesAliveAt(t *testing.T) {
 	old := heartbeatEvery
 	heartbeatEvery = 20 * time.Millisecond
 	t.Cleanup(func() { heartbeatEvery = old })
 	a := newApp(t)
-	if _, ok := a.AliveAt(ctx); ok {
+	if _, ok := AliveAt(ctx, a.DB); ok {
 		t.Fatal("AliveAt must be false before any write")
 	}
 	if err := a.DB.KVSet(ctx, "gateway.alive_at", "x"); err != nil {
 		t.Fatal(err)
 	}
-	if at, ok := a.AliveAt(ctx); ok || !at.IsZero() {
+	if at, ok := AliveAt(ctx, a.DB); ok || !at.IsZero() {
 		t.Fatal("an unparsable value must give false:", at)
 	}
 	start := time.Now().Add(-time.Millisecond)
 	hctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	a.Housekeeping(hctx)
-	first, ok := a.AliveAt(ctx)
+	first, ok := AliveAt(ctx, a.DB)
 	if !ok || first.Before(start) {
 		t.Fatal("Housekeeping must write alive_at:", first, ok)
 	}
 	end := time.Now().Add(5 * time.Second)
 	for {
-		if at, _ := a.AliveAt(ctx); at.After(first) {
+		if at, _ := AliveAt(ctx, a.DB); at.After(first) {
 			break
 		}
 		if time.Now().After(end) {
@@ -1345,6 +1403,7 @@ func TestHeartbeatWritesAliveAt(t *testing.T) {
 
 // ackRenderer keeps the command replies of a turn.
 type ackRenderer struct {
+	gateway.NopRenderer
 	mu   sync.Mutex
 	acks []string
 }
@@ -1355,6 +1414,10 @@ func (*ackRenderer) ToolEnd(string, bool)     {}
 func (*ackRenderer) Boundary()                {}
 func (*ackRenderer) Notice(string)            {}
 func (*ackRenderer) Done(string, error)       {}
+func (r *ackRenderer) AckReplyHandle(rep gateway.Reply) gateway.AckHandle {
+	r.Ack(rep.Text)
+	return nil
+}
 func (r *ackRenderer) Ack(text string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1596,7 +1659,7 @@ func TestCronTurnHidesACPDelegate(t *testing.T) {
 	keepCommandTable(t)
 	dir := t.TempDir()
 	writeConfig(t, dir, srv.URL, acpBlock)
-	a, err := New(ctx, Options{DataDir: dir, Gateway: true})
+	a, err := New(ctx, Options{DataDir: dir, Role: RoleGateway})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1863,9 +1926,8 @@ func TestAppSetsCoreLimitsFromConfig(t *testing.T) {
 	if !ok || j.Timeout != 45*time.Second || a.Gate.SmartScriptMaxChars != 16000 {
 		t.Fatalf("approvals: judge %+v, script cap %d", a.Gate.Judge, a.Gate.SmartScriptMaxChars)
 	}
-	preview := strings.Repeat("x", 60)
-	if got, want := a.Deps().ToolLine("terminal", preview), telegram.ToolLineWithin("all", "terminal", preview, "", 10); got != want {
-		t.Fatalf("tool line %q, want %q", got, want)
+	if got := a.Deps().Cfg.Agent.ToolPreviewChars; got != 10 {
+		t.Fatalf("tool preview chars %d, want 10", got)
 	}
 }
 
@@ -1886,9 +1948,8 @@ func TestAppCoreLimitsDefaults(t *testing.T) {
 	if j, ok := a.Gate.Judge.(security.ProviderJudge); !ok || j.Timeout != 30*time.Second || a.Gate.SmartScriptMaxChars != 8000 {
 		t.Fatalf("approvals: judge %+v, script cap %d", a.Gate.Judge, a.Gate.SmartScriptMaxChars)
 	}
-	preview := strings.Repeat("x", 60)
-	if got, want := a.Deps().ToolLine("terminal", preview), telegram.ToolLineWithin("all", "terminal", preview, "", 40); got != want {
-		t.Fatalf("tool line %q, want %q", got, want)
+	if got := a.Deps().Cfg.Agent.ToolPreviewChars; got != 40 {
+		t.Fatalf("tool preview chars %d, want 40", got)
 	}
 }
 
@@ -2028,8 +2089,9 @@ func TestTodoRestoreFollowsConfig(t *testing.T) {
 func TestAddTelegramWiresOwnerOf(t *testing.T) {
 	url, _, _ := fakeBotAPI(t, true)
 	a := gatewayApp(t, url, "telegram:\n  enabled: true\n  bot_token: T\n  group_allowed_chats: [\"-100\"]\n")
-	if a.Deps().OwnerOf != nil {
-		t.Fatal("OwnerOf is set before AddTelegram")
+	// Before AddTelegram, the hook has no channel, so the owner holds each session.
+	if owner, shared := a.Deps().OwnerOf(&sessions.Session{Key: "telegram:group:-100:77", Source: "telegram", ChatID: "-100", ThreadID: "77"}); !owner || shared {
+		t.Fatalf("before AddTelegram: owner=%v shared=%v", owner, shared)
 	}
 	if _, err := a.AddTelegram(ctx); err != nil {
 		t.Fatal(err)
@@ -2058,7 +2120,7 @@ func TestApprovalsCommandRegistered(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out string
-	if err := cmd.Run(ctx, &gateway.CommandCtx{Reply: func(s string) { out = s }}, ""); err != nil {
+	if err := cmd.Run(ctx, &gateway.CommandCtx{Source: "cli", Reply: func(s string) { out = s }}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out, "1. recursive delete · ") {
@@ -2103,7 +2165,7 @@ func TestNewWiresRedactorAndLogsRemovedAlways(t *testing.T) {
 }
 
 func TestNewChecksHumanOnlyRules(t *testing.T) {
-	t.Cleanup(func() { security.SetHumanOnlyRules(nil) })
+	t.Cleanup(security.ResetPolicy)
 	dir := t.TempDir()
 	writeConfig(t, dir, fakeProviderURL(t), "approvals:\n  human_only: [recursive_delete_root_filesystem]\n")
 	if _, err := New(ctx, Options{DataDir: dir}); err == nil || !strings.Contains(err.Error(), "hardline rules are already blocked") {
@@ -2285,5 +2347,149 @@ func TestNewWritesLogsToTheRing(t *testing.T) {
 	a.Log.Warn("ring check")
 	if lines := ring.Lines("", "ring check", 10); len(lines) != 1 || lines[0].Msg != "ring check" {
 		t.Fatalf("%+v", lines)
+	}
+}
+
+func TestForgetSessionDropsTheState(t *testing.T) {
+	a := newApp(t)
+	sess := &sessions.Session{ID: "s1", Key: "cli:t", Kind: "chat"}
+	s1 := a.NewEnv(sess, "cli").Session
+	if a.NewEnv(sess, "cli").Session != s1 {
+		t.Fatal("the state must stay the same across turns")
+	}
+	if len(a.states) != 1 {
+		t.Fatal("states:", len(a.states))
+	}
+	a.ForgetSession(sess.ID)
+	if len(a.states) != 0 {
+		t.Fatal("ForgetSession must drop the state")
+	}
+	if a.NewEnv(sess, "cli").Session == s1 {
+		t.Fatal("a new state must replace the dropped one")
+	}
+}
+
+func TestTodoItemsOfASubagentAddNoState(t *testing.T) {
+	a := newApp(t)
+	ctx := context.Background()
+	parent, err := a.Store.Create(ctx, sessions.Session{Key: "cli:t", Source: "cli", Kind: "chat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := a.Store.Create(ctx, sessions.Session{Key: "cli:t:c", Source: "cli", Kind: agent.KindSubagent, ParentID: parent.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.todoItems(ctx, child.ID)
+	if len(a.states) != 0 {
+		t.Fatal("a subagent session must add no entry:", len(a.states))
+	}
+}
+
+// The agent gets its chains from the provider set of the app.
+func TestAgentUsesTheProviderSet(t *testing.T) {
+	keepCommandTable(t)
+	dir := t.TempDir()
+	writeConfig(t, dir, fakeProviderURL(t))
+	a, err := New(ctx, Options{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if a.Agent.Chains != a.Set {
+		t.Fatal("the agent must use the provider set of the app")
+	}
+	if ms := a.Agent.CurrentModel(nil); ms.Name != "primary" {
+		t.Fatalf("the default chain starts at primary: %+v", ms)
+	}
+}
+
+// The housekeeping runs every gateway.housekeeping_interval_s seconds.
+func TestHousekeepingIntervalReadsConfig(t *testing.T) {
+	a := &App{Cfg: &config.Config{Gateway: config.GatewayConfig{HousekeepingIntervalS: 600}}}
+	if got := a.housekeepingInterval(); got != 10*time.Minute {
+		t.Fatal(got)
+	}
+}
+
+func TestHousekeepingZeroKeepsAll(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, dir, fakeProviderURL(t), "sessions:\n  retention_days: 0\napprovals:\n  log_retention_days: 0\n")
+	a, err := New(ctx, Options{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close() })
+	old := time.Now().Add(-400 * 24 * time.Hour).UnixMilli()
+	s, err := a.Store.Create(ctx, sessions.Session{Source: "cron", Kind: "cron"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DB.ExecContext(ctx, `UPDATE sessions SET last_active = ? WHERE id = ?`, old, s.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DB.ExecContext(ctx, `INSERT INTO approval_log(at, decision, source) VALUES (?, 'blocked', 'hardline')`, old); err != nil {
+		t.Fatal(err)
+	}
+	a.pruneSessions(ctx)
+	a.pruneLog(ctx)
+	if _, err := a.Store.Get(ctx, s.ID); err != nil {
+		t.Fatalf("retention_days 0 must keep all sessions: %v", err)
+	}
+	var n int
+	if err := a.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM approval_log`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("log_retention_days 0 must keep all rows: %d %v", n, err)
+	}
+}
+
+// Deps reads a.Doctor and a.Telegram when the hook runs, not when the gateway copies Deps.
+func TestDepsReadsAppAtCallTime(t *testing.T) {
+	keepCommandTable(t)
+	dir := t.TempDir()
+	writeConfig(t, dir, fakeProviderURL(t))
+	a, err := New(ctx, Options{DataDir: dir, Role: RoleGateway})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	d := a.Deps()
+	if d.Doctor == nil {
+		t.Fatal("the gateway role must give the doctor hook")
+	}
+	if checks, at, _ := d.Doctor(ctx); checks != nil || !at.IsZero() {
+		t.Fatal("with no doctor, the hook reports off")
+	}
+	want := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	a.Doctor = func(context.Context) ([]gateway.DoctorCheck, time.Time, bool) {
+		return []gateway.DoctorCheck{{Name: "x"}}, want, false
+	}
+	if checks, at, _ := d.Doctor(ctx); len(checks) != 1 || !at.Equal(want) {
+		t.Fatal("the hook must read a.Doctor when it runs")
+	}
+	if owner, shared := d.OwnerOf(&sessions.Session{Source: "telegram", ChatID: "-100"}); !owner || shared {
+		t.Fatal("with no Telegram channel, OwnerOf gives owner, not shared")
+	}
+}
+
+// The job.run event of a failed run has the status "error".
+func TestJobRunEventErrorStatus(t *testing.T) {
+	a := dashApp(t)
+	ev := dashEvents(t, a)
+	a.Sched.RunEnd("j1", cron.StatusError)
+	if e := waitDashEvent(t, ev, "job.run"); e.data != `{"job_id":"j1","status":"error"}` {
+		t.Fatal(e.data)
+	}
+}
+
+// AddTelegram gives the channel the hook that moves the chat modes of a migrated chat.
+func TestAddTelegramSetsMoveModes(t *testing.T) {
+	url, _ := flakyBotAPI(t, 0, fail502)
+	a := gatewayApp(t, url, "telegram:\n  enabled: true\n  bot_token: T\n")
+	ch, err := a.AddTelegram(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch.MoveModes == nil {
+		t.Fatal("the channel has no MoveModes hook")
 	}
 }

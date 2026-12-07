@@ -15,10 +15,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
+	"github.com/dnwandana/tether-agent/internal/fsutil"
 	"github.com/dnwandana/tether-agent/internal/textmatch"
 )
 
@@ -38,6 +38,8 @@ const (
 	ActionReplace = "replace"
 	ActionRemove  = "remove"
 	ActionMove    = "move"
+	// ActionArchive moves an entry to the note archive-<target>. It records "move" in the history.
+	ActionArchive = "archive"
 )
 
 // The file names in the memory folder.
@@ -197,8 +199,8 @@ func (s *Store) ApplyContext(ctx context.Context, op Op) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	tidyRemove := op.Action == ActionRemove && op.Source == SourceTidy
-	if tidyRemove && strings.TrimSpace(op.Topic) != "" {
+	rules := RulesFor(op.Source, op.Target, op.Action, op.To, op.QuoteOK, op.Quote != "")
+	if op.Action == ActionArchive && strings.TrimSpace(op.Topic) != "" {
 		return Result{}, errors.New(errTidyTopic)
 	}
 	if op.Target == TargetRule && op.Action != ActionMove && strings.TrimSpace(op.Topic) != "" {
@@ -221,7 +223,7 @@ func (s *Store) ApplyContext(ctx context.Context, op Op) (Result, error) {
 		if content == "" {
 			return Result{}, errors.New("content is required for replace; to delete an entry, use remove")
 		}
-	case ActionRemove:
+	case ActionRemove, ActionArchive:
 		if oldText == "" {
 			return Result{}, errors.New("old_text is required for remove")
 		}
@@ -235,8 +237,8 @@ func (s *Store) ApplyContext(ctx context.Context, op Op) (Result, error) {
 		if op.To != "note" && op.To != "file" {
 			return Result{}, errors.New(`to must be "note" or "file" for move`)
 		}
-		if op.Source == SourceCron {
-			return Result{}, errors.New("the move action is not open to cron runs")
+		if rules.Allowed != nil {
+			return Result{}, rules.Allowed
 		}
 	default:
 		return Result{}, fmt.Errorf("unknown action %q; use add, replace, remove, or move", op.Action)
@@ -244,7 +246,7 @@ func (s *Store) ApplyContext(ctx context.Context, op Op) (Result, error) {
 	if hasSeparatorLine(content) {
 		return Result{}, errors.New("content must not have a line that holds only §, because § separates the entries")
 	}
-	if n := utf8.RuneCountInString(content); op.Action != ActionRemove && n > s.EntryLimit() {
+	if n := utf8.RuneCountInString(content); op.Action != ActionRemove && op.Action != ActionArchive && n > s.EntryLimit() {
 		//lint:ignore ST1005 the text is a fixed message for the model with full sentences.
 		return Result{}, fmt.Errorf("the entry has %d characters, and the limit for one entry is %d. "+
 			"Make it shorter, or save it as several entries.", n, s.EntryLimit())
@@ -296,7 +298,7 @@ func (s *Store) ApplyContext(ctx context.Context, op Op) (Result, error) {
 		res, err = s.add(ctx, op, path, limit, entries, content)
 	case op.Action == ActionMove:
 		res, err = s.move(ctx, op, path, limit, entries, oldText, topic)
-	case tidyRemove:
+	case op.Action == ActionArchive:
 		var i int
 		if i, err = find(entries, oldText, op.Exact, op.Mask); err == nil && i < 0 {
 			err = fmt.Errorf("no entry matches %q in %s", oldText, op.Target)
@@ -311,7 +313,7 @@ func (s *Store) ApplyContext(ctx context.Context, op Op) (Result, error) {
 		res.Text += "\n" + expiredLine
 		res.Tier1Changed = true
 	}
-	if err == nil && s.History != nil && op.Source == SourceChat && op.QuoteOK &&
+	if err == nil && s.History != nil && op.Source == SourceChat && rules.SkipBlock &&
 		(op.Action == ActionAdd || op.Action == ActionReplace) {
 		if cerr := s.History.ClearBlock(context.WithoutCancel(ctx), textmatch.Normalize(blockBody(content))); cerr != nil {
 			slog.Warn("memory: cannot clear the block", "err", cerr)
@@ -731,34 +733,27 @@ const lockPoll = 50 * time.Millisecond
 // lock takes the file lock that serializes writes across processes. A blocked flock
 // cannot stop, so it tries without a wait until the wait ends.
 func (s *Store) lock() (func(), error) {
-	f, err := os.OpenFile(filepath.Join(s.dir, LockFileName), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("cannot open the memory lock file: %w", err)
-	}
 	wait := s.LockWait
 	if wait <= 0 {
 		wait = lockWait
 	}
-	deadline := time.Now().Add(wait)
-	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
-			f.Close()
-			return nil, fmt.Errorf("cannot lock the memory files: %w", err)
-		}
-		if !time.Now().Before(deadline) {
-			f.Close()
+	h, err := fsutil.Lock(context.Background(), filepath.Join(s.dir, LockFileName),
+		fsutil.LockOptions{Wait: wait, PollEvery: lockPoll})
+	if err != nil {
+		var pe *os.PathError
+		switch {
+		case errors.Is(err, fsutil.ErrLocked):
 			return nil, fmt.Errorf("the memory files stayed locked for %s by another process, for example a backup; try again later", wait)
+		case errors.As(err, &pe) && pe.Op == "open":
+			return nil, fmt.Errorf("cannot open the memory lock file: %w", err)
 		}
-		time.Sleep(lockPoll)
+		// Give only the cause of a flock error. The PathError adds "flock <path>:" to the text.
+		if errors.As(err, &pe) && pe.Op == "flock" {
+			err = pe.Err
+		}
+		return nil, fmt.Errorf("cannot lock the memory files: %w", err)
 	}
-	return func() {
-		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		f.Close()
-	}, nil
+	return func() { h.Release() }, nil
 }
 
 // summary returns the result text of a change.
@@ -880,32 +875,10 @@ const tempPattern = ".mem-*.tmp"
 
 // writeAtomic writes text to path through a temp file and a rename.
 func writeAtomic(path, text string) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, tempPattern)
+	err := fsutil.WriteAtomic(path, []byte(text), fsutil.WriteOptions{
+		Mode: 0o600, TempPattern: tempPattern, Sync: true,
+	})
 	if err != nil {
-		return fmt.Errorf("cannot write %s: %w", path, err)
-	}
-	name := tmp.Name()
-	fail := func(err error) error {
-		tmp.Close()
-		os.Remove(name)
-		return fmt.Errorf("cannot write %s: %w", path, err)
-	}
-	if _, err := tmp.WriteString(text); err != nil {
-		return fail(err)
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		return fail(err)
-	}
-	if err := tmp.Sync(); err != nil {
-		return fail(err)
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(name)
-		return fmt.Errorf("cannot write %s: %w", path, err)
-	}
-	if err := os.Rename(name, path); err != nil {
-		os.Remove(name)
 		return fmt.Errorf("cannot write %s: %w", path, err)
 	}
 	return nil

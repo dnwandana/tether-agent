@@ -58,14 +58,10 @@ type tgRenderer struct {
 }
 
 var (
-	_ gateway.Renderer            = (*tgRenderer)(nil)
-	_ gateway.ReplyRenderer       = (*tgRenderer)(nil)
-	_ gateway.HandleRenderer      = (*tgRenderer)(nil)
-	_ gateway.GoalLineRenderer    = (*tgRenderer)(nil)
-	_ gateway.TurnContextRenderer = (*tgRenderer)(nil)
-	_ agent.PlanSink              = (*tgRenderer)(nil)
-	_ agent.TailSink              = (*tgRenderer)(nil)
-	_ gateway.SessionRenderer     = (*tgRenderer)(nil)
+	_ gateway.Renderer      = (*tgRenderer)(nil)
+	_ gateway.ReplyRenderer = (*tgRenderer)(nil)
+	_ agent.PlanSink        = (*tgRenderer)(nil)
+	_ agent.TailSink        = (*tgRenderer)(nil)
 )
 
 func (ch *Channel) newRenderer(ctx context.Context, chatID int64, threadID string, isDM bool) *tgRenderer {
@@ -91,7 +87,7 @@ func (ch *Channel) newRenderer(ctx context.Context, chatID int64, threadID strin
 			return strings.Split(r.maskOut(strings.Join(lines, "\n")), "\n")
 		}
 	}
-	if ch.scans(chatID) {
+	if o := ch.scanner(); o.active(chatID) {
 		sm.Mask = func(t string) (string, []security.Finding) { return ch.Outbound(r.session(), chatID, t) }
 		sm.Partial = ch.Partial
 	}
@@ -115,11 +111,8 @@ func (r *tgRenderer) session() string {
 
 // maskOut masks a preview text of the turn. It changes nothing in a private chat.
 func (r *tgRenderer) maskOut(text string) string {
-	if !r.ch.scans(r.chatID) {
-		return text
-	}
-	masked, _ := r.ch.Outbound(r.session(), r.chatID, text)
-	return masked
+	o := r.ch.scanner()
+	return o.mask(r.session(), r.chatID, text)
 }
 
 // Tail shows the elapsed time and the last output lines of a running terminal call of the
@@ -189,7 +182,7 @@ func (r *tgRenderer) Plan(before, after []tools.TodoItem) {
 
 // maskPlan returns a copy of the plan items with the content masked.
 func (r *tgRenderer) maskPlan(items []tools.TodoItem) []tools.TodoItem {
-	if !r.ch.scans(r.chatID) || len(items) == 0 {
+	if o := r.ch.scanner(); !o.active(r.chatID) || len(items) == 0 {
 		return items
 	}
 	out := make([]tools.TodoItem, len(items))
@@ -307,14 +300,18 @@ func (h *tgAckHandle) Close(text string) <-chan struct{} {
 			defer close(h.done)
 			ctx, cancel := context.WithTimeout(context.Background(), ackEditTimeout)
 			defer cancel()
-			p := EditMessageTextParams{ChatID: h.chatID, MessageID: h.msgID, Text: ToMarkdownV2(text), ParseMode: "MarkdownV2"}
-			_, err := h.ch.C.EditMessageText(ctx, p)
-			if err != nil && isBadRequest(err) && !isNotModified(err) {
-				logPlainFallback(h.ch.logger(), "ack_close", h.chatID, h.threadID, 1, 1, err)
-				p.Text, p.ParseMode = StripMarkdownV2(p.Text), ""
-				_, err = h.ch.C.EditMessageText(ctx, p)
+			p := EditMessageTextParams{ChatID: h.chatID, MessageID: h.msgID}
+			md := ToMarkdownV2(text)
+			steps := []editStep{
+				{md, "MarkdownV2", "ack_close"},
+				{StripMarkdownV2(md), "", "ack_close_plain"},
 			}
-			if err != nil && !isNotModified(err) {
+			log := h.ch.logger()
+			if h.threadID != "" {
+				log = log.With("thread", h.threadID)
+			}
+			err := editMDV2(ctx, func() *Client { return h.ch.C }, p, steps, log)
+			if err != nil {
 				h.ch.logger().Info("telegram: cannot edit the busy reply", "chat", h.chatID, "message", h.msgID, "err", err.Error())
 			}
 		}()
@@ -344,14 +341,16 @@ func (r *tgRenderer) editReply(rep gateway.Reply, kb *InlineKeyboardMarkup) bool
 		// One message cannot hold the text.
 		return false
 	}
-	p.Text, p.ParseMode = parts[0], "MarkdownV2"
-	_, err := r.ch.C.EditMessageText(r.ctx, p)
-	if err != nil && isBadRequest(err) && !isNotModified(err) {
-		logPlainFallback(r.ch.logger(), "edit_reply", r.chatID, r.threadID, 1, 1, err)
-		p.Text, p.ParseMode = StripMarkdownV2(parts[0]), ""
-		_, err = r.ch.C.EditMessageText(r.ctx, p)
+	steps := []editStep{
+		{parts[0], "MarkdownV2", "edit_reply"},
+		{StripMarkdownV2(parts[0]), "", "edit_reply_plain"},
 	}
-	if err != nil && !isNotModified(err) {
+	log := r.ch.logger()
+	if r.threadID != "" {
+		log = log.With("thread", r.threadID)
+	}
+	err := editMDV2(r.ctx, func() *Client { return r.ch.C }, p, steps, log)
+	if err != nil {
 		r.ch.logger().Debug("telegram: cannot edit the reply, send a new message", "chat", r.chatID, "err", err.Error())
 		return false
 	}
@@ -411,21 +410,26 @@ func (r *tgRenderer) Done(final string, err error) {
 	// must get the raw text: the closed messages hold raw text in the committed part, so a
 	// masked final text does not start with it and the stream sends the full answer again.
 	send := clean
-	if r.ch.scans(r.chatID) {
+	if o := r.ch.scanner(); o.active(r.chatID) {
 		sid := r.session()
 		// The findings cover the full answer, and the send covers the open segment.
 		fullClean := clean
 		if full != final {
 			fullClean, _ = r.ch.Media.ExtractMedia(full)
 		}
-		_, found := r.ch.Outbound(sid, r.chatID, fullClean)
+		// A stream with a mask does not use p.text, so the plan scans the full answer only.
+		scanSend := clean
+		if r.stream.Mask != nil {
+			scanSend = fullClean
+		}
+		p := o.plan(sid, r.chatID, fullClean, scanSend)
 		var held []string
 		files, held = r.ch.heldByScan(sid, r.chatID, files)
 		if r.stream.Mask == nil {
-			send, _ = r.ch.Outbound(sid, r.chatID, clean)
+			send = p.text
 		}
 		r.mu.Lock()
-		r.findings, r.heldFiles, r.fullClean = found, held, fullClean
+		r.findings, r.heldFiles, r.fullClean = p.findings, held, fullClean
 		r.mu.Unlock()
 	}
 	if err != nil && !errors.Is(err, context.Canceled) {
@@ -458,4 +462,50 @@ func (r *tgRenderer) Done(final string, err error) {
 	found, held, orig := r.findings, r.heldFiles, r.fullClean
 	r.mu.Unlock()
 	r.ch.noteOwner(r.ctx, r.userID, r.chatID, r.threadID, r.chatTitle, orig, found, held, false)
+}
+
+// Progress adds the line of one tool call of a delegate_task child to the status message of
+// the running turn of the session key. batch and child are the source of the call, so that
+// each child of each batch gets its own lines. With no running turn, it does nothing.
+func (ch *Channel) Progress(key string, batch uint64, child, tool, preview string) {
+	ch.activeMu.Lock()
+	r := ch.active[key]
+	ch.activeMu.Unlock()
+	if r != nil {
+		r.status.Add(r.ctx, Source{Batch: batch, Child: child}, tool, r.maskOut(preview), "")
+	}
+}
+
+// ChildTime shows the elapsed time of a terminal call of a delegate_task child on its line
+// in the status message of the running turn of the session key. batch and child are the
+// source of the call. With no running turn, it does nothing. The caller calls stop when
+// the call ends.
+func (ch *Channel) ChildTime(key string, batch uint64, child string) (stop func()) {
+	ch.activeMu.Lock()
+	r := ch.active[key]
+	ch.activeMu.Unlock()
+	if r == nil {
+		return func() {}
+	}
+	return r.status.StartTail(r.ctx, Source{Batch: batch, Child: child}, nil)
+}
+
+func (ch *Channel) setActive(r *tgRenderer) {
+	if r.key == "" {
+		return
+	}
+	ch.activeMu.Lock()
+	defer ch.activeMu.Unlock()
+	if ch.active == nil {
+		ch.active = map[string]*tgRenderer{}
+	}
+	ch.active[r.key] = r
+}
+
+func (ch *Channel) clearActive(r *tgRenderer) {
+	ch.activeMu.Lock()
+	defer ch.activeMu.Unlock()
+	if ch.active[r.key] == r {
+		delete(ch.active, r.key)
+	}
 }

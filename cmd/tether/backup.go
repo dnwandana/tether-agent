@@ -50,7 +50,7 @@ func runBackup(args []string, stdout, stderr io.Writer) int {
 				bound = append(bound, v.Name)
 			}
 		}
-		security.SetBoundSecretNames(bound)
+		security.UpdatePolicy(func(p *security.Policy) { p.BoundSecrets = bound })
 	}
 	// A signal cancels the context, so the deferred cleanup of the temp files runs.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

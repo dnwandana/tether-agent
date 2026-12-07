@@ -96,11 +96,21 @@ func (s *HeldStore) Get(ctx context.Context, id string) (HeldSend, bool, error) 
 // none, that ended at or after the row was created, and that has no hold row. It sets that
 // run to held again. All steps are in one transaction.
 func (s *HeldStore) Restore(ctx context.Context, h HeldSend) error {
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
+	called := false
+	var inner error
+	err := s.DB.InTx(ctx, func(tx *sql.Tx) error {
+		called = true
+		inner = restoreHeld(ctx, tx, h)
+		return inner
+	})
+	if err != nil && !called {
 		return fmt.Errorf("cron: restore held send %s: %w", h.ID, err)
 	}
-	defer tx.Rollback()
+	return err
+}
+
+// restoreHeld runs the steps of Restore inside the transaction tx.
+func restoreHeld(ctx context.Context, tx *sql.Tx, h HeldSend) error {
 	if h.Kind == "hold" && h.RunID == 0 {
 		var run sql.NullInt64
 		err := tx.QueryRowContext(ctx, `SELECT id FROM cron_runs
@@ -121,7 +131,7 @@ func (s *HeldStore) Restore(ctx context.Context, h HeldSend) error {
 	if err := insertHeld(ctx, tx, h); err != nil {
 		return fmt.Errorf("cron: restore held send %s: %w", h.ID, err)
 	}
-	return tx.Commit()
+	return nil
 }
 
 // ClaimExpired deletes and returns each row that was created before before.
@@ -176,8 +186,8 @@ func (s *HeldStore) Holds(ctx context.Context, since time.Time) ([]HeldLine, err
 	return out, nil
 }
 
-// heldLife is the age at which the sweep of the scheduler ends a held row. App.sweepHeld uses
-// the same value (heldExpiry in internal/app/cron_outbound.go).
+// heldLife is the age at which the sweep of the scheduler ends a held row. App.sweepHeldSends
+// uses the same value (heldExpiry in internal/app/cron_outbound.go).
 const heldLife = 24 * time.Hour
 
 // HeldRow is one held send for the Jobs page. JobName is "" when the job does not exist.

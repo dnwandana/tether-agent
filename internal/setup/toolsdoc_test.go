@@ -18,12 +18,12 @@ func TestToolsDocFallbackMatchesDefaultSchema(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 is not on PATH, so app.New registers no execute_code")
 	}
-	t.Cleanup(func() { security.AddProtectedPathPatterns(nil) })
+	t.Cleanup(security.ResetPolicy)
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(toolsDocConfig), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	a, err := app.New(context.Background(), app.Options{DataDir: dir, LogStderr: true, LogWriter: io.Discard, Gateway: true})
+	a, err := app.New(context.Background(), app.Options{DataDir: dir, LogStderr: true, LogWriter: io.Discard, Role: app.RoleGateway})
 	if err != nil {
 		t.Fatal(err)
 	}

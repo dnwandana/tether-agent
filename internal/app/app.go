@@ -4,19 +4,14 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,13 +23,11 @@ import (
 	"github.com/dnwandana/tether-agent/internal/checkpoint"
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/cron"
-	"github.com/dnwandana/tether-agent/internal/ctxmgr"
 	"github.com/dnwandana/tether-agent/internal/dashboard"
 	"github.com/dnwandana/tether-agent/internal/db"
 	"github.com/dnwandana/tether-agent/internal/gateway"
 	"github.com/dnwandana/tether-agent/internal/goals"
 	"github.com/dnwandana/tether-agent/internal/mcp"
-	"github.com/dnwandana/tether-agent/internal/media"
 	"github.com/dnwandana/tether-agent/internal/memory"
 	"github.com/dnwandana/tether-agent/internal/obs"
 	"github.com/dnwandana/tether-agent/internal/pricing"
@@ -68,9 +61,9 @@ type Options struct {
 	// LogRing keeps the last redacted log lines for the log viewer of the dashboard. Nil
 	// keeps no lines. Only the gateway role sets it.
 	LogRing *obs.Ring
-	// Gateway builds the cron scheduler and the background delegation batches. Only the
-	// gateway role sets it.
-	Gateway bool
+	// Role selects the parts of the process. RoleGateway builds the cron scheduler, the
+	// background delegation batches, and /restart.
+	Role Role
 	// TelegramBaseURL replaces the Bot API root. Empty uses the real Bot API. Tests set it.
 	TelegramBaseURL string
 	// Version is the version of the binary. The coding agents get it in clientInfo. Empty uses "dev".
@@ -79,6 +72,16 @@ type Options struct {
 	// real timer. Tests set it.
 	ProviderSleep func(ctx context.Context, d time.Duration) error
 }
+
+// Role selects the parts of the process.
+type Role int
+
+const (
+	// RoleChat is the role of the CLI chat.
+	RoleChat Role = iota
+	// RoleGateway is the role of the gateway process.
+	RoleGateway
+)
 
 // App holds the shared parts of one process.
 type App struct {
@@ -135,8 +138,8 @@ type App struct {
 	// MCP starts the MCP servers on demand.
 	MCP     *mcp.Manager
 	mcpStop context.CancelFunc
-	// mcpReaper is closed when the idle reaper of MCP returns.
-	mcpReaper chan struct{}
+	// mcpWait blocks until the idle reaper of MCP returns.
+	mcpWait func()
 	// ACP runs the coding agents of acp_delegate. It is nil when acp.enabled is false or
 	// no agent is enabled.
 	ACP *acp.Manager
@@ -144,12 +147,12 @@ type App struct {
 	// with no ACP manager. Tests replace it.
 	closeACP func(sessionID string)
 	acpStop  context.CancelFunc
-	// acpReaper is closed when the idle reaper of ACP returns.
-	acpReaper chan struct{}
+	// acpWait blocks until the idle reaper of ACP returns.
+	acpWait func()
 	// Sched is the cron scheduler. It is nil outside the gateway role.
 	Sched *cron.Scheduler
 	// titles caches the chat and topic names of Telegram. AddTelegram sets it in the gateway role.
-	titles *chatTitles
+	titles *telegram.ChatTitles
 	// heldCards posts the owner cards of held sends. AddTelegram sets it.
 	heldCards *telegram.HeldCards
 	// Telegram is the Telegram channel. AddTelegram sets it in the gateway role.
@@ -173,6 +176,10 @@ type App struct {
 	Checkpoints *checkpoint.Manager
 	// ck holds the prune throttle of the checkpoint store.
 	ck checkpointState
+	// tickTasks are the named tasks of the scheduler tick. newScheduler fills it when nil.
+	tickTasks []tickTask
+	// snap is the state of the weekly copy of state.db.
+	snap snapshotState
 
 	telegramBaseURL string
 	// getMeWait waits between two getMe tries at start. Nil uses a real timer. Tests set it.
@@ -182,8 +189,8 @@ type App struct {
 	// recordUsage records the usage of a model call outside a turn in an aux session. An
 	// error logs a warning and never fails the call.
 	recordUsage provider.RecordUsage
-	// gatewayRole is true when New got Options.Gateway.
-	gatewayRole bool
+	// role is Options.Role.
+	role Role
 	// cliWaker is the goal waker of the CLI that AttachCLI attached. It stays nil in the
 	// gateway role.
 	cliWaker atomic.Pointer[gateway.GoalWaker]
@@ -191,10 +198,9 @@ type App struct {
 	logFile io.Closer
 	gwOnce  sync.Once
 	gw      *gateway.Gateway
-	// values holds the Env.Values map of each session, so that the map stays the same
-	// across turns.
-	valuesMu sync.Mutex
-	values   map[string]map[string]any
+	// states holds the tool state of each session, so the state stays the same across turns.
+	statesMu sync.Mutex
+	states   map[string]*tools.SessionState
 	// clock gives the time of the session retention. Nil uses time.Now. Tests set it.
 	clock func() time.Time
 	// restarts carries the stop request of /restart to the gateway loop.
@@ -216,8 +222,8 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("app: cannot make the data folder %s: %w", dir, err)
 	}
-	a := &App{DataDir: dir, values: map[string]map[string]any{}, telegramBaseURL: opts.TelegramBaseURL,
-		restarts: make(chan StopRequest, 1), version: opts.Version}
+	a := &App{DataDir: dir, states: map[string]*tools.SessionState{}, telegramBaseURL: opts.TelegramBaseURL,
+		restarts: make(chan StopRequest, 1), version: opts.Version, role: opts.Role}
 	defer func() {
 		if err != nil {
 			a.Close()
@@ -226,7 +232,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	b := &builder{a: a, opts: opts}
 	for _, step := range []func(context.Context) error{
 		b.loadConfig, b.makeDirs, b.logs, b.skillsAndPaths, b.openDB, b.providers, b.gate,
-		b.memoryAndSkills, b.checkToolsets, b.cron, b.tools, b.agent, b.delegation,
+		b.memoryAndSkills, b.checkToolsets, b.cronStore, b.gatewayParts, b.cronCommands, b.tools, b.agent, b.delegation,
 		b.goalsAndCheckpoints,
 	} {
 		if err := step(ctx); err != nil {
@@ -267,7 +273,7 @@ func (a *App) goalDeps() goals.Deps {
 		InGateway:       a.Gate.InGateway,
 		SudoPasswordSet: a.Gate.SudoPasswordSet,
 	}
-	if a.gatewayRole {
+	if a.role == RoleGateway {
 		d.RunningBatches = a.Batches.Running
 	}
 	return d
@@ -279,65 +285,11 @@ func (a *App) goalExec(ctx context.Context, sess *sessions.Session, command stri
 	return a.terminal.Exec(ctx, a.NewEnv(sess, sess.Source), command, "", timeout)
 }
 
-// todoItems returns the todo list of a session. A load error logs a warning and gives no
-// items.
-func (a *App) todoItems(ctx context.Context, sessionID string) []tools.TodoItem {
-	values, err := a.todoValues(ctx, sessionID)
-	if err != nil {
-		a.Log.Warn("todo: cannot read the session of the task list", "session", sessionID, "err", err.Error())
-		return nil
-	}
-	// Set the limits before the restore, because a restore can come before the first
-	// todo_list call of the process.
-	tools.TodoStoreWith(values, a.todoLimits())
-	items, err := tools.LoadTodos(ctx, a.Store, values, sessionID)
-	if err != nil {
-		a.Log.Warn("todo: cannot restore the task list from the history", "session", sessionID, "err", err.Error())
-		return nil
-	}
-	return items
-}
-
-// todoLimits returns the limits of the todo list from todo.max_items and todo.max_item_chars.
-func (a *App) todoLimits() tools.TodoLimits {
-	return tools.TodoLimits{MaxItems: a.Cfg.Todo.MaxItems, MaxChars: a.Cfg.Todo.MaxItemChars}
-}
-
-// todoValues returns the Values map that holds the todo list of a session. A delegate_task
-// child keeps its list in the Values map of its own run, not in a.values. Thus a child gets a
-// new empty map each time: the load reads the newest stored result and adds no a.values entry.
-func (a *App) todoValues(ctx context.Context, sessionID string) (map[string]any, error) {
-	a.valuesMu.Lock()
-	v, ok := a.values[sessionID]
-	a.valuesMu.Unlock()
-	if ok {
-		return v, nil
-	}
-	sess, err := a.Store.Get(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	if sess.Kind == agent.KindSubagent {
-		return map[string]any{}, nil
-	}
-	return a.sessionValues(sessionID), nil
-}
-
-// todoSnapshot returns the open items of the todo list for a compaction summary, or "".
-func (a *App) todoSnapshot(ctx context.Context, sessionID string) string {
-	return tools.FormatTodoSnapshot(a.todoItems(ctx, sessionID))
-}
-
-// todoOpen returns the open items of the todo list for the goal judge, or "".
-func (a *App) todoOpen(ctx context.Context, sessionID string) string {
-	return tools.FormatOpenTodos(a.todoItems(ctx, sessionID), 2000)
-}
-
 // wakeGoal checks the barrier of the goal of sessionID after an event, for example a
 // process exit or a batch result. The gateway role uses the waker of the gateway. The chat
 // role uses the waker of the attached CLI, and does nothing when no CLI is attached.
 func (a *App) wakeGoal(ctx context.Context, sessionID string) {
-	if a.gatewayRole {
+	if a.role == RoleGateway {
 		a.Gateway().GoalWaker().Wake(ctx, sessionID)
 		return
 	}
@@ -352,63 +304,26 @@ func (a *App) AttachCLI(c *gateway.CLI) {
 	a.cliWaker.Store(c.GoalWaker())
 }
 
-// registerDelegation registers delegate_task over the agent. Only the gateway
-// role runs background batches: the router puts their results on the parent key as a new
-// turn. In the chat role, background: true returns an error, and the model runs the
-// tasks in the foreground.
-func (a *App) registerDelegation(gatewayRole bool) {
-	a.Delegator = &agent.Delegator{Agent: a.Agent}
-	if gatewayRole {
-		a.Batches = &agent.Batches{
-			DB:  a.DB,
-			Log: a.Log,
-			Enqueue: func(ctx context.Context, key, text string, owner bool) error {
-				if err := a.Gateway().EnqueueAs(ctx, key, text, owner); err != nil {
-					return err
-				}
-				// A batch result can lift the barrier of a goal that waits on the batches.
-				if sess, err := a.Store.Active(ctx, key); err == nil && sess != nil {
-					a.wakeGoal(ctx, sess.ID)
-				}
-				return nil
-			},
-			// RecoverLost reports only the batches of the channels of this process.
-			Owns: func(key string) bool {
-				src, _, _ := strings.Cut(key, ":")
-				_, ok := a.Gateway().Channels[src]
-				return ok
-			},
-		}
-		a.Delegator.Batches = a.Batches
-	}
-	d := a.Cfg.Delegation
-	tool := tools.DelegateTool{
-		Runner:        a.Delegator,
-		MaxConcurrent: d.MaxConcurrentChildren,
-		MaxDepth:      d.MaxSpawnDepth,
-		MaxIterations: d.MaxIterations,
-		TimeoutS:      d.ChildTimeoutS,
-	}
-	if a.Batches != nil {
-		tool.Background = a.Delegator
-	}
-	a.RegisterTool(tool)
-	// The tool exists only with a manager. A nil *acp.Manager in the interface is not nil.
-	if a.ACP != nil {
-		a.RegisterTool(tools.NewACPDelegateTool(a.Cfg.ACP, a.ACP, approvalWait(a.Cfg.Approvals.TimeoutS)))
-	}
-}
-
 // newScheduler builds the cron scheduler of the gateway role. AddTelegram sets
 // the send function and the home channel of its deliverer.
-func (a *App) newScheduler() *cron.Scheduler {
+func (a *App) newScheduler() (*cron.Scheduler, error) {
 	cfg := a.Cfg
 	var guard security.SendGuarder
 	if a.Gate != nil {
 		guard = a.Gate.Guard
 	}
+	deliver, err := cron.NewDeliverer(cron.DeliverDeps{Redact: a.Redactor.Redact, Log: a.Log,
+		IsPrivate: a.isPrivateTarget, Scan: a.deliveryScan(), Guard: guard,
+		Held: &cron.HeldStore{DB: a.DB}, Hold: a.holdDelivery, Note: a.sendCronNote,
+		TargetInfo: a.cronTargetInfo, LogDecision: a.logDeliveryDecision})
+	if err != nil {
+		return nil, err
+	}
+	if a.tickTasks == nil {
+		a.tickTasks = a.newTickTasks()
+	}
 	s := &cron.Scheduler{
-		Sweep: a.sweepHeld,
+		Sweep: a.tick,
 		Store: a.Cron,
 		Runner: &cron.Runner{
 			Store:      a.Store,
@@ -428,18 +343,15 @@ func (a *App) newScheduler() *cron.Scheduler {
 			},
 			AgentTimeout: time.Duration(cfg.Cron.AgentTimeoutS) * time.Second,
 		},
-		Tick:     time.Duration(cfg.Cron.TickS) * time.Second,
-		GraceMin: time.Duration(cfg.Cron.GraceMinS) * time.Second,
-		GraceMax: time.Duration(cfg.Cron.GraceMaxS) * time.Second,
-		Deliver: &cron.Deliverer{Redact: a.Redactor.Redact, Log: a.Log,
-			IsPrivate: a.isPrivateTarget, Scan: a.deliveryScan(), Guard: guard,
-			Held: &cron.HeldStore{DB: a.DB}, Hold: a.holdDelivery, Note: a.sendCronNote,
-			TargetInfo: a.cronTargetInfo, LogDecision: a.logDeliveryDecision},
+		Tick:        time.Duration(cfg.Cron.TickS) * time.Second,
+		GraceMin:    time.Duration(cfg.Cron.GraceMinS) * time.Second,
+		GraceMax:    time.Duration(cfg.Cron.GraceMaxS) * time.Second,
+		Deliver:     deliver,
 		MaxParallel: cfg.Cron.MaxParallelJobs,
 		Missed:      cfg.Cron.MissedRuns,
 		Log:         a.Log,
-		RunEnd: func(jobID, status string) {
-			a.publishDashboard("job.run", map[string]string{"job_id": jobID, "status": status})
+		RunEnd: func(jobID string, status cron.RunStatus) {
+			a.publishDashboard("job.run", map[string]string{"job_id": jobID, "status": string(status)})
 		},
 	}
 	if cfg.Cron.QuietHours != "" {
@@ -457,7 +369,7 @@ func (a *App) newScheduler() *cron.Scheduler {
 			s.Brief = a.briefText
 		}
 	}
-	return s
+	return s, nil
 }
 
 // publishDashboard sends an event to the open dashboard pages. It reads a.Dashboard at call
@@ -543,313 +455,6 @@ func (a *App) cronTurn(ctx context.Context, t cron.CronTurn) (cron.TurnOutput, e
 		ToolCounts: facts.ToolCounts, Handles: handles}, err
 }
 
-// AddTelegram checks the bot token with getMe, builds the Telegram channel, and adds it to
-// the gateway. A network error or a 5xx answer of getMe gets a retry with no limit. Only a
-// bad token stops the start. It also gives the cron deliverer its send function and its home channel.
-// Only the gateway role calls it: the chat role never polls Telegram.
-func (a *App) AddTelegram(ctx context.Context) (*telegram.Channel, error) {
-	cfg := a.Cfg.Telegram
-	if strings.TrimSpace(cfg.BotToken) == "" {
-		return nil, errors.New("telegram: telegram.enabled is true, but no bot token is set. " +
-			"Set telegram.bot_token in config.yaml, or set TELEGRAM_BOT_TOKEN in .env")
-	}
-	// One pace for all chats keeps the sends and edits of each chat inside the Telegram limits.
-	c := &telegram.Client{Token: cfg.BotToken, BaseURL: a.telegramBaseURL, Log: a.Log, Pace: telegram.NewChatPace(),
-		CallTimeout:   time.Duration(cfg.APITimeoutS) * time.Second,
-		UploadTimeout: time.Duration(cfg.UploadTimeoutS) * time.Second}
-	me, err := a.getMe(ctx, c)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("telegram: the gateway stopped before the bot token check (getMe) worked: %w", err)
-		}
-		return nil, fmt.Errorf("telegram: the bot token check (getMe) failed, so check telegram.bot_token: %w", err)
-	}
-	ffmpeg, _ := exec.LookPath("ffmpeg")
-	// Static stickers go to the vision model. Nil Describe gives the fallback note.
-	describe := a.stickerDescriber()
-	ch := &telegram.Channel{
-		Cfg:  cfg,
-		C:    c,
-		DB:   a.DB,
-		Pair: &telegram.Pairing{DB: a.DB, CodeTTL: time.Duration(cfg.PairingCodeTTLS) * time.Second},
-		Inbox: &telegram.Inbox{
-			C:        c,
-			MediaDir: a.Agent.MediaInbox,
-			// Voice notes go to the speech-to-text backend.
-			Transcribe: a.Media.TranscribeFunc(),
-			Describe:   describe,
-			Stickers:   &telegram.KVStickers{DB: a.DB, Log: a.Log},
-			Log:        a.Log,
-
-			RichMediaLimit:     time.Duration(cfg.RichMediaTimeoutS) * time.Second,
-			InlineTextMaxBytes: cfg.InlineTextMaxBytes,
-			DescribeTimeout:    time.Duration(cfg.StickerDescribeTimeoutS) * time.Second,
-		},
-		Out: &telegram.Sender{C: c, ConvertVoice: telegram.FFmpegToOpusWithin(ffmpeg,
-			time.Duration(cfg.VoiceConvertTimeoutS)*time.Second)},
-		ToolPreviewChars: a.Cfg.Agent.ToolPreviewChars,
-		// Media sets the local files that an answer can send (a port of Hermes
-		// validate_media_delivery_path). The gateway.media_* keys set the policy.
-		// A set TETHER_MEDIA_* variable wins. A nil policy sends no file.
-		Media: media.NewPolicy(media.PolicyConfig{
-			DataDir:      a.DataDir,
-			Lookup:       security.EnvLookup(a.DotEnv.Snapshot()),
-			Log:          a.Log,
-			Strict:       a.Cfg.Gateway.MediaDeliveryStrict,
-			AllowDirs:    a.Cfg.Gateway.MediaAllowDirs,
-			TrustRecent:  a.Cfg.Gateway.MediaTrustRecentFiles,
-			TrustRecentS: a.Cfg.Gateway.MediaTrustRecentS,
-		}),
-		Bot: me,
-		Log: a.Log,
-		// The approval message shows the wait of the gate. Zero config means the gate default.
-		UI: &telegram.Interactions{C: c, Log: a.Log, ApprovalTimeout: approvalWait(a.Cfg.Approvals.TimeoutS)},
-	}
-	if a.Cron != nil {
-		// The migration log reads the cron jobs only when a chat moves, not at start.
-		ch.CronChats = func(ctx context.Context) ([]string, error) {
-			jobs, err := a.Cron.List(ctx)
-			if err != nil {
-				return nil, err
-			}
-			return cronChatIDs(jobs), nil
-		}
-	}
-	ch.SaveSecret = a.SaveSecret
-	ch.Secrets = &telegram.SecretCards{C: c, DB: a.DB, Log: a.Log}
-	ch.UI.Secrets = ch.Secrets
-	ch.UI.OwnerChat = ch.OwnerChat
-	a.Telegram = ch
-	a.Agent.ChatInfo = telegram.ChatInfo(cfg, me)
-	// A group or topic session that members can read gets no bound-secrets entry.
-	ownerOf := telegram.OwnerOf(cfg, func(uid string) bool {
-		return ch.Pair.IsApproved(context.Background(), "telegram", uid)
-	})
-	a.Agent.SharedSession = func(s *sessions.Session) bool {
-		_, shared := ownerOf(s)
-		return shared
-	}
-	a.Gateway().Channels[ch.Name()] = ch
-	ch.Outbound = a.channelOutbound()
-	ch.Partial = a.Redactor.PartialExact
-	ch.Redact = a.Redactor.Redact
-	ch.PrivateChat = func(chat int64) bool {
-		return a.isPrivateTarget(context.Background(), cron.Target{Source: "telegram", ChatID: strconv.FormatInt(chat, 10)})
-	}
-	ch.ChatSeen = func(c telegram.Chat, threadID int, topic string, exact bool) {
-		if t := a.titles; t != nil {
-			t.put(c, threadID, topic, exact)
-		}
-	}
-	if a.Sched != nil {
-		a.titles = &chatTitles{C: c, TTL: time.Hour, DB: a.DB, Log: a.Log}
-		a.heldCards = &telegram.HeldCards{C: c, Log: a.Log, Jobs: a.Cron, Send: a.sendHeld,
-			OnResolved: a.publishHeld}
-		ch.HeldCards = a.heldCards
-		a.Sched.Deliver.Send = func(ctx context.Context, to cron.Target, text string, files []string, noSound bool) error {
-			return ch.Send(ctx, gateway.Target{Source: "telegram", ChatID: to.ChatID, ThreadID: to.ThreadID},
-				gateway.Outbound{Text: text, Files: files, NoSound: noSound})
-		}
-		a.Sched.Deliver.OwnerHome = func(ctx context.Context) (cron.Target, bool) {
-			id, ok := ch.HomeOwnerChat(ctx)
-			if !ok {
-				return cron.Target{}, false
-			}
-			return cron.Target{Source: "telegram", ChatID: strconv.FormatInt(id, 10)}, true
-		}
-		a.Sched.Deliver.Home = func(ctx context.Context, forCron bool) (cron.Target, bool) {
-			t, ok := telegram.HomeTarget(ctx, a.DB, a.Cfg.Telegram, forCron)
-			return cron.Target(t), ok
-		}
-	}
-	a.Log.Info("telegram bot checked", "bot", me.Username)
-	return ch, nil
-}
-
-// getMeMaxWait is the longest wait between two getMe tries at start.
-const getMeMaxWait = 60 * time.Second
-
-// getMeBackoff returns the wait after the failed try n (n starts at 1): 2 s, then double
-// each time, up to getMeMaxWait.
-func getMeBackoff(n int) time.Duration {
-	d := 2 * time.Second
-	for i := 1; i < n && d < getMeMaxWait; i++ {
-		d *= 2
-	}
-	return min(d, getMeMaxWait)
-}
-
-// badToken reports whether err is a 401 or a 404 answer of the Bot API. Only these answers
-// tell that the token is bad. Each other error can be a network fault.
-func badToken(err error) bool {
-	var apiErr *telegram.APIError
-	return errors.As(err, &apiErr) && (apiErr.Code == http.StatusUnauthorized || apiErr.Code == http.StatusNotFound)
-}
-
-// getMe checks the bot token with getMe. After a network error or a 5xx answer, it tries
-// again with getMeBackoff and no limit, so a network outage at start does not count as a
-// failed start. It logs one warning at the first failure and one line when getMe works. A
-// bad token or the end of ctx returns the error.
-func (a *App) getMe(ctx context.Context, c *telegram.Client) (telegram.User, error) {
-	for n := 1; ; n++ {
-		me, err := c.GetMe(ctx)
-		if err == nil {
-			if n > 1 {
-				a.Log.Info("telegram: getMe works again", "tries", n)
-			}
-			return me, nil
-		}
-		if badToken(err) || ctx.Err() != nil {
-			return me, err
-		}
-		if n == 1 {
-			a.Log.Warn("telegram: getMe failed; the gateway tries again until it works",
-				"err", err.Error(), "next_try_s", int(getMeBackoff(n)/time.Second))
-		}
-		if werr := a.waitGetMe(ctx, getMeBackoff(n)); werr != nil {
-			return me, fmt.Errorf("%w (the last getMe error: %v)", werr, err)
-		}
-	}
-}
-
-// waitGetMe waits d, or until ctx ends. It uses getMeWait when a test set it.
-func (a *App) waitGetMe(ctx context.Context, d time.Duration) error {
-	if a.getMeWait != nil {
-		return a.getMeWait(ctx, d)
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-// stickerDescriber returns the function that describes a static sticker with the vision
-// model. The call has no session, so its usage goes to the aux session with no parent.
-// It returns nil when no vision provider exists.
-func (a *App) stickerDescriber() func(ctx context.Context, path, prompt string) (string, error) {
-	vp, ok := tools.VisionProvider(a.Cfg, a.Providers)
-	if !ok {
-		return nil
-	}
-	return func(ctx context.Context, path, prompt string) (string, error) {
-		return tools.DescribeImageWithin(ctx, vp, path, prompt, a.recordUsage, int64(a.Cfg.Media.VisionMaxBytes))
-	}
-}
-
-// cronChatIDs returns the Telegram chat ids of jobs. A deliver of "telegram:<chat>[:<thread>]"
-// gives <chat>. A deliver of "" or "origin" gives the origin chat of a Telegram job.
-func cronChatIDs(jobs []cron.Job) []string {
-	var ids []string
-	for _, j := range jobs {
-		switch {
-		case strings.HasPrefix(j.Deliver, "telegram:"):
-			chat, _, _ := strings.Cut(strings.TrimPrefix(j.Deliver, "telegram:"), ":")
-			if chat != "" {
-				ids = append(ids, chat)
-			}
-		case (j.Deliver == "" || j.Deliver == "origin") && j.Origin.Source == "telegram" && j.Origin.ChatID != "":
-			ids = append(ids, j.Origin.ChatID)
-		}
-	}
-	return ids
-}
-
-// mcpReapEvery is the time between two checks for idle MCP servers. Tests change it.
-var mcpReapEvery = time.Minute
-
-// startMCP makes the MCP manager, registers the MCP tools from the tool list cache, adds
-// /reload-mcp, and starts the idle reaper. A server that fails to load only logs a warning.
-func (a *App) startMCP(ctx context.Context, cfgPath string) {
-	a.MCP = &mcp.Manager{
-		Servers:  a.Cfg.MCP.Servers,
-		CacheDir: filepath.Join(a.DataDir, "cache", "mcp-tools"),
-		Log:      a.Log,
-		BaseEnv:  os.Environ(),
-		EnvStore: a.DotEnv,
-		LoadServers: func() (map[string]config.MCPServer, error) {
-			// A /reload-mcp sees a value that the owner saved after the start.
-			a.DotEnv.Refresh()
-			c, err := config.Load(cfgPath, security.EnvLookup(a.DotEnv.Snapshot()))
-			if err != nil {
-				return nil, err
-			}
-			return c.MCP.Servers, nil
-		},
-	}
-	if err := a.MCP.Init(ctx, a.Registry); err != nil {
-		a.Log.Warn("mcp: some servers did not load, so their tools are missing", "err", err.Error())
-	}
-	gateway.Register(gateway.ReloadMCPCommand(a.MCP))
-	mctx, stop := context.WithCancel(context.WithoutCancel(ctx))
-	a.mcpStop = stop
-	// The goroutine keeps its own copy of the manager, because Close sets a.MCP to nil.
-	m, done := a.MCP, make(chan struct{})
-	a.mcpReaper = done
-	go func() {
-		defer close(done)
-		t := time.NewTicker(mcpReapEvery)
-		defer t.Stop()
-		for {
-			select {
-			case <-mctx.Done():
-				return
-			case <-t.C:
-				m.ReapIdle()
-			}
-		}
-	}()
-}
-
-// acpReapEvery is the time between two checks for idle coding agent processes. Tests change it.
-var acpReapEvery = time.Minute
-
-// startACP builds the manager of the coding agents and starts its idle reaper. It starts
-// no adapter process: the first acp_delegate call starts one.
-func (a *App) startACP(ctx context.Context, version string) {
-	if !a.Cfg.ACP.Enabled {
-		return
-	}
-	if len(a.Cfg.ACP.EnabledAgents()) == 0 {
-		a.Log.Warn("acp: acp.enabled is true, but no agent is enabled, so acp_delegate is not registered")
-		return
-	}
-	if version == "" {
-		version = "dev"
-	}
-	a.ACP = acp.NewManager(acp.ManagerOptions{
-		Config:        a.Cfg.ACP,
-		DataDir:       a.DataDir,
-		EnvStore:      a.DotEnv,
-		Store:         acp.NewStore(a.DB),
-		ClientVersion: version,
-		Log:           a.Log,
-	})
-	a.closeACP = a.ACP.Close
-	// The reaper has its own ticker. A stop of an adapter takes up to 2 s, and that must
-	// not delay the MCP reap.
-	actx, stop := context.WithCancel(context.WithoutCancel(ctx))
-	a.acpStop = stop
-	m, done := a.ACP, make(chan struct{})
-	a.acpReaper = done
-	go func() {
-		defer close(done)
-		t := time.NewTicker(acpReapEvery)
-		defer t.Stop()
-		for {
-			select {
-			case <-actx.Done():
-				return
-			case <-t.C:
-				m.ReapIdle()
-			}
-		}
-	}()
-}
-
 // openLog opens the rotating log file, or LogWriter with LogStderr.
 func (a *App) openLog(opts Options) error {
 	var w io.Writer = opts.LogWriter
@@ -912,244 +517,6 @@ func (a *App) tightenDBModes(dir string, report bool) {
 	}
 }
 
-// registerTools registers the built-in tools that need no channel. registerDelegation
-// adds delegate_task.
-func (a *App) registerTools(gatewayRole bool) {
-	cfg := a.Cfg
-	spill := filepath.Join(a.DataDir, "cache", "spill")
-	home, _ := os.UserHomeDir()
-	protected := security.ProtectedPaths(a.DataDir, home)
-	a.WebClient = tools.GuardedClient(cfg.Web.BlockPrivateNetworks, time.Duration(cfg.Web.HTTPTimeoutS)*time.Second, 3)
-	imageWait := time.Duration(cfg.Media.ImageDownloadTimeoutS) * time.Second
-	a.terminal = &tools.TerminalTool{
-		DefaultTimeout: time.Duration(cfg.Terminal.DefaultTimeoutS) * time.Second,
-		// A child keeps only the secret names of terminal.env_passthrough, and the bound
-		// secrets of a matching command.
-		Passthrough: func(*tools.Env) []string { return skillPassthrough(cfg) },
-		Bound:       boundCommands(cfg),
-		Store:       a.DotEnv,
-		Pins:        &security.PinStore{DB: a.DB},
-		Marks:       kvMarks{DB: a.DB},
-		Handles:     a.Handles,
-		SpillDir:    spill,
-		InGateway:   gatewayRole,
-		Procs:       a.Procs,
-	}
-	a.RegisterTool(a.terminal)
-	// request_secret always registers. With an empty exec_secrets, it refuses each name.
-	a.RegisterTool(tools.RequestSecretTool{Bound: boundCommands(cfg)})
-	a.RegisterTool(tools.ReadFileTool{MaxLines: cfg.Files.ReadMaxLines, MaxLineChars: cfg.Files.ReadMaxLineChars})
-	// With Protected nil, the file tools refuse the protected paths of env.DataDir.
-	a.RegisterTool(tools.WriteFileTool{})
-	a.RegisterTool(tools.PatchTool{ContextLines: cfg.Files.PatchContextLines})
-	a.RegisterTool(&tools.WebFetchTool{Client: a.WebClient, MaxURLs: cfg.Web.FetchMaxURLs, MaxBytes: int64(cfg.Web.FetchMaxBytes)})
-	a.RegisterTool(&tools.WebSearchTool{Client: a.WebClient, DefaultResults: cfg.Web.SearchDefaultResults, MaxResults: cfg.Web.SearchMaxResults})
-	a.RegisterTool(tools.MemoryTool{Store: a.Memory, MaxChars: cfg.Context.ToolOutputMaxChars, Quotes: a.Learn.Owners,
-		Held: heldStore{held: a.Learn.Held, now: a.now}})
-	a.RegisterTool(tools.ClarifyTool{Timeout: time.Duration(cfg.Approvals.TimeoutS) * time.Second})
-	a.RegisterTool(tools.SessionSearchTool{
-		Store: a.Store, Cron: a.Cron, MaxChars: cfg.Context.ToolOutputMaxChars,
-		DefaultResults: cfg.Sessions.SearchDefaultResults, MaxResults: cfg.Sessions.SearchMaxResults,
-		DefaultWindow: cfg.Sessions.ScrollDefaultWindow, MaxWindow: cfg.Sessions.ScrollMaxWindow,
-	})
-	// Sessions lets the first call after a restart restore the list from the history.
-	a.RegisterTool(tools.TodoTool{Sessions: a.Store})
-	a.RegisterTool(tools.SkillViewTool{Catalog: a.Skills, Reads: a.Learn.SkillLog,
-		Archived: func(ctx context.Context, name string) bool { return a.Learn.Curator.IsArchived(ctx, name) }, MaxLinkedFiles: cfg.Skills.ViewMaxLinkedFiles, EnvStatus: func(names []string) []string { return envStatus(cfg, a.DotEnv, names) }})
-	a.RegisterTool(tools.SkillsListTool{Catalog: a.Skills})
-	a.RegisterTool(tools.SkillManageTool{Mgr: a.Learn.Skills, Catalog: a.Skills})
-	cfgBrowser := cfg.Browser
-	a.Browser = &browser.Manager{
-		ProfileDir: filepath.Join(a.DataDir, "cache", "chrome-profile"),
-		IdleClose:  time.Duration(cfgBrowser.IdleCloseMinutes) * time.Minute,
-		Log:        a.Log,
-	}
-	// New does not look for Chrome. The first browser call does.
-	tools.RegisterBrowserTools(a.Registry, &tools.BrowserTools{
-		M:             a.Browser,
-		ActionTimeout: time.Duration(cfgBrowser.ActionTimeoutS) * time.Second,
-		ExcerptChars:  cfgBrowser.NavigateExcerptChars,
-		Settle:        time.Duration(cfgBrowser.SettleS * float64(time.Second)),
-		ShotDir:       filepath.Join(a.DataDir, "cache", "screenshots"),
-		DetectErr: sync.OnceValue(func() error {
-			p, err := browser.DetectChrome(cfgBrowser.ChromePath, exec.LookPath, os.Getenv, runtime.GOOS)
-			if err != nil {
-				return err
-			}
-			a.Browser.ChromePath = p
-			return nil
-		}),
-	})
-	a.Media = &tools.MediaSet{
-		Cfg:       cfg.Media,
-		Providers: cfg.Providers,
-		Dir:       filepath.Join(a.DataDir, "cache", "media"),
-		HC:        newKeyClient(),
-		// An image URL in an endpoint response comes from the network, so the client is guarded.
-		Download:  tools.GuardedClient(true, imageWait, 3),
-		Env:       security.ChildEnv(os.Environ(), a.DotEnv.Snapshot(), cfg.Terminal.EnvPassthrough),
-		Log:       a.Log,
-		Protected: protected,
-	}
-	for _, t := range a.Media.Tools() {
-		a.RegisterTool(t)
-	}
-	// The chat role has no scheduler: run makes the job due, and the gateway runs it.
-	var runNow func(context.Context, string) error
-	if a.Sched != nil {
-		runNow = a.Sched.RunNow
-	}
-	a.RegisterTool(tools.CronJobTool{
-		Store:           a.Cron,
-		RunNow:          runNow,
-		CurrentProvider: a.currentProvider,
-		Sessions:        a.Store,
-		ScriptsDir:      filepath.Join(a.DataDir, "scripts"),
-		MissedRuns:      cfg.Cron.MissedRuns,
-		Tick:            time.Duration(cfg.Cron.TickS) * time.Second,
-		GraceMin:        time.Duration(cfg.Cron.GraceMinS) * time.Second,
-		GraceMax:        time.Duration(cfg.Cron.GraceMaxS) * time.Second,
-		PrivateTarget:   a.draftPrivateTarget,
-	})
-	// view_image exists only when a vision provider exists.
-	if vp, ok := tools.VisionProvider(cfg, a.Providers); ok {
-		// The image download has its own client, so web.http_timeout_s does not cut it.
-		a.RegisterTool(tools.VisionTool{
-			Prov:            vp,
-			Client:          tools.GuardedClient(cfg.Web.BlockPrivateNetworks, imageWait, 3),
-			MaxBytes:        int64(cfg.Media.VisionMaxBytes),
-			DownloadTimeout: imageWait,
-			Record:          a.recordUsage,
-			Protected:       protected,
-		})
-	}
-	// execute_code needs python3. Without it, the tool is hidden and doctor reports it.
-	if python, err := exec.LookPath("python3"); err == nil {
-		a.RegisterTool(tools.ExecuteCodeTool{
-			Reg:            a.Registry,
-			ScratchRoot:    filepath.Join(a.DataDir, "cache"),
-			TimeoutS:       cfg.CodeExecution.TimeoutS,
-			MaxCalls:       cfg.CodeExecution.MaxToolCalls,
-			MaxStdout:      cfg.CodeExecution.MaxStdoutBytes,
-			Python:         python,
-			DotEnv:         a.DotEnv.Snapshot(),
-			Passthrough:    func(*tools.Env) []string { return skillPassthrough(cfg) },
-			InGateway:      gatewayRole,
-			MaxStderrChars: cfg.CodeExecution.MaxStderrChars,
-			Callable:       cfg.CodeExecution.Callable,
-			Concurrency:    max(cfg.Agent.ToolConcurrency, 1),
-			MaxPauseS:      cfg.Approvals.TimeoutS,
-			CodeCalls:      a.Store,
-			Redactor:       a.Gate.Redactor,
-		})
-	}
-}
-
-// RegisterTool adds t to the registry.
-func (a *App) RegisterTool(t tools.Tool) { a.Registry.Register(t) }
-
-// currentProvider returns the provider name of the model override of the session, else
-// "primary".
-func (a *App) currentProvider(env *tools.Env) string {
-	if env == nil || env.SessionID == "" {
-		return "primary"
-	}
-	s, err := a.Store.Get(context.Background(), env.SessionID)
-	if err != nil || s.ModelOverride == "" {
-		return "primary"
-	}
-	name, _, _ := strings.Cut(s.ModelOverride, ":")
-	if _, ok := a.Providers[name]; !ok {
-		return "primary"
-	}
-	return name
-}
-
-// NewEnv returns the tool context of a session on a channel. The Values map is the same
-// for a session across turns, because the read tracker of the file tools lives there.
-// The terminal tool checks each command with the approval gate. On the CLI, the gate and
-// the clarify tool ask on the terminal. On Telegram, they ask with buttons in the chat of the
-// session. On the dashboard, they ask with cards on the open pages. Other channels,
-// for example cron, have no prompt, so the gate blocks each
-// dangerous command that needs a question.
-func (a *App) NewEnv(sess *sessions.Session, channel string) *tools.Env {
-	return a.NewTurnEnv(sess, channel, "")
-}
-
-// NewTurnEnv returns the tool context of a session on a channel for a turn of userID. On
-// Telegram, the clarify prompt of the turn binds to userID. userID is "" for a turn with
-// no user.
-func (a *App) NewTurnEnv(sess *sessions.Session, channel, userID string) *tools.Env {
-	env := &tools.Env{
-		Channel: channel,
-		WorkDir: a.WorkDir,
-		DataDir: a.DataDir,
-		Log:     a.Log,
-		Todo:    a.todoLimits(),
-	}
-	env.UserID = userID
-	gate := tools.GateApprover{Gate: a.Gate}
-	switch {
-	case channel == "cli":
-		if a.CLIAsk != nil {
-			gate.Prompter = a.CLIAsk
-			gate.OwnerPrompter = a.CLIAsk
-			env.Ask = a.CLIAsk
-		}
-		// gateway.Deps.Turn sends the "🔀 [i/n] tool" lines of the delegate_task children and
-		// the "🔀 [agent] kind" lines of the acp_delegate tool calls through the CLI sink.
-	case channel == "telegram" && sess != nil && a.Telegram != nil:
-		ch := a.Telegram
-		if chat, err := strconv.ParseInt(sess.ChatID, 10, 64); err == nil && ch.UI != nil {
-			ui := ch.UI.For(chat, sess.ThreadID, userID)
-			gate.Prompter = ui
-			env.Ask = ui
-			if chat > 0 {
-				gate.OwnerPrompter = ui
-			} else {
-				gate.OwnerPrompter = &ownerPrompter{ch: ch, userID: userID, chatID: sess.ChatID, threadID: sess.ThreadID}
-			}
-		}
-		key := sess.Key
-		env.Progress = func(batch uint64, child, tool, preview string) {
-			ch.Progress(key, batch, child, tool, preview)
-		}
-		env.ChildTime = func(batch uint64, child string) func() {
-			return ch.ChildTime(key, batch, child)
-		}
-	case channel == "dashboard" && a.Dashboard != nil:
-		// The dashboard has one owner, so every prompt is an owner prompt.
-		cards := a.Dashboard.Cards()
-		gate.Prompter, gate.OwnerPrompter, env.Ask = cards, cards, cards
-		hub := a.Dashboard.Hub()
-		env.Progress = func(batch uint64, child, tool, preview string) {
-			hub.Publish(dashboard.Event{Name: "progress", Data: map[string]any{
-				"batch": batch, "child": child, "tool": tool, "preview": a.Redactor.Redact(preview)}})
-		}
-	}
-	env.Gate = gate
-	if sess == nil {
-		env.Values = map[string]any{}
-		return env
-	}
-	env.SessionID, env.SessionKey, env.Kind = sess.ID, sess.Key, sess.Kind
-	env.Values = a.sessionValues(sess.ID)
-	return env
-}
-
-// sessionValues returns the Values map of the tool context of a session. It makes the map
-// when it is missing.
-func (a *App) sessionValues(sessionID string) map[string]any {
-	a.valuesMu.Lock()
-	defer a.valuesMu.Unlock()
-	v, ok := a.values[sessionID]
-	if !ok {
-		v = map[string]any{}
-		a.values[sessionID] = v
-	}
-	return v
-}
-
 // Deps returns the parts that the channels and the slash commands use.
 func (a *App) Deps() *gateway.Deps {
 	d := &gateway.Deps{
@@ -1169,31 +536,41 @@ func (a *App) Deps() *gateway.Deps {
 		AfterDelete: a.afterDelete,
 		// /stop, /new, and /reset cancel the background delegation children of the key.
 		CancelKey: a.cancelKey,
-		ToolLine: func(tool, preview string) string {
-			return telegram.ToolLineWithin("all", tool, preview, "", a.Cfg.Agent.ToolPreviewChars)
-		},
-		Goals: a.Goals,
+		Goals:     a.Goals,
 		// The skill commands read the skill folders at the start of a turn, never in New.
 		Skills: a.Skills.Load,
 		// The skill commands show the status of each env name of a skill.
-		EnvStatus: func(names []string) []string { return envStatus(a.Cfg, a.DotEnv, names) },
-		ModeOf:    a.Gate.ModeOf,
-		Doctor:    a.Doctor,
+		EnvStatus:    func(names []string) []string { return envStatus(a.Cfg, a.DotEnv, names) },
+		ModeOf:       a.Gate.ModeOf,
+		SecurityGate: a.Gate,
+	}
+	// Only the gateway role has a doctor. In the chat role the hook stays nil, so /doctor
+	// replies at once. The hook reads a.Doctor at call time, so the order of the setup calls
+	// does not matter.
+	if a.role == RoleGateway {
+		d.Doctor = func(ctx context.Context) ([]gateway.DoctorCheck, time.Time, bool) {
+			if a.Doctor == nil {
+				return nil, time.Time{}, false
+			}
+			return a.Doctor(ctx)
+		}
+	}
+	// The hook reads a.Telegram at call time. A resumed turn with no sender gets the owner
+	// flag of its session from the current allowlists. With no channel, the owner holds it.
+	d.OwnerOf = func(sess *sessions.Session) (bool, bool) {
+		if a.Telegram == nil {
+			return true, false
+		}
+		pair := a.Telegram.Pair
+		return telegram.OwnerOf(a.Cfg.Telegram, func(uid string) bool {
+			return pair != nil && pair.IsApproved(context.Background(), "telegram", uid)
+		})(sess)
 	}
 	// A notice with no turn goes to the channel of its session, with the buttons when
 	// the channel has them. sendNotice reads a.Telegram and a.Dashboard at call time.
 	d.SendNotice = a.sendNotice
 	d.Learn = a.learnDeps()
 	d.SkillRead = a.skillRead("command")
-	if a.Telegram != nil {
-		// A resumed turn with no sender gets the owner flag of its session from the
-		// current allowlists. AddTelegram sets a.Telegram before its first call of
-		// Gateway, so the gateway gets the hook.
-		pair := a.Telegram.Pair
-		d.OwnerOf = telegram.OwnerOf(a.Cfg.Telegram, func(uid string) bool {
-			return pair != nil && pair.IsApproved(context.Background(), "telegram", uid)
-		})
-	}
 	if a.Checkpoints != nil {
 		d.Checkpoints = a.Checkpoints
 	}
@@ -1227,13 +604,13 @@ func (a *App) afterDelete(sessionID string) {
 	}
 }
 
-// ForgetSession frees the state that the process keeps for a session: the Values map of
+// ForgetSession frees the state that the process keeps for a session: the session state of
 // its tool context, the "This session" answers of the approval gate, the frozen
 // system prompt, and the review data. Call it when a session ends: after /new, /reset, /delete, and a cron run.
 func (a *App) ForgetSession(sessionID string) {
-	a.valuesMu.Lock()
-	delete(a.values, sessionID)
-	a.valuesMu.Unlock()
+	a.statesMu.Lock()
+	delete(a.states, sessionID)
+	a.statesMu.Unlock()
 	if a.Handles != nil {
 		a.Handles.Forget(sessionID)
 	}
@@ -1265,289 +642,6 @@ func (a *App) Gateway() *gateway.Gateway {
 	return a.gw
 }
 
-// StopRequest asks the gateway loop to stop.
-type StopRequest struct {
-	// Reason is the stop reason: "signal", "reload", or "restart".
-	Reason string
-	// Key is the session key that sent /restart. That chat gets no stop notice, because
-	// the command reply tells it already.
-	Key string
-}
-
-// RestartNotifyKey is the kv key of the chat that sent /restart. The value is the JSON of
-// restartNotify. The next gateway tells that chat that it is back.
-const RestartNotifyKey = "gateway.restart_notify"
-
-// restartNotify is the value of RestartNotifyKey.
-type restartNotify struct {
-	Source   string `json:"source"`
-	ChatID   string `json:"chat_id"`
-	ThreadID string `json:"thread_id"`
-	// At is the time of the request, in Unix ms.
-	At int64 `json:"at"`
-}
-
-// Restarts returns the channel of the /restart requests. It has a buffer of one request.
-func (a *App) Restarts() <-chan StopRequest { return a.restarts }
-
-// MarkStopping marks the start of a stop. It returns true for the first caller only. After
-// it, a /restart starts no new stop.
-func (a *App) MarkStopping() bool { return a.stopping.CompareAndSwap(false, true) }
-
-// codingTasks returns the agent ids of the running acp_delegate calls. It returns nil with
-// no ACP manager.
-func (a *App) codingTasks() []string {
-	if a.ACP == nil {
-		return nil
-	}
-	return a.ACP.Busy()
-}
-
-// requestRestart is the RestartRequest of /restart. It saves the chat of key for the next
-// gateway and counts the busy keys. The returned start func sends the stop request.
-func (a *App) requestRestart(ctx context.Context, key string, to gateway.Target) (gateway.RestartState, func()) {
-	if a.stopping.Load() {
-		return gateway.RestartState{Already: true}, nil
-	}
-	b, err := json.Marshal(restartNotify{Source: to.Source, ChatID: to.ChatID, ThreadID: to.ThreadID, At: time.Now().UnixMilli()})
-	if err == nil {
-		err = a.DB.KVSet(ctx, RestartNotifyKey, string(b))
-	}
-	if err != nil {
-		a.Log.Warn("gateway: cannot save the chat of /restart, so it gets no message after the restart",
-			"key", key, "err", err.Error())
-	}
-	st := gateway.RestartState{Busy: len(a.Gateway().BusyKeys()), CodingTasks: a.codingTasks()}
-	return st, func() {
-		// A second /restart at the same time sends nothing.
-		if !a.MarkStopping() {
-			return
-		}
-		select {
-		case a.restarts <- StopRequest{Reason: "restart", Key: key}:
-		default:
-		}
-	}
-}
-
-// housekeepingEvery is the time between two housekeeping runs. It is the fallback of
-// gateway.housekeeping_interval_s.
-const housekeepingEvery = 24 * time.Hour
-
-// housekeepingInterval returns the time between two housekeeping runs.
-func (a *App) housekeepingInterval() time.Duration {
-	if s := a.Cfg.Gateway.HousekeepingIntervalS; s > 0 {
-		return time.Duration(s) * time.Second
-	}
-	return housekeepingEvery
-}
-
-// aliveAtKey is the kv key of the gateway heartbeat, in Unix ms.
-const aliveAtKey = "gateway.alive_at"
-
-// heartbeatEvery is the time between two writes of the gateway heartbeat. Tests change it.
-var heartbeatEvery = 60 * time.Second
-
-// AliveAt returns the last heartbeat of a gateway. It returns false when no gateway wrote
-// a heartbeat, or when the value is not a number.
-func (a *App) AliveAt(ctx context.Context) (time.Time, bool) {
-	v, ok, err := a.DB.KVGet(ctx, aliveAtKey)
-	if err != nil || !ok {
-		return time.Time{}, false
-	}
-	ms, err := strconv.ParseInt(v, 10, 64)
-	if err != nil {
-		return time.Time{}, false
-	}
-	return time.UnixMilli(ms), true
-}
-
-// WriteAliveAt writes the current time as the gateway heartbeat. The next gateway uses the
-// last heartbeat as the time of the cut, so a turn marker of a long stop does not resume.
-func (a *App) WriteAliveAt(ctx context.Context) {
-	if err := a.DB.KVSet(ctx, aliveAtKey, strconv.FormatInt(time.Now().UnixMilli(), 10)); err != nil {
-		a.Log.Warn("gateway: cannot save the heartbeat", "err", err.Error())
-	}
-}
-
-// Housekeeping removes the spill files that are older than context.spill_retention_days,
-// the media files that are older than media.cache_retention_days, and the automatic
-// sessions that are older than sessions.retention_days. It runs at once,
-// and then each `gateway.housekeeping_interval_s` in a goroutine until ctx ends. At once, it also resumes the turns that
-// a restart cut and reports the lost background delegations. Then it writes the gateway
-// heartbeat, and again each heartbeatEvery until ctx ends.
-func (a *App) Housekeeping(ctx context.Context) {
-	a.cleanSpill()
-	a.cleanMedia()
-	a.pruneSessions(ctx)
-	a.pruneLog(ctx)
-	// Read the heartbeat of the last gateway before this process writes its first one.
-	cut, _ := a.AliveAt(ctx)
-	// The cut turns resume before the lost batches are reported. The turn of a lost-batch
-	// notice writes the marker of its key, so it replaces the queued texts of the marker.
-	freshness := time.Duration(a.Cfg.Agent.ResumeFreshnessS) * time.Second
-	outcomes, err := a.Gateway().ResumeInterrupted(ctx, cut, freshness)
-	if err != nil {
-		a.Log.Warn("housekeeping: cannot resume the cut turns", "err", err.Error())
-	}
-	// The goal restart step reads the outcomes, so a goal turn that resumed gets no second
-	// continuation.
-	if err := a.Gateway().ResumeGoals(ctx, cut, freshness, outcomes); err != nil {
-		a.Log.Warn("housekeeping: cannot restart the goals", "err", err.Error())
-	}
-	// A restart loses the running background children. Each parent key gets a notice turn.
-	if a.Batches != nil {
-		if err := a.Batches.RecoverLost(ctx); err != nil {
-			a.Log.Warn("housekeeping: cannot report all lost background delegations", "err", err.Error())
-		}
-	}
-	a.WriteAliveAt(ctx)
-	every := heartbeatEvery
-	go func() {
-		t := time.NewTicker(every)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				if ctx.Err() == nil {
-					a.WriteAliveAt(ctx)
-				}
-			}
-		}
-	}()
-	go func() {
-		t := time.NewTicker(a.housekeepingInterval())
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				a.cleanSpill()
-				a.cleanMedia()
-				a.pruneSessions(ctx)
-				a.pruneLog(ctx)
-			}
-		}
-	}()
-}
-
-// pruneSessions deletes the cron, subagent, and review sessions whose last activity is
-// older than sessions.retention_days, and frees their state in the process. 0 keeps all.
-func (a *App) pruneSessions(ctx context.Context) {
-	days := a.Cfg.Sessions.RetentionDays
-	if days <= 0 || a.Store == nil {
-		return
-	}
-	now := time.Now
-	if a.clock != nil {
-		now = a.clock
-	}
-	ids, err := a.Store.PruneAutomatic(ctx, now().Add(-time.Duration(days)*24*time.Hour))
-	for _, id := range ids {
-		a.ForgetSession(id)
-	}
-	if err != nil {
-		a.Log.Warn("housekeeping: cannot delete all old automatic sessions; the next run tries again", "err", err.Error())
-	}
-	if len(ids) > 0 {
-		a.Log.Info("housekeeping: old automatic sessions deleted", "count", len(ids), "retention_days", days)
-	}
-}
-
-// pruneLog deletes the approval log rows, and clears the args of the script calls, that are
-// older than approvals.log_retention_days. 0 keeps all rows and args.
-func (a *App) pruneLog(ctx context.Context) {
-	days := a.Cfg.Approvals.LogRetentionDays
-	if days <= 0 || a.Gate == nil {
-		return
-	}
-	now := time.Now
-	if a.clock != nil {
-		now = a.clock
-	}
-	cutoff := now().Add(-time.Duration(days) * 24 * time.Hour)
-	n, err := a.Gate.PruneLog(ctx, cutoff)
-	if err != nil {
-		a.Log.Warn("housekeeping: cannot delete the old approval log rows; the next run tries again", "err", err.Error())
-	}
-	if n > 0 {
-		a.Log.Info("housekeeping: old approval log rows deleted", "count", n, "retention_days", days)
-	}
-	if a.Store == nil {
-		return
-	}
-	n, err = a.Store.ClearCodeCallArgs(ctx, cutoff)
-	if err != nil {
-		a.Log.Warn("housekeeping: cannot clear the old args of the script calls; the next run tries again", "err", err.Error())
-	}
-	if n > 0 {
-		a.Log.Info("housekeeping: old args of the script calls cleared", "count", n, "retention_days", days)
-	}
-}
-
-// cronLogScope returns the log scope of a cron run: the scope of the origin chat of its job.
-// A job with no origin chat, and a session that is not a cron run, give "".
-func (a *App) cronLogScope(ctx context.Context, sess *sessions.Session) string {
-	id, ok := strings.CutPrefix(sess.Key, "cron:")
-	if !ok || a.Cron == nil {
-		return ""
-	}
-	j, err := a.Cron.Get(ctx, id)
-	if err != nil {
-		return ""
-	}
-	if j.Origin.Source == "telegram" && j.Origin.ChatID != "" {
-		return gateway.ScopeFor("telegram", j.Origin.ChatID, j.Origin.ThreadID)
-	}
-	return ""
-}
-
-// cleanSpill removes the old spill files and logs the result.
-func (a *App) cleanSpill() {
-	days := a.Cfg.Context.SpillRetentionDays
-	if days <= 0 {
-		days = config.Default().Context.SpillRetentionDays
-	}
-	dir := filepath.Join(a.DataDir, "cache", "spill")
-	n, err := ctxmgr.CleanupSpill(dir, time.Duration(days)*24*time.Hour, time.Now())
-	if err != nil {
-		a.Log.Warn("housekeeping: cannot remove all old spill files", "dir", dir, "err", err.Error())
-	}
-	if n > 0 {
-		a.Log.Info("housekeeping: old spill files removed", "count", n)
-	}
-}
-
-// cleanMedia removes the files in cache/media and cache/screenshots that are older than
-// media.cache_retention_days, and logs the result. 0 keeps all files.
-func (a *App) cleanMedia() {
-	days := a.Cfg.Media.CacheRetentionDays
-	if days <= 0 {
-		return
-	}
-	now := time.Now
-	if a.clock != nil {
-		now = a.clock
-	}
-	total := 0
-	for _, dir := range []string{
-		filepath.Join(a.DataDir, "cache", "media"),
-		filepath.Join(a.DataDir, "cache", "screenshots"),
-	} {
-		n, err := ctxmgr.CleanupSpill(dir, time.Duration(days)*24*time.Hour, now())
-		if err != nil {
-			a.Log.Warn("housekeeping: cannot remove all old media files", "dir", dir, "err", err.Error())
-		}
-		total += n
-	}
-	if total > 0 {
-		a.Log.Info("housekeeping: old media files removed", "count", total, "retention_days", days)
-	}
-}
-
 // checkpointEndWait is the maximum time that Close waits for the "after" snapshots of the
 // last turns. One snapshot has a budget of 30 s.
 const checkpointEndWait = 30 * time.Second
@@ -1565,9 +659,9 @@ func (a *App) Close() error {
 		a.mcpStop = nil
 	}
 	// The reaper must return before the servers close.
-	if a.mcpReaper != nil {
-		<-a.mcpReaper
-		a.mcpReaper = nil
+	if a.mcpWait != nil {
+		a.mcpWait()
+		a.mcpWait = nil
 	}
 	// The ACP reaper must return before the adapters stop. StopAll keeps the
 	// acp_sessions rows, so the next call resumes the context.
@@ -1575,9 +669,9 @@ func (a *App) Close() error {
 		a.acpStop()
 		a.acpStop = nil
 	}
-	if a.acpReaper != nil {
-		<-a.acpReaper
-		a.acpReaper = nil
+	if a.acpWait != nil {
+		a.acpWait()
+		a.acpWait = nil
 	}
 	// a.ACP stays set: the gateway can read it at the same time, through codingTasks. A
 	// second StopAll does nothing, and Busy is empty after StopAll.

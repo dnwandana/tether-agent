@@ -39,21 +39,23 @@ const (
 	CallableAll  = "all"
 )
 
-// CoreCallableTools holds the tools that an execute_code script can call by default. The
+// coreCallableOrder holds the tools that an execute_code script can call by default. The
 // list starts from the Hermes SANDBOX_ALLOWED_TOOLS list with the tether names, and it adds
-// three read tools. A tool that is in no list is never callable.
-var CoreCallableTools = []string{"web_search", "web_fetch", "read_file", "write_file", "patch", "terminal", "session_search", "skills_list", "skill_view"}
+// three read tools. A tool that is in no list is never callable. The order is part of the
+// schema text of execute_code, which is in the cached prompt prefix. Each name has its tier
+// in builtinSpecs.
+var coreCallableOrder = []string{"web_search", "web_fetch", "read_file", "write_file", "patch", "terminal", "session_search", "skills_list", "skill_view"}
 
-// AllCallableTools holds the built-in tools that a script can also call with callable "all".
+// allCallableOrder holds the built-in tools that a script can also call with callable "all".
 // That mode also opens each MCP tool of the session.
-var AllCallableTools = []string{"view_image"}
+var allCallableOrder = []string{"view_image"}
 
 // CodeCallable returns the tools that a script can call. It keeps only the tools that are in
 // visible, so a script never reaches more than its turn. Each mode except CallableAll gives
 // the core tier.
 func CodeCallable(mode string, visible map[string]bool) map[string]bool {
 	out := map[string]bool{}
-	for _, name := range CoreCallableTools {
+	for _, name := range coreCallableOrder {
 		if visible[name] {
 			out[name] = true
 		}
@@ -61,13 +63,13 @@ func CodeCallable(mode string, visible map[string]bool) map[string]bool {
 	if mode != CallableAll {
 		return out
 	}
-	for _, name := range AllCallableTools {
+	for _, name := range allCallableOrder {
 		if visible[name] {
 			out[name] = true
 		}
 	}
 	for name, ok := range visible {
-		if ok && strings.HasPrefix(name, mcpPrefix) {
+		if ok && strings.HasPrefix(name, MCPPrefix) {
 			out[name] = true
 		}
 	}
@@ -392,7 +394,7 @@ func (s *RPCServer) run(ctx context.Context, tool string, args json.RawMessage) 
 		args = json.RawMessage(`{}`)
 	}
 	// Mark the call on a copy, because other calls share s.Env. The copy keeps the
-	// same Values map, so the read tracker still works.
+	// same Session and Turn pointers, so the read tracker still works.
 	var env Env
 	if s.Env != nil {
 		env = *s.Env

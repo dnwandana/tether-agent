@@ -164,7 +164,7 @@ func (a *Agent) runTidy(ctx context.Context, sess *sessions.Session, card func(N
 		return
 	}
 	before := a.tidyUsage()
-	env := childEnv(parentEnv, tsess)
+	env := childEnv(parentEnv, tsess, tools.TodoLimits{MaxItems: a.config().Todo.MaxItems, MaxChars: a.config().Todo.MaxItemChars})
 	// The owner starts the tidy, so read-only mode of the scope does not stop it.
 	env.ModeScope = ""
 	defer releaseApprovals(env)

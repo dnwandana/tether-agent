@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -278,7 +279,7 @@ func TestSkillsCatalog(t *testing.T) {
 
 func TestSkillsCronSkillUsers(t *testing.T) {
 	d := dbtest.Open(t)
-	st := &cron.Store{DB: d}
+	st := &cron.Store{DB: d, IsPrivate: cron.NeverPrivate}
 	job, err := st.Create(context.Background(), cron.Job{Name: "brief", Schedule: "every 2h", Prompt: "Run pdf now.",
 		Skills: []string{"pdf"}, Enabled: true})
 	if err != nil {
@@ -601,5 +602,56 @@ func TestSkillsHistoryActionsNeedInfo(t *testing.T) {
 	rec := skillsDo(t, mux, "POST", "/api/skills/demo/keep", "")
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "The skill history is not available.") {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}
+
+// archivedFail is a SkillInfo whose Archived fails with a secret in the text.
+type archivedFail struct{ SkillInfo }
+
+func (archivedFail) Archived(context.Context) ([]skills.Flag, error) {
+	return nil, errors.New("flags: sk-live-123")
+}
+
+func TestSkillsErrorIsMasked(t *testing.T) {
+	a, mux, _ := skillsNew(t, &skillsAsker{}, "", nil)
+	a.info = archivedFail{}
+	rec := skillsDo(t, mux, "GET", "/api/skills/archived", "")
+	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "sk-live-123") ||
+		!strings.Contains(rec.Body.String(), "***") {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+}
+
+func TestSkillsTaskErrorIsMasked(t *testing.T) {
+	a, _, _ := skillsNew(t, &skillsAsker{}, "", nil)
+	rec := httptest.NewRecorder()
+	a.startTask(rec, "demo", func(context.Context, TaskHandle, *bytes.Buffer) error {
+		return errors.New("install: sk-live-123")
+	})
+	v := skillsTask(t, a, rec)
+	raw, _ := json.Marshal(v)
+	if strings.Contains(string(raw), "sk-live-123") || !strings.Contains(string(raw), "***") {
+		t.Fatal(string(raw))
+	}
+}
+
+func TestSkillsTaskBusyAndEmptyBody(t *testing.T) {
+	src := skillsLocal(t, "pdf", "# PDF\nRead PDF files with care.")
+	ask := &skillsAsker{answer: tools.Answer{Choices: []string{"No"}}, block: make(chan struct{})}
+	a, mux, _ := skillsNew(t, ask, src, nil)
+	first := skillsDo(t, mux, "POST", "/api/skills/pdf/install", "")
+	if first.Code != http.StatusAccepted {
+		t.Fatalf("an empty body must pass: %d %s", first.Code, first.Body)
+	}
+	second := skillsDo(t, mux, "POST", "/api/skills/pdf/update", "")
+	if second.Code != http.StatusConflict ||
+		strings.TrimSpace(second.Body.String()) != `{"error":"A task of this kind runs now. Wait for its result."}` {
+		t.Fatalf("%d %s", second.Code, second.Body)
+	}
+	close(ask.block)
+	skillsTask(t, a, first)
+	bad := skillsDo(t, mux, "POST", "/api/skills/pdf/update", "{")
+	if bad.Code != http.StatusBadRequest || strings.TrimSpace(bad.Body.String()) != `{"error":"The request body is not valid JSON."}` {
+		t.Fatalf("%d %s", bad.Code, bad.Body)
 	}
 }

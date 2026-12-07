@@ -45,17 +45,17 @@ func TestHandleGivenWithNoOutsideContent(t *testing.T) {
 func TestHandleAfterOutsideContent(t *testing.T) {
 	for _, c := range []struct {
 		name string
-		gate func() (Approver, *[]PinRequest)
+		gate func() (Gate, *[]PinRequest)
 		want func(handle, tok string) string
 		asks int
 	}{
-		{"allow", func() (Approver, *[]PinRequest) { g, _, a := newPinGate(true, nil); return g, a },
+		{"allow", func() (Gate, *[]PinRequest) { g, _, a := newPinGate(true, nil); return g, a },
 			func(_, tok string) string { return tok + "\n" }, 1},
-		{"deny", func() (Approver, *[]PinRequest) { g, _, a := newPinGate(false, nil); return g, a },
+		{"deny", func() (Gate, *[]PinRequest) { g, _, a := newPinGate(false, nil); return g, a },
 			func(h, _ string) string { return "\n[" + h + " was not given: the owner did not allow it]" }, 1},
-		{"no prompter", func() (Approver, *[]PinRequest) { g, _, a := newPinGate(false, security.ErrNoPrompter); return g, a },
+		{"no prompter", func() (Gate, *[]PinRequest) { g, _, a := newPinGate(false, security.ErrNoPrompter); return g, a },
 			func(h, _ string) string { return "\n[" + h + " was not given: this run read outside content]" }, 1},
-		{"no pinner", func() (Approver, *[]PinRequest) { return allowAll{}, &[]PinRequest{} },
+		{"no pinner", func() (Gate, *[]PinRequest) { return allowAll{}, &[]PinRequest{} },
 			func(h, _ string) string { return "\n[" + h + " was not given: this run read outside content]" }, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {

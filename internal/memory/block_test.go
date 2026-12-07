@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"errors"
+	"regexp"
 	"testing"
 	"time"
 )
@@ -25,9 +26,27 @@ func TestBlockMatch(t *testing.T) {
 		{long, "note " + long + " always", true},
 		{"note " + long + " always", long, true},
 		{long, "x" + long, false}, // not on a word boundary
+		{"", "x", false},
+		{"x", "", false},
+		{"same text", "same text", true},
+		{"the owner likes green tea in the morning", "likes green tea in the morning", true},
+		{"the owner likes green tea in the morning", "green tea", false},                    // fewer than 20 runes
+		{"the owner likes green tea in the morning", "kes green tea in the morning", false}, // not on a word boundary
 	} {
-		if got := blockMatch(c.a, c.b); got != c.want {
-			t.Errorf("blockMatch(%q, %q) = %v", c.a, c.b, got)
+		if got := BlockMatch(c.a, c.b); got != c.want {
+			t.Errorf("BlockMatch(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
+		}
+		if got := BlockMatch(c.b, c.a); got != c.want {
+			t.Errorf("BlockMatch(%q, %q) = %v, want %v", c.b, c.a, got, c.want)
+		}
+	}
+}
+
+func TestNewStamp(t *testing.T) {
+	re := regexp.MustCompile(`^[0-9a-f]{4}$`)
+	for range 100 {
+		if s := NewStamp(); !re.MatchString(s) {
+			t.Fatalf("NewStamp() = %q", s)
 		}
 	}
 }

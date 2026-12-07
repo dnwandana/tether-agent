@@ -500,3 +500,40 @@ func TestUpdateUnscannedFileNeedsForce(t *testing.T) {
 		t.Fatalf("Update --force: %v\n%s", err, out)
 	}
 }
+
+// An edit between the first hash check and the swap makes Update refuse. With --force, the
+// backup holds the edit.
+func TestUpdateRefusesAnEditDuringTheUpdate(t *testing.T) {
+	url, _, _ := makeRemote(t, "main")
+	in := gitInstaller(t, &fakePrompt{}, url)
+	out := in.Out.(interface{ String() string })
+	pushCommit(t, url, "main", "new body")
+	edit := pdfSkill("# PDF\nThe agent edit during the update.")
+	skillPath := filepath.Join(in.SkillsDir, "pdf", "SKILL.md")
+	p := &hookPrompt{fakePrompt: fakePrompt{term: true, confirm: true}, onConfirm: func() {
+		if err := os.WriteFile(skillPath, []byte(edit), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	in.Prompt = p
+	if err := in.Update(context.Background(), UpdateRequest{Names: []string{"pdf"}}); err == nil {
+		t.Fatalf("Update returned no error\n%s", out)
+	}
+	if !strings.Contains(out.String(), "changed since install") {
+		t.Fatalf("output:\n%s", out)
+	}
+	if got := skillText(t, in.SkillsDir, "pdf"); got != edit {
+		t.Fatalf("the refused update changed SKILL.md to %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(HubDir(in.SkillsDir), "backup")); err == nil {
+		t.Fatal("the refused update wrote a backup")
+	}
+	// The second run sees the edit at the first check, so only --force passes.
+	if err := in.Update(context.Background(), UpdateRequest{Names: []string{"pdf"}, Yes: true, Force: true}); err != nil {
+		t.Fatalf("Update --force: %v\n%s", err, out)
+	}
+	data, err := os.ReadFile(filepath.Join(HubDir(in.SkillsDir), "backup", "pdf-20261028T091402Z", "SKILL.md"))
+	if err != nil || string(data) != edit {
+		t.Fatalf("backup SKILL.md = %q, %v", data, err)
+	}
+}

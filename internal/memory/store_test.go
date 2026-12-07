@@ -989,3 +989,35 @@ func TestUnknownTargetNamesRule(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestLockKeepsTexts(t *testing.T) {
+	s := open(t)
+	s.LockWait = 100 * time.Millisecond
+	f, _ := os.OpenFile(filepath.Join(s.dir, LockFileName), os.O_CREATE|os.O_RDWR, 0o600)
+	defer f.Close()
+	syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+	if _, err := s.lock(); err == nil || err.Error() != "the memory files stayed locked for 100ms by another process, for example a backup; try again later" {
+		t.Fatal(err)
+	}
+	os.RemoveAll(s.dir)
+	if _, err := s.lock(); err == nil || !strings.HasPrefix(err.Error(), "cannot open the memory lock file: ") {
+		t.Fatal(err)
+	}
+}
+
+func TestWriteAtomicKeepsRules(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "m.md")
+	if err := writeAtomic(p, "x"); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := os.Stat(p)
+	left, _ := filepath.Glob(filepath.Join(dir, ".mem-*.tmp"))
+	if b, _ := os.ReadFile(p); string(b) != "x" || st.Mode().Perm() != 0o600 || len(left) != 0 {
+		t.Fatal(string(b), st.Mode(), left)
+	}
+	missing := filepath.Join(dir, "missing", "m.md")
+	if err := writeAtomic(missing, "x"); err == nil || !strings.HasPrefix(err.Error(), "cannot write "+missing+": ") {
+		t.Fatal(err)
+	}
+}

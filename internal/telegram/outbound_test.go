@@ -120,7 +120,7 @@ func TestRendererMasksPreviews(t *testing.T) {
 	if got := dm.maskOut("echo +94 77 123 4567"); got != "echo +94 77 123 4567" {
 		t.Fatal(got)
 	}
-	var _ gateway.SessionRenderer = r
+	var _ gateway.Renderer = r
 }
 
 func TestSendRawSkipsScan(t *testing.T) {
@@ -251,6 +251,78 @@ func TestMaskedNoteFollowsNoSound(t *testing.T) {
 		note := h.api.lastCall("sendMessage")
 		if fmt.Sprint(note.Body["chat_id"]) != "5" || (note.Body["disable_notification"] == true) != quiet {
 			t.Fatalf("quiet %v: %v", quiet, note.Body)
+		}
+	}
+}
+
+// A stream that masks by itself gets the raw open segment from Done. The stream masks it, so
+// the card never goes out and the text shows once.
+func TestDoneStreamThatMasksGetsRawText(t *testing.T) {
+	h, _ := outboundHarness(t)
+	r := h.ch.newRenderer(ctx, -100, "", false)
+	r.SetSession("s1")
+	if r.stream.Mask == nil {
+		t.Fatal("a group stream must mask")
+	}
+	text := "Pay with 4111 1111 1111 1111 today."
+	r.Delta(text)
+	r.Done(text, nil)
+	got := allTexts(h)
+	if strings.Contains(got, "4111") || strings.Count(got, "[card ••••1111]") == 0 {
+		t.Fatalf("got:\n%s", got)
+	}
+	if n := strings.Count(h.api.lastText(), "Pay with"); n != 1 {
+		t.Fatalf("the last text shows the answer %d times", n)
+	}
+}
+
+// Done adds the error suffix after its own mask step, and the stream mask covers the final
+// text.
+func TestDoneErrorSuffixAfterMask(t *testing.T) {
+	h, _ := outboundHarness(t)
+	r := h.ch.newRenderer(ctx, -100, "", false)
+	r.SetSession("s1")
+	text := "Pay with 4111 1111 1111 1111"
+	r.Delta(text)
+	r.Done(text, fmt.Errorf("boom 4111 1111 1111 1111"))
+	if got := allTexts(h); strings.Contains(got, "4111") {
+		t.Fatalf("got:\n%s", got)
+	}
+	if last := StripMarkdownV2(h.api.lastText()); !strings.HasSuffix(last, "error: boom [card ••••1111]") {
+		t.Fatalf("last text: %q", last)
+	}
+}
+
+// The owner note holds the full answer of all segments, also when a tool round closed the
+// first segment.
+func TestDoneOwnerNoteCoversAllSegments(t *testing.T) {
+	h, _ := outboundHarness(t)
+	h.ch.Cfg.AllowedUsers = []string{"5"}
+	h.ch.Held = &HeldOriginals{}
+	r := h.ch.newRenderer(ctx, -100, "", false)
+	r.SetSession("s1")
+	first, second := "Pay with 4111 1111 1111 1111 today.", "Done."
+	r.Delta(first)
+	r.Boundary()
+	r.Delta(second)
+	r.Done(first+second, nil)
+	notes := 0
+	for _, c := range h.api.all() {
+		if c.Method == "sendMessage" && fmt.Sprint(c.Body["chat_id"]) == "5" {
+			notes++
+		}
+	}
+	if notes != 1 {
+		t.Fatalf("the owner gets %d notes, want 1", notes)
+	}
+	h.ch.Held.mu.Lock()
+	defer h.ch.Held.mu.Unlock()
+	if len(h.ch.Held.items) != 1 {
+		t.Fatalf("held originals: %d", len(h.ch.Held.items))
+	}
+	for _, it := range h.ch.Held.items {
+		if it.text != first+second {
+			t.Fatalf("original: %q", it.text)
 		}
 	}
 }

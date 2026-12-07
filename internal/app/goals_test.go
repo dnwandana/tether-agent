@@ -50,7 +50,7 @@ func TestGoalTodoHooks(t *testing.T) {
 		json.RawMessage(`{"id":"1","content":"Find the flaky test","status":"completed"}`),
 		json.RawMessage(`{"id":"2","content":"Run the cron tests 20 times","status":"pending"}`),
 	}
-	if err := tools.TodoStoreFor(a.NewEnv(sess, "cli").Values).Write(raw, false); err != nil {
+	if err := a.NewEnv(sess, "cli").Session.Todo.Write(raw, false); err != nil {
 		t.Fatal(err)
 	}
 	got := a.Agent.Compactor.Todo(ctx, sess.ID)
@@ -88,7 +88,7 @@ func TestGoalExecUsesCleanEnv(t *testing.T) {
 // the CLI took the continuation.
 func TestProcessExitWakesCLIGoal(t *testing.T) {
 	a := newApp(t)
-	cli := &gateway.CLI{Store: a.Store, Key: "cli:t", Deps: a.Deps(), Log: a.Log}
+	cli := &gateway.CLI{Key: "cli:t", Deps: a.Deps(), Log: a.Log}
 	a.AttachCLI(cli)
 	sess, _ := a.Store.ActiveOrCreate(ctx, "cli:t", sessions.Session{Source: "cli", Kind: "chat"})
 	cmd := exec.Command("true")
@@ -177,8 +177,8 @@ func appendTodoResult(t *testing.T, a *App, sessionID, callID, content string) {
 	}
 }
 
-// A child keeps its todo list in its own Values map, so each compaction of a child reads the
-// newest stored result and adds no entry to the values of the app.
+// A child keeps its todo list in its own session state, so each compaction of a child reads the
+// newest stored result and adds no entry to the states of the app.
 func TestCompactorTodoOfSubagentReadsHistory(t *testing.T) {
 	a := newApp(t)
 	parent, err := a.Store.ActiveOrCreate(ctx, "cli:t", sessions.Session{Source: "cli", Kind: "chat"})
@@ -198,11 +198,11 @@ func TestCompactorTodoOfSubagentReadsHistory(t *testing.T) {
 	if !strings.Contains(got, "Second step") || strings.Contains(got, "First step") {
 		t.Fatalf("a second compaction must read the newest list: %q", got)
 	}
-	a.valuesMu.Lock()
-	_, kept := a.values[child.ID]
-	a.valuesMu.Unlock()
+	a.statesMu.Lock()
+	_, kept := a.states[child.ID]
+	a.statesMu.Unlock()
 	if kept {
-		t.Fatal("a child compaction must not add an entry to the values of the app")
+		t.Fatal("a child compaction must not add an entry to the states of the app")
 	}
 }
 
@@ -219,5 +219,19 @@ func TestGoalDepsGateFlags(t *testing.T) {
 	a := gatewayApp(t, url, "telegram:\n  enabled: true\n  bot_token: T\n")
 	if d := a.goalDeps(); !d.InGateway || d.InGateway != a.Gate.InGateway || d.SudoPasswordSet != a.Gate.SudoPasswordSet {
 		t.Fatalf("the gateway role must copy the gate flags: %v %v", d.InGateway, d.SudoPasswordSet)
+	}
+}
+
+// NewEnv gives the same SessionState for a session across turns, so a running turn and the
+// /todo command read one list.
+func TestNewEnvKeepsTheSessionState(t *testing.T) {
+	a := newApp(t)
+	sess, err := a.Store.ActiveOrCreate(ctx, "cli:t", sessions.Session{Source: "cli", Kind: "chat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := a.NewEnv(sess, "cli").Session, a.NewEnv(sess, "cli").Session
+	if first == nil || first != second {
+		t.Fatalf("the state must be the same and not nil: %p %p", first, second)
 	}
 }

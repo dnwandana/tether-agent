@@ -197,3 +197,26 @@ func TestMemoryHistoryBlocks(t *testing.T) {
 		t.Fatal("DeleteBlockOf must delete the block of the edit")
 	}
 }
+
+func TestMemoryHistoryRecordStamp(t *testing.T) {
+	ctx := context.Background()
+	h := NewMemoryHistory(historyDB(t))
+	id, err := h.Record(ctx, memory.Edit{Target: "memory", Idx: 0, Action: "add", NewText: "x", Source: "chat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := h.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`^[0-9a-f]{4}$`).MatchString(e.Stamp) {
+		t.Fatalf("stamp %q", e.Stamp)
+	}
+	id, err = h.Record(ctx, memory.Edit{Stamp: "a3f1", Target: "memory", Idx: 0, Action: "add", NewText: "y", Source: "chat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, _ = h.Get(ctx, id); e.Stamp != "a3f1" {
+		t.Fatalf("stamp %q", e.Stamp)
+	}
+}

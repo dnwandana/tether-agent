@@ -100,8 +100,9 @@ func (s stubTool) Run(ctx context.Context, args json.RawMessage, env *tools.Env)
 	return s.run(ctx, env, args), nil
 }
 
-// gateApprover adapts security.Gate to tools.Approver, the same as internal/app.
+// gateApprover adapts security.Gate to tools.Gate, the same as internal/app.
 type gateApprover struct {
+	tools.NopGate
 	g *security.Gate
 	p security.Prompter
 }
@@ -164,14 +165,14 @@ func newFixture(t *testing.T, script ...reply) *fixture {
 	}
 	store := sessions.New(d)
 	ag := &agent.Agent{
-		Prov: fp, Providers: map[string]provider.Provider{"primary": fp},
-		Tools: reg, Store: store, DB: d, Cfg: &cfg, SpillDir: filepath.Join(dir, "spill"),
+		Chains: provider.NewSet(&cfg, map[string]provider.Provider{"primary": fp}),
+		Tools:  reg, Store: store, DB: d, Cfg: &cfg, SpillDir: filepath.Join(dir, "spill"),
 	}
 	scripts := filepath.Join(dir, "scripts")
 	if err := os.MkdirAll(scripts, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	jobs := &cron.Store{DB: d, Loc: time.UTC, RunHistory: 10}
+	jobs := &cron.Store{DB: d, Loc: time.UTC, RunHistory: 10, IsPrivate: cron.NeverPrivate}
 	r := &cron.Runner{
 		Store:      store,
 		Jobs:       jobs,
@@ -337,7 +338,7 @@ func TestFreshSessionPerRun(t *testing.T) {
 func TestModelPin(t *testing.T) {
 	f := newFixture(t)
 	cheap := &scriptedProv{name: "cheap", script: []reply{say("from cheap")}}
-	f.ag.Providers["cheap"] = cheap
+	f.ag.Chains = provider.NewSet(f.ag.Cfg, map[string]provider.Provider{"primary": f.fp, "cheap": cheap})
 	o := f.r.Run(bg, cron.Job{ID: "j1", Name: "n", Prompt: "p", Model: &cron.ModelPin{Provider: "cheap", Model: "small"}}, false)
 	if o.Text != "from cheap" || len(f.fp.reqs()) != 0 || len(cheap.reqs()) != 1 || cheap.reqs()[0].Model != "small" {
 		t.Fatal(o, len(f.fp.reqs()), cheap.reqs())

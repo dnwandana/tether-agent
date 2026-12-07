@@ -188,14 +188,14 @@ func NewTasksAPI(t *Tasks) Routes { return tasksAPI{t: t} }
 // Register adds the task routes to mux.
 func (a tasksAPI) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/tasks", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, a.t.List(r.URL.Query().Get("kind")))
+		respondJSON(w, http.StatusOK, a.t.List(r.URL.Query().Get("kind")))
 	})
 	mux.HandleFunc("GET /api/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
 		v, ok := a.t.Get(r.PathValue("id"))
 		if !ok {
-			authError(w, http.StatusNotFound, "No task with this id.")
+			writeErr(w, http.StatusNotFound, "No task with this id.")
 			return
 		}
-		writeJSON(w, v)
+		respondJSON(w, http.StatusOK, v)
 	})
 }

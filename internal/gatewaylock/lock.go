@@ -6,11 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"strconv"
 	"strings"
-	"syscall"
+
+	"github.com/dnwandana/tether-agent/internal/fsutil"
 )
 
 // LockedError is the error of Acquire when another process holds the lock. tether restore
@@ -29,34 +29,48 @@ func (e *LockedError) Error() string {
 // stale lock. When another process holds the lock, the error names its PID. release frees the
 // lock and keeps the file.
 func Acquire(path string) (release func() error, err error) {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	h, err := fsutil.TryLock(path, fsutil.LockOptions{})
+	if errors.Is(err, fsutil.ErrLocked) {
+		return nil, &LockedError{PID: holderPID(path)}
+	}
 	if err != nil {
-		return nil, fmt.Errorf("gateway: cannot open the lock file %s: %w", path, err)
+		return nil, lockError("gateway: cannot lock %s: %w", path, err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		defer f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			b, _ := io.ReadAll(io.LimitReader(f, 32))
-			pid := strings.TrimSpace(string(b))
-			if _, perr := strconv.Atoi(pid); perr != nil {
-				pid = "unknown"
-			}
-			return nil, &LockedError{PID: pid}
-		}
-		return nil, fmt.Errorf("gateway: cannot lock %s: %w", path, err)
-	}
+	f := h.File()
 	err = f.Truncate(0)
 	if err == nil {
 		_, err = f.WriteAt([]byte(strconv.Itoa(os.Getpid())+"\n"), 0)
 	}
 	if err != nil {
-		f.Close()
+		_ = h.Release()
 		return nil, fmt.Errorf("gateway: cannot write the PID to %s: %w", path, err)
 	}
-	return func() error {
-		uerr := syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		return errors.Join(uerr, f.Close())
-	}, nil
+	return h.Release, nil
+}
+
+// holderPID reads the PID text of the lock file, or gives "unknown".
+func holderPID(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return "unknown"
+	}
+	defer f.Close()
+	b, _ := io.ReadAll(io.LimitReader(f, 32))
+	pid := strings.TrimSpace(string(b))
+	if _, perr := strconv.Atoi(pid); perr != nil {
+		return "unknown"
+	}
+	return pid
+}
+
+// lockError gives the error of fsutil.TryLock the text of this package. flockFormat has the
+// text for a flock error.
+func lockError(flockFormat, path string, err error) error {
+	var pe *os.PathError
+	if errors.As(err, &pe) && pe.Op == "flock" {
+		return fmt.Errorf(flockFormat, path, pe.Err)
+	}
+	return fmt.Errorf("gateway: cannot open the lock file %s: %w", path, err)
 }
 
 // Held reports if a running gateway holds the lock at path. The update command uses it to find
@@ -64,22 +78,16 @@ func Acquire(path string) (release func() error, err error) {
 // creates it, so a missing file means that no gateway runs. It tries a shared lock and
 // releases that lock at once.
 func Held(path string) (bool, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY, 0)
+	h, err := fsutil.TryLock(path, fsutil.LockOptions{Shared: true, ReadOnly: true, MissingOK: true})
+	if errors.Is(err, fsutil.ErrLocked) {
+		return true, nil
+	}
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil
-		}
-		return false, fmt.Errorf("gateway: cannot open the lock file %s: %w", path, err)
+		return false, lockError("gateway: cannot probe the lock %s: %w", path, err)
 	}
-	defer f.Close()
-	fd := int(f.Fd())
-	if err := syscall.Flock(fd, syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return true, nil
-		}
-		return false, fmt.Errorf("gateway: cannot probe the lock %s: %w", path, err)
+	if h == nil {
+		return false, nil
 	}
-	// The deferred Close also releases the shared lock, so an unlock error changes nothing.
-	_ = syscall.Flock(fd, syscall.LOCK_UN)
+	_ = h.Release()
 	return false, nil
 }

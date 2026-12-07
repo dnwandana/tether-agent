@@ -11,13 +11,13 @@ import (
 
 func TestTodoCommand(t *testing.T) {
 	c, sent := interactiveCtx(t)
-	values := map[string]any{}
-	c.Deps.NewEnv = func(*sessions.Session, string) *tools.Env { return &tools.Env{Values: values} }
+	state := tools.NewSessionState(tools.TodoLimits{})
+	c.Deps.NewEnv = func(*sessions.Session, string) *tools.Env { return &tools.Env{Session: state} }
 	run(t, c, "/todo")
 	if r := lastSent(t, sent); r.Text != "No task list in this session." {
 		t.Fatalf("got:\n%s", r.Text)
 	}
-	store := tools.TodoStoreFor(values)
+	store := state.Todo
 	raw := []json.RawMessage{
 		json.RawMessage(`{"id":"1","content":"Fix the *cron* tests","status":"in_progress"}`),
 		json.RawMessage(`{"id":"2","content":"Find the flaky_test","status":"completed","parent":"1"}`),
@@ -47,14 +47,14 @@ func TestTodoCommand(t *testing.T) {
 // list and does not crash the process.
 func TestTodoCommandDuringWrite(t *testing.T) {
 	c, sent := interactiveCtx(t)
-	values := map[string]any{}
-	c.Deps.NewEnv = func(*sessions.Session, string) *tools.Env { return &tools.Env{Values: values} }
+	state := tools.NewSessionState(tools.TodoLimits{})
+	c.Deps.NewEnv = func(*sessions.Session, string) *tools.Env { return &tools.Env{Session: state} }
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for i := range 200 {
 			raw := []json.RawMessage{json.RawMessage(fmt.Sprintf(`{"id":"1","content":"step %d","status":"pending"}`, i))}
-			if err := tools.TodoStoreFor(values).Write(raw, false); err != nil {
+			if err := state.Todo.Write(raw, false); err != nil {
 				t.Error(err)
 				return
 			}
@@ -73,9 +73,9 @@ func TestTodoCommandDuringWrite(t *testing.T) {
 // An empty list after a write is the same as no list.
 func TestTodoCommandEmptyList(t *testing.T) {
 	c, sent := interactiveCtx(t)
-	values := map[string]any{}
-	c.Deps.NewEnv = func(*sessions.Session, string) *tools.Env { return &tools.Env{Values: values} }
-	if err := tools.TodoStoreFor(values).Write(nil, false); err != nil {
+	state := tools.NewSessionState(tools.TodoLimits{})
+	c.Deps.NewEnv = func(*sessions.Session, string) *tools.Env { return &tools.Env{Session: state} }
+	if err := state.Todo.Write(nil, false); err != nil {
 		t.Fatal(err)
 	}
 	run(t, c, "/todo")
@@ -88,16 +88,14 @@ func TestTodoCommandEmptyList(t *testing.T) {
 // restore before the first todo_list call does not cut the list to the default limit.
 func TestTodoCommandSetsConfiguredLimits(t *testing.T) {
 	c, _ := interactiveCtx(t)
-	values := map[string]any{}
-	c.Deps.NewEnv = func(*sessions.Session, string) *tools.Env {
-		return &tools.Env{Values: values, Todo: tools.TodoLimits{MaxItems: 300}}
-	}
+	state := tools.NewSessionState(tools.TodoLimits{MaxItems: 300})
+	c.Deps.NewEnv = func(*sessions.Session, string) *tools.Env { return &tools.Env{Session: state} }
 	run(t, c, "/todo")
 	raw := make([]json.RawMessage, 300)
 	for i := range raw {
 		raw[i] = json.RawMessage(fmt.Sprintf(`{"id":"%d","content":"step %d","status":"pending"}`, i+1, i+1))
 	}
-	store := tools.TodoStoreFor(values)
+	store := state.Todo
 	if err := store.Write(raw, false); err != nil {
 		t.Fatal(err)
 	}

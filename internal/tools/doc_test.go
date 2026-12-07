@@ -49,7 +49,7 @@ func TestGeneratedGroupsAndSchemas(t *testing.T) {
 func TestGeneratedDocIsCurrent(t *testing.T) {
 	// app.New sets the protected paths of its temporary data folder. Reset them for the
 	// other tests in this binary.
-	t.Cleanup(func() { security.AddProtectedPathPatterns(nil) })
+	t.Cleanup(security.ResetPolicy)
 	r, done, err := setup.ToolsDocRegistry(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -71,16 +71,20 @@ func TestGeneratedDocIsCurrent(t *testing.T) {
 
 // A rename of a tool argument must not break the preview of the tool without a test failure.
 func TestPreviewKeysInSchemas(t *testing.T) {
-	t.Cleanup(func() { security.AddProtectedPathPatterns(nil) })
+	t.Cleanup(security.ResetPolicy)
 	r, done, err := setup.ToolsDocRegistry(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer done()
-	for tool, key := range tools.PreviewKeys {
+	for tool, sp := range tools.Specs() {
+		key := sp.Preview
+		if key == "" {
+			continue
+		}
 		tl, ok := r.Get(tool)
 		if !ok {
-			t.Errorf("PreviewKeys has %s, but the registry has no such tool", tool)
+			t.Errorf("the spec row of %s has a Preview value, but the registry has no such tool", tool)
 			continue
 		}
 		var schema struct {

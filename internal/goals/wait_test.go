@@ -165,3 +165,12 @@ func TestBarrierLimitFromField(t *testing.T) {
 		t.Fatal("the barrier ends after 10 min")
 	}
 }
+
+func TestWaitEnvAliveDefault(t *testing.T) {
+	if !(WaitEnv{}).alive(os.Getpid()) {
+		t.Fatal("a nil Alive uses PIDAlive")
+	}
+	if (WaitEnv{Alive: func(int) bool { return false }}).alive(os.Getpid()) {
+		t.Fatal("a set Alive wins")
+	}
+}

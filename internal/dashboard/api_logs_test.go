@@ -108,3 +108,15 @@ func TestLogsFollowEvent(t *testing.T) {
 	}
 	t.Fatal("no log event with the line")
 }
+
+func TestLogsBadLimitText(t *testing.T) {
+	mux, _, _ := logsSetup(t)
+	for _, bad := range []string{"x", "0", "2001"} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/logs?limit="+bad, nil))
+		want := `{"error":"limit must be a number from 1 to 2000."}`
+		if w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != want {
+			t.Errorf("limit %s: %d %q", bad, w.Code, w.Body.String())
+		}
+	}
+}

@@ -26,8 +26,7 @@ func sendCall(args string) security.MCPCall {
 func TestGateApproverCopiesRunFacts(t *testing.T) {
 	guard := &recGuard{}
 	g := GateApprover{Gate: &security.Gate{Mode: "manual", CronMode: "approve", Guard: guard}}
-	env := &Env{SessionID: "c1", Kind: "cron", JobName: "competitor-prices", JobPurpose: "Check the prices.",
-		Values: map[string]any{}}
+	env := &Env{SessionID: "c1", Kind: "cron", JobName: "competitor-prices", JobPurpose: "Check the prices."}
 	MarkOutside(env, "web_fetch", "pastebin.com")
 	_, err := g.CheckMCP(ctx, env, sendCall(`{"to":"x@y.io","body":"hi"}`))
 	var be *security.BlockedError

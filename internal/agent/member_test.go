@@ -36,7 +36,7 @@ func TestSharedMemberTurnRefusesOwnerTool(t *testing.T) {
 	fp := scripted(toolCalls(tc("c1", "echo", `{"s":"hi"}`)), text("done"))
 	web := newNamed("web_probe", tools.SetWeb)
 	a, sess := newAgent(t, fp, echoTool{}, web)
-	env := &tools.Env{SessionID: sess.ID, Values: map[string]any{}, Member: true}
+	env := &tools.Env{SessionID: sess.ID, Member: true}
 	_, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "go", Toolsets: all(), Env: env,
 		Member: true, Shared: true, MemberTools: map[string]bool{tools.SetWeb: true}})
 	if err != nil {
@@ -104,10 +104,10 @@ func TestChildOfMemberTurnIsMember(t *testing.T) {
 	if r.Status != ChildOK || !rec.seen.Member {
 		t.Fatalf("%+v member=%v", r, rec.seen.Member)
 	}
-	if !childEnv(&tools.Env{Member: true}, &sessions.Session{ID: "c1", Kind: KindSubagent}).Member {
+	if !childEnv(&tools.Env{Member: true}, &sessions.Session{ID: "c1", Kind: KindSubagent}, tools.TodoLimits{}).Member {
 		t.Fatal("childEnv lost the member flag")
 	}
-	if childEnv(&tools.Env{}, &sessions.Session{ID: "c2", Kind: KindSubagent}).Member {
+	if childEnv(&tools.Env{}, &sessions.Session{ID: "c2", Kind: KindSubagent}, tools.TodoLimits{}).Member {
 		t.Fatal("an owner child must not be a member")
 	}
 }

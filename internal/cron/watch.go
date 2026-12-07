@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/dnwandana/tether-agent/internal/textutil"
 )
 
 // The limits of a watch job.
@@ -98,7 +100,7 @@ func WatchDiff(old, new string) string {
 			j++
 		}
 	}
-	return TruncateRunes(renderHunks(ops), WatchDiffMaxChars)
+	return textutil.TruncateMark(renderHunks(ops), WatchDiffMaxChars)
 }
 
 // renderHunks groups the changes of ops into hunks with watchContext lines around them.

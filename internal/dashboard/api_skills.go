@@ -3,11 +3,11 @@ package dashboard
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -120,10 +120,12 @@ type SkillsAPI struct {
 	cronUsers func(ctx context.Context) (map[string][]string, error)
 	findGit   func() (skills.Git, error) // the git finder with skills.git_timeout_s; a test replaces it
 	info      SkillInfo                  // the history of the skills; nil when not available
-	redact    func(string) string        // masks secrets in a file text; nil keeps the text
-	source    func(name string) string   // the install source of a name; a test replaces it
-	mu        sync.Mutex
-	checks    map[string]skills.CheckRow // the rows of the last check
+	redact    func(string) string        // masks secrets in a file text and in the error texts; nil keeps the text
+	// Log gets the errors of the routes. Nil logs nothing.
+	Log    *slog.Logger
+	source func(name string) string // the install source of a name; a test replaces it
+	mu     sync.Mutex
+	checks map[string]skills.CheckRow // the rows of the last check
 }
 
 // skillsKind is the task kind of each skill action.
@@ -159,16 +161,6 @@ func CronSkillUsers(st *cron.Store) func(ctx context.Context) (map[string][]stri
 	return func(ctx context.Context) (map[string][]string, error) {
 		return cron.SkillUsers(ctx, st, nil)
 	}
-}
-
-func skillsJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-func skillsErr(w http.ResponseWriter, status int, msg string) {
-	skillsJSON(w, status, map[string]string{"error": msg})
 }
 
 func (a *SkillsAPI) skillsDir() string { return filepath.Join(a.dataDir, "skills") }
@@ -223,25 +215,25 @@ func (a *SkillsAPI) archived(w http.ResponseWriter, r *http.Request) {
 	if a.info != nil {
 		flags, err := a.info.Archived(r.Context())
 		if err != nil {
-			skillsErr(w, http.StatusInternalServerError, skills.Sanitize(err.Error()))
+			fail(w, a.Log, a.errRedact, err)
 			return
 		}
 		for _, f := range flags {
 			rows = append(rows, ArchivedSkillRow{Name: skills.Sanitize(f.Name), RelDir: skills.Sanitize(f.RelDir), ArchivedAt: f.ArchivedAt})
 		}
 	}
-	skillsJSON(w, http.StatusOK, rows)
+	respondJSON(w, http.StatusOK, rows)
 }
 
 func (a *SkillsAPI) list(w http.ResponseWriter, r *http.Request) {
 	loaded, _, err := skills.Load(a.skillsDir(), a.external(), false)
 	if err != nil {
-		skillsErr(w, http.StatusInternalServerError, skills.Sanitize(err.Error()))
+		fail(w, a.Log, a.errRedact, err)
 		return
 	}
 	lock, err := skills.ReadLock(a.skillsDir())
 	if err != nil {
-		skillsErr(w, http.StatusInternalServerError, skills.Sanitize(err.Error()))
+		fail(w, a.Log, a.errRedact, err)
 		return
 	}
 	rows := []SkillRow{}
@@ -249,13 +241,13 @@ func (a *SkillsAPI) list(w http.ResponseWriter, r *http.Request) {
 		rows = append(rows, a.row(r.Context(), s, lock))
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
-	skillsJSON(w, http.StatusOK, rows)
+	respondJSON(w, http.StatusOK, rows)
 }
 
 func (a *SkillsAPI) catalog(w http.ResponseWriter, r *http.Request) {
 	index, err := skills.LoadIndex()
 	if err != nil {
-		skillsErr(w, http.StatusInternalServerError, skills.Sanitize(err.Error()))
+		fail(w, a.Log, a.errRedact, err)
 		return
 	}
 	loaded, _, _ := skills.Load(a.skillsDir(), a.external(), false)
@@ -273,24 +265,24 @@ func (a *SkillsAPI) catalog(w http.ResponseWriter, r *http.Request) {
 		}
 		rows = append(rows, row)
 	}
-	skillsJSON(w, http.StatusOK, rows)
+	respondJSON(w, http.StatusOK, rows)
 }
 
 func (a *SkillsAPI) detail(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	loaded, _, err := skills.Load(a.skillsDir(), a.external(), false)
 	if err != nil {
-		skillsErr(w, http.StatusInternalServerError, skills.Sanitize(err.Error()))
+		fail(w, a.Log, a.errRedact, err)
 		return
 	}
 	lock, err := skills.ReadLock(a.skillsDir())
 	if err != nil {
-		skillsErr(w, http.StatusInternalServerError, skills.Sanitize(err.Error()))
+		fail(w, a.Log, a.errRedact, err)
 		return
 	}
 	i := slices.IndexFunc(loaded, func(s skills.Skill) bool { return s.Name == name })
 	if i < 0 {
-		skillsErr(w, http.StatusNotFound, `No skill named "`+name+`".`)
+		writeErr(w, http.StatusNotFound, `No skill named "`+name+`".`)
 		return
 	}
 	s := loaded[i]
@@ -326,7 +318,7 @@ func (a *SkillsAPI) detail(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	skillsJSON(w, http.StatusOK, v)
+	respondJSON(w, http.StatusOK, v)
 }
 
 // skillFiles returns the sorted slash paths of the regular files of the skill folder dir.
@@ -350,58 +342,58 @@ func (a *SkillsAPI) file(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	loaded, _, err := skills.Load(a.skillsDir(), a.external(), false)
 	if err != nil {
-		skillsErr(w, http.StatusInternalServerError, skills.Sanitize(err.Error()))
+		fail(w, a.Log, a.errRedact, err)
 		return
 	}
 	i := slices.IndexFunc(loaded, func(s skills.Skill) bool { return s.Name == name })
 	if i < 0 {
-		skillsErr(w, http.StatusNotFound, `No skill named "`+name+`".`)
+		writeErr(w, http.StatusNotFound, `No skill named "`+name+`".`)
 		return
 	}
 	dir := loaded[i].Dir
 	const missing = "No such file in this skill."
 	rel := r.URL.Query().Get("path")
 	if !slices.Contains(skillFiles(dir), rel) {
-		skillsErr(w, http.StatusNotFound, missing)
+		writeErr(w, http.StatusNotFound, missing)
 		return
 	}
 	target := filepath.Join(dir, filepath.FromSlash(rel))
 	if fi, err := os.Lstat(target); err != nil || !fi.Mode().IsRegular() {
-		skillsErr(w, http.StatusNotFound, missing)
+		writeErr(w, http.StatusNotFound, missing)
 		return
 	}
 	realDir, err1 := filepath.EvalSymlinks(dir)
 	realTarget, err2 := filepath.EvalSymlinks(target)
 	if err1 != nil || err2 != nil {
-		skillsErr(w, http.StatusNotFound, missing)
+		writeErr(w, http.StatusNotFound, missing)
 		return
 	}
 	if up, err := filepath.Rel(realDir, realTarget); err != nil || up == ".." || strings.HasPrefix(up, ".."+string(filepath.Separator)) {
-		skillsErr(w, http.StatusNotFound, missing)
+		writeErr(w, http.StatusNotFound, missing)
 		return
 	}
 	home, _ := os.UserHomeDir()
 	base := filepath.Base(target)
 	if security.CheckWritable(target, security.ProtectedPaths(a.dataDir, home), true) != nil ||
 		base == ".env" || strings.HasPrefix(base, ".env.") {
-		skillsErr(w, http.StatusForbidden, "This file is protected.")
+		writeErr(w, http.StatusForbidden, "This file is protected.")
 		return
 	}
 	// O_NONBLOCK keeps the open from a wait when the path became a FIFO after the checks.
 	f, err := os.OpenFile(realTarget, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		skillsErr(w, http.StatusNotFound, missing)
+		writeErr(w, http.StatusNotFound, missing)
 		return
 	}
 	defer f.Close()
 	// The file can change between the checks and the open, so check the open file again.
 	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
-		skillsErr(w, http.StatusNotFound, missing)
+		writeErr(w, http.StatusNotFound, missing)
 		return
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, skillFileReadMax+1))
 	if err != nil {
-		skillsErr(w, http.StatusInternalServerError, "Could not read the file.")
+		writeErr(w, http.StatusInternalServerError, "Could not read the file.")
 		return
 	}
 	over := len(raw) > skillFileReadMax
@@ -413,7 +405,7 @@ func (a *SkillsAPI) file(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if bytes.IndexByte(raw, 0) >= 0 || !utf8.Valid(raw) {
-		skillsErr(w, http.StatusUnsupportedMediaType, "This file is not text.")
+		writeErr(w, http.StatusUnsupportedMediaType, "This file is not text.")
 		return
 	}
 	text := string(raw)
@@ -421,7 +413,7 @@ func (a *SkillsAPI) file(w http.ResponseWriter, r *http.Request) {
 		text = a.redact(text)
 	}
 	text, cut := cutText(text, skillFileCutMax)
-	skillsJSON(w, http.StatusOK, SkillFileView{Text: text, Cut: cut || over})
+	respondJSON(w, http.StatusOK, SkillFileView{Text: text, Cut: cut || over})
 }
 
 // startTask starts a task of the kind skills and answers 202 or 409.
@@ -431,17 +423,17 @@ func (a *SkillsAPI) startTask(w http.ResponseWriter, subject string, run func(ct
 		err := run(ctx, h, &out)
 		text := skills.Sanitize(out.String())
 		if err != nil {
-			return "", errors.New(text + skills.Sanitize(err.Error()))
+			return "", errors.New(text + a.errText(err))
 		}
 		return text, nil
 	})
 	switch {
 	case errors.Is(err, ErrTaskBusy):
-		skillsErr(w, http.StatusConflict, err.Error())
+		writeErr(w, http.StatusConflict, err.Error())
 	case err != nil:
-		skillsErr(w, http.StatusServiceUnavailable, err.Error())
+		writeErr(w, http.StatusServiceUnavailable, maskErr(a.errRedact, err))
 	default:
-		skillsJSON(w, http.StatusAccepted, map[string]string{"task_id": id})
+		respondJSON(w, http.StatusAccepted, map[string]string{"task_id": id})
 	}
 }
 
@@ -466,14 +458,14 @@ func (a *SkillsAPI) check(w http.ResponseWriter, r *http.Request) {
 func (a *SkillsAPI) action(w http.ResponseWriter, r *http.Request) {
 	name, action := r.PathValue("name"), r.PathValue("action")
 	if err := skills.CheckName(name); err != nil {
-		skillsErr(w, http.StatusBadRequest, skills.Sanitize(err.Error()))
+		writeErr(w, http.StatusBadRequest, a.errText(err))
 		return
 	}
 	switch action {
 	case "install", "update", "uninstall", "reset":
 	case "keep", "unkeep", "restore":
 		if a.info == nil {
-			skillsErr(w, http.StatusServiceUnavailable, "The skill history is not available.")
+			writeErr(w, http.StatusServiceUnavailable, "The skill history is not available.")
 			return
 		}
 		a.startTask(w, name, func(ctx context.Context, h TaskHandle, out *bytes.Buffer) error {
@@ -493,20 +485,19 @@ func (a *SkillsAPI) action(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if err != nil {
-				return errors.New(skills.Sanitize(err.Error()))
+				return err
 			}
 			return nil
 		})
 		return
 	default:
-		skillsErr(w, http.StatusNotFound, `Unknown skill action "`+action+`".`)
+		writeErr(w, http.StatusNotFound, `Unknown skill action "`+action+`".`)
 		return
 	}
 	var body struct {
 		Force bool `json:"force"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, bodyMaxBytes)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
-		skillsErr(w, http.StatusBadRequest, textBadBody)
+	if !decodeBody(w, r, bodyMaxBytes, &body, decodeOptions{AllowEmpty: true, BadText: textBadBody}) {
 		return
 	}
 	a.startTask(w, name, func(ctx context.Context, h TaskHandle, out *bytes.Buffer) error {
@@ -534,4 +525,18 @@ func (a *SkillsAPI) action(w http.ResponseWriter, r *http.Request) {
 		}
 		return err
 	})
+}
+
+// errRedact sanitizes s and then masks it. It gives each error text of the routes.
+func (a *SkillsAPI) errRedact(s string) string {
+	return redactText(a.redact, skills.Sanitize(s))
+}
+
+// errText returns the text of err for the page: sanitized, masked, and cut to 300 characters.
+// It writes one Warn line to Log. A route that has no status of its own uses fail instead.
+func (a *SkillsAPI) errText(err error) string {
+	if a.Log != nil {
+		a.Log.Warn("dashboard: skills failed", "err", err.Error())
+	}
+	return maskErr(a.errRedact, err)
 }

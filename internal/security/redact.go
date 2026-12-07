@@ -89,7 +89,7 @@ var (
 	prefixLiterals = literalPrefixes(prefixPatterns)
 
 	// envAssignRe is Hermes _ENV_ASSIGN_RE without the quote back-reference.
-	// redactEnvAssign handles the quotes.
+	// envAssignSub handles the quotes.
 	envAssignRe = regexp.MustCompile(`([A-Z0-9_]{0,50}(?:API_?KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)[A-Z0-9_]{0,50})\s*=\s*(\S+)`)
 
 	// jsonFieldRe is Hermes _JSON_FIELD_RE.
@@ -306,15 +306,7 @@ func (r *Redactor) redactExceptFlags(s string) string {
 
 // redactFlags applies only the --password and --token form.
 func redactFlags(s string) string {
-	if !strings.Contains(s, "--") {
-		return s
-	}
-	return replaceSubmatch(flagSecretRe, s, func(s string, m []int) string {
-		if isMasked(s[m[4]:m[5]]) {
-			return s[m[0]:m[1]]
-		}
-		return s[m[2]:m[3]] + "***"
-	})
+	return flagRule.apply(s)
 }
 
 func (r *Redactor) redact(s string, flags bool) string {
@@ -326,93 +318,243 @@ func (r *Redactor) redact(s string, flags bool) string {
 			s = set.repl.Replace(s)
 		}
 	}
-	if containsAny(s, prefixLiterals) {
-		s = replaceTokens(prefixRe, s)
+	for i := range redactRules {
+		ru := &redactRules[i]
+		if ru.flagOnly && !flags {
+			continue
+		}
+		s = ru.apply(s)
 	}
-	if strings.Contains(s, "=") {
-		s = redactEnvAssign(s)
+	return s
+}
+
+// redactRule is one secret form. redact and Find both read the redactRules
+// table, so a new form needs one row.
+type redactRule struct {
+	// name is the label of the rule in test output.
+	name string
+	// need is the cheap text test that guards the rule.
+	need func(s string) bool
+	// re finds the form. group is the submatch of the secret. Group 0 is the whole match.
+	re    *regexp.Regexp
+	group int
+	// checkMasked keeps a secret that isMasked accepts.
+	checkMasked bool
+	// match, when it is set, must accept the secret, or the rule leaves it.
+	match func(secret string) bool
+	// sub writes the text that replaces one match in redact.
+	sub func(s string, m []int) string
+	// trim cuts the quotes from the span of a secret. Only Find uses it.
+	trim func(s string, start, end int) (int, int)
+	// flagOnly makes redact skip the rule when flags is false. Find always runs the rule.
+	flagOnly bool
+	// findNeed is an extra test that only Find applies.
+	findNeed func(s string) bool
+	// scan replaces the generic redact step for a rule with its own scan.
+	scan func(s string) string
+	// find replaces the generic Find step for a rule with its own scan. rank is the index of the rule.
+	find func(cands []cand, s string, rank int) []cand
+}
+
+// apply masks each secret of the rule in s.
+func (ru *redactRule) apply(s string) string {
+	if !ru.need(s) {
+		return s
 	}
-	if strings.Contains(s, ":") && strings.Contains(s, `"`) {
-		s = replaceSubmatch(jsonFieldRe, s, func(s string, m []int) string {
-			if isMasked(s[m[4]:m[5]]) {
-				return s[m[0]:m[1]]
+	if ru.scan != nil {
+		return ru.scan(s)
+	}
+	return replaceSubmatch(ru.re, s, func(s string, m []int) string {
+		if ru.skips(s[m[2*ru.group]:m[2*ru.group+1]]) {
+			return s[m[0]:m[1]]
+		}
+		return ru.sub(s, m)
+	})
+}
+
+// skips reports whether the rule leaves a secret as it is.
+func (ru *redactRule) skips(secret string) bool {
+	return ru.checkMasked && isMasked(secret) || ru.match != nil && !ru.match(secret)
+}
+
+// appendSpans adds the spans of the rule in s to cands.
+func (ru *redactRule) appendSpans(cands []cand, s string, rank int) []cand {
+	if !ru.need(s) || ru.findNeed != nil && !ru.findNeed(s) {
+		return cands
+	}
+	if ru.find != nil {
+		return ru.find(cands, s, rank)
+	}
+	for _, m := range ru.re.FindAllStringSubmatchIndex(s, -1) {
+		start, end := m[2*ru.group], m[2*ru.group+1]
+		if ru.skips(s[start:end]) {
+			continue
+		}
+		if ru.trim != nil {
+			start, end = ru.trim(s, start, end)
+		}
+		if start < end {
+			cands = append(cands, cand{m: Match{Start: start, End: end, Kind: "pattern"}, rank: rank})
+		}
+	}
+	return cands
+}
+
+func needs(subs ...string) func(string) bool {
+	return func(s string) bool {
+		for _, sub := range subs {
+			if !strings.Contains(s, sub) {
+				return false
 			}
-			return s[m[2]:m[3]] + `: "` + Mask(s[m[4]:m[5]]) + `"`
-		})
+		}
+		return true
 	}
-	s = replaceSubmatch(authHeaderRe, s, func(s string, m []int) string {
-		if isMasked(s[m[4]:m[5]]) {
-			return s[m[0]:m[1]]
+}
+
+func needsNone(string) bool { return true }
+
+// headMask keeps group 1 and writes the Mask of group 2.
+func headMask(s string, m []int) string {
+	return s[m[2]:m[3]] + Mask(s[m[4]:m[5]])
+}
+
+// headStars keeps group 1 and writes "***" in place of group 2.
+func headStars(s string, m []int) string {
+	return s[m[2]:m[3]] + "***"
+}
+
+// headStarsTail keeps group 1 and group 3, and writes "***" between them.
+func headStarsTail(s string, m []int) string {
+	return s[m[2]:m[3]] + "***" + s[m[6]:m[7]]
+}
+
+// hasDigit reports whether a token has a 0-9 character.
+func hasDigit(tok string) bool { return strings.ContainsAny(tok, "0123456789") }
+
+// flagRule is the --password and --token form. redactFlags uses it alone.
+var flagRule = redactRule{
+	name: "flag", need: needs("--"), re: flagSecretRe, group: 2, checkMasked: true,
+	sub: headStars, flagOnly: true,
+	// Find reports the value of a quoted flag without its quotes.
+	trim: func(s string, start, end int) (int, int) {
+		if q := s[start]; (q == '\'' || q == '"') && end-start >= 2 {
+			return start + 1, end - 1
 		}
-		return s[m[2]:m[3]] + Mask(s[m[4]:m[5]])
-	})
-	s = replaceSubmatch(basicAuthRe, s, func(s string, m []int) string {
-		if isMasked(s[m[4]:m[5]]) {
-			return s[m[0]:m[1]]
-		}
-		return s[m[2]:m[3]] + "***"
-	})
-	s = replaceSubmatch(bearerRe, s, func(s string, m []int) string {
-		tok := s[m[4]:m[5]]
-		if isMasked(tok) || !strings.ContainsAny(tok, "0123456789") {
-			return s[m[0]:m[1]]
-		}
-		return s[m[2]:m[3]] + Mask(tok)
-	})
-	if strings.Contains(s, ":") {
-		s = replaceSubmatch(telegramRe, s, func(s string, m []int) string {
+		return start, end
+	},
+}
+
+// redactRules lists the secret forms. The order is a contract. A later rule
+// sees the masked text of an earlier rule, and Find ranks equal spans by the
+// index of the rule. Change the order only with the golden file of the test.
+// The exact replacer runs first and stays out of the table.
+var redactRules = []redactRule{
+	{
+		name: "prefix",
+		need: func(s string) bool { return containsAny(s, prefixLiterals) },
+		scan: func(s string) string { return replaceTokens(prefixRe, s) },
+		find: func(cands []cand, s string, _ int) []cand {
+			for pos := 0; pos < len(s); {
+				m := prefixRe.FindStringSubmatchIndex(s[pos:])
+				if m == nil {
+					break
+				}
+				start, end := pos+m[2], pos+m[3]
+				cands = append(cands, cand{m: Match{Start: start, End: end, Kind: "prefix"}})
+				pos = end
+			}
+			return cands
+		},
+	},
+	{
+		name: "env assign", need: needs("="), re: envAssignRe, group: 2, checkMasked: true,
+		sub: envAssignSub,
+		// Find reports the value of a quoted assignment without its quotes.
+		trim: func(s string, start, end int) (int, int) {
+			if q := s[start]; q == '\'' || q == '"' {
+				if k := strings.LastIndexByte(s[start:end], q); k >= 2 {
+					return start + 1, start + k
+				}
+			}
+			return start, end
+		},
+	},
+	{
+		name: "json field", need: needs(":", `"`), re: jsonFieldRe, group: 2, checkMasked: true,
+		sub: func(s string, m []int) string {
+			return s[m[2]:m[3]] + `: "` + Mask(s[m[4]:m[5]]) + `"`
+		},
+	},
+	{name: "auth header", need: needsNone, re: authHeaderRe, group: 2, checkMasked: true, sub: headMask},
+	{name: "basic auth", need: needsNone, re: basicAuthRe, group: 2, checkMasked: true, sub: headStars},
+	{name: "bearer", need: needsNone, re: bearerRe, group: 2, checkMasked: true, match: hasDigit, sub: headMask},
+	{
+		name: "telegram token", need: needs(":"), re: telegramRe, group: 3,
+		sub: func(s string, m []int) string {
 			prefix := ""
 			if m[2] >= 0 {
 				prefix = s[m[2]:m[3]]
 			}
 			return prefix + s[m[4]:m[5]] + ":***"
-		})
-	}
-	if strings.Contains(s, "-----BEGIN") {
-		s = privateKeyRe.ReplaceAllLiteralString(s, "[REDACTED PRIVATE KEY]")
-	}
-	if strings.Contains(s, "://") {
-		s = replaceSubmatch(dbConnRe, s, func(s string, m []int) string {
-			if isMasked(s[m[4]:m[5]]) {
-				return s[m[0]:m[1]]
-			}
-			return s[m[2]:m[3]] + "***" + s[m[6]:m[7]]
-		})
-	}
-	if strings.Contains(s, "://") {
-		s = replaceSubmatch(urlUserinfoRe, s, func(s string, m []int) string {
-			if isMasked(s[m[4]:m[5]]) {
-				return s[m[0]:m[1]]
-			}
-			return s[m[2]:m[3]] + "***" + s[m[6]:m[7]]
-		})
-	}
-	if strings.Contains(s, "eyJ") {
-		s = jwtRe.ReplaceAllStringFunc(s, Mask)
-	}
-	if flags {
-		s = redactFlags(s)
-	}
-	// Hermes turned off the query parameter redaction. Tether Agent keeps it
-	// on.
-	if strings.Contains(s, "?") {
-		if strings.Contains(s, "://") {
-			s = replaceSubmatch(urlQueryRe, s, func(s string, m []int) string {
+		},
+	},
+	{
+		name: "private key", need: needs("-----BEGIN"), re: privateKeyRe,
+		sub: func(string, []int) string { return "[REDACTED PRIVATE KEY]" },
+	},
+	{name: "database url", need: needs("://"), re: dbConnRe, group: 2, checkMasked: true, sub: headStarsTail},
+	{name: "url userinfo", need: needs("://"), re: urlUserinfoRe, group: 2, checkMasked: true, sub: headStarsTail},
+	{
+		name: "jwt", need: needs("eyJ"), re: jwtRe,
+		sub: func(s string, m []int) string { return Mask(s[m[0]:m[1]]) },
+	},
+	flagRule,
+	{
+		// Hermes turned off the query parameter redaction. Tether Agent keeps it
+		// on.
+		name: "url query", need: needs("?", "://"),
+		scan: func(s string) string {
+			return replaceSubmatch(urlQueryRe, s, func(s string, m []int) string {
 				frag := ""
 				if m[10] >= 0 {
 					frag = s[m[10]:m[11]]
 				}
 				return s[m[2]:m[3]] + "://" + s[m[4]:m[5]] + s[m[6]:m[7]] + "?" + redactQuery(s[m[8]:m[9]]) + frag
 			})
-		}
-		s = replaceSubmatch(httpTargetRe, s, func(s string, m []int) string {
-			return s[m[2]:m[3]] + "?" + redactQuery(s[m[4]:m[5]])
-		})
-	}
-	if strings.Contains(s, "&") && strings.Contains(s, "=") {
-		s = redactFormBody(s)
-	}
-	return s
+		},
+		find: func(cands []cand, s string, rank int) []cand {
+			for _, m := range urlQueryRe.FindAllStringSubmatchIndex(s, -1) {
+				cands = appendQuerySpans(cands, s, m[8], m[9], rank)
+			}
+			return cands
+		},
+	},
+	{
+		name: "http target", need: needs("?"),
+		scan: func(s string) string {
+			return replaceSubmatch(httpTargetRe, s, func(s string, m []int) string {
+				return s[m[2]:m[3]] + "?" + redactQuery(s[m[4]:m[5]])
+			})
+		},
+		find: func(cands []cand, s string, rank int) []cand {
+			for _, m := range httpTargetRe.FindAllStringSubmatchIndex(s, -1) {
+				cands = appendQuerySpans(cands, s, m[4], m[5], rank)
+			}
+			return cands
+		},
+	},
+	{
+		name: "form body", need: needs("&", "="), findNeed: func(s string) bool { return !strings.Contains(s, "\n") },
+		scan: redactFormBody,
+		find: func(cands []cand, s string, rank int) []cand {
+			t := strings.TrimSpace(s)
+			if formBodyRe.MatchString(t) {
+				off := strings.Index(s, t)
+				cands = appendQuerySpans(cands, s, off, off+len(t), rank)
+			}
+			return cands
+		},
+	},
 }
 
 // labelOrHandleRe matches a secret label «NAME» and a handle $TMP_SECRET_<n> or ${TMP_SECRET_<n>}.
@@ -456,22 +598,17 @@ func replaceTokens(re *regexp.Regexp, s string) string {
 	return b.String()
 }
 
-// redactEnvAssign is Hermes _ENV_ASSIGN_RE with the replacement _redact_env.
+// envAssignSub is Hermes _ENV_ASSIGN_RE with the replacement _redact_env.
 // Hermes matches (['"]?)(\S+)\2. Go has no back-reference, so this function
 // finds the closing quote: the last quote of the same kind in the value.
-func redactEnvAssign(s string) string {
-	return replaceSubmatch(envAssignRe, s, func(s string, m []int) string {
-		name, run := s[m[2]:m[3]], s[m[4]:m[5]]
-		if isMasked(run) {
-			return s[m[0]:m[1]]
+func envAssignSub(s string, m []int) string {
+	name, run := s[m[2]:m[3]], s[m[4]:m[5]]
+	if q := run[0]; q == '\'' || q == '"' {
+		if k := strings.LastIndexByte(run, q); k >= 2 {
+			return name + "=" + string(q) + Mask(run[1:k]) + string(q) + run[k+1:]
 		}
-		if q := run[0]; q == '\'' || q == '"' {
-			if k := strings.LastIndexByte(run, q); k >= 2 {
-				return name + "=" + string(q) + Mask(run[1:k]) + string(q) + run[k+1:]
-			}
-		}
-		return name + "=" + Mask(run)
-	})
+	}
+	return name + "=" + Mask(run)
 }
 
 // redactQuery masks the value of each sensitive key in a k=v&k=v string.
@@ -574,109 +711,8 @@ func (r *Redactor) Find(s string) []Match {
 			}
 		}
 	}
-	add := func(rank, start, end int) {
-		if start < end {
-			cands = append(cands, cand{m: Match{Start: start, End: end, Kind: "pattern"}, rank: rank})
-		}
-	}
-	// addValue adds the span of a value, unless the value is masked already.
-	addValue := func(rank, start, end int) {
-		if !isMasked(s[start:end]) {
-			add(rank, start, end)
-		}
-	}
-	if containsAny(s, prefixLiterals) {
-		for pos := 0; pos < len(s); {
-			m := prefixRe.FindStringSubmatchIndex(s[pos:])
-			if m == nil {
-				break
-			}
-			start, end := pos+m[2], pos+m[3]
-			cands = append(cands, cand{m: Match{Start: start, End: end, Kind: "prefix"}})
-			pos = end
-		}
-	}
-	if strings.Contains(s, "=") {
-		for _, m := range envAssignRe.FindAllStringSubmatchIndex(s, -1) {
-			if isMasked(s[m[4]:m[5]]) {
-				continue
-			}
-			start, end := m[4], m[5]
-			if q := s[start]; q == '\'' || q == '"' {
-				if k := strings.LastIndexByte(s[start:end], q); k >= 2 {
-					start, end = start+1, start+k
-				}
-			}
-			add(1, start, end)
-		}
-	}
-	if strings.Contains(s, ":") && strings.Contains(s, `"`) {
-		for _, m := range jsonFieldRe.FindAllStringSubmatchIndex(s, -1) {
-			addValue(2, m[4], m[5])
-		}
-	}
-	for _, m := range authHeaderRe.FindAllStringSubmatchIndex(s, -1) {
-		addValue(3, m[4], m[5])
-	}
-	for _, m := range basicAuthRe.FindAllStringSubmatchIndex(s, -1) {
-		addValue(4, m[4], m[5])
-	}
-	for _, m := range bearerRe.FindAllStringSubmatchIndex(s, -1) {
-		if strings.ContainsAny(s[m[4]:m[5]], "0123456789") {
-			addValue(5, m[4], m[5])
-		}
-	}
-	if strings.Contains(s, ":") {
-		for _, m := range telegramRe.FindAllStringSubmatchIndex(s, -1) {
-			add(6, m[6], m[7])
-		}
-	}
-	if strings.Contains(s, "-----BEGIN") {
-		for _, m := range privateKeyRe.FindAllStringIndex(s, -1) {
-			add(7, m[0], m[1])
-		}
-	}
-	if strings.Contains(s, "://") {
-		for _, m := range dbConnRe.FindAllStringSubmatchIndex(s, -1) {
-			addValue(8, m[4], m[5])
-		}
-		for _, m := range urlUserinfoRe.FindAllStringSubmatchIndex(s, -1) {
-			addValue(9, m[4], m[5])
-		}
-	}
-	if strings.Contains(s, "eyJ") {
-		for _, m := range jwtRe.FindAllStringIndex(s, -1) {
-			add(10, m[0], m[1])
-		}
-	}
-	if strings.Contains(s, "--") {
-		for _, m := range flagSecretRe.FindAllStringSubmatchIndex(s, -1) {
-			start, end := m[4], m[5]
-			if isMasked(s[start:end]) {
-				continue
-			}
-			if q := s[start]; (q == '\'' || q == '"') && end-start >= 2 {
-				start, end = start+1, end-1
-			}
-			add(11, start, end)
-		}
-	}
-	if strings.Contains(s, "?") {
-		if strings.Contains(s, "://") {
-			for _, m := range urlQueryRe.FindAllStringSubmatchIndex(s, -1) {
-				cands = appendQuerySpans(cands, s, m[8], m[9], 12)
-			}
-		}
-		for _, m := range httpTargetRe.FindAllStringSubmatchIndex(s, -1) {
-			cands = appendQuerySpans(cands, s, m[4], m[5], 13)
-		}
-	}
-	if strings.Contains(s, "&") && strings.Contains(s, "=") && !strings.Contains(s, "\n") {
-		t := strings.TrimSpace(s)
-		if formBodyRe.MatchString(t) {
-			off := strings.Index(s, t)
-			cands = appendQuerySpans(cands, s, off, off+len(t), 14)
-		}
+	for i := range redactRules {
+		cands = redactRules[i].appendSpans(cands, s, i)
 	}
 	return keepSpans(cands)
 }

@@ -65,8 +65,10 @@ func TestHasLiteral(t *testing.T) {
 }
 
 func TestBareStarIsNotStateDB(t *testing.T) {
-	t.Cleanup(func() { AddProtectedPathPatterns(nil) })
-	AddProtectedPathPatterns([]string{"/home/d/.tether/state.db", "/home/d/.tether/config.yaml"})
+	t.Cleanup(ResetPolicy)
+	UpdatePolicy(func(p *Policy) {
+		p.ProtectedPaths = []string{"/home/d/.tether/state.db", "/home/d/.tether/config.yaml"}
+	})
 	for _, p := range MatchAllDangerous(`sqlite3 app.db "SELECT * FROM users"`) {
 		if IsStateDBPatternID(p.ID) {
 			t.Errorf("a bare * matched %s", p.ID)
@@ -80,8 +82,10 @@ func TestBareStarIsNotStateDB(t *testing.T) {
 }
 
 func TestGlobWordCoversEachProtectedPath(t *testing.T) {
-	t.Cleanup(func() { AddProtectedPathPatterns(nil) })
-	AddProtectedPathPatterns([]string{"/home/d/.tether/config.yaml", "/home/d/.tether/state.db"})
+	t.Cleanup(ResetPolicy)
+	UpdatePolicy(func(p *Policy) {
+		p.ProtectedPaths = []string{"/home/d/.tether/config.yaml", "/home/d/.tether/state.db"}
+	})
 	ids := map[string]bool{}
 	for _, p := range MatchAllDangerous(`rm /home/d/.tether/*`) {
 		ids[p.ID] = true

@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
-	"unicode/utf8"
+
+	"github.com/dnwandana/tether-agent/internal/textutil"
 )
 
 const (
@@ -88,8 +89,5 @@ func (r ApprovalRequest) FallbackParts() (pattern, line string, more int) {
 
 // cutRunes returns s with at most n runes. A cut keeps n-1 runes and adds "…".
 func cutRunes(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
-		return s
-	}
-	return string([]rune(s)[:n-1]) + "…"
+	return textutil.EllipsizeRunes(s, n)
 }

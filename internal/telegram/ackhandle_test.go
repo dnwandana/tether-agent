@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -137,7 +138,7 @@ func TestAckReplyHandleNil(t *testing.T) {
 func TestCallbackInboundHasButtonMsgID(t *testing.T) {
 	h := harness(t, &tgProv{}, nil)
 	n := Normalize(Message{Chat: Chat{ID: 7, Type: "private"}, From: &User{ID: 7, FirstName: "U"}})
-	in := h.ch.callbackInbound(ctx, n, "/now 1", 55)
+	in := h.ch.callbackInbound(testTap(h.ch), n, "/now 1", 55)
 	if in.ButtonMsgID != 55 || in.Text != "/now 1" || !in.IsText || in.Key != h.ch.sessionKey(n) || in.Source != "telegram" {
 		t.Fatalf("%+v", in)
 	}
@@ -145,7 +146,37 @@ func TestCallbackInboundHasButtonMsgID(t *testing.T) {
 		t.Fatalf("no allowlist: %+v", in)
 	}
 	owner := harness(t, &tgProv{}, func(c *config.TelegramConfig) { c.AllowedUsers = []string{"7"} })
-	if in := owner.ch.callbackInbound(ctx, n, "/now 1", 55); !in.Owner || in.Shared {
+	if in := owner.ch.callbackInbound(testTap(owner.ch), n, "/now 1", 55); !in.Owner || in.Shared {
 		t.Fatalf("%+v", in)
 	}
+}
+
+func TestAckHandleCloseFallsBackToPlain(t *testing.T) {
+	h := harness(t, &tgProv{}, nil)
+	log, buf := captureLog(t)
+	h.ch.Log = log
+	h.api.setReply(rejectMarkdown)
+	ah := &tgAckHandle{ch: h.ch, chatID: -100, threadID: "140", msgID: 101, done: make(chan struct{})}
+	waitDone(t, ah.Close("**Done** 1.5"))
+	texts := h.api.textsOf("editMessageText")
+	want := StripMarkdownV2(ToMarkdownV2("**Done** 1.5"))
+	if len(texts) != 2 || texts[1] != want {
+		t.Fatal(texts)
+	}
+	if h.api.lastCall("editMessageText").Body["parse_mode"] != nil {
+		t.Fatal("the fallback must have no parse mode")
+	}
+	lines := warnLines(buf)
+	if len(lines) != 1 {
+		t.Fatalf("%q", lines)
+	}
+	mustContain(t, lines[0], "op=ack_close", "chat=-100", "thread=140")
+	if strings.Contains(lines[0], "part=") {
+		t.Fatalf("no part field: %q", lines[0])
+	}
+}
+
+// testTap builds a tap for user 7 with the owner check of ch.
+func testTap(ch *Channel) *tap {
+	return newTap(ctx, nil, nil, nil, CallbackQuery{From: User{ID: 7}}, nil, ch.callbackOwner)
 }

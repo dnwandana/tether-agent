@@ -8,7 +8,6 @@ import (
 	"math"
 	"runtime/debug"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -93,14 +92,42 @@ type Renderer interface {
 	Done(final string, err error)
 	// Ack sends a short text at once, for example a command reply.
 	Ack(text string)
+	// AckReplyHandle sends a reply with buttons and returns a handle to edit it later. The
+	// handle is nil when the renderer cannot edit a sent reply.
+	AckReplyHandle(r Reply) AckHandle
+	// GoalLine shows the goal line of a continuation turn before the agent starts, for
+	// example as the first line of the status bubble.
+	GoalLine(line string)
+	// TurnContext receives the context of the turn before the turn starts. The context
+	// ends at /stop and at the end of the turn, so the renderer can end a wait of its own.
+	TurnContext(ctx context.Context)
+	// SetSession receives the id of the session of the turn before the agent starts. A
+	// channel uses it to find the handle values of the session for its outbound scan.
+	SetSession(id string)
 }
 
-// ReplyRenderer is a Renderer that can show buttons and rich messages. A Renderer without
-// it gets the text of a Reply only.
+// NopRenderer gives the four turn hooks of Renderer with no effect. Embed it in a renderer
+// that has no use for them. Its AckReplyHandle sends nothing.
+type NopRenderer struct{}
+
+// AckReplyHandle sends nothing and returns nil.
+func (NopRenderer) AckReplyHandle(Reply) AckHandle { return nil }
+
+// GoalLine does nothing.
+func (NopRenderer) GoalLine(string) {}
+
+// TurnContext does nothing.
+func (NopRenderer) TurnContext(context.Context) {}
+
+// SetSession does nothing.
+func (NopRenderer) SetSession(string) {}
+
+// ReplyRenderer is a capability of a Renderer: it shows buttons and rich messages. The
+// gateway checks it by type, for example in sendCard. The CLI and sendRenderer do not have it.
 type ReplyRenderer interface{ AckReply(r Reply) }
 
-// SilentAcker is a Renderer that can send a text with no sound. sendCard uses it for a
-// change line when the renderer has no AckReply.
+// SilentAcker is a capability of a Renderer: it sends a text with no sound. sendCard uses it
+// for a change line when the renderer has no AckReply.
 type SilentAcker interface{ AckSilent(text string) }
 
 // AckHandle edits a busy ack that was sent.
@@ -111,17 +138,6 @@ type AckHandle interface {
 	// block. The channel closes when the edit ends. Close("") closes with no edit.
 	Close(text string) <-chan struct{}
 }
-
-// HandleRenderer sends a reply with buttons and returns a handle to edit it later.
-type HandleRenderer interface{ AckReplyHandle(r Reply) AckHandle }
-
-// GoalLineRenderer shows the goal line of a continuation turn before the agent starts, for
-// example as the first line of the status bubble. A Renderer without it shows no goal line.
-type GoalLineRenderer interface{ GoalLine(line string) }
-
-// TurnContextRenderer receives the context of the turn before the turn starts. The context
-// ends at /stop and at the end of the turn, so the renderer can end a wait of its own.
-type TurnContextRenderer interface{ TurnContext(ctx context.Context) }
 
 // RunState describes the running turn of a key.
 type RunState struct {
@@ -203,7 +219,7 @@ type keyState struct {
 	// queue holds the messages that wait for the key, in order.
 	queue []*pendingTurn
 	// last is the route of the newest message of the key (routeOf) and its renderer
-	// factory, for Enqueue.
+	// factory, for EnqueueAs.
 	last         Inbound
 	lastRenderer func() Renderer
 	// markerSession is the session id of the marker of the key. It is empty until the turn
@@ -213,21 +229,36 @@ type keyState struct {
 	markerSeq     uint64
 }
 
+// turnKind tells who started a pendingTurn.
+type turnKind int
+
+const (
+	// turnSender is a message of the sender.
+	turnSender turnKind = iota
+	// turnSystem is a turn from EnqueueAs, for example a batch result or a resume note.
+	turnSystem
+	// turnGoal is a turn from the goal loop. It is also a system turn.
+	turnGoal
+)
+
+// stopMark tells how /stop, /new, /now, or the slash command rule ended a pendingTurn.
+type stopMark int
+
+const (
+	// stopNone means no stop touched the turn.
+	stopNone stopMark = iota
+	// stopDropped means a stop dropped the message.
+	stopDropped
+	// stopTookOver means /now or /stop keep stopped the turn. It also counts as dropped.
+	stopTookOver
+)
+
 // pendingTurn is one queued message. ready is closed when the message can run. A
-// synthetic turn (Enqueue, a pending steer) has no ready channel: the gateway starts it.
+// synthetic turn (EnqueueAs, a pending steer) has no ready channel: the gateway starts it.
 type pendingTurn struct {
 	in          Inbound
 	newRenderer func() Renderer
 	ready       chan struct{}
-	// discard is true when /stop, /new, or the slash command rule dropped the message.
-	// Gateway.mu guards it.
-	discard bool
-	// takeOver is true when /now or /stop keep stopped the turn. Then the end of the turn
-	// keeps its steer. Gateway.mu guards it.
-	takeOver bool
-	// system is true for a turn from Enqueue, for example a batch result or a resume note.
-	// The queue limit and /now do not count it as a waiting message of the sender.
-	system bool
 	// handed is true when next gave the key to the message. Then the message counts in
 	// Gateway.active, and its waiter must run it, so the key goes on. Gateway.mu guards it.
 	handed bool
@@ -239,8 +270,14 @@ type pendingTurn struct {
 	// steerAcks are the open steer acks of the steer text that /now moved into this
 	// message. Gateway.mu guards it.
 	steerAcks []*ackSlot
-	// goalTurn is true when the turn comes from the goal loop.
-	goalTurn bool
+	// kind tells who started the turn. It is set when the turn is made. A system turn (a
+	// batch result or a resume note) and a goal turn do not count as a waiting message of
+	// the sender for the queue limit and for /now.
+	kind turnKind
+	// stop tells how a stop ended the turn. stopDropped is set by /stop, /new, or the slash
+	// command rule. stopTookOver is set by /now or /stop keep, and then the end of the turn
+	// keeps its steer. Gateway.mu guards it.
+	stop stopMark
 	// cancel ends the work of a message that holds the key with no agent run, for example
 	// the call of /goal draft. /stop calls it, so the key is free at once. It is nil for
 	// other messages. Gateway.mu guards it.
@@ -253,12 +290,40 @@ type pendingTurn struct {
 	goalLine string
 }
 
+// isSender is true for a message of the sender.
+func (p *pendingTurn) isSender() bool { return p.kind == turnSender }
+
+// isGoal is true for a turn from the goal loop.
+func (p *pendingTurn) isGoal() bool { return p.kind == turnGoal }
+
+// dropped is true when a stop dropped the message. Gateway.mu guards it.
+func (p *pendingTurn) dropped() bool { return p.stop != stopNone }
+
+// tookOver is true when /now or /stop keep stopped the turn. Gateway.mu guards it.
+func (p *pendingTurn) tookOver() bool { return p.stop == stopTookOver }
+
+// setStop records the stop mark. Gateway.mu guards it.
+func (p *pendingTurn) setStop(m stopMark) { p.stop = m }
+
 // take gives the key to p and gives p the next turn number. The caller holds Gateway.mu
 // and sets busy.
 func (ks *keyState) take(p *pendingTurn) {
 	ks.turns++
 	p.turn = ks.turns
 	ks.current = p
+}
+
+// claim sets the key busy and gives it to p. The caller holds Gateway.mu.
+func (ks *keyState) claim(p *pendingTurn) {
+	ks.busy = true
+	ks.take(p)
+}
+
+// steerOpenLocked reports whether a steer text can go into the run rs. It is false when the
+// gateway stops, when rs has no steer queue yet, or when the run ended or stopped. It
+// accepts a nil rs. The caller holds Gateway.mu.
+func (rs *RunState) steerOpenLocked(stopping bool) bool {
+	return !stopping && rs != nil && rs.Steer != nil && !rs.ended && !rs.stopped
 }
 
 // currentTurn returns the number of the turn that holds the key, or 0 when no message
@@ -341,20 +406,7 @@ func (g *Gateway) acceptMessage(ctx context.Context, in Inbound, newRenderer fun
 	}
 	ks := g.key(in.Key)
 	ks.last, ks.lastRenderer = routeOf(in), newRenderer
-	if !ks.busy {
-		p := &pendingTurn{in: in, newRenderer: newRenderer}
-		ks.busy = true
-		ks.take(p)
-		// The turn counts as active from now, so Wait does not miss it.
-		g.active.Add(1)
-		g.mu.Unlock()
-		return func() error {
-			defer g.active.Add(-1)
-			g.run(ctx, p)
-			return nil
-		}
-	}
-	if steerable(in) {
+	if ks.busy && steerable(in) {
 		// Several texts in a short time become one steer (Hermes debounce). The text goes
 		// in under g.mu, so BeginStopping either takes it or refuses it.
 		// The merged text gets a sender only when all of its texts come from one sender. It
@@ -368,27 +420,26 @@ func (g *Gateway) acceptMessage(ctx context.Context, in Inbound, newRenderer fun
 		g.mu.Unlock()
 		return func() error { return nil }
 	}
-	if senderQueued(ks) >= g.Deps.queueLimit() {
-		g.mu.Unlock()
-		ackReply(newRenderer(), Reply{Text: QueueFullReply})
-		return func() error { return nil }
+	p := &pendingTurn{in: in, newRenderer: newRenderer}
+	if ks.busy {
+		p.ready = make(chan struct{})
 	}
-	p := &pendingTurn{in: in, newRenderer: newRenderer, ready: make(chan struct{})}
-	ks.queue = append(ks.queue, p)
-	g.queueChangedLocked(in.Key)
-	// A built-in or reserved slash text is dropped when it leaves the queue, so it gets no ack.
-	var slot *ackSlot
-	send, turn := false, 0
-	if !isCommandText(in) {
-		slot, send = g.reserveAckLocked(ks.running, in.Key, ackQueue, 0)
-		p.ack = slot
-		turn = ks.currentTurn()
+	ad := g.admitLocked(ks, p, g.Deps.queueLimit())
+	if ad.outcome == admitClaimed {
+		// The turn counts as active from now, so Wait does not miss it.
+		g.active.Add(1)
 	}
-	op := g.markerUpsertOp(ks, in.Key)
 	g.mu.Unlock()
-	g.sendMarker(op)
-	if send {
-		g.sendAckFor(slot, QueueAck, turn, in, newRenderer())
+	ad.after()
+	switch ad.outcome {
+	case admitClaimed:
+		return func() error {
+			defer g.active.Add(-1)
+			g.run(ctx, p)
+			return nil
+		}
+	case admitFull:
+		return func() error { return nil }
 	}
 	return func() error {
 		select {
@@ -428,221 +479,6 @@ func (g *Gateway) acceptMessage(ctx context.Context, in Inbound, newRenderer fun
 		g.run(ctx, p)
 		return nil
 	}
-}
-
-// Enqueue adds a turn with text for key, for example a synthetic turn or a queued
-// follow-up. It runs after the current turn and the turns that wait before it. Enqueue
-// does not wait for the turn. The answer goes to the channel of the newest message of the
-// key, or else to the channel and the chat of the active session of the key. While the
-// gateway stops, it returns ErrStopping. The turn is not a message of the sender, so the
-// queue limit and /now do not count it. The turn is an owner turn.
-func (g *Gateway) Enqueue(ctx context.Context, key, text string) error {
-	return g.enqueue(ctx, key, text, true, true)
-}
-
-// EnqueueAs is Enqueue with the owner flag of the turn that asked for the text, for
-// example the turn that started a background batch.
-func (g *Gateway) EnqueueAs(ctx context.Context, key, text string, owner bool) error {
-	return g.enqueue(ctx, key, text, true, owner)
-}
-
-// enqueueGoal adds the continuation turn c of a goal at the end of the queue of key. It
-// replaces a queued turn of the same goal, so the goal has at most one queued turn. The
-// turn is system, so /now does not count it, and it gets no queue ack. The turn checks
-// before its start that the goal is still current.
-func (g *Gateway) enqueueGoal(ctx context.Context, key string, c goals.Continuation) error {
-	p := &pendingTurn{system: true, goalTurn: true, goalSession: c.SessionID, goalEpoch: c.Epoch, goalLine: c.StatusLine()}
-	p.in.Text = c.Text
-	p.in.Owner = true
-	return g.enqueueTurn(ctx, key, p)
-}
-
-// dropGoalTurns removes the queued goal turns of key and returns their count. A goal turn
-// is not in the marker, so the marker does not change.
-func (g *Gateway) dropGoalTurns(key string) int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	ks := g.keys[key]
-	if ks == nil {
-		return 0
-	}
-	n := 0
-	kept := ks.queue[:0]
-	for _, p := range ks.queue {
-		if p.goalTurn {
-			n++
-			continue
-		}
-		kept = append(kept, p)
-	}
-	clear(ks.queue[len(kept):])
-	ks.queue = kept
-	if n > 0 {
-		g.queueChangedLocked(key)
-	}
-	return n
-}
-
-// queueGoalTurnLocked puts the goal turn p at the end of the queue of ks. Two queued turns
-// of one goal give two model turns for one decision, and the second one can run through a
-// barrier. So p replaces the queued turns of its goal. A queued turn with a newer epoch
-// stays, and p is dropped, because p is stale. The caller holds g.mu.
-func queueGoalTurnLocked(ks *keyState, p *pendingTurn) {
-	for _, q := range ks.queue {
-		if q.goalTurn && q.goalSession == p.goalSession && q.goalEpoch > p.goalEpoch {
-			return
-		}
-	}
-	removeGoalTurnsLocked(ks, p.goalSession, p.goalEpoch)
-	ks.queue = append(ks.queue, p)
-}
-
-// removeGoalTurnsLocked removes the queued turns of the goal of sessionID whose epoch is not
-// newer than epoch. A turn with a newer epoch comes from a later goal command, so it stays.
-// The caller holds g.mu.
-func removeGoalTurnsLocked(ks *keyState, sessionID string, epoch int64) {
-	ks.queue = slices.DeleteFunc(ks.queue, func(q *pendingTurn) bool {
-		return q.goalTurn && q.goalSession == sessionID && q.goalEpoch <= epoch
-	})
-}
-
-// enqueue is Enqueue. system is false for a message of the sender, for example a queued
-// text that a restart resumes. owner is the owner flag of the turn.
-func (g *Gateway) enqueue(ctx context.Context, key, text string, system, owner bool) error {
-	p := &pendingTurn{system: system}
-	p.in.Text = text
-	p.in.Owner = owner
-	return g.enqueueTurn(ctx, key, p)
-}
-
-// enqueueTurn queues p for key, or starts p when the key is free. The text of p is in
-// p.in.Text. enqueueTurn fills the other fields of p.in and p.newRenderer from the newest
-// message of the key, or else from the active session of the key.
-func (g *Gateway) enqueueTurn(ctx context.Context, key string, p *pendingTurn) error {
-	text, owner := p.in.Text, p.in.Owner
-	if strings.TrimSpace(text) == "" {
-		return errors.New("gateway: enqueue: the text is empty")
-	}
-	if g.stopping.Load() {
-		return ErrStopping
-	}
-	g.mu.Lock()
-	ks := g.key(key)
-	in, newRenderer := ks.last, ks.lastRenderer
-	g.mu.Unlock()
-	if newRenderer == nil {
-		var err error
-		if in, newRenderer, err = g.sendRenderer(ctx, key); err != nil {
-			return err
-		}
-	}
-	in.Key, in.Text, in.Images, in.Files, in.IsText = key, text, nil, nil, true
-	// The flag comes from the caller, never from the newest message of the key.
-	in.Owner = owner
-	// An enqueued turn has no sender, so its prompts go to any owner.
-	in.UserID, in.SenderID = "", ""
-	// in can be a copy of a skill command. Only a text of the sender can be a slash command,
-	// so a restart keeps a queued skill command, and a system text never is one. The restart
-	// marker does not keep the source of a text. So a steer text that the agent did not read
-	// before a restart, for example "/arxiv x" from "/steer /arxiv x", runs as a skill
-	// command after the restart.
-	in.Slash = !p.system && SlashCandidate(text)
-	p.in, p.newRenderer = in, newRenderer
-	g.mu.Lock()
-	if g.stopping.Load() {
-		g.mu.Unlock()
-		return ErrStopping
-	}
-	if ks.busy {
-		if p.goalTurn {
-			queueGoalTurnLocked(ks, p)
-		} else {
-			ks.queue = append(ks.queue, p)
-		}
-		g.queueChangedLocked(key)
-		op := g.markerUpsertOp(ks, key)
-		g.mu.Unlock()
-		g.sendMarker(op)
-		return nil
-	}
-	ks.busy = true
-	ks.take(p)
-	g.start(ctx, p)
-	g.mu.Unlock()
-	return nil
-}
-
-// QueueItem is one message that waits for the key: its kind ("goal", "system", "media",
-// "skill", or "text") and a short preview of its text.
-type QueueItem struct{ Kind, Preview string }
-
-// Queue returns the messages that wait for key, in order. It is a copy, and it does
-// not show the running turn.
-func (g *Gateway) Queue(key string) []QueueItem {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	ks := g.keys[key]
-	if ks == nil {
-		return nil
-	}
-	var out []QueueItem
-	for _, p := range ks.queue {
-		if p.discard || isCommandText(p.in) {
-			continue
-		}
-		out = append(out, queueItem(p))
-	}
-	return out
-}
-
-// OnQueueChange sets the function that gets the key after a message joins or leaves
-// its queue. f runs in a new goroutine, never under the lock of the gateway, so it
-// can call Queue. Two calls can run in any order, so f must not send a queue that it read
-// before a newer call: for example, one worker can read the queue after the last call.
-func (g *Gateway) OnQueueChange(f func(key string)) {
-	g.mu.Lock()
-	g.onQueue = f
-	g.mu.Unlock()
-}
-
-// queueChangedLocked starts the queue hook for key. The caller holds g.mu.
-func (g *Gateway) queueChangedLocked(key string) {
-	if f := g.onQueue; f != nil {
-		go f(key)
-	}
-}
-
-// queueItem returns the kind and the preview of p.
-func queueItem(p *pendingTurn) QueueItem {
-	var it QueueItem
-	text := p.in.Text
-	switch {
-	case p.goalTurn:
-		it.Kind = "goal"
-		if p.goalLine != "" {
-			text = p.goalLine
-		}
-	case p.system:
-		it.Kind = "system"
-	case len(p.in.Images) > 0 || len(p.in.Files) > 0:
-		it.Kind = "media"
-	case p.in.Slash:
-		it.Kind = "skill"
-	default:
-		it.Kind = "text"
-	}
-	for line := range strings.SplitSeq(text, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			text = line
-			break
-		}
-	}
-	text = strings.TrimSpace(text)
-	if r := []rune(text); len(r) > 60 {
-		text = string(r[:60]) + "…"
-	}
-	it.Preview = text
-	return it
 }
 
 // Running returns the state of the running turn of key.
@@ -762,27 +598,24 @@ func (g *Gateway) run(ctx context.Context, p *pendingTurn) {
 		pending = rs.Steer.Drain()
 		takeSteerSendersLocked(rs, math.MaxUint64, &sender)
 		// While the gateway stops, BeginStopping closes the acks.
-		if text, ok := steerEndText(pending, p.discard, p.takeOver, g.stopping.Load()); ok {
+		if text := steerEndText(len(pending), p.stop, g.stopping.Load()); text != "" {
 			closes = g.closeSteerAcksLocked(rs, math.MaxUint64, text)
 		}
 	}
 	ks.running = nil
-	if pending != "" && !p.discard && g.stopping.Load() {
+	if pending != "" && !p.dropped() && g.stopping.Load() {
 		// BeginStopping saved the steer that was in the queue of the run. Only a steer that
 		// the agent drained at the same time can come here.
 		g.logger().Warn("gateway: a steer text is lost in the stop", "key", p.in.Key)
 	}
 	// A stop drops the steer, because the run that it guides has ended (Hermes). A
 	// take-over keeps it, because the sender asked for the waiting text to run now.
-	if pending != "" && (!p.discard || p.takeOver && !g.stopping.Load()) {
+	if pending != "" && (!p.dropped() || p.tookOver() && !g.stopping.Load()) {
 		// The steer that the turn did not deliver becomes the next turn, before the queue.
 		// It gets a sender only when all of its texts come from one sender.
-		in := withSender(p.in, sender.id())
-		// The flag comes from the steer texts, not from the running turn.
-		in.Owner = sender.owner()
-		in.Text, in.Images, in.Files, in.IsText = pending, nil, nil, true
-		// p can be a skill command. A steer text is never one.
-		in.Slash = false
+		// The flag comes from the steer texts, not from the running turn. A steer text is
+		// never a skill command.
+		in := textTurn(withSender(p.in, sender.id()), pending, sender.owner())
 		ks.queue = append([]*pendingTurn{{in: in, newRenderer: p.newRenderer}}, ks.queue...)
 		g.queueChangedLocked(p.in.Key)
 	}
@@ -790,7 +623,7 @@ func (g *Gateway) run(ctx context.Context, p *pendingTurn) {
 	// queued sender message. It replaces a goal turn that a wake queued during the step.
 	// /stop or the stop of the gateway can come during the step, so the check runs again
 	// under g.mu. A goal turn has no marker text, so it needs no marker op.
-	if cont != nil && !p.discard && (rs == nil || !rs.stopped) && !g.stopping.Load() {
+	if cont != nil && !p.dropped() && (rs == nil || !rs.stopped) && !g.stopping.Load() {
 		queueGoalTurnLocked(ks, g.goalTurnLocked(ks, p, *cont))
 		g.queueChangedLocked(p.in.Key)
 	}
@@ -827,7 +660,7 @@ func (g *Gateway) next(ctx context.Context, key string, ks *keyState) {
 		ks.queue = ks.queue[1:]
 		g.queueChangedLocked(key)
 		if isCommandText(nx.in) {
-			nx.discard = true
+			nx.setStop(stopDropped)
 			started = append(started, g.releaseAckLocked(nx, NotSentAck))
 			started = append(started, g.releaseSteerAcksLocked(nx, NotSentAck)...)
 			g.logger().Info("gateway: a queued slash command is dropped", "key", nx.in.Key)
@@ -873,13 +706,13 @@ type turnEnd struct {
 // session is still the active session of the key.
 func (g *Gateway) turn(ctx context.Context, p *pendingTurn) (end turnEnd) {
 	g.mu.Lock()
-	skip := p.discard || g.stopping.Load()
+	skip := p.dropped() || g.stopping.Load()
 	g.mu.Unlock()
 	if skip {
 		return end
 	}
 	// IsCurrent reads only the cache of the manager, so this check makes no database call.
-	if p.goalTurn && (g.Deps.Goals == nil || !g.Deps.Goals.IsCurrent(p.goalSession, p.goalEpoch)) {
+	if p.isGoal() && (g.Deps.Goals == nil || !g.Deps.Goals.IsCurrent(p.goalSession, p.goalEpoch)) {
 		g.logger().Info("gateway: a stale goal turn is dropped", "key", p.in.Key, "session", p.goalSession, "epoch", p.goalEpoch)
 		return end
 	}
@@ -887,9 +720,7 @@ func (g *Gateway) turn(ctx context.Context, p *pendingTurn) (end turnEnd) {
 	end.r = r
 	tctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if tr, ok := r.(TurnContextRenderer); ok {
-		tr.TurnContext(tctx)
-	}
+	r.TurnContext(tctx)
 	rs := &RunState{
 		Cancel:  cancel,
 		Steer:   agent.NewSteerQueue(),
@@ -913,7 +744,7 @@ func (g *Gateway) turn(ctx context.Context, p *pendingTurn) (end turnEnd) {
 		return end
 	}
 	end.sess = sess
-	if p.goalTurn && sess.ID != p.goalSession {
+	if p.isGoal() && sess.ID != p.goalSession {
 		// The key has a new session, so the continuation of the old session must not run in
 		// it. Done with context.Canceled sends nothing.
 		g.logger().Info("gateway: a goal turn of another session is dropped", "key", p.in.Key, "session", p.goalSession, "epoch", p.goalEpoch)
@@ -921,11 +752,9 @@ func (g *Gateway) turn(ctx context.Context, p *pendingTurn) (end turnEnd) {
 		return end
 	}
 	rs.SessionID = sess.ID
-	if sr, ok := r.(SessionRenderer); ok {
-		sr.SetSession(sess.ID)
-	}
+	r.SetSession(sess.ID)
 	g.mu.Lock()
-	if p.discard || g.stopping.Load() {
+	if p.dropped() || g.stopping.Load() {
 		// /stop or the stop of the gateway came while the turn started.
 		g.mu.Unlock()
 		r.Done("", context.Canceled)
@@ -940,7 +769,7 @@ func (g *Gateway) turn(ctx context.Context, p *pendingTurn) (end turnEnd) {
 	g.sendMarker(op)
 	// A change line or a change card goes out as its own message after the answer.
 	turnUser := senderOf(p.in)
-	if p.system {
+	if !p.isSender() {
 		turnUser = ""
 	}
 	notify, release := agent.HoldNotices(r.Ack)
@@ -950,9 +779,7 @@ func (g *Gateway) turn(ctx context.Context, p *pendingTurn) (end turnEnd) {
 		g.sendCard(context.WithoutCancel(tctx), cardIn, r, turnUser, n)
 	})
 	if p.goalLine != "" {
-		if gl, ok := r.(GoalLineRenderer); ok {
-			gl.GoalLine(p.goalLine)
-		}
+		r.GoalLine(p.goalLine)
 	}
 	end.ran = true
 	res, err := g.Deps.Turn(tctx, sess, TurnInput{
@@ -991,415 +818,9 @@ type replyError struct {
 func (e *replyError) Error() string { return e.text }
 func (e *replyError) Unwrap() error { return e.err }
 
-// sendCard sends a change line or a change card of a turn. A line has no buttons and goes
-// out with no sound. A card with a notices row gets buttons. In a Telegram group that has a
-// member, the line or the card goes to the private chat of the owner, and no notice text
-// goes to the group. A send with no AckReply, or a card of a turn with no user, gets the
-// commands as lines, because no button can bind to a user there.
-func (g *Gateway) sendCard(ctx context.Context, in Inbound, r Renderer, user string, n agent.Notice) {
-	l := g.Deps.Learn
-	group := in.Source == "telegram" && l != nil && l.GroupHasMember != nil && l.SendPrivate != nil &&
-		l.GroupHasMember(ctx, in.Key)
-	if n.Line {
-		if group {
-			g.sendPrivate(ctx, in.Key, Reply{Text: n.Text, Silent: true})
-			return
-		}
-		ackLine(r, n.Text)
-		return
-	}
-	if n.ID != 0 && l != nil && l.Notices != nil {
-		ln, err := l.Notices.Get(ctx, n.ID)
-		if err == nil {
-			rr, isReply := r.(ReplyRenderer)
-			switch {
-			case group:
-				if g.sendPrivate(ctx, in.Key, CardReply(ln, true)) {
-					r.Ack("Sent to your private chat.")
-				}
-			case isReply && user != "":
-				rr.AckReply(CardReply(ln, true))
-			default:
-				r.Ack(CardReply(ln, false).Text)
-			}
-			return
-		}
-		g.logger().Error("gateway: cannot read the notice of a card", "notice", n.ID, "err", err.Error())
-	}
-	// A card with no row, or with a row that cannot be read, has no buttons.
-	if group {
-		g.sendPrivate(ctx, in.Key, Reply{Text: n.Text})
-		return
-	}
-	r.Ack(n.Text)
-}
-
-// sendPrivate sends rep to the private chat of the owner. It logs a failed send with the
-// session key and reports whether the send worked.
-func (g *Gateway) sendPrivate(ctx context.Context, key string, rep Reply) bool {
-	if err := g.Deps.Learn.SendPrivate(ctx, key, rep); err != nil {
-		g.logger().Error("gateway: cannot send a notice to the private chat", "key", key, "err", err.Error())
-		return false
-	}
-	return true
-}
-
-// ackLine sends a change line with no sound and no buttons.
-func ackLine(r Renderer, text string) {
-	if rr, ok := r.(ReplyRenderer); ok {
-		rr.AckReply(Reply{Text: text, Silent: true})
-		return
-	}
-	if sa, ok := r.(SilentAcker); ok {
-		sa.AckSilent(text)
-		return
-	}
-	r.Ack(text)
-}
-
-// BusyCommandReply is the reply to a command that cannot run while the key is busy. %s is
-// the command name.
-const BusyCommandReply = "⏳ **Busy**\n`/%s` cannot run during a task. Wait for the answer, or stop the task."
-
-// ownerOnlyReply is the reply to a member that sends an owner-only command. %s is the
-// command word, with its Markdown characters escaped.
-const ownerOnlyReply = "⛔ Only the owner can use /%s."
-
-// ownerOnlySharedReply is the reply to a member that sends a command that changes a shared
-// session. %s is the command word, with its Markdown characters escaped.
-const ownerOnlySharedReply = "⛔ Only the owner can use /%s in a shared session."
-
-// commandErrorReply is the reply to a command that failed. The first %s is the command name,
-// and the second %s is the error text with its Markdown characters escaped.
-const commandErrorReply = "⚠️ **/%s failed**\n%s. Try again later."
-
-// runCommand runs one slash command for the key of in. The owner check comes first: a
-// member gets a refusal for an owner-only command, before any session, run, or goal step is
-// touched. While the key is busy, a command without WhileBusy gets BusyCommandReply, unless
-// its BusyOK accepts the arguments. The command can change the session of the turn
-// (Hermes). A new goal text or /goal draft on a busy key gets goalRunningReply. /new and
-// /reset first stop the run of the key and drop its queue.
-// It returns the rest of the command: the turn of /steer on a free key.
-func (g *Gateway) runCommand(ctx context.Context, in Inbound, newRenderer func() Renderer, cmd Command, args string) (rest func() error) {
-	rest = func() error { return nil }
-	r := newRenderer()
-	if !in.Owner && !cmd.MemberOK {
-		ackReply(r, Reply{Text: fmt.Sprintf(ownerOnlyReply, EscapeMarkdown(cmd.Name))})
-		return rest
-	}
-	if !in.Owner && in.Shared && cmd.MemberOwnSession {
-		ackReply(r, Reply{Text: fmt.Sprintf(ownerOnlySharedReply, EscapeMarkdown(cmd.Name))})
-		return rest
-	}
-	if !cmd.WhileBusy {
-		g.mu.Lock()
-		ks := g.key(in.Key)
-		busy := ks.busy
-		var sessionID string
-		if ks.running != nil {
-			sessionID = ks.running.SessionID
-		}
-		g.mu.Unlock()
-		if busy && cmd.BusyOK != nil {
-			running := sessionID
-			if running == "" {
-				if sess, err := g.Deps.Store.Active(ctx, in.Key); err == nil && sess != nil {
-					running = sess.ID
-				}
-			}
-			bc := &CommandCtx{Deps: g.Deps, Key: in.Key, Source: in.Source, Owner: in.Owner, Shared: in.Shared}
-			if running != "" {
-				bc.Session = &sessions.Session{ID: running, Key: in.Key}
-			}
-			if cmd.BusyOK(bc, args) {
-				busy = false
-			}
-		}
-		if busy {
-			text := fmt.Sprintf(BusyCommandReply, cmd.Name)
-			if g.busyGoalActive(ctx, in.Key, sessionID) {
-				text += "\n" + GoalBusyLine
-			}
-			ackReply(r, Reply{Text: text, Buttons: [][]Button{stopButton}})
-			return rest
-		}
-	}
-	if cmd.Name == "goal" && g.Deps.Goals != nil {
-		// The control verbs run while busy, but a new goal waits for the end of the run
-		// (Hermes).
-		if gc, _, gerr := goalArgs(args); gerr == nil && (gc.Verb == goals.VerbSet || gc.Verb == goals.VerbDraft) {
-			g.mu.Lock()
-			busy := g.key(in.Key).busy
-			g.mu.Unlock()
-			if busy {
-				ackReply(r, Reply{Text: goalRunningReply})
-				return rest
-			}
-		}
-	}
-	if cmd.Name == "new" || cmd.Name == "reset" {
-		g.stopKey(in.Key)
-	}
-	sess, err := g.Deps.Store.ActiveOrCreate(ctx, in.Key, sessions.Session{
-		Source: in.Source, ChatID: in.ChatID, ThreadID: in.ThreadID, UserID: in.UserID, Kind: "chat",
-	})
-	if err != nil {
-		return func() error { return err }
-	}
-	// Only the StopKeep hook sets goalPaused, so the replies of the other commands do not
-	// change.
-	goalPaused := false
-	c := &CommandCtx{
-		Deps:    g.Deps,
-		Key:     in.Key,
-		Source:  in.Source,
-		Owner:   in.Owner,
-		Shared:  in.Shared,
-		Session: sess,
-		Reply:   func(text string) { r.Ack(stopGoalText(text, goalPaused)) },
-		Hooks: CommandHooks{
-			BeforeNew: g.Deps.BeforeNew,
-			// The pause comes before the stop. So the after-turn step finds the new epoch
-			// when its write conflicts, and it drops its result.
-			Stop: func() {
-				paused := g.pauseGoalForStop(ctx, in.Key, sess)
-				if g.stopKey(in.Key) {
-					r.Ack(stopGoalText(StopReply, paused))
-				} else {
-					r.Ack(stopGoalText(NoTaskReply, paused))
-				}
-			},
-			StopKeep: func() (bool, int) {
-				goalPaused = g.pauseGoalForStop(ctx, in.Key, sess)
-				return g.stopKeepQueue(in.Key)
-			},
-			Now:              func(turn int) (bool, int, bool) { return g.takeOver(in.Key, turn, in.ButtonMsgID) },
-			Steer:            func(text string) { rest = g.steerCommand(ctx, in, newRenderer, r, text) },
-			StartGoalTurn:    func(gc goals.Continuation) { g.startGoalTurn(ctx, in, newRenderer, gc) },
-			DropGoalTurns:    func() { g.dropGoalTurns(in.Key) },
-			DropGoalTurnsFor: func(key string) { g.dropGoalTurns(key) },
-			ArmWake:          func(id string, st goals.State) { g.GoalWaker().Arm(in.Key, id, st) },
-		},
-	}
-	if rr, ok := r.(ReplyRenderer); ok {
-		c.Send = rr.AckReply
-	}
-	// The draft call can take long, so it runs in the rest. The busy refusal above comes
-	// first, so a draft on a busy key does not come here.
-	if cmd.Name == "goal" && g.Deps.Goals != nil {
-		if gc, id, err := goalArgs(args); err == nil && id == "" && gc.Verb == goals.VerbDraft && gc.Usage == "" {
-			return g.slowRest(ctx, in, r, slowOpts{
-				BusyReply: Reply{Text: goalRunningReply},
-				FirstAck:  draftingReply,
-				ErrorReply: func(err error) Reply {
-					if errors.Is(err, errSlowPanic) {
-						err = errors.New("internal error in the goal draft")
-					}
-					return draftErrorReply(err)
-				},
-				Run: func(ctx context.Context, keep func() bool) error {
-					c.Keep = keep
-					rep, err := draftGoal(ctx, c, c.Session, gc.Text, keep)
-					if err != nil {
-						return err
-					}
-					if rep.Text != "" {
-						c.send(rep)
-					}
-					return nil
-				},
-			})
-		}
-	}
-	// A slow command takes its key and runs in the rest, so the poll worker is free at once.
-	if cmd.Slow != nil && cmd.Slow(args) {
-		return g.slowRest(ctx, in, r, slowOpts{
-			BusyReply: Reply{Text: fmt.Sprintf(BusyCommandReply, cmd.Name), Buttons: [][]Button{stopButton}},
-			ErrorReply: func(err error) Reply {
-				return Reply{Text: fmt.Sprintf(commandErrorReply, cmd.Name, EscapeMarkdown(strings.TrimSuffix(err.Error(), ".")))}
-			},
-			Run: func(ctx context.Context, keep func() bool) error {
-				c.Keep = keep
-				return cmd.Run(ctx, c, args)
-			},
-		})
-	}
-	if err := cmd.Run(ctx, c, args); err != nil {
-		g.logger().Error("gateway: the command failed", "command", cmd.Name, "key", in.Key, "err", err.Error())
-		ackReply(r, Reply{Text: fmt.Sprintf(commandErrorReply, cmd.Name, EscapeMarkdown(strings.TrimSuffix(err.Error(), ".")))})
-		return func() error { return err }
-	}
-	return rest
-}
-
-// errSlowPanic is the error of a slow command that panicked.
-var errSlowPanic = errors.New("internal error in the command")
-
-// slowOpts describes one slow command for slowRest.
-type slowOpts struct {
-	// BusyReply is the reply when the key is busy.
-	BusyReply Reply
-	// FirstAck is the first line for the user. Empty means none.
-	FirstAck string
-	// ErrorReply returns the reply for an error of Run, or errSlowPanic after a panic.
-	ErrorReply func(error) Reply
-	// Run does the work. keep is false after /stop, /now, or /new, and while the gateway stops.
-	Run func(ctx context.Context, keep func() bool) error
-}
-
-// slowRest takes the key for a slow command and returns the rest of the command, which
-// runs o.Run. The key stays busy until Run ends, and then the queue of the key goes on.
-func (g *Gateway) slowRest(ctx context.Context, in Inbound, r Renderer, o slowOpts) (rest func() error) {
-	g.mu.Lock()
-	if g.stopping.Load() {
-		g.mu.Unlock()
-		return func() error { return ErrStopping }
-	}
-	ks := g.key(in.Key)
-	if ks.busy {
-		g.mu.Unlock()
-		ackReply(r, o.BusyReply)
-		return func() error { return nil }
-	}
-	// /stop cancels sctx, so the key does not wait for the end of the work.
-	sctx, cancel := context.WithCancel(ctx)
-	p := &pendingTurn{in: in, newRenderer: func() Renderer { return r }, cancel: cancel}
-	ks.busy = true
-	ks.take(p)
-	// The command counts as active from now, so Wait does not miss it.
-	g.active.Add(1)
-	g.mu.Unlock()
-	if o.FirstAck != "" {
-		r.Ack(o.FirstAck)
-	}
-	return func() (err error) {
-		defer g.active.Add(-1)
-		defer cancel()
-		// A /stop during the work drops the result. A stop of the gateway drops it too,
-		// because no turn starts while the gateway stops. A cancel of ctx also drops it,
-		// because the caller does not wait for the result.
-		keep := func() bool {
-			g.mu.Lock()
-			defer g.mu.Unlock()
-			return !p.discard && !g.stopping.Load() && sctx.Err() == nil
-		}
-		// next runs the queue of the key in order. A panic in Run also frees the key.
-		defer func() {
-			g.mu.Lock()
-			g.next(ctx, in.Key, g.key(in.Key))
-		}()
-		defer func() {
-			if v := recover(); v != nil {
-				name, _, _ := IsCommand(in.Text)
-				g.logger().Error("gateway: the slow command panicked", "command", name, "key", in.Key, "panic", fmt.Sprint(v), "stack", string(debug.Stack()))
-				err = errSlowPanic
-				// The user may have seen a first line, so the user must also see the end. A
-				// stopped command sends nothing, as on the error path.
-				if keep() {
-					ackReply(r, o.ErrorReply(err))
-				}
-			}
-		}()
-		if err := o.Run(sctx, keep); err != nil {
-			if !keep() {
-				// The /stop cancel can fail the work after the last keep check. The user
-				// stopped the command, so no error goes out.
-				return nil
-			}
-			name, _, _ := IsCommand(in.Text)
-			g.logger().Error("gateway: the slow command failed", "command", name, "key", in.Key, "err", err.Error())
-			ackReply(r, o.ErrorReply(err))
-			return err
-		}
-		return nil
-	}
-}
-
-// busyGoalActive reports whether the session of a busy key has an active goal. sessionID
-// is the session of the run, or "" when no run exists, and then the active session of key
-// is read.
-func (g *Gateway) busyGoalActive(ctx context.Context, key, sessionID string) bool {
-	if g.Deps.Goals == nil {
-		return false
-	}
-	if sessionID == "" {
-		sess, err := g.Deps.Store.Active(ctx, key)
-		if err != nil || sess == nil {
-			return false
-		}
-		sessionID = sess.ID
-	}
-	st, ok, err := g.Deps.Goals.Load(ctx, sessionID)
-	return err == nil && ok && st.Status == goals.StatusActive
-}
-
-// sendRenderer returns the inbound fields and a renderer for a key with no message in this
-// process. The renderer sends the final text with the channel of the active session.
-func (g *Gateway) sendRenderer(ctx context.Context, key string) (Inbound, func() Renderer, error) {
-	sess, err := g.Deps.Store.Active(ctx, key)
-	if err != nil {
-		return Inbound{}, nil, err
-	}
-	if sess == nil {
-		return Inbound{}, nil, fmt.Errorf("gateway: key %s has no session", key)
-	}
-	ch, ok := g.Channels[sess.Source]
-	if !ok {
-		return Inbound{}, nil, fmt.Errorf("gateway: no channel %q for key %s", sess.Source, key)
-	}
-	to := Target{Source: sess.Source, ChatID: sess.ChatID, ThreadID: sess.ThreadID}
-	in := Inbound{Key: key, Source: sess.Source, ChatID: sess.ChatID, ThreadID: sess.ThreadID, UserID: sess.UserID, Target: to}
-	_, in.Shared = g.Deps.ownerOf(sess)
-	log := g.logger()
-	return in, func() Renderer { return &sendRenderer{ctx: ctx, ch: ch, to: to, log: log} }, nil
-}
-
 func (g *Gateway) logger() *slog.Logger {
 	if g.Log != nil {
 		return g.Log
 	}
 	return g.Deps.logger()
-}
-
-// sendRenderer sends the final text of a turn as one message, and each Ack and each notice at once.
-type sendRenderer struct {
-	ctx context.Context
-	ch  Channel
-	to  Target
-	log *slog.Logger
-}
-
-func (s *sendRenderer) Delta(string)             {}
-func (s *sendRenderer) ToolStart(string, string) {}
-func (s *sendRenderer) ToolEnd(string, bool)     {}
-func (s *sendRenderer) Boundary()                {}
-
-func (s *sendRenderer) Ack(text string) { s.send(text) }
-
-// AckSilent sends text with no sound.
-func (s *sendRenderer) AckSilent(text string) { s.sendOut(Outbound{Text: text, NoSound: true}) }
-
-func (s *sendRenderer) Notice(text string) { s.send(text) }
-
-// GoalLine sends the line as its own message. The turn has no status bubble, so the line
-// goes out before the answer. The line can hold model text, and the channel reads Markdown,
-// so the line is escaped.
-func (s *sendRenderer) GoalLine(line string) { s.Ack(EscapeMarkdown(line)) }
-
-func (s *sendRenderer) Done(final string, err error) {
-	if err != nil && !errors.Is(err, context.Canceled) {
-		final = strings.TrimSpace(final + "\n\nerror: " + err.Error())
-	}
-	s.send(final)
-}
-
-func (s *sendRenderer) send(text string) { s.sendOut(Outbound{Text: text}) }
-
-func (s *sendRenderer) sendOut(msg Outbound) {
-	if strings.TrimSpace(msg.Text) == "" {
-		return
-	}
-	if err := s.ch.Send(context.WithoutCancel(s.ctx), s.to, msg); err != nil {
-		s.log.Error("gateway: cannot send the message", "source", s.to.Source, "chat", s.to.ChatID, "err", err.Error())
-	}
 }

@@ -155,3 +155,11 @@ func TestHeldListSetStateDue(t *testing.T) {
 		t.Fatal(len(due))
 	}
 }
+
+func TestNoticeCreateStamp(t *testing.T) {
+	n := NewNotices(noticesDB(t))
+	c, err := n.Create(context.Background(), "cli:t", "text", []NoticeItem{{Kind: "memory", ID: 1}})
+	if err != nil || !regexp.MustCompile(`^[0-9a-f]{4}$`).MatchString(c.Stamp) {
+		t.Fatalf("%+v %v", c, err)
+	}
+}

@@ -71,13 +71,20 @@ func curatorSkill(t *testing.T, dir, rel, name string) {
 	}
 }
 
+// curatorTestConfig returns the default curator config with the curator on.
+func curatorTestConfig() config.CuratorConfig {
+	cfg := config.Default().Skills.Curator
+	cfg.Enabled = true
+	return cfg
+}
+
 func curatorSetup(t *testing.T) (*Curator, *memCuratorStore, string) {
 	t.Helper()
 	dir := t.TempDir()
 	st := newMemCuratorStore()
 	last := curatorNow.Add(-8 * day)
 	st.lastRun = &last
-	c := &Curator{Dir: dir, Store: st, Cfg: config.CuratorConfig{Enabled: true}, Now: func() time.Time { return curatorNow }}
+	c := &Curator{Dir: dir, Store: st, Cfg: curatorTestConfig(), Now: func() time.Time { return curatorNow }}
 	return c, st, dir
 }
 
@@ -339,16 +346,13 @@ func TestCuratorSetKept(t *testing.T) {
 	}
 }
 
-func TestCuratorLimitsDefaults(t *testing.T) {
-	c := &Curator{Cfg: config.CuratorConfig{StaleAfterDays: 20, ArchiveAfterDays: 10}}
-	_, _, s, a := c.limits()
-	if s != 20*day || a != 20*day {
-		t.Fatalf("stale=%v archive=%v", s, a)
-	}
-	c = &Curator{}
-	i, idle, s, a := c.limits()
-	if i != 168*time.Hour || idle != 2*time.Hour || s != 14*day || a != 30*day {
-		t.Fatalf("%v %v %v %v", i, idle, s, a)
+// The curator uses the config values as they are. config.Load fills the defaults, and an
+// archive time under the stale time uses the stale time.
+func TestCuratorLimitsUseConfig(t *testing.T) {
+	c := &Curator{Cfg: config.CuratorConfig{IntervalHours: 5, MinIdleHours: 3, StaleAfterDays: 10, ArchiveAfterDays: 4}}
+	interval, idle, stale, archive := c.limits()
+	if interval != 5*time.Hour || idle != 3*time.Hour || stale != 10*day || archive != 10*day {
+		t.Fatal(interval, idle, stale, archive)
 	}
 }
 
@@ -377,5 +381,38 @@ func TestCuratorRestoreRefusesPathOutsideArchive(t *testing.T) {
 	}
 	if !curatorExists(filepath.Join(good, "SKILL.md")) || curatorExists(filepath.Join(dir, "research", "graphkb-lightrag")) {
 		t.Fatal("the archive folder moved")
+	}
+}
+
+// The tick skips a due archive when another process holds the lock. It does not wait,
+// and it does not set the last run, so the next tick tries again.
+func TestCuratorTickSkipsWhenSkillsLocked(t *testing.T) {
+	c, st, dir := curatorSetup(t)
+	curatorSkill(t, dir, "research/graphkb-lightrag", "graphkb-lightrag")
+	curatorFlag(st, "graphkb-lightrag", "research/graphkb-lightrag", 7, 40*day)
+	st.activity["graphkb-lightrag"] = curatorNow.Add(-31 * day)
+	last := *st.lastRun
+	release, err := LockSkills(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	done := make(chan struct{})
+	var rep CuratorReport
+	var ran bool
+	go func() {
+		rep, ran, err = c.Run(context.Background(), false, curatorNow.Add(-3*time.Hour))
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the curator tick waited for the lock")
+	}
+	if ran || err != nil || len(rep.Archived) != 0 || !st.lastRun.Equal(last) {
+		t.Fatalf("ran=%v err=%v rep=%+v last=%v", ran, err, rep, st.lastRun)
+	}
+	if !curatorExists(filepath.Join(dir, "research", "graphkb-lightrag", "SKILL.md")) {
+		t.Fatal("the folder moved")
 	}
 }

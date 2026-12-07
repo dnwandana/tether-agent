@@ -232,3 +232,22 @@ func TestSystemDoctorRateLimitBeforeTask(t *testing.T) {
 	clock = systemT0.Add(61 * time.Second)
 	systemDecode[map[string]string](t, systemDo(t, a, "POST", "/api/doctor"), 202)
 }
+
+// TestSystemDoctorBusyText pins the fixed text of a second doctor start. The generic text of
+// ErrTaskBusy must not replace it.
+func TestSystemDoctorBusyText(t *testing.T) {
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	src := SystemSources{Doctor: func(context.Context) ([]DoctorCheck, time.Time, error) {
+		started <- struct{}{}
+		<-release
+		return nil, systemT0, nil
+	}}
+	a := NewSystemAPI(src, systemTasks(t), systemRedact)
+	defer close(release)
+	systemDecode[map[string]string](t, systemDo(t, a, "POST", "/api/doctor"), 202)
+	<-started
+	rec := systemDo(t, a, "POST", "/api/doctor")
+	if rec.Code != http.StatusConflict || strings.TrimSpace(rec.Body.String()) != `{"error":"The doctor runs already."}` {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}

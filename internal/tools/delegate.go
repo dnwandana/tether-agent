@@ -12,13 +12,6 @@ import (
 	"github.com/dnwandana/tether-agent/internal/provider"
 )
 
-// DelegateDepthKey is the Env.Values key of the depth of a run: 1 for a child of a
-// top-level run. It is the same key as agent.ChildDepthKey. A missing value is depth 0.
-const DelegateDepthKey = "delegate_depth"
-
-// turnToolsKey is the Env.Values key of the tools of the current turn.
-const turnToolsKey = "turn_tools"
-
 // delegateBatches counts the foreground delegate_task calls of the process. Each call takes
 // the next number, and the first number is 1.
 var delegateBatches atomic.Uint64
@@ -45,17 +38,18 @@ type turnTools struct {
 
 // SetTurnTools records the allowed toolsets and the visible tool names of the current turn
 // in env. The agent loop calls it at the start of each turn. delegate_task gives the
-// toolsets to the children, and execute_code uses the names.
+// toolsets to the children, and execute_code uses the names. It also makes the
+// SessionState and the TurnState of env, so each turn starts with both set, and the
+// execute_code copy of Env shares the same pointers.
 func SetTurnTools(env *Env, sets, names map[string]bool) {
 	if env == nil {
 		return
 	}
-	valuesMu.Lock()
-	defer valuesMu.Unlock()
-	if env.Values == nil {
-		env.Values = map[string]any{}
-	}
-	env.Values[turnToolsKey] = turnTools{sets: sets, names: names}
+	env.session()
+	t := env.turn()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.TurnTools = turnTools{sets: sets, names: names}
 }
 
 // TurnTools returns the toolsets and the visible tool names that SetTurnTools recorded.
@@ -64,10 +58,10 @@ func TurnTools(env *Env) (sets, names map[string]bool) {
 	if env == nil {
 		return nil, nil
 	}
-	valuesMu.Lock()
-	defer valuesMu.Unlock()
-	tt, _ := env.Values[turnToolsKey].(turnTools)
-	return tt.sets, tt.names
+	t := env.turn()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.TurnTools.sets, t.TurnTools.names
 }
 
 // delegateDepth returns the delegation depth of the run of env.
@@ -75,10 +69,7 @@ func delegateDepth(env *Env) int {
 	if env == nil {
 		return 0
 	}
-	valuesMu.Lock()
-	defer valuesMu.Unlock()
-	d, _ := env.Values[DelegateDepthKey].(int)
-	return d
+	return env.Depth
 }
 
 // ChildSpecLite describes one child of delegate_task. It mirrors agent.ChildSpec, because

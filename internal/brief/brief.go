@@ -15,6 +15,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/goals"
 	"github.com/dnwandana/tether-agent/internal/obs"
 	"github.com/dnwandana/tether-agent/internal/sessions"
+	"github.com/dnwandana/tether-agent/internal/textutil"
 )
 
 const (
@@ -91,9 +92,9 @@ func Build(ctx context.Context, d Deps, historyOff bool, now time.Time) (Status,
 	sorted := append([]cron.Job(nil), jobs...)
 	sort.SliceStable(sorted, func(i, k int) bool { return sorted[i].LastRun.After(sorted[k].LastRun) })
 	for _, j := range sorted {
-		if j.Enabled && j.FailStreak > 0 {
+		if cron.StateOf(j) == cron.StateFailing {
 			st.Lines = append(st.Lines, Line{Kind: KindFailing, Name: j.Name, Count: j.FailStreak,
-				Detail: cron.TruncateRunes(cron.ErrorSummary(j.Name, j.LastError), detailMax), JobID: j.ID})
+				Detail: textutil.TruncateMark(cron.ErrorSummary(j.Name, j.LastError), detailMax), JobID: j.ID})
 		}
 	}
 	for _, j := range sorted {
@@ -140,7 +141,7 @@ func Build(ctx context.Context, d Deps, historyOff bool, now time.Time) (Status,
 			if age > goalAgeLimit {
 				continue
 			}
-			name := cron.TruncateRunes(g.State.Goal, goalTextMax)
+			name := textutil.TruncateMark(g.State.Goal, goalTextMax)
 			if d.Sessions != nil {
 				s, err := d.Sessions.Get(ctx, g.SessionID)
 				switch {
@@ -153,7 +154,7 @@ func Build(ctx context.Context, d Deps, historyOff bool, now time.Time) (Status,
 					return Status{}, fmt.Errorf("brief: read the goal session: %w", err)
 				}
 			}
-			gl = append(gl, Line{Kind: KindGoal, Name: name, Age: age, Detail: cron.TruncateRunes(reason, detailMax),
+			gl = append(gl, Line{Kind: KindGoal, Name: name, Age: age, Detail: textutil.TruncateMark(reason, detailMax),
 				SessionID: g.SessionID})
 		}
 		sort.SliceStable(gl, func(i, k int) bool { return gl[i].Age < gl[k].Age })

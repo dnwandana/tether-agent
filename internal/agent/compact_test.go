@@ -19,6 +19,29 @@ import (
 	"github.com/dnwandana/tether-agent/internal/sessions"
 )
 
+// maybe reads the stored rows and runs the one entry point, as the old Maybe did.
+func maybe(ctx context.Context, c *ctxmgr.Compactor, s *sessions.Session, prov provider.Provider, window int, force bool) (bool, error) {
+	stored, err := c.Store.Messages(ctx, s.ID)
+	if err != nil {
+		return false, err
+	}
+	res, _, err := c.Maybe(ctx, s, prov, window, force, stored, 0)
+	return res.Replaced > 0, err
+}
+
+// view returns the stored view of the session with the latest compaction applied.
+func view(ctx context.Context, c *ctxmgr.Compactor, id string) ([]ctxmgr.StoredView, error) {
+	stored, err := c.Store.Messages(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	comps, err := ctxmgr.LatestCompaction(ctx, c.DB, id)
+	if err != nil {
+		return nil, err
+	}
+	return ctxmgr.BuildStoredView(stored, comps), nil
+}
+
 // noticeSink records the notices of a turn.
 type noticeSink struct {
 	recSink
@@ -49,6 +72,7 @@ func compactingAgent(t *testing.T, fp *fakeProv) (*Agent, *sessions.Session) {
 	t.Helper()
 	a, sess := newAgent(t, fp, echoTool{})
 	a.Cfg.Providers["primary"] = config.Provider{Format: "openai", Model: "test-model", ContextWindow: 2000, Vision: true}
+	useProviders(t, a, map[string]provider.Provider{"primary": fp})
 	a.Compactor = &ctxmgr.Compactor{Store: a.Store, DB: a.DB, Cfg: a.Cfg.Context}
 	seedHistory(t, a, sess.ID, 80)
 	return a, sess
@@ -115,7 +139,7 @@ func TestCompactionFailureTellsUserAfterThree(t *testing.T) {
 	fp := scripted(text("a0"), text("a1"), text("a2"))
 	a, sess := compactingAgent(t, fp)
 	fail := &failingSummary{fakeProv: fp}
-	a.Prov, a.Providers["primary"] = fail, fail
+	useProviders(t, a, map[string]provider.Provider{"primary": fail})
 	sink := &noticeSink{}
 	for i := range 3 {
 		if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "q", Sink: sink}); err != nil {
@@ -157,7 +181,7 @@ func threeToolRounds() []step {
 func TestRoundReusesTheCompactionReadOfTheCheck(t *testing.T) {
 	fp := scripted(append([]step{text("SUM")}, threeToolRounds()...)...)
 	a, sess := compactingAgent(t, fp)
-	if did, err := a.Compactor.Maybe(ctx, sess, fp, 2000, false); !did || err != nil {
+	if did, err := maybe(ctx, a.Compactor, sess, fp, 2000, false); !did || err != nil {
 		t.Fatal("the old compaction:", did, err)
 	}
 	// A large window, so the turn does not compact again.
@@ -217,7 +241,7 @@ func TestNoCompactorReadsEachRound(t *testing.T) {
 func TestCanceledCompactionCheckReadsAgain(t *testing.T) {
 	fp := scripted(text("SUM"))
 	a, sess := compactingAgent(t, fp)
-	if did, err := a.Compactor.Maybe(ctx, sess, fp, 2000, false); !did || err != nil {
+	if did, err := maybe(ctx, a.Compactor, sess, fp, 2000, false); !did || err != nil {
 		t.Fatal("the old compaction:", did, err)
 	}
 	reads := countReads(a)
@@ -254,7 +278,7 @@ func TestCompactionNoticeAfterCompaction(t *testing.T) {
 	if !did || comps != nil || read {
 		t.Fatal("the check compacts:", did, comps, read)
 	}
-	view, err := a.Compactor.View(ctx, sess.ID)
+	view, err := view(ctx, a.Compactor, sess.ID)
 	if err != nil || len(view) != 3+1+20 {
 		t.Fatal(len(view), err)
 	}
@@ -412,7 +436,8 @@ func TestCompactNowUsesTheServedWindow(t *testing.T) {
 	a, sess := compactingAgent(t, fp)
 	a.Cfg.Providers["primary"] = config.Provider{Format: "openai", Model: "test-model", ContextWindow: 1_000_000, Vision: true}
 	a.Cfg.Providers["fallback"] = config.Provider{Format: "openai", Model: "deepseek/deepseek-v4.1-flash-1017", ContextWindow: 2000}
-	a.Prov = statusProv{fakeProv: fp, status: activeStatus}
+	useProviders(t, a, map[string]provider.Provider{"primary": deadPrimary{}, "fallback": fp})
+	failPrimary(t, a)
 	if res, err := a.CompactNow(ctx, sess); err != nil || res.Replaced == 0 {
 		t.Fatal(res, err)
 	}

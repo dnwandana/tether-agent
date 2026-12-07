@@ -343,8 +343,10 @@ func (c *Channel) events(w http.ResponseWriter, r *http.Request) {
 			sn.SessionID = sess.ID
 		}
 		if sn.SessionID != "" {
-			if err := c.d.DB.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM messages WHERE session_id = ?`, sn.SessionID).Scan(&sn.LastMessageID); err != nil {
+			if last, err := c.d.Sessions.LastMessageID(ctx, sn.SessionID); err != nil {
 				c.log.Warn("dashboard: cannot read the last message", "err", err)
+			} else {
+				sn.LastMessageID = last
 			}
 		}
 		if c.d.Session != nil {

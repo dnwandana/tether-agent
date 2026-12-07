@@ -71,7 +71,7 @@ func TestCheckpointTurnForEachTurn(t *testing.T) {
 	a, sess := newAgent(t, fp, rec)
 	ft := &fakeTurns{}
 	a.Checkpoints = ft
-	env := &tools.Env{SessionID: sess.ID, SessionKey: sess.Key, Values: map[string]any{}}
+	env := &tools.Env{SessionID: sess.ID, SessionKey: sess.Key}
 	long := "[now: 2026-12-02 09:14 +07] fix the failing tests in the gateway package today"
 	if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: long, Toolsets: all(), System: "SYS", Env: env}); err != nil {
 		t.Fatal(err)
@@ -127,7 +127,7 @@ func TestBackgroundChildBeginsItsOwnCheckpointTurn(t *testing.T) {
 	q := &enqueued{}
 	dl.Batches.Enqueue = q.fn
 	parent, _ := a.Store.Create(ctx, sessionsFor("telegram:dm:1"))
-	env := &tools.Env{SessionID: parent.ID, SessionKey: parent.Key, Values: map[string]any{}, CheckpointTurn: "parent-turn"}
+	env := &tools.Env{SessionID: parent.ID, SessionKey: parent.Key, CheckpointTurn: "parent-turn"}
 	tools.SetTurnTools(env, all(), nil)
 	goal := "build the release notes page for the new version"
 	if _, err := dl.StartBackground(ctx, env, []tools.ChildSpecLite{{Goal: goal, Name: "1/1", ParentEnv: env}}); err != nil {
@@ -171,7 +171,7 @@ func TestCheckpointTurnOffTakesNoTurn(t *testing.T) {
 	a, sess := newAgent(t, fp, rec)
 	ft := &fakeTurns{off: true}
 	a.Checkpoints = ft
-	env := &tools.Env{SessionID: sess.ID, SessionKey: sess.Key, Values: map[string]any{}, CheckpointTurn: "stale"}
+	env := &tools.Env{SessionID: sess.ID, SessionKey: sess.Key, CheckpointTurn: "stale"}
 	if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "go", Toolsets: all(), System: "SYS", Env: env}); err != nil {
 		t.Fatal(err)
 	}
@@ -214,5 +214,52 @@ func TestRunTurnDoesNotWaitForCheckpointEnd(t *testing.T) {
 	waitEnds(t, a)
 	if _, ends := ft.lists(); !slices.Equal(ends, []string{"t1"}) {
 		t.Fatalf("ends %q, want t1", ends)
+	}
+}
+
+// A background child can end its checkpoint turn while WaitCheckpointEnds waits at a stop.
+// The wait must then also wait for that end, and it must not panic.
+func TestCheckpointEndStartsDuringWait(t *testing.T) {
+	a := &Agent{}
+	first, second := make(chan struct{}), make(chan struct{})
+	a.goCheckpointEnd(ctx, func(context.Context) { <-first })
+	waited := make(chan bool, 1)
+	go func() { waited <- a.WaitCheckpointEnds(5 * time.Second) }()
+	// Give the wait time to start before the second end starts.
+	time.Sleep(10 * time.Millisecond)
+	a.goCheckpointEnd(ctx, func(context.Context) { <-second })
+	close(first)
+	select {
+	case <-waited:
+		t.Fatal("WaitCheckpointEnds returned while an end that started during the wait runs")
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(second)
+	if !<-waited {
+		t.Fatal("WaitCheckpointEnds timed out after each end returned")
+	}
+
+	// Ends that start from zero at the same time as a wait must not race with it.
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	for range 4 {
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				a.goCheckpointEnd(ctx, func(context.Context) {})
+			}
+		})
+	}
+	for range 200 {
+		a.WaitCheckpointEnds(time.Second)
+	}
+	close(stop)
+	wg.Wait()
+	if !a.WaitCheckpointEnds(5 * time.Second) {
+		t.Fatal("WaitCheckpointEnds timed out after each end returned")
 	}
 }

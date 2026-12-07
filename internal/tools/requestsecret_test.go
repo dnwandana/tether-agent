@@ -113,7 +113,7 @@ func TestRequestSecretLists(t *testing.T) {
 	if !slices.Contains(ReadOnlyDenied(), "request_secret") || CodeCallable(CallableAll, vis("request_secret"))["request_secret"] {
 		t.Fatal("request_secret is denied in read-only mode and no script can call it")
 	}
-	if got := toolNeeds("request_secret"); got != "a chat turn of the owner (CLI, or Telegram with interactive buttons)." {
+	if got := builtinSpecs["request_secret"].Needs; got != "a chat turn of the owner (CLI, or Telegram with interactive buttons)." {
 		t.Fatalf("got %q", got)
 	}
 }

@@ -269,3 +269,28 @@ func TestOpsUpdateCheckOnceForTwoLoads(t *testing.T) {
 		t.Fatalf("two loads at the same time make %d checks, want 1", n)
 	}
 }
+
+func TestOpsConfigErrorIsMasked(t *testing.T) {
+	_, o := opsSetup(t, OpsOptions{})
+	if err := os.WriteFile(o.ConfigPath, []byte("a: [b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// opsSetup builds the mux with its own Redact, so build the mux again with the test mask.
+	o.Redact = func(s string) string { return strings.ReplaceAll(s, "yaml", "[MASKED]") }
+	mux := http.NewServeMux()
+	NewOpsAPI(o).Register(mux)
+	w := opsDo(mux, "GET", "/api/config", "")
+	if w.Code != http.StatusInternalServerError || !strings.Contains(opsError(t, w), "[MASKED]") ||
+		strings.Contains(opsError(t, w), "yaml") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+}
+
+func TestOpsUpdateConfirmText(t *testing.T) {
+	mux, _ := opsSetup(t, OpsOptions{})
+	for _, body := range []string{"{}", "{", ""} {
+		if w := opsDo(mux, "POST", "/api/update", body); w.Code != http.StatusBadRequest || opsError(t, w) != "Confirm the update." {
+			t.Errorf("%q: %d %s", body, w.Code, w.Body)
+		}
+	}
+}

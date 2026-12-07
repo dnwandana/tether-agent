@@ -11,7 +11,7 @@ import (
 func usersStore(t *testing.T) (*Store, *db.DB) {
 	t.Helper()
 	d := dbtest.Open(t)
-	return &Store{DB: d}, d
+	return &Store{DB: d, IsPrivate: NeverPrivate}, d
 }
 
 func usersLine(j Job) string { return `"` + j.Name + `" (` + j.ID + `)` }

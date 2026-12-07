@@ -75,6 +75,35 @@ func (g *Gate) SetMode(ctx context.Context, scope, mode string) error {
 	return nil
 }
 
+// MoveModeScopes moves the modes of the scopes that start with oldPrefix to newPrefix. A row of
+// the new prefix with the same rest stays, because it is newer. Both steps run in one
+// transaction. It returns the number of rows moved. A nil gate or a nil DB gives 0 and nil.
+func (g *Gate) MoveModeScopes(ctx context.Context, oldPrefix, newPrefix string) (int64, error) {
+	if g == nil || g.DB == nil {
+		return 0, nil
+	}
+	tx, err := g.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("mode: move the scopes %q: %w", oldPrefix, err)
+	}
+	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
+	res, err := tx.ExecContext(ctx,
+		"UPDATE OR IGNORE chat_modes SET scope = ? || substr(scope, ?) WHERE substr(scope, 1, ?) = ?",
+		newPrefix, len(oldPrefix)+1, len(oldPrefix), oldPrefix)
+	if err != nil {
+		return 0, fmt.Errorf("mode: move the scopes %q: %w", oldPrefix, err)
+	}
+	n, _ := res.RowsAffected()
+	if _, err := tx.ExecContext(ctx,
+		"DELETE FROM chat_modes WHERE substr(scope, 1, ?) = ?", len(oldPrefix), oldPrefix); err != nil {
+		return 0, fmt.Errorf("mode: clear the scopes %q: %w", oldPrefix, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("mode: move the scopes %q: %w", oldPrefix, err)
+	}
+	return n, nil
+}
+
 // ScopeMode is one row of chat_modes: a scope that is not guarded, its mode, and the time of
 // the last /mode change.
 type ScopeMode struct {

@@ -144,13 +144,12 @@ func newTurnBench(tb testing.TB) *turnBench {
 	cfg := config.Default()
 	cfg.Providers = map[string]config.Provider{"primary": {Format: "openai", Model: "test-model"}}
 	a := &Agent{
-		Tools:     reg,
-		Store:     sessions.New(d),
-		DB:        d,
-		Cfg:       &cfg,
-		SpillDir:  tb.TempDir(),
-		Log:       slog.New(slog.DiscardHandler),
-		Providers: map[string]provider.Provider{},
+		Tools:    reg,
+		Store:    sessions.New(d),
+		DB:       d,
+		Cfg:      &cfg,
+		SpillDir: tb.TempDir(),
+		Log:      slog.New(slog.DiscardHandler),
 	}
 	sess, err := a.Store.Get(context.Background(), dbtest.SeedBigSessionID)
 	if err != nil {
@@ -167,8 +166,7 @@ func newTurnBench(tb testing.TB) *turnBench {
 func (f *turnBench) run(tb testing.TB) TurnResult {
 	tb.Helper()
 	p := &turnBenchProv{}
-	f.a.Prov = p
-	f.a.Providers["primary"] = p
+	f.a.Chains = provider.NewSet(f.a.Cfg, map[string]provider.Provider{"primary": p})
 	res, err := f.a.RunTurn(context.Background(), Turn{
 		Session:  f.sess,
 		UserText: "go",

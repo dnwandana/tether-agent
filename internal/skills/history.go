@@ -1,13 +1,16 @@
 package skills
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
-	"syscall"
 	"time"
+
+	"github.com/dnwandana/tether-agent/internal/fsutil"
 )
 
 // defaultHistoryKeep is the number of copies that stay for each skill when
@@ -62,22 +65,35 @@ type CopyRecorder interface {
 // function that releases it. It makes dir when dir does not exist. The lock
 // works between processes, as Manager.mu works inside one process.
 func LockSkills(dir string) (func(), error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, fmt.Errorf("cannot create the skills folder %s: %w", dir, err)
-	}
 	path := filepath.Join(dir, ".lock")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	h, err := fsutil.Lock(context.Background(), path, fsutil.LockOptions{MkdirMode: 0o755, Wait: fsutil.WaitForever})
 	if err != nil {
-		return nil, fmt.Errorf("cannot open the skills lock %s: %w", path, err)
+		return nil, skillsLockError(dir, path, err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		f.Close()
-		return nil, fmt.Errorf("cannot lock %s: %w", path, err)
+	return func() { _ = h.Release() }, nil
+}
+
+// TryLockSkills takes the lock of LockSkills only when it is free. ok is false
+// when another holder has it.
+func TryLockSkills(dir string) (release func(), ok bool, err error) {
+	path := filepath.Join(dir, ".lock")
+	h, err := fsutil.TryLock(path, fsutil.LockOptions{MkdirMode: 0o755})
+	if errors.Is(err, fsutil.ErrLocked) {
+		return nil, false, nil
 	}
-	return func() {
-		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		f.Close()
-	}, nil
+	if err != nil {
+		return nil, false, skillsLockError(dir, path, err)
+	}
+	return func() { _ = h.Release() }, true, nil
+}
+
+// skillsLockError maps an fsutil error to the texts of the skills lock.
+func skillsLockError(dir, path string, err error) error {
+	var pe *os.PathError
+	if errors.As(err, &pe) && pe.Op == "mkdir" {
+		return fmt.Errorf("cannot create the skills folder %s: %w", dir, err)
+	}
+	return lockError("the skills lock", path, err)
 }
 
 // historyCopyDir returns the folder of the copy with the row id.

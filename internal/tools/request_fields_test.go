@@ -56,9 +56,8 @@ func (fakeSecretUI) Mark(context.Context, string, time.Time) error           { r
 func (fakeSecretUI) Clear(context.Context, string) error                     { return nil }
 
 var (
-	_ SecretPinner = fakeSecretUI{}
-	_ SecretAsker  = fakeSecretUI{}
-	_ SecretMarks  = fakeSecretUI{}
+	_ SecretAsker = fakeSecretUI{}
+	_ SecretMarks = fakeSecretUI{}
 )
 
 func TestNewRequestShapes(t *testing.T) {

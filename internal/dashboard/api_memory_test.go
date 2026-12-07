@@ -394,3 +394,15 @@ func TestMemoryTopicHeld(t *testing.T) {
 		t.Fatalf("%+v", v.Topics)
 	}
 }
+
+func TestMemoryBadBodyText(t *testing.T) {
+	mux, _, _ := historyFixture(t)
+	for _, body := range []string{"{", ""} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/memory", strings.NewReader(body)))
+		want := `{"error":"the request body is not valid JSON"}`
+		if w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != want {
+			t.Errorf("body %q: %d %q", body, w.Code, w.Body.String())
+		}
+	}
+}

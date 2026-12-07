@@ -55,7 +55,7 @@ func newUsageFixture(t *testing.T) *usageFixture {
 	cfg.Agent.DelegationProvider = "openrouter"
 	cfg.Goals.JudgeProvider = "backup"
 	cfg.Outbound.GuardProvider = "local"
-	f := &usageFixture{d: d, sess: sessions.New(d), cron: &cron.Store{DB: d}, t0: t0}
+	f := &usageFixture{d: d, sess: sessions.New(d), cron: &cron.Store{DB: d, IsPrivate: cron.NeverPrivate}, t0: t0}
 	api := NewUsageAPI(UsageDeps{
 		DB: d, Sessions: f.sess, Cron: f.cron, Cfg: &cfg,
 		Health: func(now time.Time) []provider.HealthRow {
@@ -103,10 +103,11 @@ func TestUsageAPIRanges(t *testing.T) {
 	usageInsert(t, f.d, s.ID, "glm-4.7", "primary", 1000, 200, 100, 0.5, now)
 	usageInsert(t, f.d, "other", "mystery", "local", 10, 0, 10, nil, now)
 
-	var v UsageView
-	if w := usageGet(t, f, "/api/usage", &v); w.Code != 200 || v.Range != "today" || len(v.Rows) != 2 {
+	var all UsageAll
+	if w := usageGet(t, f, "/api/usage", &all); w.Code != 200 || all.Usage.Range != "today" || len(all.Usage.Rows) != 2 {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
+	v := all.Usage
 	r := v.Rows[0]
 	if r.Model != "glm-4.7" || r.Provider != "primary" || r.Calls != 2 || r.In != 2400 || r.Cached != 400 || r.Out != 200 ||
 		r.HitPct != 16 || !r.HitKnown || r.USD != 1.0 || !r.Priced || r.TokPerSec < 66 || r.TokPerSec > 67 {
@@ -115,7 +116,8 @@ func TestUsageAPIRanges(t *testing.T) {
 	if v.Rows[1].Model != "mystery" || v.Rows[1].Priced || v.TotalUSD != 1.0 || !v.Unpriced {
 		t.Fatalf("%+v", v)
 	}
-	if w := usageGet(t, f, "/api/usage?range=session", &v); w.Code != 200 || v.SessionID != s.ID || len(v.Rows) != 1 || v.Unpriced {
+	all = UsageAll{}
+	if w := usageGet(t, f, "/api/usage?range=session", &all); w.Code != 200 || all.Usage.SessionID != s.ID || len(all.Usage.Rows) != 1 || all.Usage.Unpriced {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 	w := usageGet(t, f, "/api/usage?range=week", nil)
@@ -123,14 +125,16 @@ func TestUsageAPIRanges(t *testing.T) {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 
-	var dv DailyView
+	all = UsageAll{}
+	dv := &all.Daily
 	day := now.Format("2006-01-02")
-	if w := usageGet(t, f, "/api/usage/daily?range=7d", &dv); w.Code != 200 || len(dv.Days) != 2 ||
+	if w := usageGet(t, f, "/api/usage?range=7d", &all); w.Code != 200 || len(dv.Days) != 2 ||
 		dv.Days[0] != (DayRow{Day: day, Model: "glm-4.7", USD: 1.0, In: 2400, Out: 200}) ||
 		dv.Days[1] != (DayRow{Day: day, Model: "mystery", Unpriced: true, In: 10, Out: 10}) {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
-	if w := usageGet(t, f, "/api/usage/daily?range=session", nil); w.Code != 200 || !strings.Contains(w.Body.String(), `"days":[]`) {
+	if w := usageGet(t, f, "/api/usage?range=session", nil); w.Code != 200 || !strings.Contains(w.Body.String(), `"days":[]`) ||
+		!strings.Contains(w.Body.String(), `"jobs":[]`) || !strings.Contains(w.Body.String(), `"flagged":[]`) {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 }
@@ -143,16 +147,16 @@ func TestUsageAPICacheWrites(t *testing.T) {
 	if _, err := f.d.Exec(`UPDATE messages SET cache_write_tokens = 1000 WHERE model = 'claude-x'`); err != nil {
 		t.Fatal(err)
 	}
-	var v UsageView
-	w := usageGet(t, f, "/api/usage", &v)
+	var all UsageAll
+	w := usageGet(t, f, "/api/usage", &all)
+	v := all.Usage
 	if w.Code != 200 || len(v.Rows) != 1 || !strings.Contains(w.Body.String(), `"write":1000`) {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 	if r := v.Rows[0]; r.In != 2000 || r.Cached != 900 || r.Write != 1000 || r.HitPct != 45 || !r.HitKnown {
 		t.Fatalf("%+v", r)
 	}
-	var dv DailyView
-	if w := usageGet(t, f, "/api/usage/daily?range=today", &dv); w.Code != 200 || len(dv.Days) != 1 || dv.Days[0].In != 2000 {
+	if dv := all.Daily; len(dv.Days) != 1 || dv.Days[0].In != 2000 {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 }
@@ -178,8 +182,9 @@ func TestUsageAPICron(t *testing.T) {
 		t.Fatal(err)
 	}
 	usageInsert(t, f.d, cs2.ID, "mystery", "local", 100, 0, 10, nil, time.Now())
-	var cv CronUsageView
-	w := usageGet(t, f, "/api/usage/cron?range=7d", &cv)
+	var all UsageAll
+	w := usageGet(t, f, "/api/usage?range=7d", &all)
+	cv := all.Cron
 	if w.Code != 200 || len(cv.Jobs) != 2 || cv.Jobs[0] != (JobCostRow{JobID: j.ID, JobName: "digest", USD: 0.3}) ||
 		cv.Jobs[1] != (JobCostRow{JobID: j2.ID, JobName: "probe", USD: 0, Unpriced: true}) ||
 		!strings.Contains(w.Body.String(), `"unpriced":true`) || !strings.Contains(w.Body.String(), `"flagged":[]`) {
@@ -293,30 +298,30 @@ func TestUsageAPIDailyRange(t *testing.T) {
 	mux := usageFixedAPI(t, f, now, nil)
 	get := func(path string) DailyView {
 		t.Helper()
-		var v DailyView
+		var v UsageAll
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &v) != nil {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
 		}
-		return v
+		return v.Daily
 	}
 	// No data yet: "all" has no start.
-	if v := get("/api/usage/daily?range=all"); v.From != "" || v.To != "2026-11-24" {
+	if v := get("/api/usage?range=all"); v.From != "" || v.To != "2026-11-24" {
 		t.Fatalf("all, no data: %+v", v)
 	}
 	usageInsert(t, f.d, "s", "glm-4.7", "primary", 10, 0, 10, 0.5, time.Date(2026, 11, 2, 10, 0, 0, 0, time.Local))
 	for path, want := range map[string][2]string{
-		"/api/usage/daily?range=today": {"2026-11-24", "2026-11-24"},
-		"/api/usage/daily?range=7d":    {"2026-11-17", "2026-11-24"},
-		"/api/usage/daily?range=30d":   {"2026-10-25", "2026-11-24"},
-		"/api/usage/daily?range=all":   {"2026-11-02", "2026-11-24"},
+		"/api/usage?range=today": {"2026-11-24", "2026-11-24"},
+		"/api/usage?range=7d":    {"2026-11-17", "2026-11-24"},
+		"/api/usage?range=30d":   {"2026-10-25", "2026-11-24"},
+		"/api/usage?range=all":   {"2026-11-02", "2026-11-24"},
 	} {
 		if v := get(path); v.From != want[0] || v.To != want[1] {
 			t.Errorf("%s: from %q to %q, want %q %q", path, v.From, v.To, want[0], want[1])
 		}
 	}
-	if v := get("/api/usage/daily?range=session"); v.From != "" || v.To != "" {
+	if v := get("/api/usage?range=session"); v.From != "" || v.To != "" {
 		t.Fatalf("session: %+v", v)
 	}
 }
@@ -348,6 +353,62 @@ func TestUsageAPIContextWindow(t *testing.T) {
 		}
 		if mv.Entries[0].ContextWindow != c.primary || mv.Entries[1].ContextWindow != c.rtr {
 			t.Errorf("%+v", mv.Entries)
+		}
+	}
+}
+
+func TestUsageErrorIsMasked(t *testing.T) {
+	f := newUsageFixture(t)
+	if err := f.d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	mux := http.NewServeMux()
+	NewUsageAPI(UsageDeps{DB: f.d, Sessions: f.sess, Cron: f.cron, Cfg: &cfg, Now: time.Now,
+		Redact: func(s string) string { return strings.ReplaceAll(s, "database", "[MASKED]") }}).Register(mux)
+	for _, path := range []string{"/api/usage?range=today", "/api/usage?range=7d", "/api/usage?range=all"} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "[MASKED]") ||
+			strings.Contains(w.Body.String(), "database") {
+			t.Fatal(path, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestUsageUnknownRangeText(t *testing.T) {
+	f := newUsageFixture(t)
+	w := usageGet(t, f, "/api/usage?range=week", nil)
+	want := `{"error":"unknown range \"week\"; use today, 7d, 30d, all, or session"}`
+	if w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != want {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestUsageAllRoute(t *testing.T) {
+	f := newUsageFixture(t)
+	now := time.Now()
+	usageInsert(t, f.d, "s", "glm-4.7", "primary", 1000, 200, 100, 0.5, now)
+	usageInsert(t, f.d, "other", "mystery", "local", 10, 0, 10, nil, now)
+	var v UsageAll
+	if w := usageGet(t, f, "/api/usage?range=7d", &v); w.Code != 200 || v.Usage.Range != "7d" ||
+		len(v.Daily.Days) != 2 || v.Cron.Range != "7d" {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	w := usageGet(t, f, "/api/usage?range=session", nil)
+	for _, want := range []string{`"days":[]`, `"jobs":[]`, `"flagged":[]`} {
+		if w.Code != 200 || !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("%s: %d %s", want, w.Code, w.Body.String())
+		}
+	}
+	w = usageGet(t, f, "/api/usage?range=week", nil)
+	want := `{"error":"unknown range \"week\"; use today, 7d, 30d, all, or session"}`
+	if w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != want {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	for _, path := range []string{"/api/usage/daily?range=7d", "/api/usage/cron?range=7d"} {
+		if w := usageGet(t, f, path, nil); w.Code != http.StatusNotFound {
+			t.Fatalf("%s: %d", path, w.Code)
 		}
 	}
 }

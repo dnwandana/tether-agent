@@ -40,7 +40,7 @@ func (a *App) CheckUncleanStop(ctx context.Context) {
 	if err != nil {
 		a.Log.Warn("gateway: cannot read the clean-stop record", "err", err.Error())
 	}
-	alive, hasAlive := a.AliveAt(ctx)
+	alive, hasAlive := AliveAt(ctx, a.DB)
 	if err := a.DB.KVDelete(ctx, CleanStopKey); err != nil {
 		a.Log.Warn("gateway: cannot clear the clean-stop record", "err", err.Error())
 	}

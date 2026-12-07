@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/agent"
@@ -29,10 +28,8 @@ const checkpointPruneEvery = 24 * time.Hour
 
 // checkpointState holds the prune throttle of the gateway role.
 type checkpointState struct {
-	mu      sync.Mutex
-	pruneAt time.Time                   // the start of the last prune
-	pruning bool                        // a prune runs now
-	prune   func(context.Context) error // nil when checkpoints are off
+	prune         func(context.Context) error // nil when checkpoints are off
+	pruneThrottle throttle                    // one prune each checkpointPruneEvery
 }
 
 // checkpointer takes a checkpoint of each target of a write before the tool runs.
@@ -45,11 +42,11 @@ type checkpointer struct {
 
 // Before takes the checkpoints of the targets of one tool call. An error never stops the call.
 // It does not log ErrGitMissing, because the manager logs the git warning once.
-func (c *checkpointer) Before(ctx context.Context, env *tools.Env, tool string, args json.RawMessage) {
+func (c *checkpointer) Before(ctx context.Context, env *tools.Env, tool string, args json.RawMessage, paths []string) {
 	if env == nil || env.CheckpointTurn == "" {
 		return
 	}
-	for _, p := range checkpoint.Targets(tool, args, env.WorkDir) {
+	for _, p := range checkpoint.Targets(tool, args, env.WorkDir, paths) {
 		if err := c.take.Take(ctx, env.CheckpointTurn, p); err != nil {
 			if errors.Is(err, checkpoint.ErrGitMissing) {
 				continue
@@ -82,6 +79,7 @@ func (a *App) setupCheckpoints(home string) {
 	a.Registry.SetCheckpointer(&checkpointer{take: m, log: a.Log})
 	a.Agent.Checkpoints = m
 	a.ck.prune = m.Prune
+	a.ck.pruneThrottle.every = checkpointPruneEvery
 }
 
 // tasksRunning reports whether a turn, a background batch, or a cron agent run is active.
@@ -92,7 +90,7 @@ func (a *App) tasksRunning() bool {
 		(a.Sched != nil && a.Sched.ActiveRuns() > 0) {
 		return true
 	}
-	return !a.gatewayRole && a.gatewayRunning()
+	return a.role != RoleGateway && a.gatewayRunning()
 }
 
 // gatewayRunning reports whether a gateway process holds gateway.lock of the data dir. The
@@ -111,23 +109,14 @@ func (a *App) gatewayRunning() bool {
 // pruneCheckpoints starts a prune of the checkpoint store at most once in
 // checkpointPruneEvery. It returns at once.
 func (a *App) pruneCheckpoints(ctx context.Context) {
-	a.ck.mu.Lock()
 	prune := a.ck.prune
-	if prune == nil || a.ck.pruning ||
-		(!a.ck.pruneAt.IsZero() && a.now().Sub(a.ck.pruneAt) < checkpointPruneEvery) {
-		a.ck.mu.Unlock()
+	if prune == nil || !a.ck.pruneThrottle.start(a.now()) {
 		return
 	}
-	a.ck.pruneAt = a.now()
-	a.ck.pruning = true
-	a.ck.mu.Unlock()
 	go func() {
-		err := prune(context.WithoutCancel(ctx))
-		if err != nil {
+		defer a.ck.pruneThrottle.done()
+		if err := prune(context.WithoutCancel(ctx)); err != nil {
 			a.Log.Warn("checkpoints: prune failed", "err", err.Error())
 		}
-		a.ck.mu.Lock()
-		a.ck.pruning = false
-		a.ck.mu.Unlock()
 	}()
 }

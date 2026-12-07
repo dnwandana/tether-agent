@@ -69,7 +69,7 @@ func TestDashboardRoutesRegistered(t *testing.T) {
 	for _, path := range []string{
 		"/api/bootstrap", "/api/sessions", "/api/search?q=x", "/api/brief", "/api/jobs", "/api/held",
 		"/api/goals", "/api/security", "/api/security/log", "/api/devices", "/api/skills",
-		"/api/skills/catalog", "/api/memory", "/api/usage", "/api/usage/daily", "/api/models",
+		"/api/skills/catalog", "/api/memory", "/api/usage", "/api/models",
 		"/api/doctor", "/api/mcp", "/api/runtime", "/api/config", "/api/backup", "/api/pairing", "/api/setup",
 	} {
 		code := get(path)

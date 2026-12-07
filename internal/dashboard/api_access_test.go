@@ -9,11 +9,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func accessMux(p PairingFuncs, setup func(ctx context.Context) []SetupStep) *http.ServeMux {
 	mux := http.NewServeMux()
-	NewAccessAPI(p, setup).Register(mux)
+	NewAccessAPI(p, setup, nil, nil).Register(mux)
 	return mux
 }
 
@@ -205,5 +206,38 @@ func TestAccessRevokedAndLockout(t *testing.T) {
 	p.LockedUntil = func(context.Context) (time.Time, error) { return time.Time{}, nil }
 	if raw := accessDo(t, accessMux(p, nil), http.MethodGet, "/api/pairing", "").Body.String(); !strings.Contains(raw, `"locked_until":null`) {
 		t.Fatalf("the zero time is null: %s", raw)
+	}
+}
+
+func TestMaskErr(t *testing.T) {
+	err := errors.New("token sk-live-123 is bad")
+	if got := maskErr(nil, err); got != err.Error() {
+		t.Fatal(got)
+	}
+	red := func(s string) string { return strings.ReplaceAll(s, "sk-live-123", "[REDACTED]") }
+	if got := maskErr(red, err); got != "token [REDACTED] is bad" {
+		t.Fatal(got)
+	}
+	long := errors.New(strings.Repeat("é", 400))
+	if got := maskErr(nil, long); utf8.RuneCountInString(got) != 300 {
+		t.Fatal(utf8.RuneCountInString(got))
+	}
+}
+
+func TestAccessErrorIsMasked(t *testing.T) {
+	red := func(s string) string { return strings.ReplaceAll(s, "sk-live-123", "[REDACTED]") }
+	mux := http.NewServeMux()
+	NewAccessAPI(PairingFuncs{
+		List:    func(context.Context) ([]PairingRow, error) { return nil, errors.New("db: sk-live-123") },
+		Approve: func(context.Context, string) error { return errors.New("approve: sk-live-123") },
+	}, nil, red, nil).Register(mux)
+	for _, tc := range []struct{ method, path, body string }{
+		{"GET", "/api/pairing", ""},
+		{"POST", "/api/pairing/approve", `{"code":"ABCD"}`},
+	} {
+		rec := accessDo(t, mux, tc.method, tc.path, tc.body)
+		if strings.Contains(rec.Body.String(), "sk-live-123") || !strings.Contains(rec.Body.String(), "[REDACTED]") {
+			t.Errorf("%s %s: %d %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
 	}
 }

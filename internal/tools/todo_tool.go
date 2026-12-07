@@ -50,7 +50,7 @@ const todoParameters = `{
 }`
 
 // TodoTool is the todo_list tool. It keeps the task list of the session in the
-// TodoStore of Env.Values, so a child of delegate_task has its own list.
+// TodoStore of Env.Session, so a child of delegate_task has its own list.
 // Sessions lets the first call restore the list from history. A nil Sessions
 // restores nothing.
 type TodoTool struct {
@@ -103,20 +103,17 @@ func (t TodoTool) Run(ctx context.Context, raw json.RawMessage, env *Env) (strin
 	if err := decodeArgs(raw, &a); err != nil {
 		return "", err
 	}
-	var (
-		values map[string]any
-		lim    TodoLimits
-	)
+	var store *TodoStore
 	if env != nil {
-		values = env.Values
-		lim = env.Todo
+		store = env.session().Todo
+	} else {
+		store = NewSessionState(TodoLimits{}).Todo
 	}
-	store := TodoStoreWith(values, lim)
 	if _, _, loaded := store.Items(); !loaded && t.Sessions != nil && env != nil {
 		// Restore the list first, so a merge after a restart keeps the old
 		// items. A query error does not fail the call: the call then works on
 		// the live list, like a session with no history.
-		_, _ = LoadTodos(ctx, t.Sessions, env.Values, env.SessionID)
+		_, _ = LoadTodos(ctx, t.Sessions, store, env.SessionID)
 	}
 	todos := bytes.TrimSpace(a.Todos)
 	if len(todos) > 0 && string(todos) != "null" {

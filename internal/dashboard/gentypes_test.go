@@ -151,28 +151,39 @@ func TestDashboardTypesCurrent(t *testing.T) {
 	}
 }
 
-func TestJobStateEnum(t *testing.T) {
-	want := []string{"done", "failing", "ok", "paused", "pending", "watch"}
-	if got := enumValues[reflect.TypeFor[JobState]()]; !reflect.DeepEqual(got, want) {
-		t.Fatalf("registered %q, want %q", got, want)
+func TestCronEnums(t *testing.T) {
+	if got, want := enumValues[reflect.TypeFor[cron.JobState]()],
+		[]string{"done", "failing", "ok", "paused", "pending", "watch"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("JobState: registered %q, want %q", got, want)
+	}
+	if got, want := enumValues[reflect.TypeFor[cron.RunStatus]()],
+		[]string{"", "delivery_failed", "error", "ok", "stopped"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("RunStatus: registered %q, want %q", got, want)
 	}
 	for _, c := range []struct {
 		j    cron.Job
-		want JobState
+		want cron.JobState
 	}{
-		{cron.Job{Enabled: false, RepeatLeft: 0}, JobStateDone},
-		{cron.Job{Enabled: false, RepeatLeft: -1}, JobStatePaused},
-		{cron.Job{Enabled: true, RepeatLeft: -1, FailStreak: 2}, JobStateFailing},
-		{cron.Job{Enabled: true, RepeatLeft: -1, Watch: true}, JobStateWatch},
-		{cron.Job{Enabled: true, RepeatLeft: -1, LastStatus: "ok"}, JobStateOK},
-		{cron.Job{Enabled: true, RepeatLeft: -1}, JobStatePending},
+		{cron.Job{Enabled: false, RepeatLeft: 0}, cron.StateDone},
+		{cron.Job{Enabled: false, RepeatLeft: -1}, cron.StatePaused},
+		{cron.Job{Enabled: true, RepeatLeft: -1, FailStreak: 2}, cron.StateFailing},
+		{cron.Job{Enabled: true, RepeatLeft: -1, Watch: true}, cron.StateWatch},
+		{cron.Job{Enabled: true, RepeatLeft: -1, LastStatus: "ok"}, cron.StateOK},
+		{cron.Job{Enabled: true, RepeatLeft: -1}, cron.StatePending},
 	} {
-		if got := JobState(cron.StateOf(c.j)); got != c.want {
+		if got := cron.StateOf(c.j); got != c.want {
 			t.Errorf("%+v: got %q, want %q", c.j, got, c.want)
 		}
 	}
 	text := GenerateTypes()
-	for _, line := range []string{`export type JobState = "done" | "failing" | "ok" | "paused" | "pending" | "watch";`, "  state: JobState;"} {
+	for _, line := range []string{
+		`export type JobState = "done" | "failing" | "ok" | "paused" | "pending" | "watch";`,
+		`export type RunStatus = "" | "delivery_failed" | "error" | "ok" | "stopped";`,
+		"  state: JobState;",
+		"  last_status: RunStatus;",
+		"  last7: RunStatus[];",
+		"  status: RunStatus;",
+	} {
 		if !strings.Contains(text, line) {
 			t.Errorf("types.gen.ts has no line %q", line)
 		}

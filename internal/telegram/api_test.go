@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -837,5 +839,64 @@ func TestForumTopicFields(t *testing.T) {
 		"chat":{"id":-100,"type":"supergroup","is_forum":true},"forum_topic_edited":{"name":"Ops alerts"}}}`)
 	if e := u.Message.ForumTopicEdited; e == nil || e.Name != "Ops alerts" || u.Message.Unread != nil {
 		t.Fatalf("%+v %v", e, u.Message.Unread)
+	}
+}
+
+// botClient returns a client of a fake Bot API. The first fails calls of getMe answer with
+// the status code, and the next calls answer with the bot user.
+func botClient(t *testing.T, fails int, code int) *Client {
+	t.Helper()
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if int(n.Add(1)) <= fails {
+			w.WriteHeader(code)
+			_, _ = fmt.Fprintf(w, `{"ok":false,"error_code":%d,"description":"fail"}`, code)
+			return
+		}
+		_, _ = io.WriteString(w, `{"ok":true,"result":{"id":99,"is_bot":true,"username":"tether_bot"}}`)
+	}))
+	t.Cleanup(srv.Close)
+	return &Client{Token: "T", BaseURL: srv.URL, HC: srv.Client()}
+}
+
+func TestGetMeBackoff(t *testing.T) {
+	want := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second,
+		32 * time.Second, 60 * time.Second, 60 * time.Second}
+	for i, w := range want {
+		if got := getMeBackoff(i + 1); got != w {
+			t.Fatalf("try %d: got %v, want %v", i+1, got, w)
+		}
+	}
+	if got := getMeBackoff(500); got != 60*time.Second {
+		t.Fatalf("a long outage must stay at 60 s: %v", got)
+	}
+}
+
+// Two 502 answers, then a good answer: two waits of 2 s and 4 s.
+func TestGetMeRetryAfterServerErrors(t *testing.T) {
+	c := botClient(t, 2, 502)
+	var waits []time.Duration
+	me, err := c.GetMeRetry(ctx, func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil })
+	if err != nil || me.Username == "" || !slices.Equal(waits, []time.Duration{2 * time.Second, 4 * time.Second}) {
+		t.Fatal(me, err, waits)
+	}
+}
+
+// A 401 is a bad token: no retry.
+func TestGetMeRetryBadToken(t *testing.T) {
+	c := botClient(t, 100, 401)
+	_, err := c.GetMeRetry(ctx, func(context.Context, time.Duration) error { t.Fatal("no wait"); return nil })
+	if err == nil {
+		t.Fatal("a bad token must fail")
+	}
+}
+
+// An error of the wait stops the retry and keeps the last getMe error in the text.
+func TestGetMeRetryStopsOnWaitError(t *testing.T) {
+	c := botClient(t, 100, 502)
+	_, err := c.GetMeRetry(ctx, func(context.Context, time.Duration) error { return context.Canceled })
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "the last getMe error") {
+		t.Fatal(err)
 	}
 }

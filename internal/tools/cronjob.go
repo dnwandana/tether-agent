@@ -11,6 +11,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/cron"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/sessions"
+	"github.com/dnwandana/tether-agent/internal/textutil"
 )
 
 // cronListLayout is the time format of the next and last runs in replies.
@@ -440,7 +441,7 @@ func (t CronJobTool) runs(ctx context.Context, a cronArgs) (string, error) {
 	}
 	b.WriteString(":\n")
 	for _, r := range rs {
-		b.WriteString(t.runText(r, cron.TruncateRunes(r.Output, cronRunsListRunes)))
+		b.WriteString(t.runText(r, textutil.TruncateMark(r.Output, cronRunsListRunes)))
 		b.WriteByte('\n')
 	}
 	if more {
@@ -648,8 +649,7 @@ func (t CronJobTool) checkDeliver(ctx context.Context, deliver string, sc sessio
 	if sc.All || d == "" || d == "origin" || d == "local" {
 		return nil
 	}
-	chat, _, _ := strings.Cut(strings.TrimPrefix(d, "telegram:"), ":")
-	if env != nil && strings.HasPrefix(d, "telegram:") && chat != "" && chat == t.origin(ctx, env).ChatID {
+	if target, ok := cron.ParseDeliver(d); ok && env != nil && target.ChatID == t.origin(ctx, env).ChatID {
 		return nil
 	}
 	return toolErr("deliver %q is outside this chat; use 'origin', 'local', or telegram:<chat_id> of this chat", deliver)

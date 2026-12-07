@@ -7,7 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
+
+	"github.com/dnwandana/tether-agent/internal/fsutil"
 )
 
 // ErrSessionLocked is the error of AcquireSessionLock when another tether process holds the
@@ -30,22 +31,22 @@ func LockPath(dataDir, sessionID, agent string) string {
 func AcquireSessionLock(dataDir, sessionID, agent string) (release func() error, err error) {
 	path := LockPath(dataDir, sessionID, agent)
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("acp: cannot create the lock folder %s: %w", dir, err)
-	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	h, err := fsutil.TryLock(path, fsutil.LockOptions{MkdirMode: 0o700})
 	if err != nil {
-		return nil, fmt.Errorf("acp: cannot open the lock file %s: %w", path, err)
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
+		var pe *os.PathError
+		switch {
+		case errors.Is(err, fsutil.ErrLocked):
 			return nil, ErrSessionLocked
+		case errors.As(err, &pe) && pe.Op == "mkdir":
+			return nil, fmt.Errorf("acp: cannot create the lock folder %s: %w", dir, err)
+		case errors.As(err, &pe) && pe.Op == "open":
+			return nil, fmt.Errorf("acp: cannot open the lock file %s: %w", path, err)
+		}
+		// Give only the cause of a flock error. The PathError adds "flock <path>:" to the text.
+		if errors.As(err, &pe) && pe.Op == "flock" {
+			err = pe.Err
 		}
 		return nil, fmt.Errorf("acp: cannot lock %s: %w", path, err)
 	}
-	return func() error {
-		uerr := syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		return errors.Join(uerr, f.Close())
-	}, nil
+	return h.Release, nil
 }

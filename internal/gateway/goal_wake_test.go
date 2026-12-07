@@ -336,3 +336,7 @@ func TestWakeUsesTheConfiguredBarrierLimit(t *testing.T) {
 	w.Arm("k1", sid, s)
 	waitFor(t, func() bool { return len(rec.list()) == 1 })
 }
+
+func TestArmAfterStepIgnoresAPlainResult(t *testing.T) {
+	armAfterStep(context.Background(), Deps{}, &GoalWaker{}, "k", "s", goals.StepResult{}, slog.Default())
+}

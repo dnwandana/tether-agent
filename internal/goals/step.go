@@ -252,11 +252,7 @@ func (m *Manager) runChecks(ctx context.Context, out TurnOutcome, work State, en
 	run.verdict = m.Judge(out.Session, &work).Evaluate(ctx, m.JudgeProvider(out.Session), in)
 	run.judgeSession = work.JudgeSessionID
 	if v := run.verdict; v.Kind == VerdictWait && v.WaitPID > 0 && v.WaitSession == "" {
-		alive := env.Alive
-		if alive == nil {
-			alive = PIDAlive
-		}
-		run.pidAlive = alive(v.WaitPID)
+		run.pidAlive = env.alive(v.WaitPID)
 	}
 	return run
 }

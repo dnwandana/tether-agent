@@ -581,7 +581,7 @@ func TestApprovalsRemovedNoticeOnce(t *testing.T) {
 	}
 	cmd := ApprovalsCommand(gate)
 	var out []Reply
-	c := &CommandCtx{Send: func(r Reply) { out = append(out, r) }}
+	c := &CommandCtx{Source: "cli", Send: func(r Reply) { out = append(out, r) }}
 	for range 2 {
 		if err := cmd.Run(ctx, c, ""); err != nil {
 			t.Fatal(err)
@@ -604,7 +604,7 @@ func TestApprovalsLatchLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out []Reply
-	c := &CommandCtx{Send: func(r Reply) { out = append(out, r) }}
+	c := &CommandCtx{Source: "cli", Send: func(r Reply) { out = append(out, r) }}
 	if err := ApprovalsCommand(gate).Run(ctx, c, ""); err != nil {
 		t.Fatal(err)
 	}

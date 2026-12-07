@@ -172,3 +172,12 @@ func TestEnvMemberZeroIsOwner(t *testing.T) {
 		t.Fatal("Env.Member")
 	}
 }
+
+func TestMCPPrefix(t *testing.T) {
+	if MCPPrefix != "mcp_" {
+		t.Fatal(MCPPrefix)
+	}
+	if MCPPrefix != SetMCP+"_" {
+		t.Fatal(MCPPrefix)
+	}
+}

@@ -77,13 +77,13 @@ func (f *fakeTaker) Take(_ context.Context, turn, start string) error {
 func TestCheckpointerTakesEachTarget(t *testing.T) {
 	work := t.TempDir()
 	args := json.RawMessage(`{"path":"src/main.go","content":"package main"}`)
-	targets := checkpoint.Targets("write_file", args, work)
+	targets := checkpoint.Targets("write_file", args, work, []string{filepath.Join(work, "src/main.go")})
 	if len(targets) == 0 {
 		t.Fatal("write_file must have a target")
 	}
 	f := &fakeTaker{}
 	c := &checkpointer{take: f, log: slog.New(slog.DiscardHandler)}
-	c.Before(ctx, &tools.Env{CheckpointTurn: "turn-1", WorkDir: work}, "write_file", args)
+	c.Before(ctx, &tools.Env{CheckpointTurn: "turn-1", WorkDir: work}, "write_file", args, []string{filepath.Join(work, "src/main.go")})
 	var want []takeCall
 	for _, p := range targets {
 		want = append(want, takeCall{"turn-1", p})
@@ -96,7 +96,7 @@ func TestCheckpointerTakesEachTarget(t *testing.T) {
 func TestCheckpointerSkipsACallWithNoTurn(t *testing.T) {
 	f := &fakeTaker{}
 	c := &checkpointer{take: f, log: slog.New(slog.DiscardHandler)}
-	c.Before(ctx, &tools.Env{WorkDir: t.TempDir()}, "write_file", json.RawMessage(`{"path":"a.go","content":""}`))
+	c.Before(ctx, &tools.Env{WorkDir: t.TempDir()}, "write_file", json.RawMessage(`{"path":"a.go","content":""}`), nil)
 	if len(f.calls) != 0 {
 		t.Fatal("a call with no checkpoint turn takes no checkpoint:", f.calls)
 	}
@@ -106,8 +106,9 @@ func TestCheckpointerLogsATakeError(t *testing.T) {
 	var buf bytes.Buffer
 	f := &fakeTaker{err: errors.New("checkpoints: git 2.32 or later is not installed")}
 	c := &checkpointer{take: f, log: slog.New(slog.NewTextHandler(&buf, nil))}
-	c.Before(ctx, &tools.Env{CheckpointTurn: "turn-1", WorkDir: t.TempDir()}, "write_file",
-		json.RawMessage(`{"path":"a.go","content":""}`))
+	work := t.TempDir()
+	c.Before(ctx, &tools.Env{CheckpointTurn: "turn-1", WorkDir: work}, "write_file",
+		json.RawMessage(`{"path":"a.go","content":""}`), []string{filepath.Join(work, "a.go")})
 	if !strings.Contains(buf.String(), "level=WARN") || !strings.Contains(buf.String(), "git 2.32 or later") {
 		t.Fatalf("log: %s", buf.String())
 	}
@@ -118,8 +119,9 @@ func TestCheckpointerSkipsTheGitMissingLog(t *testing.T) {
 	var buf bytes.Buffer
 	f := &fakeTaker{err: fmt.Errorf("take: %w", checkpoint.ErrGitMissing)}
 	c := &checkpointer{take: f, log: slog.New(slog.NewTextHandler(&buf, nil))}
-	c.Before(ctx, &tools.Env{CheckpointTurn: "turn-1", WorkDir: t.TempDir()}, "write_file",
-		json.RawMessage(`{"path":"a.go","content":""}`))
+	work := t.TempDir()
+	c.Before(ctx, &tools.Env{CheckpointTurn: "turn-1", WorkDir: work}, "write_file",
+		json.RawMessage(`{"path":"a.go","content":""}`), []string{filepath.Join(work, "a.go")})
 	if len(f.calls) == 0 {
 		t.Fatal("the checkpointer must try the take")
 	}
@@ -179,6 +181,7 @@ func TestPruneRunsOnceADay(t *testing.T) {
 	a.clock = func() time.Time { return now }
 	runs := make(chan struct{}, 4)
 	a.ck.prune = func(context.Context) error { runs <- struct{}{}; return nil }
+	a.ck.pruneThrottle.every = checkpointPruneEvery
 	wait := func(want int) {
 		t.Helper()
 		got := 0
@@ -210,7 +213,7 @@ func TestPruneRunsOnceADay(t *testing.T) {
 func TestPruneDoesNothingWhenOff(t *testing.T) {
 	a := newApp(t)
 	a.pruneCheckpoints(ctx) // must not panic with no manager
-	if !a.ck.pruneAt.IsZero() {
+	if !a.ck.pruneThrottle.last.IsZero() {
 		t.Fatal("no prune with checkpoints off")
 	}
 }

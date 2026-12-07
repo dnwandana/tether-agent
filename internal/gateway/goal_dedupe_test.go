@@ -21,7 +21,7 @@ func queuedGoalTurns(g *Gateway, key string) []*pendingTurn {
 	defer g.mu.Unlock()
 	var out []*pendingTurn
 	for _, p := range g.key(key).queue {
-		if p.goalTurn {
+		if p.isGoal() {
 			out = append(out, p)
 		}
 	}

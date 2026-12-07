@@ -39,8 +39,6 @@ const (
 	todoCompleted  = "completed"
 	todoCancelled  = "cancelled"
 
-	// todoStoreKey is the Env.Values key of the per-session TodoStore.
-	todoStoreKey = "todo_store"
 	// todoTruncated ends a content that capTodo cut. It is 13 runes.
 	todoTruncated = "… [truncated]"
 )
@@ -76,42 +74,6 @@ func (s *TodoStore) maxItems() int { return positiveOr(s.lim.MaxItems, TodoMaxIt
 
 // maxChars returns the item length limit. The caller holds s.mu.
 func (s *TodoStore) maxChars() int { return positiveOr(s.lim.MaxChars, TodoMaxContent) }
-
-// TodoStoreFor returns the TodoStore of the session that owns values, and
-// creates it on the first call. It holds valuesMu only for the lookup, so a
-// /todo read never blocks the other tools of the session. A nil map gives a
-// new store that is not kept.
-func TodoStoreFor(values map[string]any) *TodoStore {
-	return TodoStoreWith(values, TodoLimits{})
-}
-
-// TodoStoreWith returns the TodoStore of values like TodoStoreFor does. It
-// then sets each limit of lim that is above 0. A zero field keeps the limit
-// that the store has.
-func TodoStoreWith(values map[string]any, lim TodoLimits) *TodoStore {
-	var s *TodoStore
-	if values == nil {
-		s = &TodoStore{}
-	} else {
-		valuesMu.Lock()
-		var ok bool
-		s, ok = values[todoStoreKey].(*TodoStore)
-		if !ok {
-			s = &TodoStore{}
-			values[todoStoreKey] = s
-		}
-		valuesMu.Unlock()
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if lim.MaxItems > 0 {
-		s.lim.MaxItems = lim.MaxItems
-	}
-	if lim.MaxChars > 0 {
-		s.lim.MaxChars = lim.MaxChars
-	}
-	return s
-}
 
 // Items returns a copy of the list, so the caller can read it without the lock.
 // loaded is false until the first successful Write or Restore, so a caller

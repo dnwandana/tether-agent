@@ -16,7 +16,8 @@ import (
 func interactions(t *testing.T) (*Interactions, *fakeBot) {
 	t.Helper()
 	api := newFakeBot(t)
-	return &Interactions{C: api.client(), Owner: func(context.Context, CallbackQuery) bool { return true }}, api
+	return &Interactions{C: api.client(), Owner: func(context.Context, CallbackQuery) bool { return true },
+		Authorized: func(context.Context, CallbackQuery) bool { return true }}, api
 }
 
 // waitSends waits until the fake got n sendMessage calls.
@@ -339,6 +340,13 @@ func TestCallbackFromOtherChatRefused(t *testing.T) {
 	case <-time.After(30 * time.Millisecond):
 	}
 	it.Authorized = nil
+	it.HandleCallback(ctx, press(5, approvalData(t, data, "once")))
+	select {
+	case <-done:
+		t.Fatal("a press must be refused when Authorized is nil")
+	case <-time.After(30 * time.Millisecond):
+	}
+	it.Authorized = func(context.Context, CallbackQuery) bool { return true }
 	it.HandleCallback(ctx, press(5, approvalData(t, data, "deny")))
 	if sc := <-done; sc != security.ScopeDeny {
 		t.Fatal(sc)
@@ -979,5 +987,28 @@ func TestResolveReplyHumanOnlyLine(t *testing.T) {
 		if got := resolveReply("approve", c.scope, c.n, c.waiting); got != c.want {
 			t.Errorf("resolveReply(approve, %v, %d, %d) = %q, want %q", c.scope, c.n, c.waiting, got, c.want)
 		}
+	}
+}
+
+func TestAskMultiSelectEditAfterPlainFallback(t *testing.T) {
+	it, api := interactions(t)
+	api.setReply(rejectMarkdown)
+	go func() {
+		waitSends(t, api, 2)
+		_, data := keyboardOf(api, 1)
+		it.HandleCallback(ctx, press(5, data[0]))
+		it.HandleCallback(ctx, press(5, data[3]))
+	}()
+	_, err := it.For(5, "", "").Ask(ctx, tools.Question{Text: "Which?", Choices: []string{"a", "b", "c"}, Multi: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := api.textsOf("sendMessage")
+	if len(sent) != 2 {
+		t.Fatal(sent)
+	}
+	edits := api.textsOf("editMessageText")
+	if len(edits) == 0 || edits[0] != sent[1] {
+		t.Fatal(edits, sent)
 	}
 }

@@ -13,8 +13,8 @@ func FuzzMatchAllDangerous(f *testing.F) {
 	if err != nil || home == "" || home == "/" {
 		home = "/home/d"
 	}
-	AddProtectedPathPatterns(ProtectedPaths(filepath.Join(home, ".tether"), home))
-	f.Cleanup(func() { AddProtectedPathPatterns(nil) })
+	UpdatePolicy(func(p *Policy) { p.ProtectedPaths = ProtectedPaths(filepath.Join(home, ".tether"), home) })
+	f.Cleanup(ResetPolicy)
 	for _, s := range []string{
 		"ls -la",
 		"sqlite3 ~/.tether/state* .tables",
@@ -37,9 +37,8 @@ func FuzzMatchAllDangerous(f *testing.F) {
 			got[p.ID] = true
 		}
 		s := prepare(cmd)
-		protectedMu.RLock()
-		extra, paths := protectedPatterns, protectedPaths
-		protectedMu.RUnlock()
+		st := currentPolicy()
+		extra, paths := st.protected, st.protectedLower
 		_ = secondForm(s, paths)
 		for _, list := range [][]Pattern{extra, TetherDangerousPatterns} {
 			for _, p := range list {

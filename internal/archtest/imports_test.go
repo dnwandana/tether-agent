@@ -18,16 +18,18 @@ var importRules = []importRule{
 	{pkg: "internal/tools", imports: []string{"internal/agent", "internal/learn"}},
 	{pkg: "internal/gateway", imports: []string{"internal/app", "internal/dashboard"}},
 	{pkg: "internal/goals", imports: []string{"internal/gateway", "internal/agent", "internal/app"}},
-	{pkg: "internal/acp", only: true, imports: []string{"internal/config", "internal/security", "internal/db", "github.com/coder/acp-go-sdk"}},
-	{pkg: "internal/brief", only: true, imports: []string{"internal/cron", "internal/goals", "internal/obs", "internal/db", "internal/sessions"}},
+	{pkg: "internal/acp", only: true, imports: []string{"internal/config", "internal/security", "internal/db", "internal/fsutil", "internal/textutil", "github.com/coder/acp-go-sdk"}},
+	{pkg: "internal/brief", only: true, imports: []string{"internal/cron", "internal/goals", "internal/obs", "internal/db", "internal/sessions", "internal/textutil"}},
 	{pkg: "internal/cron", imports: []string{"internal/brief", "internal/gateway", "internal/app"}},
 	{pkg: "internal/dashboard", imports: []string{"internal/app", "internal/telegram", "internal/setup"}},
 	{pkg: "internal/media", imports: []string{"internal/gateway"}},
 	{pkg: "internal/memory", imports: []string{"internal/db", "internal/learn", "internal/tools", "internal/agent"}},
 	{pkg: "internal/skills", imports: []string{"internal/db", "internal/learn", "internal/tools", "internal/agent"}},
 	{pkg: "internal/learn", only: true, imports: []string{"internal/db", "internal/memory", "internal/skills", "internal/config", "internal/textmatch"}},
-	{pkg: "internal/checkpoint", only: true, imports: []string{"internal/config", "internal/security"}},
-	{pkg: "internal/issues", only: true, imports: []string{"internal/db", "internal/sessions"}},
+	{pkg: "internal/checkpoint", only: true, imports: []string{"internal/config", "internal/security", "internal/fsutil"}},
+	{pkg: "internal/issues", only: true, imports: []string{"internal/db", "internal/sessions", "internal/textutil"}},
+	{pkg: "internal/fsutil", only: true},
+	{pkg: "internal/textutil", only: true},
 	{pkg: "internal/dbtest", only: true, imports: []string{"internal/db", "modernc.org/sqlite"}},
 }
 
@@ -121,5 +123,23 @@ func TestCheckImportsReportsAViolation(t *testing.T) {
 		if !strings.Contains(v, `AGENTS.md, "Architecture"`) {
 			t.Fatalf("the failure must name the AGENTS.md heading: %q", v)
 		}
+	}
+}
+
+func TestLeafPackageRules(t *testing.T) {
+	m := modulePath + "/internal/"
+	pkgs := []listPkg{
+		{ImportPath: m + "fsutil", Imports: []string{"os", m + "config"}},
+		{ImportPath: m + "textutil", Imports: []string{"unicode/utf8", m + "db"}},
+		{ImportPath: m + "acp", Imports: []string{m + "fsutil", m + "textutil"}},
+		{ImportPath: m + "brief", Imports: []string{m + "textutil"}},
+		{ImportPath: m + "issues", Imports: []string{m + "textutil"}},
+		{ImportPath: m + "checkpoint", Imports: []string{m + "fsutil"}},
+	}
+	got := checkImports(pkgs, importRules)
+	if len(got) != 2 ||
+		!strings.Contains(got[0], "internal/fsutil") || !strings.Contains(got[0], "internal/config") ||
+		!strings.Contains(got[1], "internal/textutil") || !strings.Contains(got[1], "internal/db") {
+		t.Fatalf("%q", got)
 	}
 }

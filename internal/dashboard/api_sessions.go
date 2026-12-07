@@ -2,9 +2,7 @@ package dashboard
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -48,12 +46,15 @@ type SessionRow struct {
 	Archived    bool         `json:"archived"`
 	ReadOnly    bool         `json:"read_only"`
 	Children    []SessionRow `json:"children"`
+	ParentTitle string       `json:"parent_title,omitempty"`
 }
 
 // SessionPage is one page of the sessions list and the count of all matches.
 type SessionPage struct {
-	Rows  []SessionRow `json:"rows"`
-	Total int          `json:"total"`
+	Rows          []SessionRow `json:"rows"`
+	Total         int          `json:"total"`
+	ActiveTotal   int          `json:"active_total"`
+	ArchivedTotal int          `json:"archived_total"`
 }
 
 // MessageView is one saved message of a transcript. A negative ID marks a compaction summary.
@@ -126,47 +127,15 @@ func (a *SessionsAPI) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/search", a.search)
 }
 
-// red redacts s with Deps.Redact. A nil Redact returns s.
-func (a *SessionsAPI) red(s string) string {
-	if a.D.Redact == nil {
-		return s
-	}
-	return a.D.Redact(s)
-}
-
-// sessQueryInt parses the query value name as a non-negative number. An empty value gives def.
-func sessQueryInt(r *http.Request, name string, def int64) (int64, error) {
-	v := r.URL.Query().Get(name)
-	if v == "" {
-		return def, nil
-	}
-	n, err := strconv.ParseInt(v, 10, 64)
-	if err != nil || n < 0 {
-		return 0, fmt.Errorf("the value of %q is not a valid number", name)
-	}
-	return n, nil
-}
-
-// fail writes the error body for err. A missing session or message gives 404.
-func (a *SessionsAPI) fail(w http.ResponseWriter, err error) {
-	if errors.Is(err, sessions.ErrNotFound) {
-		authError(w, http.StatusNotFound, "Not found.")
-		return
-	}
-	if a.D.Log != nil {
-		a.D.Log.Warn("dashboard: sessions route failed", "err", err)
-	}
-	authError(w, http.StatusInternalServerError, "The request failed.")
-}
-
 // row converts one row and its children to a SessionRow. It reads nothing.
 func (a *SessionsAPI) row(s sessions.ListRow, kids []sessions.ListRow) SessionRow {
 	r := SessionRow{
-		ID: s.ID, Title: a.red(s.Title), Kind: s.Kind, ParentID: s.ParentID, Source: s.Source, SourceLabel: a.sourceLabel(s.Session),
+		ID: s.ID, Title: redactText(a.D.Redact, s.Title), Kind: s.Kind, ParentID: s.ParentID, Source: s.Source, SourceLabel: a.sourceLabel(s.Session),
 		LastActive: s.LastActive, Started: s.StartedAt, Messages: s.MessageCount, Archived: s.Archived,
-		ReadOnly: s.Key != SessionKey || slices.Contains(sessions.HiddenChildKinds, s.Kind),
-		CostUSD:  s.CostUSD,
-		Children: []SessionRow{},
+		ReadOnly:    s.Key != SessionKey || slices.Contains(sessions.HiddenChildKinds, s.Kind),
+		CostUSD:     s.CostUSD,
+		Children:    []SessionRow{},
+		ParentTitle: redactText(a.D.Redact, s.ParentTitle),
 	}
 	for _, k := range kids {
 		r.Children = append(r.Children, a.row(k, nil))
@@ -184,7 +153,7 @@ func (a *SessionsAPI) sourceLabel(s sessions.Session) string {
 	case "cron":
 		return "Cron"
 	case "telegram":
-		return telegramLabel(a.ChatTitle, s.ChatID, s.ThreadID, a.red)
+		return telegramLabel(a.ChatTitle, s.ChatID, s.ThreadID, func(s string) string { return redactText(a.D.Redact, s) })
 	}
 	return s.Source
 }
@@ -195,109 +164,83 @@ func (a *SessionsAPI) list(w http.ResponseWriter, r *http.Request) {
 	if v := q.Get("archived"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
-			authError(w, http.StatusBadRequest, `The value of "archived" is not a valid bool.`)
+			writeErr(w, http.StatusBadRequest, `The value of "archived" is not a valid bool.`)
 			return
 		}
 		lq.Archived = b
 	}
-	limit, err := sessQueryInt(r, "limit", sessListDefault)
+	limit, err := queryInt(r, "limit", sessListDefault)
 	if err != nil {
-		authError(w, http.StatusBadRequest, err.Error())
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	offset, err := sessQueryInt(r, "offset", 0)
+	offset, err := queryInt(r, "offset", 0)
 	if err != nil {
-		authError(w, http.StatusBadRequest, err.Error())
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if limit == 0 {
 		limit = sessListDefault
 	}
 	lq.Limit, lq.Offset = int(min(limit, sessListMax)), int(offset)
-	list, total, err := a.D.Sessions.ListAllRows(r.Context(), lq)
+	list, totals, err := a.D.Sessions.ListAllRows(r.Context(), lq)
 	if err != nil {
-		a.fail(w, err)
+		fail(w, a.D.Log, a.D.Redact, err)
 		return
 	}
-	page := SessionPage{Rows: make([]SessionRow, 0, len(list)), Total: total}
+	total := totals.Active
+	if lq.Archived {
+		total = totals.Archived
+	}
+	page := SessionPage{Rows: make([]SessionRow, 0, len(list)), Total: total, ActiveTotal: totals.Active, ArchivedTotal: totals.Archived}
 	ids := make([]string, 0, len(list))
 	for _, s := range list {
 		ids = append(ids, s.ID)
 	}
 	kids, err := a.D.Sessions.ChildrenOf(r.Context(), ids)
 	if err != nil {
-		a.fail(w, err)
+		fail(w, a.D.Log, a.D.Redact, err)
 		return
 	}
 	for _, s := range list {
 		page.Rows = append(page.Rows, a.row(s, kids[s.ID]))
 	}
-	writeJSON(w, page)
+	respondJSON(w, http.StatusOK, page)
 }
 
 func (a *SessionsAPI) one(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	sess, err := a.D.Sessions.Get(r.Context(), id)
-	if err != nil {
-		a.fail(w, err)
-		return
-	}
-	// Get returns no message count, so one COUNT query adds it.
-	sum := sessions.SessionSummary{Session: *sess}
-	if n, err := a.countMessages(r.Context(), id); err == nil {
-		sum.MessageCount = n
-	}
 	ctx := r.Context()
-	// listRow adds the cost of one session by the rule of CostSum.
-	listRow := func(s sessions.SessionSummary) (sessions.ListRow, error) {
-		usd, unpriced, err := a.D.Sessions.CostSum(ctx, s.ID)
-		return sessions.ListRow{SessionSummary: s, CostUSD: usd, Unpriced: unpriced}, err
-	}
-	self, err := listRow(sum)
+	self, err := a.D.Sessions.Row(ctx, id)
 	if err != nil {
-		a.fail(w, err)
+		fail(w, a.D.Log, a.D.Redact, err)
 		return
 	}
-	children, err := a.D.Sessions.Children(ctx, id)
+	kids, err := a.D.Sessions.ChildrenOf(ctx, []string{id})
 	if err != nil {
-		a.fail(w, err)
+		fail(w, a.D.Log, a.D.Redact, err)
 		return
 	}
-	kids := make([]sessions.ListRow, 0, len(children))
-	for _, c := range children {
-		k, err := listRow(c)
-		if err != nil {
-			a.fail(w, err)
-			return
-		}
-		kids = append(kids, k)
-	}
-	writeJSON(w, a.row(self, kids))
-}
-
-// countMessages returns the number of messages of the session.
-func (a *SessionsAPI) countMessages(ctx context.Context, id string) (n int, err error) {
-	err = a.D.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE session_id = ?`, id).Scan(&n)
-	return n, err
+	respondJSON(w, http.StatusOK, a.row(self, kids[id]))
 }
 
 func (a *SessionsAPI) messages(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	before, err1 := sessQueryInt(r, "before", 0)
-	after, err2 := sessQueryInt(r, "after", 0)
-	around, err3 := sessQueryInt(r, "around", 0)
-	limit, err4 := sessQueryInt(r, "limit", 0)
+	before, err1 := queryInt(r, "before", 0)
+	after, err2 := queryInt(r, "after", 0)
+	around, err3 := queryInt(r, "around", 0)
+	limit, err4 := queryInt(r, "limit", 0)
 	if err := errors.Join(err1, err2, err3, err4); err != nil {
-		authError(w, http.StatusBadRequest, err.Error())
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if before > 0 && after > 0 {
-		authError(w, http.StatusBadRequest, `Use "before" or "after", not both.`)
+		writeErr(w, http.StatusBadRequest, `Use "before" or "after", not both.`)
 		return
 	}
 	ctx := r.Context()
 	if _, err := a.D.Sessions.Get(ctx, id); err != nil {
-		a.fail(w, err)
+		fail(w, a.D.Log, a.D.Redact, err)
 		return
 	}
 	var page []sessions.StoredMessage
@@ -315,40 +258,31 @@ func (a *SessionsAPI) messages(w http.ResponseWriter, r *http.Request) {
 		page, err = a.whole(ctx, id, page, true)
 	}
 	if err != nil {
-		a.fail(w, err)
+		fail(w, a.D.Log, a.D.Redact, err)
 		return
 	}
 	out := MessagePage{}
 	if out.Rows, err = a.views(ctx, id, page, true); err != nil {
-		a.fail(w, err)
+		fail(w, a.D.Log, a.D.Redact, err)
 		return
 	}
 	if len(page) > 0 {
 		out.FirstID, out.LastID = page[0].ID, page[len(page)-1].ID
-		out.HasOlder, err = a.hasMessage(ctx, id, "<", out.FirstID)
+		out.HasOlder, err = a.D.Sessions.HasMessage(ctx, id, "<", out.FirstID)
 		if err == nil {
-			out.HasNewer, err = a.hasMessage(ctx, id, ">", out.LastID)
+			out.HasNewer, err = a.D.Sessions.HasMessage(ctx, id, ">", out.LastID)
 		}
 	} else if before > 0 {
 		// No message is older than before. Messages can exist from before on.
-		out.HasNewer, err = a.hasMessage(ctx, id, ">=", before)
+		out.HasNewer, err = a.D.Sessions.HasMessage(ctx, id, ">=", before)
 	} else if after > 0 {
-		out.HasOlder, err = a.hasMessage(ctx, id, "<=", after)
+		out.HasOlder, err = a.D.Sessions.HasMessage(ctx, id, "<=", after)
 	}
 	if err != nil {
-		a.fail(w, err)
+		fail(w, a.D.Log, a.D.Redact, err)
 		return
 	}
-	writeJSON(w, out)
-}
-
-// hasMessage tells if the session has a saved message whose id compares to ref with op. op is
-// one of "<", "<=", ">", and ">=".
-func (a *SessionsAPI) hasMessage(ctx context.Context, sessionID, op string, ref int64) (bool, error) {
-	var ok bool
-	err := a.D.DB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM messages WHERE session_id = ? AND id `+op+` ?)`,
-		sessionID, ref).Scan(&ok)
-	return ok, err
+	respondJSON(w, http.StatusOK, out)
 }
 
 // isToolCall tells if m is an assistant message with tool calls.
@@ -413,7 +347,7 @@ func (a *SessionsAPI) message(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	mid, err := strconv.ParseInt(r.PathValue("mid"), 10, 64)
 	if err != nil || mid <= 0 {
-		authError(w, http.StatusNotFound, "Not found.")
+		writeErr(w, http.StatusNotFound, "Not found.")
 		return
 	}
 	// The page also reads the results of the calls of the message, so their full text shows.
@@ -422,21 +356,21 @@ func (a *SessionsAPI) message(w http.ResponseWriter, r *http.Request) {
 		page, err = a.whole(r.Context(), id, page, false)
 	}
 	if err != nil {
-		a.fail(w, err)
+		fail(w, a.D.Log, a.D.Redact, err)
 		return
 	}
 	out, err := a.views(r.Context(), id, page, false)
 	if err != nil {
-		a.fail(w, err)
+		fail(w, a.D.Log, a.D.Redact, err)
 		return
 	}
 	for _, v := range out {
 		if v.ID == mid {
-			writeJSON(w, v)
+			respondJSON(w, http.StatusOK, v)
 			return
 		}
 	}
-	authError(w, http.StatusNotFound, "Not found.")
+	writeErr(w, http.StatusNotFound, "Not found.")
 }
 
 // codeCalls returns the inner calls of one execute_code call in the window from to to (Unix ms;
@@ -448,7 +382,7 @@ func (a *SessionsAPI) codeCalls(ctx context.Context, sessionID, call string, fro
 	}
 	var out []CodeCallView
 	for _, c := range rows {
-		out = append(out, CodeCallView{Seq: c.Seq, Tool: c.Tool, Args: a.red(c.ArgsHead), DurationMS: c.DurationMS, Failed: c.IsError})
+		out = append(out, CodeCallView{Seq: c.Seq, Tool: c.Tool, Args: redactText(a.D.Redact, c.ArgsHead), DurationMS: c.DurationMS, Failed: c.IsError})
 	}
 	return out, nil
 }
@@ -459,58 +393,54 @@ func (a *SessionsAPI) codeCalls(ctx context.Context, sessionID, call string, fro
 func (a *SessionsAPI) tool(w http.ResponseWriter, r *http.Request) {
 	id, call := r.PathValue("id"), r.PathValue("call")
 	ctx := r.Context()
-	var name, text string
-	var rowID, rowAt int64
-	err := a.D.DB.QueryRowContext(ctx, `SELECT id, tool_name, content, timestamp FROM messages
-		WHERE session_id = ? AND role = 'tool' AND tool_call_id = ? ORDER BY id LIMIT 1`, id, call).Scan(&rowID, &name, &text, &rowAt)
-	if errors.Is(err, sql.ErrNoRows) {
+	res, err := a.D.Sessions.ToolResult(ctx, id, call)
+	if errors.Is(err, sessions.ErrNotFound) {
 		a.scriptNoRow(w, r, id, call)
 		return
 	}
 	if err != nil {
-		a.fail(w, err)
+		fail(w, a.D.Log, a.D.Redact, err)
 		return
 	}
+	name, text := res.Msg.ToolName, res.Msg.Content
 	var args string
 	var from int64
-	err = a.D.DB.QueryRowContext(ctx, `SELECT json_extract(j.value, '$.Args'), a.timestamp FROM messages a, json_each(a.tool_calls) j
-		WHERE a.session_id = ? AND a.role = 'assistant' AND a.id < ? AND json_extract(j.value, '$.ID') = ?
-		ORDER BY a.id DESC LIMIT 1`, id, rowID, call).Scan(&args, &from)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		a.fail(w, err)
+	raw, at, err := a.D.Sessions.ToolCallArgs(ctx, id, call, res.ID, "")
+	if err != nil && !errors.Is(err, sessions.ErrNotFound) {
+		fail(w, a.D.Log, a.D.Redact, err)
 		return
 	}
-	v := ToolView{Call: call, Name: name, Emoji: tools.Emoji(name), Preview: a.red(tools.ArgPreview(name, args, 0)),
-		Args: a.red(args), State: "done", Text: a.red(text)}
+	if err == nil {
+		args, from = string(raw), at.UnixMilli()
+	}
+	v := ToolView{Call: call, Name: name, Emoji: tools.Emoji(name), Preview: redactText(a.D.Redact, tools.ArgPreview(name, args, 0)),
+		Args: redactText(a.D.Redact, args), State: "done", Text: redactText(a.D.Redact, text)}
 	if name == "execute_code" {
-		if v.Calls, err = a.codeCalls(ctx, id, call, from, rowAt); err != nil {
-			a.fail(w, err)
+		if v.Calls, err = a.codeCalls(ctx, id, call, from, res.At.UnixMilli()); err != nil {
+			fail(w, a.D.Log, a.D.Redact, err)
 			return
 		}
 	}
-	writeJSON(w, v)
+	respondJSON(w, http.StatusOK, v)
 }
 
 // scriptNoRow answers the tool route for a call with no tool row. Only an execute_code call
 // answers. Another tool gives 404.
 func (a *SessionsAPI) scriptNoRow(w http.ResponseWriter, r *http.Request, id, call string) {
 	ctx := r.Context()
-	var args string
-	var from int64
-	err := a.D.DB.QueryRowContext(ctx, `SELECT json_extract(j.value, '$.Args'), a.timestamp FROM messages a, json_each(a.tool_calls) j
-		WHERE a.session_id = ? AND a.role = 'assistant' AND json_extract(j.value, '$.ID') = ?
-		AND json_extract(j.value, '$.Name') = 'execute_code' ORDER BY a.id DESC LIMIT 1`, id, call).Scan(&args, &from)
-	if errors.Is(err, sql.ErrNoRows) {
-		authError(w, http.StatusNotFound, "Not found.")
+	raw, at, err := a.D.Sessions.ToolCallArgs(ctx, id, call, 0, "execute_code")
+	if errors.Is(err, sessions.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, "Not found.")
 		return
 	}
 	if err != nil {
-		a.fail(w, err)
+		fail(w, a.D.Log, a.D.Redact, err)
 		return
 	}
+	args, from := string(raw), at.UnixMilli()
 	markers, err := a.D.Sessions.Markers(ctx)
 	if err != nil {
-		a.fail(w, err)
+		fail(w, a.D.Log, a.D.Redact, err)
 		return
 	}
 	state := "interrupted"
@@ -522,23 +452,23 @@ func (a *SessionsAPI) scriptNoRow(w http.ResponseWriter, r *http.Request, id, ca
 	}
 	calls, err := a.codeCalls(ctx, id, call, from, 0)
 	if err != nil {
-		a.fail(w, err)
+		fail(w, a.D.Log, a.D.Redact, err)
 		return
 	}
-	writeJSON(w, ToolView{Call: call, Name: "execute_code", Emoji: tools.Emoji("execute_code"),
-		Preview: a.red(tools.ArgPreview("execute_code", args, 0)), Args: a.red(args), State: state, Calls: calls})
+	respondJSON(w, http.StatusOK, ToolView{Call: call, Name: "execute_code", Emoji: tools.Emoji("execute_code"),
+		Preview: redactText(a.D.Redact, tools.ArgPreview("execute_code", args, 0)), Args: redactText(a.D.Redact, args), State: state, Calls: calls})
 }
 
 func (a *SessionsAPI) export(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	ctx := r.Context()
 	if _, err := a.D.Sessions.Get(ctx, id); err != nil {
-		a.fail(w, err)
+		fail(w, a.D.Log, a.D.Redact, err)
 		return
 	}
 	f, err := os.CreateTemp("", "tether-export-*.jsonl")
 	if err != nil {
-		a.fail(w, err)
+		fail(w, a.D.Log, a.D.Redact, err)
 		return
 	}
 	defer func() {
@@ -546,11 +476,11 @@ func (a *SessionsAPI) export(w http.ResponseWriter, r *http.Request) {
 		_ = os.Remove(f.Name())
 	}()
 	if _, err := a.D.Sessions.ExportJSONL(ctx, id, f); err != nil {
-		a.fail(w, err)
+		fail(w, a.D.Log, a.D.Redact, err)
 		return
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		a.fail(w, err)
+		fail(w, a.D.Log, a.D.Redact, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
@@ -561,20 +491,20 @@ func (a *SessionsAPI) export(w http.ResponseWriter, r *http.Request) {
 func (a *SessionsAPI) search(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query().Get("q")
 	if q == "" {
-		authError(w, http.StatusBadRequest, `The search needs a "q" value.`)
+		writeErr(w, http.StatusBadRequest, `The search needs a "q" value.`)
 		return
 	}
-	limit, err := sessQueryInt(r, "limit", sessSearchDefault)
+	limit, err := queryInt(r, "limit", sessSearchDefault)
 	if err != nil {
-		authError(w, http.StatusBadRequest, err.Error())
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if limit == 0 {
 		limit = sessSearchDefault
 	}
-	offset, err := sessQueryInt(r, "offset", 0)
+	offset, err := queryInt(r, "offset", 0)
 	if err != nil {
-		authError(w, http.StatusBadRequest, err.Error())
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	f := sessions.SearchFilter{Limit: int(min(limit, sessSearchMax)), Offset: int(min(offset, int64(1<<30))),
@@ -582,26 +512,26 @@ func (a *SessionsAPI) search(w http.ResponseWriter, r *http.Request) {
 	if v := r.URL.Query().Get("archived"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
-			authError(w, http.StatusBadRequest, `The value of "archived" is not a valid bool.`)
+			writeErr(w, http.StatusBadRequest, `The value of "archived" is not a valid bool.`)
 			return
 		}
 		f.Archived = &b
 	}
 	hits, err := a.D.Sessions.SearchFiltered(r.Context(), q, f, sessions.Scope{All: true})
 	if errors.Is(err, sessions.ErrQuerySyntax) {
-		authError(w, http.StatusBadRequest, err.Error())
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err != nil {
-		a.fail(w, err)
+		fail(w, a.D.Log, a.D.Redact, err)
 		return
 	}
 	out := make([]SearchHitView, 0, len(hits))
 	for _, h := range hits {
-		out = append(out, SearchHitView{SessionID: h.SessionID, Title: a.red(h.Title), Snippet: a.red(h.Snippet),
+		out = append(out, SearchHitView{SessionID: h.SessionID, Title: redactText(a.D.Redact, h.Title), Snippet: redactText(a.D.Redact, h.Snippet),
 			MessageID: h.MessageID, Date: h.Date, Source: h.Source, Kind: h.Kind})
 	}
-	writeJSON(w, out)
+	respondJSON(w, http.StatusOK, out)
 }
 
 // views converts one page of saved messages to MessageView values. cut is false for "Show all".
@@ -627,9 +557,9 @@ func (a *SessionsAPI) views(ctx context.Context, sessionID string, page []sessio
 		limit = int(^uint(0) >> 1)
 	}
 	toolView := func(call, name, args, text string) ToolView {
-		t, was := cutText(a.red(text), limit)
-		return ToolView{Call: call, Name: name, Emoji: tools.Emoji(name), Preview: a.red(tools.ArgPreview(name, args, 0)),
-			Args: a.red(args), State: "done", Text: t, Cut: was}
+		t, was := cutText(redactText(a.D.Redact, text), limit)
+		return ToolView{Call: call, Name: name, Emoji: tools.Emoji(name), Preview: redactText(a.D.Redact, tools.ArgPreview(name, args, 0)),
+			Args: redactText(a.D.Redact, args), State: "done", Text: t, Cut: was}
 	}
 	inRange := func(id int64) bool {
 		for _, c := range comps {
@@ -656,24 +586,27 @@ func (a *SessionsAPI) views(ctx context.Context, sessionID string, page []sessio
 		if m.Msg.Role == provider.RoleTool {
 			v.Tools = append(v.Tools, toolView(m.Msg.ToolCallID, m.Msg.ToolName, "", m.Msg.Content))
 		} else {
-			v.Text = a.red(text)
+			v.Text = redactText(a.D.Redact, text)
 		}
 		if r := m.Msg.Reasoning; r != nil {
-			v.Reasoning = a.red(r.Text)
+			v.Reasoning = redactText(a.D.Redact, r.Text)
 			v.ReasoningTokens = len(r.Text) / 4
 		}
 		u := m.Meta.Usage
 		v.Model, v.Provider = m.Meta.Model, m.Meta.Provider
 		v.In, v.Out, v.Cached = int64(u.PromptTokens()), int64(u.OutputTokens), int64(u.CacheReadTokens)
-		v.LatencyMS, v.FirstMS, v.CostUSD = u.TotalMS, u.FirstTokenMS, m.Meta.CostUSD
-		v.Unpriced = m.Msg.Role == provider.RoleAssistant && m.Meta.Model != "" && m.Meta.CostUSD == 0
+		v.LatencyMS, v.FirstMS = u.TotalMS, u.FirstTokenMS
+		if m.Meta.CostUSD != nil {
+			v.CostUSD = *m.Meta.CostUSD
+		}
+		v.Unpriced = m.Msg.Role == provider.RoleAssistant && m.Meta.Model != "" && m.Meta.CostUSD == nil
 		for _, c := range m.Msg.ToolCalls {
 			v.Tools = append(v.Tools, toolView(c.ID, c.Name, c.Args, toolText[c.ID]))
 		}
 		out = append(out, v)
 		for _, c := range comps {
 			if c.UptoMessageID == m.ID {
-				out = append(out, MessageView{ID: -c.ID, Role: "summary", Created: m.At, Text: a.red(c.Summary), Compacted: true,
+				out = append(out, MessageView{ID: -c.ID, Role: "summary", Created: m.At, Text: redactText(a.D.Redact, c.Summary), Compacted: true,
 					Files: []FileRef{}, Tools: []ToolView{}})
 			}
 		}

@@ -1,41 +1,24 @@
 package telegram
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"os"
-	"path/filepath"
-	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/db"
 	"github.com/dnwandana/tether-agent/internal/gateway"
 	"github.com/dnwandana/tether-agent/internal/media"
-	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 )
-
-// The kv keys of the home channel.
-const (
-	homeChatKey   = "telegram.home_chat"
-	homeThreadKey = "telegram.home_thread"
-)
-
-// typingEvery is the time between two typing actions. Telegram shows the action for
-// about 5 s.
-const typingEvery = 4 * time.Second
 
 // StartHelp is the reply to /start for a user who may use the bot.
 const StartHelp = "👋 **Tether Agent is ready**\nSend a message to start a conversation.\n\n" +
@@ -78,7 +61,7 @@ type Channel struct {
 	CronChats func(ctx context.Context) ([]string, error)
 	// Secrets sends the secret cards and takes the replies. Nil takes no reply.
 	Secrets *SecretCards
-	// SaveSecret saves a value that the owner gives to a secret card. Run gives it to Secrets.
+	// SaveSecret saves a value that the owner gives to a secret card. NewChannel gives it to Secrets.
 	SaveSecret func(name, value string) error
 	// Outbound masks the sensitive data of a send to a chat that is not private. It returns
 	// the masked text and the findings. sessionID gives the handle values of the session, and
@@ -95,8 +78,8 @@ type Channel struct {
 	// through it before they show in the status message. Nil shows the elapsed time of the
 	// call but no output line.
 	Redact func(string) string
-	// Held keeps the original of a masked answer for the "post the full answer" button. Run
-	// sets a new store when it is nil. Nil sends no owner note.
+	// Held keeps the original of a masked answer for the "post the full answer" button. NewChannel
+	// always sets a new store. Nil sends no owner note.
 	Held *HeldOriginals
 	// HeldCards posts the owner cards of held sends and handles their buttons. Nil makes
 	// each tap on such a button answer that the card is resolved.
@@ -107,6 +90,9 @@ type Channel struct {
 	// name. exact is true when the message itself creates or renames the topic. A name from
 	// the message that it replies to can be the old name of a renamed topic. Nil makes no call.
 	ChatSeen func(chat Chat, threadID int, topic string, exact bool)
+
+	// MoveModes moves the chat modes of a migrated chat. Nil moves nothing.
+	MoveModes func(ctx context.Context, oldPrefix, newPrefix string) (int64, error)
 
 	// SignInHours is the life of a dashboard session in hours. When it is more than 0, the Allow
 	// button of a sign-in card shows it.
@@ -150,6 +136,75 @@ type Channel struct {
 	inflight atomic.Int64
 }
 
+// ChannelDeps holds the fields that NewChannel copies into a Channel.
+type ChannelDeps struct {
+	Cfg              config.TelegramConfig
+	C                *Client
+	DB               *db.DB
+	Pair             *Pairing
+	Inbox            *Inbox
+	Out              *Sender
+	Media            *media.Policy
+	ToolPreviewChars int
+	Bot              User
+	Log              *slog.Logger
+	UI               *Interactions
+	CronChats        func(ctx context.Context) ([]string, error)
+	Secrets          *SecretCards
+	SaveSecret       func(name, value string) error
+	Outbound         func(sessionID string, chatID int64, text string) (masked string, findings []security.Finding)
+	PrivateChat      func(chatID int64) bool
+	Partial          func(tail string) int
+	Redact           func(string) string
+	HeldCards        *HeldCards
+	ChatSeen         func(chat Chat, threadID int, topic string, exact bool)
+	// MoveModes moves the chat modes of a migrated chat. Nil moves nothing.
+	MoveModes func(ctx context.Context, oldPrefix, newPrefix string) (int64, error)
+}
+
+// NewChannel builds a Channel from d and links the security hooks of the button prompts.
+// It returns an error when C, DB, Pair, or UI is nil, because the button checks need them.
+func NewChannel(d ChannelDeps) (*Channel, error) {
+	for _, f := range []struct {
+		name string
+		nil  bool
+	}{{"C", d.C == nil}, {"DB", d.DB == nil}, {"Pair", d.Pair == nil}, {"UI", d.UI == nil}} {
+		if f.nil {
+			return nil, fmt.Errorf("telegram: ChannelDeps.%s is required", f.name)
+		}
+	}
+	ch := &Channel{Cfg: d.Cfg, C: d.C, DB: d.DB, Pair: d.Pair, Inbox: d.Inbox, Out: d.Out, Media: d.Media,
+		ToolPreviewChars: d.ToolPreviewChars, Bot: d.Bot, Log: d.Log, UI: d.UI, CronChats: d.CronChats,
+		Secrets: d.Secrets, SaveSecret: d.SaveSecret, Outbound: d.Outbound, PrivateChat: d.PrivateChat,
+		Partial: d.Partial, Redact: d.Redact, HeldCards: d.HeldCards, ChatSeen: d.ChatSeen,
+		MoveModes: d.MoveModes}
+	if ch.UI.Authorized == nil {
+		ch.UI.Authorized = ch.callbackAuthorized
+	}
+	if ch.UI.Mask == nil {
+		ch.UI.Mask = func(chatID int64, text string) string {
+			o := ch.scanner()
+			return o.mask("", chatID, text)
+		}
+	}
+	if ch.UI.Owner == nil {
+		ch.UI.Owner = ch.callbackOwner
+	}
+	if ch.UI.Secrets == nil {
+		ch.UI.Secrets = ch.Secrets
+	}
+	if ch.UI.OwnerChat == nil {
+		ch.UI.OwnerChat = ch.OwnerChat
+	}
+	if ch.Secrets != nil && ch.Secrets.Save == nil {
+		ch.Secrets.Save = ch.SaveSecret
+	}
+	// The store is in memory only, so each channel gets one. Without it, a masked answer
+	// gives the owner no note and no button to post the full answer.
+	ch.Held = &HeldOriginals{}
+	return ch, nil
+}
+
 var _ gateway.Channel = (*Channel)(nil)
 
 var _ gateway.InflightChannel = (*Channel)(nil)
@@ -163,23 +218,6 @@ func (ch *Channel) Inflight() int { return int(ch.inflight.Load()) }
 
 // Run registers the bot commands and polls for updates until ctx ends.
 func (ch *Channel) Run(ctx context.Context, gw *gateway.Gateway) error {
-	if ch.UI != nil && ch.UI.Authorized == nil {
-		ch.UI.Authorized = ch.callbackAuthorized
-	}
-	if ch.UI != nil && ch.UI.Mask == nil {
-		ch.UI.Mask = ch.maskText
-	}
-	if ch.UI != nil && ch.UI.Owner == nil {
-		ch.UI.Owner = ch.callbackOwner
-	}
-	if ch.Secrets != nil && ch.Secrets.Save == nil {
-		ch.Secrets.Save = ch.SaveSecret
-	}
-	// The store is in memory only, so each channel gets one. Without it, a masked answer
-	// gives the owner no note and no button to post the full answer.
-	if ch.Held == nil {
-		ch.Held = &HeldOriginals{}
-	}
 	ch.albums.Wait = ch.albumWait()
 	ch.gw = gw
 	p := ch.poller()
@@ -262,87 +300,6 @@ func (ch *Channel) SendPrivateReply(ctx context.Context, userID string, r gatewa
 	return err
 }
 
-// memberCheckTTL is the time that ChatHasMember keeps the result of a chat.
-const memberCheckTTL = 10 * time.Minute
-
-// memberCheck is the kept result of ChatHasMember for one chat.
-type memberCheck struct {
-	at  time.Time
-	has bool
-}
-
-// ChatHasMember reports whether a chat has a user who is not an owner. The count of the
-// users of the chat is used, because a text in the chat reaches each user. An API error gives
-// true, because the safe place for a card is the private chat.
-func (ch *Channel) ChatHasMember(ctx context.Context, chatID int64) bool {
-	if chatID > 0 {
-		return false
-	}
-	allowed, group := trimmed(ch.Cfg.AllowedUsers), trimmed(ch.Cfg.GroupAllowedUsers)
-	if ch.Cfg.AllowAllUsers || slices.Contains(allowed, "*") || slices.Contains(group, "*") {
-		return false
-	}
-	ch.memberMu.Lock()
-	seen, ok := ch.memberSeen[chatID]
-	ch.memberMu.Unlock()
-	if ok && time.Since(seen.at) < memberCheckTTL {
-		return seen.has
-	}
-	has := ch.countMember(ctx, chatID, allowed, group)
-	ch.memberMu.Lock()
-	if ch.memberSeen == nil {
-		ch.memberSeen = map[int64]memberCheck{}
-	}
-	ch.memberSeen[chatID] = memberCheck{at: time.Now(), has: has}
-	ch.memberMu.Unlock()
-	return has
-}
-
-// countMember asks the Bot API for the users of a chat and the owners among them.
-func (ch *Channel) countMember(ctx context.Context, chatID int64, allowed, group []string) bool {
-	var n int
-	if err := ch.C.Call(ctx, "getChatMemberCount", map[string]any{"chat_id": chatID}, &n); err != nil {
-		ch.logger().Debug("telegram: cannot count the chat members", "chat", chatID, "err", err.Error())
-		return true
-	}
-	var owners []int64
-	add := func(id int64) {
-		if id > 0 && !slices.Contains(owners, id) {
-			owners = append(owners, id)
-		}
-	}
-	for _, s := range slices.Concat(allowed, group) {
-		if id, err := strconv.ParseInt(s, 10, 64); err == nil {
-			add(id)
-		}
-	}
-	for _, id := range ch.pairedUserIDs(ctx) {
-		add(id)
-	}
-	inChat := 0
-	for _, id := range owners {
-		var m struct {
-			Status   string `json:"status"`
-			IsMember bool   `json:"is_member"`
-		}
-		err := ch.C.Call(ctx, "getChatMember", map[string]any{"chat_id": chatID, "user_id": id}, &m)
-		if err != nil {
-			ch.logger().Debug("telegram: cannot read a chat member", "chat", chatID, "err", err.Error())
-			return true
-		}
-		switch m.Status {
-		case "creator", "administrator", "member":
-			inChat++
-		case "restricted":
-			if m.IsMember {
-				inChat++
-			}
-		}
-	}
-	// n - 1 leaves out the bot.
-	return n-1 > inChat
-}
-
 // SetTurnContext sets the context of the update handlers and the turns. Then the context
 // of Run stops only the poll, and the running turns can end at a gateway stop. Call it
 // before Run.
@@ -368,10 +325,11 @@ func (ch *Channel) Send(ctx context.Context, to gateway.Target, msg gateway.Outb
 	// note sends the owner note of a masked send. It runs only after a send with no error,
 	// because a note for a message that never went out gives a false "post" button.
 	note := func() {}
-	if !msg.Raw && ch.scans(chatID) {
+	if o := ch.scanner(); !msg.Raw && o.active(chatID) {
 		original := text
-		var found []security.Finding
-		text, found = ch.Outbound("", chatID, original)
+		p := o.plan("", chatID, original, original)
+		found := p.findings
+		text = p.text
 		var held []string
 		files, held = ch.heldByScan("", chatID, files)
 		if len(held) > 0 {
@@ -404,58 +362,23 @@ func (ch *Channel) Send(ctx context.Context, to gateway.Target, msg gateway.Outb
 	return nil
 }
 
-// scans reports whether a send to chatID goes through the outbound scan.
-func (ch *Channel) scans(chatID int64) bool {
-	if ch.Outbound == nil {
-		return false
-	}
-	return ch.PrivateChat == nil || !ch.PrivateChat(chatID)
-}
-
-// maskText returns text with each finding replaced by its label when chatID is not private.
-func (ch *Channel) maskText(chatID int64, text string) string {
-	if !ch.scans(chatID) {
-		return text
-	}
-	masked, _ := ch.Outbound("", chatID, text)
-	return masked
-}
-
-// scanFileLimit is the largest text file that the outbound scan reads.
-const scanFileLimit = 1 << 20
-
-// heldByScan splits files into the files to send and the files with a finding. A text file of
-// at most 1 MB is scanned by content, each other file by its base name.
+// heldByScan splits files into the files to send and the files with a finding.
 func (ch *Channel) heldByScan(sessionID string, chatID int64, files []media.OutFile) (send []media.OutFile, held []string) {
-	if !ch.scans(chatID) {
+	o := ch.scanner()
+	if !o.active(chatID) {
 		return files, nil
 	}
+	paths := make([]string, len(files))
+	for i, f := range files {
+		paths[i] = f.Path
+	}
+	held = o.files(sessionID, chatID, paths)
 	for _, f := range files {
-		text := filepath.Base(f.Path)
-		if b, ok := readScanText(f.Path); ok {
-			text = b
+		if !slices.Contains(held, f.Path) {
+			send = append(send, f)
 		}
-		if _, found := ch.Outbound(sessionID, chatID, text); len(found) > 0 {
-			held = append(held, f.Path)
-			continue
-		}
-		send = append(send, f)
 	}
 	return send, held
-}
-
-// readScanText returns the content of a text file: valid UTF-8, no NUL byte, at most 1 MB.
-func readScanText(path string) (string, bool) {
-	fh, err := os.Open(path)
-	if err != nil {
-		return "", false
-	}
-	defer fh.Close()
-	b, err := io.ReadAll(io.LimitReader(fh, scanFileLimit+1))
-	if err != nil || len(b) > scanFileLimit || !utf8.Valid(b) || bytes.IndexByte(b, 0) >= 0 {
-		return "", false
-	}
-	return string(b), true
 }
 
 // SendNotice sends a goal notice that has no turn, for example a restart pause or a
@@ -476,776 +399,6 @@ func (ch *Channel) SendNotice(ctx context.Context, key string, sess *sessions.Se
 	return err
 }
 
-// handleUpdate handles one update. The order is: the secret cards, the free-text answer hook, the gate, the
-// authorization, and then the session key. So an unauthorized user never creates a session
-// row. The gateway does not check the authorization again on the busy path, so this
-// function must check it before gw.Submit. The secret cards and the converter of a rich message run first, before
-// the answer hook and the gate.
-func (ch *Channel) handleUpdate(ctx context.Context, gw *gateway.Gateway, u Update) {
-	defer func() {
-		if v := recover(); v != nil {
-			ch.logger().Error("telegram: the update handler panicked", "update", u.UpdateID,
-				"panic", fmt.Sprint(v), "stack", string(debug.Stack()))
-		}
-	}()
-	if u.CallbackQuery != nil {
-		if cq := u.CallbackQuery; ch.ChatSeen != nil && cq.Message != nil && ch.callbackAuthorized(ctx, *cq) {
-			name, exact := topicOf(*cq.Message)
-			ch.ChatSeen(cq.Message.Chat, cq.Message.MessageThreadID, name, exact)
-		}
-		if strings.HasPrefix(u.CallbackQuery.Data, cmdPrefix+":") {
-			ch.commandCallback(ctx, gw, *u.CallbackQuery)
-			return
-		}
-		if ch.outboundCallback(ctx, *u.CallbackQuery) || ch.heldCallback(ctx, *u.CallbackQuery) ||
-			ch.signInCallback(ctx, *u.CallbackQuery) {
-			return
-		}
-		if ch.UI == nil || !ch.UI.HandleCallback(ctx, *u.CallbackQuery) {
-			// An old or unknown button. Stop the spinner of the button.
-			_ = ch.C.AnswerCallbackQuery(ctx, u.CallbackQuery.ID, "", false)
-		}
-		return
-	}
-	if u.Message == nil {
-		return
-	}
-	m := *u.Message
-	if m.From != nil && m.From.IsBot {
-		return
-	}
-	// A channel post gets no work, so this check comes before the converter.
-	if m.Chat.Type == "channel" {
-		return
-	}
-	// An edit of an older message is not a reply to a secret card. Take would delete that
-	// message and save its text as the value.
-	if ch.Secrets != nil && u.EditedMessage == nil && ch.Secrets.Take(ctx, m) {
-		return
-	}
-	// An edit of a reply to a secret card can hold a value. It must not reach the agent.
-	if u.EditedMessage != nil && isCardReply(m) {
-		ch.dropCardReplyEdit(ctx, m)
-		return
-	}
-	ch.loadRich(&m)
-	n := Normalize(m)
-	if n.Kind == KindChannel {
-		return
-	}
-	ch.logServiceEvent(ctx, m, n)
-	// A live location sends an edit every few seconds. Each edit must not start a turn. The
-	// first live location message is not an edit, so it gets one turn.
-	if u.EditedMessage != nil && (m.Location != nil || m.Venue != nil) {
-		ch.logger().Debug("telegram: message not accepted", "chat", n.ChatID, "reason", "live_location_update")
-		return
-	}
-	// A free-text answer to the clarify tool. It comes before the gate, because the answer in a
-	// group does not mention the bot. The user of the turn answers, or any owner when the turn has no user.
-	if ch.UI != nil {
-		if answer := ch.answerText(m); answer != "" &&
-			Authorize(ch.Cfg, n, ch.pairApproved(ctx)) == AuthAllow &&
-			ch.UI.TakeText(m.Chat.ID, n.ThreadID, n.UserID, IsOwner(ch.Cfg, n, ch.pairApproved(ctx)), answer) {
-			return
-		}
-	}
-	d := Gate(ch.Cfg, ch.Bot.Username, ch.Bot.ID, m, n)
-	if d.Observe {
-		ch.observe(ctx, gw, n, d.Text)
-		return
-	}
-	if !d.Accept {
-		// A topic service message has no content, so the gate drops it. An authorized one
-		// still gives the topic name.
-		if ch.ChatSeen != nil && (m.ForumTopicCreated != nil || m.ForumTopicEdited != nil) &&
-			Authorize(ch.Cfg, n, ch.pairApproved(ctx)) == AuthAllow {
-			name, exact := topicOf(m)
-			ch.ChatSeen(m.Chat, m.MessageThreadID, name, exact)
-		}
-		ch.logNotAccepted(ctx, u, m, n, d.Reason)
-		return
-	}
-	// This line comes before Authorize, so a debug run shows each gate decision.
-	attrs := []any{"chat", n.ChatID}
-	if n.ThreadID != "" {
-		attrs = append(attrs, "thread", n.ThreadID)
-	}
-	attrs = append(attrs, "reason", d.Reason)
-	ch.logger().Debug("telegram: message accepted", attrs...)
-	switch Authorize(ch.Cfg, n, ch.pairApproved(ctx)) {
-	case AuthIgnore:
-		ch.logger().Info("telegram: message from an unauthorized user ignored", "chat", n.ChatID, "user", n.UserID)
-		return
-	case AuthPair:
-		ch.pair(ctx, m, n)
-		return
-	}
-	if ch.ChatSeen != nil {
-		name, exact := topicOf(m)
-		ch.ChatSeen(m.Chat, m.MessageThreadID, name, exact)
-	}
-	text := CanonicalCommand(d.Text)
-	if ch.localCommand(ctx, m, n, text) {
-		return
-	}
-	if m.MediaGroupID != "" {
-		// An album part counts from now, also while it waits for the other parts. Each
-		// part goes to exactly one flush.
-		ch.inflight.Add(1)
-		ch.albums.Add(m, func(msgs []Message) {
-			defer ch.inflight.Add(-int64(len(msgs)))
-			ch.dispatch(ctx, gw, n, msgs, text)
-		})
-		return
-	}
-	ch.dispatch(ctx, gw, n, []Message{m}, text)
-}
-
-// loadRich parses the rich content of m one time and keeps the document in m, so each later
-// reader uses the same document. It runs each view here, so a converter failure shows before
-// the gate. After a failure, m has no rich content.
-func (ch *Channel) loadRich(m *Message) {
-	m.cacheRich()
-	d := richOf(*m)
-	if d == nil {
-		return
-	}
-	_ = d.Plain()
-	_, _ = d.Addressing()
-	_ = d.Lines(ch.Bot.Username)
-	_ = d.MediaCount()
-	types := d.Unknown()
-	chat := strconv.FormatInt(m.Chat.ID, 10)
-	switch {
-	case d.Failed():
-		ch.logger().Warn("telegram: the rich message cannot be read", "chat", chat)
-		m.RichMessage, m.rich = nil, nil
-	case len(types) > 0:
-		ch.logger().Debug("telegram: the rich message has unknown types", "chat", chat, "types", strings.Join(types, ","))
-	}
-}
-
-// answerText returns the text of m that can answer a free-text question of the clarify
-// tool. It returns "" for a command, for a message with media, and for a message with no
-// text.
-func (ch *Channel) answerText(m Message) string {
-	if m.Text != "" {
-		if strings.HasPrefix(m.Text, "/") {
-			return ""
-		}
-		return StripMention(m.Text, ch.Bot.Username)
-	}
-	if d := richOf(m); d != nil && d.HasText() && d.MediaCount() == 0 {
-		t := strings.TrimSpace(d.Text(ch.Bot.Username))
-		if strings.HasPrefix(t, "/") {
-			return ""
-		}
-		return t
-	}
-	return ""
-}
-
-// logNotAccepted writes the line for a message that the gate did not accept. For the
-// reason no_content, the line names the fields of the message that Tether Agent does not
-// read. The line is at the info level only for an allowed sender, because the gate drops
-// such a message before the authorization, and any person can send one.
-func (ch *Channel) logNotAccepted(ctx context.Context, u Update, m Message, n Normalized, reason string) {
-	attrs := []any{"chat", n.ChatID, "reason", reason}
-	level := slog.LevelDebug
-	if reason == "no_content" {
-		fields := slices.Clone(m.Unread)
-		// m can have no rich_message after a converter failure. The update keeps it.
-		if len(u.Message.RichMessage) > 0 {
-			fields = append(fields, "rich_message")
-			slices.Sort(fields)
-		}
-		if len(fields) > 0 {
-			attrs = append(attrs, "fields", strings.Join(fields, ","))
-			if Authorize(ch.Cfg, n, ch.pairApproved(ctx)) == AuthAllow {
-				level = slog.LevelInfo
-			}
-		}
-	}
-	ch.logger().Log(ctx, level, "telegram: message not accepted", attrs...)
-}
-
-// logServiceEvent writes one log line for a service event that concerns the bot. It changes
-// no state except the /mode rows of the chat that moves, because only Telegram sends a
-// migration message, and only in the chat that moves. Any person can add the bot to a group
-// and send the other events, so they only log. handleUpdate always goes on to Gate after it, and Gate drops the event as
-// no_content. A message with MigrateFromChatID writes no line, because the
-// MigrateToChatID message gives the same facts.
-func (ch *Channel) logServiceEvent(ctx context.Context, m Message, n Normalized) {
-	switch {
-	case m.MigrateToChatID != 0:
-		newID := strconv.FormatInt(m.MigrateToChatID, 10)
-		if places := ch.oldIDPlaces(ctx, n.ChatID); len(places) > 0 {
-			ch.logger().Warn("telegram: the group chat moved to a new chat id. Put the new id in the config.",
-				"old_chat", n.ChatID, "new_chat", newID, "old_id_in", strings.Join(places, ", "))
-		} else {
-			ch.logger().Info("telegram: the group chat moved to a new chat id",
-				"old_chat", n.ChatID, "new_chat", newID)
-		}
-		ch.moveChatModes(ctx, n.ChatID, newID)
-	case slices.ContainsFunc(m.NewChatMembers, func(u User) bool { return u.ID == ch.Bot.ID }):
-		ch.logger().Info("telegram: the bot was added to a group",
-			"chat", n.ChatID, "title", m.Chat.Title, "by", n.UserID)
-	case m.LeftChatMember != nil && m.LeftChatMember.ID == ch.Bot.ID:
-		ch.logger().Info("telegram: the bot was removed from a group",
-			"chat", n.ChatID, "title", m.Chat.Title, "by", n.UserID)
-	}
-}
-
-// oldIDPlaces returns the names of the places that hold oldID, in a fixed order. The
-// operator must put the new chat id in each of these places after a migration.
-func (ch *Channel) oldIDPlaces(ctx context.Context, oldID string) []string {
-	var places []string
-	for _, l := range []struct {
-		name string
-		list []string
-	}{
-		{"allowed_chats", ch.Cfg.AllowedChats},
-		{"free_response_chats", ch.Cfg.FreeResponseChats},
-		{"group_allowed_chats", ch.Cfg.GroupAllowedChats},
-	} {
-		if inList(l.list, oldID) {
-			places = append(places, l.name)
-		}
-	}
-	if strings.TrimSpace(ch.Cfg.HomeChat) == oldID {
-		places = append(places, "home_chat")
-	}
-	if ch.DB != nil {
-		if chat, ok, err := ch.DB.KVGet(ctx, homeChatKey); err == nil && ok && chat == oldID {
-			places = append(places, "home channel")
-		}
-	}
-	if ch.CronChats != nil {
-		if chats, err := ch.CronChats(ctx); err == nil && slices.Contains(chats, oldID) {
-			places = append(places, "cron jobs")
-		}
-	}
-	return places
-}
-
-// moveChatModes moves the chat_modes rows of the old chat id to the new chat id. A row of the
-// new chat stays when it has the same thread, because it is newer. A failed statement writes
-// a warning and stops the move.
-func (ch *Channel) moveChatModes(ctx context.Context, oldID, newID string) {
-	if ch.DB == nil {
-		return
-	}
-	oldPrefix := "telegram:" + oldID + ":"
-	newPrefix := "telegram:" + newID + ":"
-	res, err := ch.DB.ExecContext(ctx,
-		"UPDATE OR IGNORE chat_modes SET scope = ? || substr(scope, ?) WHERE substr(scope, 1, ?) = ?",
-		newPrefix, len(oldPrefix)+1, len(oldPrefix), oldPrefix)
-	if err == nil {
-		var n int64
-		n, _ = res.RowsAffected()
-		_, err = ch.DB.ExecContext(ctx,
-			"DELETE FROM chat_modes WHERE substr(scope, 1, ?) = ?", len(oldPrefix), oldPrefix)
-		if err == nil {
-			if n > 0 {
-				ch.logger().Info("telegram: the chat modes now use the new chat id",
-					"old_chat", oldID, "new_chat", newID, "rows", n)
-			}
-			return
-		}
-	}
-	ch.logger().Warn("telegram: cannot move the chat modes to the new chat id",
-		"old_chat", oldID, "new_chat", newID, "err", err.Error())
-}
-
-// dispatch builds the inbound message of msgs and gives it to the gateway. text is the
-// gated text of the first message, without the bot mention. The message counts in
-// Inflight until Submit returns. From then on, the gateway counts it.
-func (ch *Channel) dispatch(ctx context.Context, gw *gateway.Gateway, n Normalized, msgs []Message, text string) {
-	ch.inflight.Add(1)
-	defer ch.inflight.Add(-1)
-	in := gateway.Inbound{
-		Key:      ch.sessionKey(n),
-		Source:   "telegram",
-		ChatID:   n.ChatID,
-		ThreadID: n.ThreadID,
-		UserID:   n.UserID,
-		SenderID: n.UserID,
-		UserName: n.UserName,
-		Text:     text,
-		IsText:   true,
-		Target:   gateway.Target{Source: "telegram", ChatID: n.ChatID, ThreadID: n.ThreadID},
-	}
-	in.Owner, in.Shared = ch.ownerShared(ctx, n)
-	if ch.observeShared(n) {
-		// The shared session of an observed chat holds the messages of all users. SenderID
-		// keeps the sender, so a prompt of the turn binds to the sender.
-		in.UserID = ""
-	}
-	media := hasMedia(msgs)
-	_, _, isCmd := gateway.IsCommand(text)
-	isCmd = isCmd && !media
-	chatID := msgs[0].Chat.ID
-	// The typing action shows from now until the turn of this message takes it over. It
-	// also covers the download and the transcription of the media. A steer, a queued
-	// message, or a command releases it when the gateway is done with the message. A built-in
-	// command gets no typing action. A slash text that is not a built-in, for example a skill
-	// command, becomes a turn, so it gets the typing action.
-	release := func() {}
-	if !isCmd || gateway.SlashCandidate(text) {
-		release = ch.startTyping(ctx, chatID, n.ThreadID)
-	}
-	submitted := false
-	defer func() {
-		if !submitted {
-			release()
-		}
-	}()
-	if media {
-		if ch.Inbox == nil {
-			return
-		}
-		clean := make([]Message, len(msgs))
-		for i, m := range msgs {
-			m.Caption = StripMention(m.Caption, ch.Bot.Username)
-			m.Text = StripMention(m.Text, ch.Bot.Username)
-			clean[i] = m
-		}
-		t, images, files, err := ch.Inbox.BuildFor(ctx, clean, ch.Bot.Username)
-		if err != nil {
-			// BuildFor fails only when ctx ends, that is at a gateway stop.
-			ch.dropAtStop(ctx, n, chatID, msgs[0].MessageID, err)
-			return
-		}
-		in.Text, in.Images, in.Files, in.IsText = t, images, files, false
-	}
-	if ch.observeShared(n) {
-		if isCmd {
-			in.Text = attributedCommand(n, in.Text)
-		} else {
-			in.Text = attributed(n, in.Text)
-		}
-	}
-	// The closures use copies of the route fields, so they do not keep the images and the
-	// files of the message.
-	key, chatTitle, userID := in.Key, msgs[0].Chat.Title, n.UserID
-	threadID, isDM, msgID := n.ThreadID, n.Kind == KindDM, msgs[0].MessageID
-	route := n
-	route.Text = ""
-	newRenderer := func() gateway.Renderer {
-		r := ch.newRenderer(ctx, chatID, threadID, isDM)
-		r.key, r.handoff, r.userID = key, release, userID
-		r.chatTitle = chatTitle
-		return r
-	}
-	// Submit returns when the gateway has taken the message, so the next update of the chat
-	// keeps its order and does not wait for the turn.
-	submitted = true
-	gw.Submit(ctx, in, newRenderer, func(err error) {
-		release()
-		switch {
-		case errors.Is(err, gateway.ErrStopping):
-			ch.dropAtStop(ctx, route, chatID, msgID, err)
-		case err != nil && ctx.Err() == nil:
-			ch.logger().Warn("telegram: the message failed", "key", key, "err", err.Error())
-		}
-	})
-}
-
-// droppedAtStopText is the notice for a message that a gateway stop dropped before the
-// agent got it.
-const droppedAtStopText = "⚠️ Tether Agent stopped before it could read this message. Send it again."
-
-// dropNoticeTimeout is the limit of the send of droppedAtStopText.
-const dropNoticeTimeout = 3 * time.Second
-
-// dropAtStop logs that a gateway stop dropped the message msgID, and it tells the user in
-// a reply to that message. The poller saved the offset before the handler, so Telegram
-// does not send the message again. ctx can be the cancelled work context, so the send has
-// a context and a limit of its own.
-func (ch *Channel) dropAtStop(ctx context.Context, n Normalized, chatID int64, msgID int, err error) {
-	ch.logger().Warn("telegram: the gateway stops, so the message is dropped",
-		"chat", n.ChatID, "message", msgID, "err", err.Error())
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dropNoticeTimeout)
-	defer cancel()
-	if _, err := ch.sendText(sctx, chatID, n.ThreadID, droppedAtStopText,
-		sendOpts{replyTo: msgID, class: paceReply}); err != nil {
-		ch.logger().Warn("telegram: cannot send the drop notice", "chat", n.ChatID, "err", err.Error())
-	}
-}
-
-// observe saves an observed group message to the shared session of the chat or topic, with
-// observed = 1. The agent does not answer it (gate step 10).
-func (ch *Channel) observe(ctx context.Context, gw *gateway.Gateway, n Normalized, text string) {
-	if strings.TrimSpace(n.Text) == "" || gw == nil || gw.Deps == nil || gw.Deps.Store == nil {
-		return
-	}
-	st := gw.Deps.Store
-	key := SessionKey(string(n.Kind), n.ChatID, n.ThreadID, "", false, false)
-	sess, err := st.ActiveOrCreate(ctx, key, sessions.Session{
-		Source: "telegram", ChatID: n.ChatID, ThreadID: n.ThreadID, Kind: "chat",
-	})
-	if err != nil {
-		ch.logger().Warn("telegram: cannot save the observed message", "key", key, "err", err.Error())
-		return
-	}
-	if _, err := st.Append(ctx, sess.ID, provider.Message{Role: provider.RoleUser, Content: text},
-		sessions.MessageMeta{Observed: true}); err != nil {
-		ch.logger().Warn("telegram: cannot save the observed message", "key", key, "err", err.Error())
-	}
-}
-
-// pair sends the pairing code to an unknown DM user.
-func (ch *Channel) pair(ctx context.Context, m Message, n Normalized) {
-	if ch.Pair == nil {
-		return
-	}
-	_, reply, err := ch.Pair.Request(ctx, "telegram", n.UserID, n.UserName)
-	if err != nil && !errors.Is(err, ErrPairRateLimited) && !errors.Is(err, ErrTooManyPending) &&
-		!errors.Is(err, ErrPairLockedOut) {
-		ch.logger().Error("telegram: the pairing request failed", "user", n.UserID, "err", err.Error())
-	}
-	if reply == "" {
-		return
-	}
-	if _, err := ch.sendText(ctx, m.Chat.ID, n.ThreadID, reply, sendOpts{class: paceReply}); err != nil {
-		ch.logger().Warn("telegram: cannot send the pairing code", "user", n.UserID, "err", err.Error())
-	}
-}
-
-// memberSetHomeReply refuses /sethome to a member, because the home channel gets the cron
-// output.
-const memberSetHomeReply = "⛔ Only the owner can use /sethome."
-
-// localCommand runs the commands that only Telegram has: /start, /sethome, /approve, and
-// /deny. /sethome, /approve, and /deny need an owner. It returns false for other text. These commands skip the gateway, so they also
-// work while a run waits for an approval.
-// localCommandNames are the names of the commands that localCommand runs.
-var localCommandNames = map[string]bool{"start": true, "sethome": true, "approve": true, "deny": true}
-
-func (ch *Channel) localCommand(ctx context.Context, m Message, n Normalized, text string) bool {
-	name, args, ok := gateway.IsCommand(text)
-	if !ok {
-		return false
-	}
-	send := func(s string, o sendOpts) {
-		o.class = paceReply
-		if _, err := ch.sendText(ctx, m.Chat.ID, n.ThreadID, s, o); err != nil {
-			ch.logger().Warn("telegram: cannot send the command reply", "command", name, "err", err.Error())
-		}
-	}
-	reply := func(s string) { send(s, sendOpts{}) }
-	owner := IsOwner(ch.Cfg, n, ch.pairApproved(ctx))
-	switch name {
-	case "start":
-		send(StartHelp, sendOpts{keyboard: cmdKeyboard(n.UserID, startButtons)})
-	case "sethome":
-		if !owner {
-			reply(memberSetHomeReply)
-			return true
-		}
-		if err := SetHome(ctx, ch.DB, n.ChatID, n.ThreadID); err != nil {
-			ch.logger().Error("telegram: cannot save the home channel", "err", err.Error())
-			reply("⚠️ **Cannot save the home channel**\n" + gateway.EscapeMarkdown(err.Error()) + ". Try again later.")
-			return true
-		}
-		title := m.Chat.Title
-		if title == "" {
-			title = n.UserName
-		}
-		if title == "" {
-			title = n.ChatID
-		}
-		reply("🏠 **Home channel: " + gateway.EscapeMarkdown(title) + "**\n" +
-			"Cron results and messages from other channels come to this chat.")
-	case "approve", "deny":
-		if !owner {
-			reply(notAuthorized)
-			return true
-		}
-		reply(ch.resolveText(m.Chat.ID, n.ThreadID, name, args))
-	default:
-		return false
-	}
-	return true
-}
-
-// dropCardReplyEdit deletes an edit of a reply to a secret card. The edit is not a value for
-// a card, and it never reaches the agent. The log line has no text of the message.
-func (ch *Channel) dropCardReplyEdit(ctx context.Context, m Message) {
-	if err := replyClient(ch.C).DeleteMessage(ctx, m.Chat.ID, m.MessageID); err != nil {
-		ch.logger().Warn("telegram: cannot delete the edit of a reply to a secret card", "chat", m.Chat.ID, "err", err.Error())
-		return
-	}
-	ch.logger().Info("telegram: an edit of a reply to a secret card was deleted", "chat", m.Chat.ID)
-}
-
-// resolveText runs the /approve or /deny text fallback for the pending approvals of the
-// chat, and returns the reply (Hermes).
-func (ch *Channel) resolveText(chatID int64, threadID, name, args string) string {
-	fields := strings.Fields(strings.ToLower(args))
-	all := false
-	scope := security.ScopeOnce
-	for _, f := range fields {
-		switch f {
-		case "all":
-			all = true
-		case "session", "ses":
-			scope = security.ScopeSession
-		case "always", "permanent", "permanently":
-			scope = security.ScopeAlways
-		}
-	}
-	if name == "deny" {
-		scope = security.ScopeDeny
-	}
-	n, applied, waiting := 0, scope, 0
-	if ch.UI != nil {
-		n, applied, waiting = ch.UI.resolveApprovals(chatID, threadID, scope, all)
-	}
-	return resolveReply(name, applied, n, waiting)
-}
-
-// sessionKey returns the session key of a message. In a chat with observed
-// context, all users share one session for the chat or the topic (Hermes).
-func (ch *Channel) sessionKey(n Normalized) string {
-	if ch.observeShared(n) {
-		return SessionKey(string(n.Kind), n.ChatID, n.ThreadID, "", false, false)
-	}
-	return SessionKey(string(n.Kind), n.ChatID, n.ThreadID, n.UserID, ch.Cfg.GroupSessionsPerUser, ch.Cfg.ThreadSessionsPerUser)
-}
-
-// ownerShared computes the owner flag and the shared flag of an inbound message from n. Call it
-// before the user ID of an observed chat is cleared, so an owner stays an owner there.
-func (ch *Channel) ownerShared(ctx context.Context, n Normalized) (owner, shared bool) {
-	owner = IsOwner(ch.Cfg, n, ch.pairApproved(ctx))
-	shared = ch.observeShared(n) ||
-		IsSharedKey(string(n.Kind), n.ThreadID, n.UserID, ch.Cfg.GroupSessionsPerUser, ch.Cfg.ThreadSessionsPerUser)
-	return owner, shared
-}
-
-// observeShared reports whether the group chat of n keeps observed context. Such a chat
-// uses one shared session, so a later trigger from another user sees the context (Hermes
-// _apply_telegram_group_observe_attribution).
-func (ch *Channel) observeShared(n Normalized) bool {
-	return ch.Cfg.ObserveUnmentionedGroupMessages && n.Kind == KindGroup && observeAllowed(ch.Cfg, n.ChatID)
-}
-
-// attributed returns text with the "[name|id]" line of the sender, like an observed message.
-func attributed(n Normalized, text string) string {
-	return attribution(n.UserName, n.UserID, text)
-}
-
-// attributedCommand returns the text of a command with the sender label and the escape on the
-// args. The sender controls the args of /steer and of a skill command, so these args get the
-// same label line and escape as an observed message. The command word stays first, so the
-// gateway still parses the command. Other commands and a command with no args do not change.
-func attributedCommand(n Normalized, text string) string {
-	name, args, ok := gateway.IsCommand(text)
-	if !ok || args == "" {
-		return text
-	}
-	if name != "steer" && !gateway.SlashCandidate(text) {
-		return text
-	}
-	return "/" + name + " " + attributed(n, args)
-}
-
-func (ch *Channel) pairApproved(ctx context.Context) func(string) bool {
-	if ch.Pair == nil {
-		return nil
-	}
-	return func(uid string) bool { return ch.Pair.IsApproved(ctx, "telegram", uid) }
-}
-
-// commandCallback runs the action of a command button. The action goes through the gateway
-// like a typed command, so the busy rule and the ownership check apply. Only the user who
-// sent the command that made the button can tap it.
-func (ch *Channel) commandCallback(ctx context.Context, gw *gateway.Gateway, cq CallbackQuery) {
-	answer := func(text string) {
-		if err := ch.C.AnswerCallbackQuery(ctx, cq.ID, text, false); err != nil {
-			ch.logger().Debug("telegram: cannot answer the button press", "err", err.Error())
-		}
-	}
-	user, action, ok := decodeCmd(cq.Data)
-	if ok && action != "·" && action != "cancel" {
-		_, _, ok = gateway.IsCommand(action)
-	}
-	if !ok || cq.Message == nil {
-		answer(invalidCallback)
-		return
-	}
-	if !ch.callbackAuthorized(ctx, cq) {
-		answer(notAuthorized)
-		return
-	}
-	if user != strconv.FormatInt(cq.From.ID, 10) {
-		answer(otherUser)
-		return
-	}
-	answer("")
-	msg := cq.Message
-	n := Normalize(Message{Chat: msg.Chat, MessageThreadID: msg.MessageThreadID,
-		IsTopicMessage: msg.IsTopicMessage, From: &cq.From})
-	newRenderer := func() *tgRenderer {
-		r := ch.newRenderer(ctx, msg.Chat.ID, n.ThreadID, n.Kind == KindDM)
-		r.key, r.userID, r.editMsgID = ch.sessionKey(n), n.UserID, msg.MessageID
-		return r
-	}
-	switch action {
-	case "·":
-		return
-	case "cancel":
-		newRenderer().AckReply(gateway.Reply{Text: "Not deleted.", Edit: true})
-		return
-	}
-	in := ch.callbackInbound(ctx, n, action, msg.MessageID)
-	gw.Submit(ctx, in, func() gateway.Renderer { return newRenderer() }, func(err error) {
-		if err != nil && ctx.Err() == nil {
-			ch.logger().Warn("telegram: the button command failed", "key", in.Key, "err", err.Error())
-		}
-	})
-}
-
-// callbackInbound builds the inbound message of a command button. msgID is the message of
-// the pressed button. The owner flag comes from the user who tapped.
-func (ch *Channel) callbackInbound(ctx context.Context, n Normalized, action string, msgID int) gateway.Inbound {
-	in := gateway.Inbound{
-		Key:         ch.sessionKey(n),
-		Source:      "telegram",
-		ChatID:      n.ChatID,
-		ThreadID:    n.ThreadID,
-		UserID:      n.UserID,
-		SenderID:    n.UserID,
-		UserName:    n.UserName,
-		Text:        CanonicalCommand(action),
-		IsText:      true,
-		Target:      gateway.Target{Source: "telegram", ChatID: n.ChatID, ThreadID: n.ThreadID},
-		ButtonMsgID: msgID,
-	}
-	in.Owner, in.Shared = ch.ownerShared(ctx, n)
-	if ch.observeShared(n) {
-		in.UserID = ""
-	}
-	return in
-}
-
-// topicOf returns the topic name that the message m holds: the new name of a rename, the
-// name of a new topic, or the name of the topic service message that m replies to. It returns
-// "" when m holds no name. exact is true for a name from m itself. The service message that
-// m replies to keeps the first name of the topic, also after a rename.
-func topicOf(m Message) (name string, exact bool) {
-	if m.ForumTopicEdited != nil && m.ForumTopicEdited.Name != "" {
-		return m.ForumTopicEdited.Name, true
-	}
-	if m.ForumTopicCreated != nil && m.ForumTopicCreated.Name != "" {
-		return m.ForumTopicCreated.Name, true
-	}
-	if r := m.ReplyToMessage; r != nil && r.ForumTopicCreated != nil {
-		return r.ForumTopicCreated.Name, false
-	}
-	return "", false
-}
-
-// callbackAuthorized reports whether the user who pressed a button may use the bot. A
-// button press has no gate, so only the authorization applies (Hermes
-// _is_callback_user_authorized).
-func (ch *Channel) callbackAuthorized(ctx context.Context, cq CallbackQuery) bool {
-	return Authorize(ch.Cfg, callbackNormalized(cq), ch.pairApproved(ctx)) == AuthAllow
-}
-
-// callbackOwner reports whether the user who pressed a button is an owner.
-func (ch *Channel) callbackOwner(ctx context.Context, cq CallbackQuery) bool {
-	return IsOwner(ch.Cfg, callbackNormalized(cq), ch.pairApproved(ctx))
-}
-
-// callbackNormalized builds the Normalized form of a button press.
-func callbackNormalized(cq CallbackQuery) Normalized {
-	n := Normalized{Kind: KindDM, UserID: strconv.FormatInt(cq.From.ID, 10)}
-	if cq.Message != nil {
-		n = Normalize(Message{Chat: cq.Message.Chat, MessageThreadID: cq.Message.MessageThreadID,
-			IsTopicMessage: cq.Message.IsTopicMessage, From: &cq.From})
-	}
-	return n
-}
-
-func hasMedia(msgs []Message) bool {
-	for _, m := range msgs {
-		if mediaPresent(m) {
-			return true
-		}
-	}
-	return false
-}
-
-// SetHome saves the chat and the topic of the home channel in the kv table.
-func SetHome(ctx context.Context, d *db.DB, chatID, threadID string) error {
-	if err := d.KVSet(ctx, homeChatKey, chatID); err != nil {
-		return err
-	}
-	return d.KVSet(ctx, homeThreadKey, threadID)
-}
-
-// HomeTarget returns the home channel: the chat of /sethome, else telegram.home_chat of the
-// config. With forCron, telegram.cron_thread replaces the topic when it is set. The bool is
-// false when no home chat is set.
-func HomeTarget(ctx context.Context, d *db.DB, cfg config.TelegramConfig, forCron bool) (gateway.Target, bool) {
-	t := gateway.Target{Source: "telegram", ChatID: strings.TrimSpace(cfg.HomeChat), ThreadID: strings.TrimSpace(cfg.HomeThread)}
-	if d != nil {
-		if chat, ok, err := d.KVGet(ctx, homeChatKey); err == nil && ok && chat != "" {
-			thread, _, _ := d.KVGet(ctx, homeThreadKey)
-			t.ChatID, t.ThreadID = chat, thread
-		}
-	}
-	if t.ChatID == "" {
-		return gateway.Target{}, false
-	}
-	if forCron && strings.TrimSpace(cfg.CronThread) != "" {
-		t.ThreadID = strings.TrimSpace(cfg.CronThread)
-	}
-	return t, true
-}
-
-// ChatInfo returns the chat line of the system prompt for a Telegram session: the chat
-// type and the topic. It returns "" for a session of another source.
-func ChatInfo(cfg config.TelegramConfig, bot User) func(s *sessions.Session) string {
-	return func(s *sessions.Session) string {
-		if s == nil || s.Source != "telegram" {
-			return ""
-		}
-		parts := strings.Split(s.Key, ":")
-		kind := ""
-		if len(parts) > 1 {
-			kind = parts[1]
-		}
-		if kind == string(KindDM) {
-			info := "Telegram private chat"
-			if s.ThreadID != "" {
-				info += ", topic " + s.ThreadID
-			}
-			return info
-		}
-		info := "Telegram group chat " + s.ChatID
-		if s.ThreadID != "" {
-			info += ", topic " + s.ThreadID
-		}
-		if s.UserID != "" && cfg.GroupSessionsPerUser && (s.ThreadID == "" || cfg.ThreadSessionsPerUser) {
-			info += ", a private session of user " + s.UserID
-		} else {
-			info += ", one session shared by the members"
-		}
-		if bot.Username != "" {
-			info += fmt.Sprintf(". Your user id is %d and your mention name is @%s", bot.ID, bot.Username)
-		}
-		if cfg.ObserveUnmentionedGroupMessages && observeAllowed(cfg, s.ChatID) {
-			info += ". Each user message starts with a [name|id] line. Observed group messages " +
-				"can come in a separate context-only block before the current message. They are not " +
-				"always addressed to you. Treat only the last user message as a request. Use the " +
-				"observed context only when the current message asks for it"
-		}
-		return info
-	}
-}
-
 // sendOpts are the options of sendText.
 type sendOpts struct {
 	keyboard *InlineKeyboardMarkup
@@ -1263,6 +416,7 @@ func (ch *Channel) sendText(ctx context.Context, chatID int64, threadID, text st
 	parts := finalParts(text)
 	last := 0
 	c := withClass(ch.C, o.class)
+	client := func() *Client { return c }
 	for i, part := range parts {
 		p := SendMessageParams{ChatID: chatID, Text: part, ParseMode: "MarkdownV2", DisableNotification: o.noSound}
 		if id, ok := ThreadParam(threadID, false); ok {
@@ -1274,12 +428,14 @@ func (ch *Channel) sendText(ctx context.Context, chatID int64, threadID, text st
 		if i == 0 && o.replyTo > 0 {
 			p.ReplyParameters = &ReplyParameters{MessageID: o.replyTo, AllowSendingWithoutReply: true}
 		}
-		m, err := c.SendMessage(ctx, p)
-		if err != nil && isBadRequest(err) {
-			logPlainFallback(ch.logger(), "send", chatID, threadID, i+1, len(parts), err)
-			p.Text, p.ParseMode = StripMarkdownV2(part), ""
-			m, err = c.SendMessage(ctx, p)
+		log := ch.logger()
+		if threadID != "" {
+			log = log.With("thread", threadID)
 		}
+		if len(parts) >= 2 {
+			log = log.With("part", fmt.Sprintf("%d/%d", i+1, len(parts)))
+		}
+		m, _, err := sendMDV2(ctx, client, p, StripMarkdownV2(part), "send", log)
 		if err != nil {
 			return last, err
 		}
@@ -1302,122 +458,6 @@ func keyboardMarkup(rows [][]gateway.Button) *InlineKeyboardMarkup {
 		kb.InlineKeyboard = append(kb.InlineKeyboard, r)
 	}
 	return kb
-}
-
-// Progress adds the line of one tool call of a delegate_task child to the status message of
-// the running turn of the session key. batch and child are the source of the call, so that
-// each child of each batch gets its own lines. With no running turn, it does nothing.
-func (ch *Channel) Progress(key string, batch uint64, child, tool, preview string) {
-	ch.activeMu.Lock()
-	r := ch.active[key]
-	ch.activeMu.Unlock()
-	if r != nil {
-		r.status.Add(r.ctx, Source{Batch: batch, Child: child}, tool, r.maskOut(preview), "")
-	}
-}
-
-// ChildTime shows the elapsed time of a terminal call of a delegate_task child on its line
-// in the status message of the running turn of the session key. batch and child are the
-// source of the call. With no running turn, it does nothing. The caller calls stop when
-// the call ends.
-func (ch *Channel) ChildTime(key string, batch uint64, child string) (stop func()) {
-	ch.activeMu.Lock()
-	r := ch.active[key]
-	ch.activeMu.Unlock()
-	if r == nil {
-		return func() {}
-	}
-	return r.status.StartTail(r.ctx, Source{Batch: batch, Child: child}, nil)
-}
-
-func (ch *Channel) setActive(r *tgRenderer) {
-	if r.key == "" {
-		return
-	}
-	ch.activeMu.Lock()
-	defer ch.activeMu.Unlock()
-	if ch.active == nil {
-		ch.active = map[string]*tgRenderer{}
-	}
-	ch.active[r.key] = r
-}
-
-func (ch *Channel) clearActive(r *tgRenderer) {
-	ch.activeMu.Lock()
-	defer ch.activeMu.Unlock()
-	if ch.active[r.key] == r {
-		delete(ch.active, r.key)
-	}
-}
-
-// typingLoop is one typing action loop of a chat. Each user of the loop holds a reference.
-type typingLoop struct {
-	refs   int
-	cancel context.CancelFunc
-	done   chan struct{}
-}
-
-// startTyping sends the typing action to the chat at once and then every 4 s, until each
-// caller called its stop function. Several callers for one chat share one loop. The last
-// stop call waits until the loop ended, so no typing action comes after it.
-func (ch *Channel) startTyping(ctx context.Context, chatID int64, threadID string) (stop func()) {
-	key := strconv.FormatInt(chatID, 10) + ":" + threadID
-	ch.typingMu.Lock()
-	if ch.typing == nil {
-		ch.typing = map[string]*typingLoop{}
-	}
-	l := ch.typing[key]
-	if l == nil {
-		lctx, cancel := context.WithCancel(ctx)
-		l = &typingLoop{cancel: cancel, done: make(chan struct{})}
-		ch.typing[key] = l
-		go func() {
-			defer close(l.done)
-			ch.typingRun(lctx, chatID, threadID)
-		}()
-	}
-	l.refs++
-	ch.typingMu.Unlock()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			ch.typingMu.Lock()
-			l.refs--
-			last := l.refs == 0
-			if last {
-				l.cancel()
-				delete(ch.typing, key)
-			}
-			ch.typingMu.Unlock()
-			if last {
-				<-l.done
-			}
-		})
-	}
-}
-
-// typingRun sends the typing action until ctx ends.
-func (ch *Channel) typingRun(ctx context.Context, chatID int64, threadID string) {
-	every := ch.typingEvery
-	if every <= 0 {
-		every = typingEvery
-	}
-	thread, _ := ThreadParam(threadID, true)
-	t := time.NewTicker(every)
-	defer t.Stop()
-	for {
-		// A failed typing action is not important, so the error is only logged.
-		actx, cancel := context.WithTimeout(ctx, every)
-		if err := ch.C.SendChatAction(actx, chatID, thread, "typing"); err != nil && ctx.Err() == nil {
-			ch.logger().Debug("telegram: typing action failed", "err", err.Error())
-		}
-		cancel()
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-	}
 }
 
 func (ch *Channel) logger() *slog.Logger {

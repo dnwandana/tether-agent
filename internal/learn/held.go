@@ -61,7 +61,7 @@ const heldCols = `id, stamp, at, expires_at, op, source, session_id, session_key
 // empty state get defaults.
 func (h *Held) Add(ctx context.Context, w HeldWrite) (HeldWrite, error) {
 	if w.Stamp == "" {
-		w.Stamp = noticeStamp()
+		w.Stamp = memory.NewStamp()
 	}
 	if w.At.IsZero() {
 		w.At = h.now()
@@ -99,10 +99,7 @@ func (h *Held) Add(ctx context.Context, w HeldWrite) (HeldWrite, error) {
 	return h.Get(ctx, id)
 }
 
-// heldScanner is the shared part of sql.Row and sql.Rows.
-type heldScanner interface{ Scan(dest ...any) error }
-
-func heldScan(s heldScanner) (HeldWrite, error) {
+func heldScan(s rowScanner) (HeldWrite, error) {
 	var (
 		w                 HeldWrite
 		at, exp           int64

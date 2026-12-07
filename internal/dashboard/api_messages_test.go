@@ -71,9 +71,10 @@ func newUpHarness(t *testing.T, mut func(*UploadDeps)) *upHarness {
 		t.Fatal(err)
 	}
 	var prov provider.Provider = upProv{}
-	ag := &agent.Agent{Prov: prov, Providers: map[string]provider.Provider{"primary": prov},
+	raw := map[string]provider.Provider{"primary": prov}
+	ag := &agent.Agent{Chains: provider.NewSet(&cfg, raw),
 		Tools: tools.NewRegistry(), Store: st, Cfg: &cfg, SpillDir: t.TempDir(), MediaInbox: dir}
-	gw := &gateway.Gateway{Deps: &gateway.Deps{Cfg: &cfg, Store: st, Agent: ag, Providers: ag.Providers, Log: log},
+	gw := &gateway.Gateway{Deps: &gateway.Deps{Cfg: &cfg, Store: st, Agent: ag, Providers: raw, Log: log},
 		Channels: map[string]gateway.Channel{ChannelName: ch}, Log: log}
 	workCtx, stopWork := context.WithCancel(context.Background())
 	recvCtx, stopRecv := context.WithCancel(workCtx)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/agent"
+	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
@@ -44,7 +45,12 @@ func progressDeps(t *testing.T, newEnv func(*sessions.Session, string) *tools.En
 	}}
 	d := testDeps(t, fp)
 	d.Agent.Tools.Register(progressTool{})
-	d.NewEnv = newEnv
+	// A turn env with a mode scope needs a gate that gives the mode, else the call is refused.
+	d.NewEnv = func(s *sessions.Session, channel string) *tools.Env {
+		env := newEnv(s, channel)
+		env.Gate = tools.GateApprover{Gate: &security.Gate{}}
+		return env
+	}
 	sess, err := d.Store.Create(context.Background(), sessions.Session{Key: "cli:test", Source: "cli"})
 	if err != nil {
 		t.Fatal(err)
@@ -54,7 +60,7 @@ func progressDeps(t *testing.T, newEnv func(*sessions.Session, string) *tools.En
 
 func TestTurnSendsChildProgressToCLISink(t *testing.T) {
 	d, sess := progressDeps(t, func(s *sessions.Session, _ string) *tools.Env {
-		return &tools.Env{SessionID: s.ID, Values: map[string]any{}}
+		return &tools.Env{SessionID: s.ID}
 	})
 	var out bytes.Buffer
 	sink := &CLISink{W: &out}
@@ -71,7 +77,7 @@ func TestTurnSendsChildProgressToCLISink(t *testing.T) {
 func TestTurnKeepsChannelProgress(t *testing.T) {
 	var got []string
 	d, sess := progressDeps(t, func(s *sessions.Session, _ string) *tools.Env {
-		return &tools.Env{SessionID: s.ID, Values: map[string]any{}, Progress: func(_ uint64, child, _, _ string) { got = append(got, child) }}
+		return &tools.Env{SessionID: s.ID, Progress: func(_ uint64, child, _, _ string) { got = append(got, child) }}
 	})
 	var out bytes.Buffer
 	if _, err := d.Turn(context.Background(), sess, TurnInput{Text: "go", Channel: "cli", Sink: &CLISink{W: &out}, Owner: true}); err != nil {
@@ -194,7 +200,7 @@ func TestTurnReadOnlyHidesTools(t *testing.T) {
 		d.ModeOf = func(_ context.Context, scope string) string { scopes = append(scopes, scope); return mode }
 		var env *tools.Env
 		d.NewEnv = func(s *sessions.Session, _ string) *tools.Env {
-			env = &tools.Env{SessionID: s.ID, Values: map[string]any{}}
+			env = &tools.Env{SessionID: s.ID}
 			return env
 		}
 		var keys []agent.PromptKey
@@ -228,5 +234,19 @@ func TestTurnReadOnlyHidesTools(t *testing.T) {
 		if len(keys) != 1 || keys[0].Mode != mode {
 			t.Fatalf("mode %q: the prompt key holds the mode: %+v", mode, keys)
 		}
+	}
+}
+
+func TestDepsToolLineUsesPreviewChars(t *testing.T) {
+	cfg := config.Default()
+	cfg.Agent.ToolPreviewChars = 10
+	d := &Deps{Cfg: &cfg}
+	preview := strings.Repeat("x", 60)
+	if got, want := d.toolLine("terminal", preview), tools.ToolLine("all", "terminal", preview, "", 10); got != want {
+		t.Fatalf("%q, want %q", got, want)
+	}
+	var nilDeps *Deps
+	if got := nilDeps.toolLine("terminal", "ls"); got != `💻 terminal: "ls"` {
+		t.Fatalf("a nil Deps uses the default limit: %q", got)
 	}
 }

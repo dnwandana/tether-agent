@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/dnwandana/tether-agent/internal/skills"
+	"github.com/dnwandana/tether-agent/internal/textutil"
 )
 
 //go:embed base_prompt.md
@@ -233,9 +233,4 @@ func SecretNotes(bound map[string][]string) string {
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // capRunes cuts s to n runes.
-func capRunes(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
-		return s
-	}
-	return string([]rune(s)[:n])
-}
+func capRunes(s string, n int) string { return textutil.CutRunes(s, n) }

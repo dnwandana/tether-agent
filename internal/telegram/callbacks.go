@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dnwandana/tether-agent/internal/gateway"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/tools"
 )
@@ -43,17 +44,17 @@ const (
 type Interactions struct {
 	C   *Client
 	Log *slog.Logger
-	// Authorized reports whether the user of a button press may answer. Nil allows every
-	// user. Channel.Run sets it to the authorization check of the channel.
+	// Authorized reports whether the user of a button press may answer. Nil refuses each
+	// press. NewChannel sets it to the authorization check of the channel.
 	Authorized func(ctx context.Context, cq CallbackQuery) bool
 	// Owner reports whether the user of a button press is an owner. Nil refuses each
-	// approval tap. Channel.Run sets it to the owner check of the channel.
+	// approval tap. NewChannel sets it to the owner check of the channel.
 	Owner func(ctx context.Context, cq CallbackQuery) bool
 	// ApprovalTimeout is the time that the approval gate waits for an answer. The approval
 	// message shows it. Zero leaves out the line about the time.
 	ApprovalTimeout time.Duration
 	// Mask replaces the sensitive data of a question text and its choices. Nil shows them as
-	// they are. Channel.Run sets it to the scan of the channel.
+	// they are. NewChannel sets it to the scan of the channel.
 	Mask func(chatID int64, text string) string
 	// Secrets sends the secret cards. Nil refuses each AskSecret.
 	Secrets *SecretCards
@@ -223,42 +224,37 @@ func (it *Interactions) ask(ctx context.Context, chatID int64, threadID, userID 
 // approval or a question. It answers the callback query at once, so the button stops its
 // spinner. A press from another chat or from an unauthorized user changes nothing.
 func (it *Interactions) HandleCallback(ctx context.Context, cq CallbackQuery) bool {
-	kind, id, arg, ok := parseCallback(cq.Data)
+	t := newTap(ctx, it.C, it.logger(), nil, cq, it.Authorized, it.Owner)
+	return it.handleTap(ctx, t)
+}
+
+// handleTap does the work of HandleCallback for the tap t. It returns false when the data
+// is not of an approval or a question. A nil Authorized refuses the press.
+func (it *Interactions) handleTap(ctx context.Context, t *tap) bool {
+	kind, id, arg, ok := parseCallback(t.cq.Data)
 	if !ok || (kind != approvalPrefix && kind != askPrefix) {
 		return false
 	}
-	answerCB := func(text string) {
-		if err := it.C.AnswerCallbackQuery(ctx, cq.ID, text, false); err != nil {
-			it.logger().Debug("telegram: cannot answer the button press", "err", err.Error())
-		}
-	}
+	cq := t.cq
 	it.mu.Lock()
 	p := it.pending[id]
 	it.mu.Unlock()
 	if p == nil || p.kind != kind {
-		answerCB(resolvedText)
+		t.answer(resolvedText)
 		return true
 	}
 	if cq.Message == nil || cq.Message.Chat.ID != p.chatID {
-		it.logger().Warn("telegram: a button press from another chat was refused", "prompt", id)
-		answerCB(wrongChat)
+		t.log.Warn("telegram: a button press from another chat was refused", "prompt", id)
+		t.answer(wrongChat)
 		return true
 	}
-	if it.Authorized != nil && !it.Authorized(ctx, cq) {
-		it.logger().Warn("telegram: a button press from an unauthorized user was refused", "user", cq.From.ID)
-		answerCB(notAuthorized)
+	if !t.authorized() {
+		t.log.Warn("telegram: a button press from an unauthorized user was refused", "user", cq.From.ID)
+		t.answer(notAuthorized)
 		return true
-	}
-	isOwner := func() bool {
-		if it.Owner != nil && it.Owner(ctx, cq) {
-			return true
-		}
-		it.logger().Warn("telegram: a button press from a user that is not an owner was refused", "user", cq.From.ID)
-		answerCB(notAuthorized)
-		return false
 	}
 	if kind == approvalPrefix {
-		if !isOwner() {
+		if !t.requireOwner() {
 			return true
 		}
 		scope, ok := map[string]security.Scope{
@@ -267,34 +263,34 @@ func (it *Interactions) HandleCallback(ctx context.Context, cq CallbackQuery) bo
 			"r": security.ScopeRedacted,
 		}[arg]
 		if !ok {
-			answerCB(invalidCallback)
+			t.answer(invalidCallback)
 			return true
 		}
 		it.mu.Lock()
 		if scope == security.ScopeRedacted && !p.redacted {
 			it.mu.Unlock()
-			answerCB(invalidCallback)
+			t.answer(invalidCallback)
 			return true
 		}
 		applied := security.FitScope(scope, p.noAlways, p.noSession)
 		it.mu.Unlock()
 		// A pop-up shows plain text, so it gets the plain header. deliverLocked applies the
 		// same scope rule, so deliver gets the tapped scope.
-		answerCB(resultHeader(p.pin, applied, it.ApprovalTimeout).plain())
+		t.answer(resultHeader(p.pin, applied, it.ApprovalTimeout).plain())
 		if !it.deliver(id, promptReply{scope: scope}) {
-			it.logger().Info("telegram: the approval was answered already", "prompt", id)
+			t.log.Info("telegram: the approval was answered already", "prompt", id)
 		}
 		return true
 	}
 	if p.userID != "" {
 		if strconv.FormatInt(cq.From.ID, 10) != p.userID {
-			answerCB(otherUserQuestion)
+			t.answer(otherUserQuestion)
 			return true
 		}
-	} else if !isOwner() {
+	} else if !t.requireOwner() {
 		return true
 	}
-	it.askCallback(ctx, p, arg, answerCB)
+	it.askCallback(ctx, p, arg, t.answer)
 	return true
 }
 
@@ -484,19 +480,27 @@ func (it *Interactions) sendMDV2(ctx context.Context, p *prompt, mdv2, plain str
 		params.MessageThreadID = id
 	}
 	c := replyClient(it.C)
-	m, err := c.SendMessage(ctx, params)
-	if err != nil && isBadRequest(err) {
-		logPlainFallback(it.logger(), "prompt_send", p.chatID, p.threadID, 1, 1, err)
-		params.Text, params.ParseMode = cutUTF16(plain, maxMessageLen), ""
-		m, err = c.SendMessage(ctx, params)
-	}
+	cut := cutUTF16(plain, maxMessageLen)
+	m, fellBack, err := sendMDV2(ctx, func() *Client { return c }, params, cut, "prompt_send", it.promptLogger(p))
 	if err != nil {
 		return err
 	}
+	text, mode := mdv2, "MarkdownV2"
+	if fellBack {
+		text, mode = cut, ""
+	}
 	it.mu.Lock()
-	p.msgID, p.text, p.parseMode = m.MessageID, params.Text, params.ParseMode
+	p.msgID, p.text, p.parseMode = m.MessageID, text, mode
 	it.mu.Unlock()
 	return nil
+}
+
+// promptLogger returns the logger of the prompt p with its thread field.
+func (it *Interactions) promptLogger(p *prompt) *slog.Logger {
+	if p.threadID == "" {
+		return it.logger()
+	}
+	return it.logger().With("thread", p.threadID)
 }
 
 // editResult replaces the approval message with the result and removes its buttons. It
@@ -513,18 +517,13 @@ func (it *Interactions) editResult(ctx context.Context, p *prompt, h approvalHea
 	// The params have no ReplyMarkup, so the edit removes the buttons. The quote and the
 	// summary can have a link, so the preview stays off.
 	params := EditMessageTextParams{ChatID: p.chatID, MessageID: msgID, Text: full, ParseMode: "MarkdownV2", LinkPreviewOptions: noPreview}
-	_, err := it.C.EditMessageText(ctx, params)
-	if err != nil && isBadRequest(err) && !isNotModified(err) {
-		logPlainFallback(it.logger(), "prompt_edit", p.chatID, p.threadID, 1, 1, err)
-		params.Text = short
-		_, err = it.C.EditMessageText(ctx, params)
+	steps := []editStep{
+		{full, "MarkdownV2", "prompt_edit"},
+		{short, "MarkdownV2", "prompt_edit_short"},
+		{plain, "", "prompt_edit_plain"},
 	}
-	if err != nil && isBadRequest(err) && !isNotModified(err) {
-		logPlainFallback(it.logger(), "prompt_edit_short", p.chatID, p.threadID, 1, 1, err)
-		params.Text, params.ParseMode = plain, ""
-		_, err = it.C.EditMessageText(ctx, params)
-	}
-	if err != nil && !isNotModified(err) {
+	err := editMDV2(ctx, func() *Client { return it.C }, params, steps, it.promptLogger(p))
+	if err != nil {
 		it.logger().Info("telegram: cannot edit the prompt message", "err", err.Error())
 	}
 }
@@ -641,4 +640,174 @@ func resolveAnswered(name string, scope security.Scope, n int) string {
 		return h.markdown() + "\nThe agent continues."
 	}
 	return headerFor(scope, 0).markdown() + "\nThe agent continues."
+}
+
+// commandCallback runs the action of a command button. The action goes through the gateway
+// like a typed command, so the busy rule and the ownership check apply. Only the user who
+// sent the command that made the button can tap it.
+func (ch *Channel) commandCallback(ctx context.Context, t *tap) bool {
+	cq := t.cq
+	user, action, ok := decodeCmd(cq.Data)
+	if ok && action != "·" && action != "cancel" {
+		_, _, ok = gateway.IsCommand(action)
+	}
+	if !ok || cq.Message == nil {
+		t.answer(invalidCallback)
+		return true
+	}
+	if !t.authorized() {
+		t.answer(notAuthorized)
+		return true
+	}
+	if user != strconv.FormatInt(cq.From.ID, 10) {
+		t.answer(otherUser)
+		return true
+	}
+	t.answer("")
+	msg := cq.Message
+	n := Normalize(Message{Chat: msg.Chat, MessageThreadID: msg.MessageThreadID,
+		IsTopicMessage: msg.IsTopicMessage, From: &cq.From})
+	newRenderer := func() *tgRenderer {
+		r := ch.newRenderer(ctx, msg.Chat.ID, n.ThreadID, n.Kind == KindDM)
+		r.key, r.userID, r.editMsgID = ch.sessionKey(n), n.UserID, msg.MessageID
+		return r
+	}
+	switch action {
+	case "·":
+		return true
+	case "cancel":
+		newRenderer().AckReply(gateway.Reply{Text: "Not deleted.", Edit: true})
+		return true
+	}
+	in := ch.callbackInbound(t, n, action, msg.MessageID)
+	t.gw.Submit(ctx, in, func() gateway.Renderer { return newRenderer() }, func(err error) {
+		if err != nil && ctx.Err() == nil {
+			ch.logger().Warn("telegram: the button command failed", "key", in.Key, "err", err.Error())
+		}
+	})
+	return true
+}
+
+// tap is one button press. kind and rest are the two parts of the callback data before and
+// after its first ":". The checks of the user run at most one time for each tap.
+type tap struct {
+	cq         CallbackQuery
+	kind, rest string
+
+	ctx     context.Context
+	c       *Client
+	log     *slog.Logger
+	gw      *gateway.Gateway
+	authFn  func(ctx context.Context, cq CallbackQuery) bool
+	ownerFn func(ctx context.Context, cq CallbackQuery) bool
+
+	authDone, authVal   bool
+	ownerDone, ownerVal bool
+}
+
+// newTap builds the tap of cq. A data value with no ":" has an empty kind, so no route
+// takes it.
+func newTap(ctx context.Context, c *Client, log *slog.Logger, gw *gateway.Gateway, cq CallbackQuery,
+	authFn, ownerFn func(ctx context.Context, cq CallbackQuery) bool) *tap {
+	t := &tap{cq: cq, ctx: ctx, c: c, log: log, gw: gw, authFn: authFn, ownerFn: ownerFn}
+	if kind, rest, ok := strings.Cut(cq.Data, ":"); ok {
+		t.kind, t.rest = kind, rest
+	}
+	return t
+}
+
+// answer answers the callback query with text, so the button stops its spinner.
+func (t *tap) answer(text string) {
+	if err := t.c.AnswerCallbackQuery(t.ctx, t.cq.ID, text, false); err != nil {
+		t.log.Debug("telegram: cannot answer the button press", "err", err.Error())
+	}
+}
+
+// authorized reports whether the user of the press may use the bot. A nil check refuses.
+func (t *tap) authorized() bool {
+	if !t.authDone {
+		t.authDone = true
+		t.authVal = t.authFn != nil && t.authFn(t.ctx, t.cq)
+	}
+	return t.authVal
+}
+
+// owner reports whether the user of the press is an owner. A nil check refuses.
+func (t *tap) owner() bool {
+	if !t.ownerDone {
+		t.ownerDone = true
+		t.ownerVal = t.ownerFn != nil && t.ownerFn(t.ctx, t.cq)
+	}
+	return t.ownerVal
+}
+
+// requireOwner returns true for an owner. Else it answers notAuthorized and returns false.
+func (t *tap) requireOwner() bool {
+	if t.owner() {
+		return true
+	}
+	t.log.Warn("telegram: a button press from a user that is not an owner was refused", "user", t.cq.From.ID)
+	t.answer(notAuthorized)
+	return false
+}
+
+// callbackRoutes maps the prefix of the callback data to its handler. A handler returns
+// false when it takes no action on the data, and the caller then answers the press.
+func (ch *Channel) callbackRoutes() map[string]func(ctx context.Context, t *tap) bool {
+	ui := func(ctx context.Context, t *tap) bool { return ch.UI != nil && ch.UI.handleTap(ctx, t) }
+	return map[string]func(ctx context.Context, t *tap) bool{
+		originalPrefix: ch.outboundCallback,
+		heldPrefix:     ch.heldCallback,
+		signInPrefix:   ch.signInCallback,
+		approvalPrefix: ui,
+		askPrefix:      ui,
+		cmdPrefix:      ch.commandCallback,
+	}
+}
+
+// callbackInbound builds the inbound message of a command button. msgID is the message of
+// the pressed button. The owner flag comes from the tap, so the owner query runs at most one
+// time for a press.
+func (ch *Channel) callbackInbound(t *tap, n Normalized, action string, msgID int) gateway.Inbound {
+	in := gateway.Inbound{
+		Key:         ch.sessionKey(n),
+		Source:      "telegram",
+		ChatID:      n.ChatID,
+		ThreadID:    n.ThreadID,
+		UserID:      n.UserID,
+		SenderID:    n.UserID,
+		UserName:    n.UserName,
+		Text:        CanonicalCommand(action),
+		IsText:      true,
+		Target:      gateway.Target{Source: "telegram", ChatID: n.ChatID, ThreadID: n.ThreadID},
+		ButtonMsgID: msgID,
+	}
+	s := &sender{cfg: ch.Cfg, n: n, pair: ch.pairApproved(t.ctx), ownerFn: t.owner}
+	in.Owner, in.Shared = ch.ownerShared(s, n)
+	if ch.observeShared(n) {
+		in.UserID = ""
+	}
+	return in
+}
+
+// callbackAuthorized reports whether the user who pressed a button may use the bot. A
+// button press has no gate, so only the authorization applies (Hermes
+// _is_callback_user_authorized).
+func (ch *Channel) callbackAuthorized(ctx context.Context, cq CallbackQuery) bool {
+	return Authorize(ch.Cfg, callbackNormalized(cq), ch.pairApproved(ctx)) == AuthAllow
+}
+
+// callbackOwner reports whether the user who pressed a button is an owner.
+func (ch *Channel) callbackOwner(ctx context.Context, cq CallbackQuery) bool {
+	return IsOwner(ch.Cfg, callbackNormalized(cq), ch.pairApproved(ctx))
+}
+
+// callbackNormalized builds the Normalized form of a button press.
+func callbackNormalized(cq CallbackQuery) Normalized {
+	n := Normalized{Kind: KindDM, UserID: strconv.FormatInt(cq.From.ID, 10)}
+	if cq.Message != nil {
+		n = Normalize(Message{Chat: cq.Message.Chat, MessageThreadID: cq.Message.MessageThreadID,
+			IsTopicMessage: cq.Message.IsTopicMessage, From: &cq.From})
+	}
+	return n
 }

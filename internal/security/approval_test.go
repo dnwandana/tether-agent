@@ -687,8 +687,8 @@ func protectedGate(t *testing.T, mode string) *Gate {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Cleanup(func() { AddProtectedPathPatterns(nil) })
-	AddProtectedPathPatterns(ProtectedPaths(filepath.Join(home, ".tether"), home))
+	t.Cleanup(ResetPolicy)
+	UpdatePolicy(func(p *Policy) { p.ProtectedPaths = ProtectedPaths(filepath.Join(home, ".tether"), home) })
 	return newGate(t, mode, "deny")
 }
 

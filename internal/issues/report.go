@@ -11,6 +11,7 @@ import (
 
 	"github.com/dnwandana/tether-agent/internal/db"
 	"github.com/dnwandana/tether-agent/internal/sessions"
+	"github.com/dnwandana/tether-agent/internal/textutil"
 )
 
 const (
@@ -111,7 +112,7 @@ func Build(ctx context.Context, d *db.DB, days int, now time.Time) (Report, erro
 		sig := Signature(e.tool, e.content)
 		it, ok := bySig[sig]
 		if !ok {
-			it = &Item{Kind: e.tool, Text: cut(Normalize(headLine(e.content)), shownRunes), New: !old[sig]}
+			it = &Item{Kind: e.tool, Text: textutil.EllipsizeRunes(Normalize(headLine(e.content)), shownRunes), New: !old[sig]}
 			bySig[sig] = it
 			order = append(order, sig)
 		}
@@ -339,7 +340,7 @@ func readCosts(ctx context.Context, d *db.DB, start int64) ([]Item, error) {
 		if title == "" {
 			title = "New session"
 		}
-		text := fmt.Sprintf("session %q, $%.2f", cut(title, 40), a.max)
+		text := fmt.Sprintf("session %q, $%.2f", textutil.EllipsizeRunes(title, 40), a.max)
 		if a.maxChild > 0 {
 			text += " with subagents"
 		}
@@ -347,14 +348,6 @@ func readCosts(ctx context.Context, d *db.DB, start int64) ([]Item, error) {
 			Rank: levelCost * a.count, SessionID: id})
 	}
 	return out, nil
-}
-
-// cut returns s, or its first n-1 runes and "…" when s has more than n runes.
-func cut(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
-		return s
-	}
-	return string([]rune(s)[:n-1]) + "…"
 }
 
 // Format returns the text of the report, one line for each item. The line ends with the session
@@ -387,7 +380,7 @@ func Format(r Report) string {
 		anyID = anyID || it.SessionID != ""
 	}
 	for _, it := range r.Items {
-		fmt.Fprintf(&b, "%4d×  %-*s  %s", it.Count, kindWidth, cut(it.Kind, kindWidth), it.Text)
+		fmt.Fprintf(&b, "%4d×  %-*s  %s", it.Count, kindWidth, textutil.EllipsizeRunes(it.Kind, kindWidth), it.Text)
 		pad := strings.Repeat(" ", width-utf8.RuneCountInString(it.Text))
 		switch {
 		case it.SessionID != "":

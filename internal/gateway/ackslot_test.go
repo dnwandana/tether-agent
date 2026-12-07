@@ -97,7 +97,7 @@ func slotGateway() (*Gateway, *fakeClock) {
 	return &Gateway{Log: slog.New(slog.DiscardHandler), now: clk.now}, clk
 }
 
-// reserveSteer pushes text into rs and reserves a steer ack for it, like onBusy.
+// reserveSteer pushes text into rs and reserves a steer ack for it, like admitLocked for a busy key.
 func reserveSteer(t *testing.T, g *Gateway, rs *RunState, text string) (*ackSlot, bool) {
 	t.Helper()
 	g.mu.Lock()
@@ -198,24 +198,24 @@ func TestAckMarksPerKind(t *testing.T) {
 
 func TestSteerEndText(t *testing.T) {
 	cases := []struct {
-		name                        string
-		pending                     string
-		discard, takeOver, stopping bool
-		want                        string
-		ok                          bool
+		name     string
+		pending  int
+		stop     stopMark
+		stopping bool
+		want     string
 	}{
-		{"normal end with a note left", "note", false, false, false, SteerLaterAck, true},
-		{"normal end, a steer is lost", "", false, false, false, NotSentAck, true},
-		{"/stop keep", "note", true, true, false, SteerLaterAck, true},
-		{"/now took the note", "", true, true, false, SteerLaterAck, true},
-		{"/stop", "note", true, false, false, NotSentAck, true},
-		{"/stop after /now", "", true, false, false, NotSentAck, true},
-		{"the gateway stops", "note", false, false, true, "", false},
-		{"the gateway stops after /now", "", true, true, true, "", false},
+		{"normal end with a note left", 4, stopNone, false, SteerLaterAck},
+		{"normal end, a steer is lost", 0, stopNone, false, NotSentAck},
+		{"/stop keep", 4, stopTookOver, false, SteerLaterAck},
+		{"/now took the note", 0, stopTookOver, false, SteerLaterAck},
+		{"/stop", 4, stopDropped, false, NotSentAck},
+		{"/stop after /now", 0, stopDropped, false, NotSentAck},
+		{"the gateway stops", 4, stopNone, true, ""},
+		{"the gateway stops after /now", 0, stopTookOver, true, ""},
 	}
 	for _, c := range cases {
-		if got, ok := steerEndText(c.pending, c.discard, c.takeOver, c.stopping); got != c.want || ok != c.ok {
-			t.Errorf("%s: got %q %v, want %q %v", c.name, got, ok, c.want, c.ok)
+		if got := steerEndText(c.pending, c.stop, c.stopping); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}
 }

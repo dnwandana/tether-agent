@@ -186,14 +186,25 @@ func (b *Batches) finish(id, status string, results []ChildResult) {
 // the timeout. Cancel Batches.Ctx first, else the running children go on.
 func (b *Batches) Wait(timeout time.Duration) bool {
 	// A Start that passed its check under the lock has called wg.Add before this point,
-	// so wg.Wait starts under the lock and never runs before that wg.Add.
-	done := make(chan struct{})
+	// so the wait starts after that wg.Add.
 	b.mu.Lock()
+	//lint:ignore SA2001 The empty section orders the wait after each Add.
+	b.mu.Unlock()
+	return waitTimeout(&b.wg, timeout)
+}
+
+// waitTimeout waits until wg is done, or until timeout. It returns false at the timeout.
+func waitTimeout(wg *sync.WaitGroup, timeout time.Duration) bool {
+	done := make(chan struct{})
 	go func() {
-		b.wg.Wait()
+		wg.Wait()
 		close(done)
 	}()
-	b.mu.Unlock()
+	return waitClosed(done, timeout)
+}
+
+// waitClosed waits until done is closed, or until timeout. It returns false at the timeout.
+func waitClosed(done <-chan struct{}, timeout time.Duration) bool {
 	t := time.NewTimer(timeout)
 	defer t.Stop()
 	select {

@@ -94,9 +94,9 @@ const callableAllNote = "The MCP tools of this session are callable too. In a fu
 // only the two slices in their declared order, because the schema bytes are part of the cached
 // prompt prefix.
 func (t ExecuteCodeTool) callableText() string {
-	names := CoreCallableTools
+	names := coreCallableOrder
 	if t.Callable == CallableAll {
-		names = slices.Concat(CoreCallableTools, AllCallableTools)
+		names = slices.Concat(coreCallableOrder, allCallableOrder)
 	}
 	text := "The callable tools are " + strings.Join(names, ", ") + ", when they are available in this session."
 	if t.Callable == CallableAll {
@@ -168,17 +168,12 @@ func (t ExecuteCodeTool) RunOutside(ctx context.Context, raw json.RawMessage, en
 		return "", false, toolErr("python3 is not installed, so execute_code cannot run. Use the tools directly")
 	}
 	// A script can start processes without the terminal tool, so the gate checks the whole
-	// script text with one approval for each script. With no gate, or with a gate that cannot
-	// check scripts, the script does not run (fail closed). The script gate gets no workdir,
+	// script text with one approval for each script. With no gate, the script does not run (fail closed). The script gate gets no workdir,
 	// because the run folder is made after the gate and has a random name.
 	if env == nil || env.Gate == nil {
 		return "", false, toolErr("approval gate missing: execute_code cannot run a script without the approval gate")
 	}
-	sa, ok := env.Gate.(ScriptApprover)
-	if !ok {
-		return "", false, toolErr("approval gate missing: execute_code cannot run a script without a gate that checks scripts")
-	}
-	if err := sa.CheckScript(ctx, env, a.Code, security.CleanSummary(a.Description)); err != nil {
+	if err := GateOf(env).CheckScript(ctx, env, a.Code, security.CleanSummary(a.Description)); err != nil {
 		return "", false, toolErr("%s", err.Error())
 	}
 
@@ -417,14 +412,14 @@ func pyLit(s string) string { return `"` + pyEscape(s) + `"` }
 // identifier, or starts with "_" gets no function. The module docstring lists it.
 func (t ExecuteCodeTool) stubModule(allowed map[string]bool) ([]byte, error) {
 	var names []string
-	for _, name := range slices.Concat(CoreCallableTools, AllCallableTools) {
+	for _, name := range slices.Concat(coreCallableOrder, allCallableOrder) {
 		if allowed[name] {
 			names = append(names, name)
 		}
 	}
 	var mcp []string
 	for name := range allowed {
-		if allowed[name] && strings.HasPrefix(name, mcpPrefix) {
+		if allowed[name] && strings.HasPrefix(name, MCPPrefix) {
 			mcp = append(mcp, name)
 		}
 	}

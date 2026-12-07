@@ -20,19 +20,19 @@ func TestEditSink(t *testing.T) {
 	if Edits(env)[0].ID != 5 {
 		t.Fatal("Edits must return a copy")
 	}
-	ResetEdits(env)
+	ResetTurn(env)
 	if len(Edits(env)) != 0 {
-		t.Fatal("ResetEdits must empty the sink")
+		t.Fatal("ResetTurn must empty the sink")
 	}
 	AddEdit(nil, "memory", 1)
-	ResetEdits(nil)
+	ResetTurn(nil)
 	if Edits(nil) != nil {
 		t.Fatal("a nil env has no edits")
 	}
 	bare := &Env{}
 	AddEdit(bare, "memory", 3)
 	if got := Edits(bare); len(got) != 1 || got[0].ID != 3 {
-		t.Fatal("AddEdit must make Env.Values", got)
+		t.Fatal("AddEdit must work on a bare env", got)
 	}
 }
 

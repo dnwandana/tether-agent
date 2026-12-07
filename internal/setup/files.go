@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/dnwandana/tether-agent/internal/fsutil"
 	"gopkg.in/yaml.v3"
 )
 
@@ -229,23 +230,8 @@ func copyToBak(path string) error {
 // atomicWrite writes data to path through a temporary file in the same folder and a
 // rename, so a reader never sees half a file.
 func atomicWrite(path string, data []byte, mode os.FileMode) error {
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp*")
+	err := fsutil.WriteAtomic(path, data, fsutil.WriteOptions{Mode: mode, TempPattern: "." + filepath.Base(path) + ".tmp*"})
 	if err != nil {
-		return fmt.Errorf("setup: cannot write %s: %w", path, err)
-	}
-	tmp := f.Name()
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Chmod(mode)
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp, path)
-	}
-	if err != nil {
-		os.Remove(tmp)
 		return fmt.Errorf("setup: cannot write %s: %w", path, err)
 	}
 	return nil

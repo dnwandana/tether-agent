@@ -189,9 +189,9 @@ func TestChildEnvAddsPassthroughFromDotEnv(t *testing.T) {
 }
 
 func TestBoundSecretNames(t *testing.T) {
-	t.Cleanup(func() { SetBoundSecretNames(nil) })
+	t.Cleanup(ResetPolicy)
 	names := []string{"PYPI_TOKEN", "GITHUB_PAT"}
-	SetBoundSecretNames(names)
+	UpdatePolicy(func(p *Policy) { p.BoundSecrets = names })
 	names[0] = "CHANGED" // the setter keeps a copy
 	if got := BoundSecretNames(); !slices.Equal(got, []string{"GITHUB_PAT", "PYPI_TOKEN"}) {
 		t.Fatalf("got %v", got)
@@ -208,7 +208,7 @@ func TestBoundSecretNames(t *testing.T) {
 	if out := ChildEnv([]string{"GITHUB_PAT=x", "HOME=/h"}, nil, nil); !slices.Equal(out, []string{"HOME=/h"}) {
 		t.Fatalf("got %v", out)
 	}
-	SetBoundSecretNames(nil)
+	ResetPolicy()
 	if IsSecretName("GITHUB_PAT", nil) || len(BoundSecretNames()) != 0 {
 		t.Fatal("the reset must clear the list")
 	}

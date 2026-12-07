@@ -33,7 +33,7 @@ func goldenSessionsFixture(t *testing.T, st *sessions.Store, d *db.DB) (map[stri
 		return got.ID
 	}
 	add := func(id string, role provider.Role, model string, cost float64) int64 {
-		mid, err := st.Append(ctx, id, provider.Message{Role: role, Content: "x"}, sessions.MessageMeta{Model: model, CostUSD: cost})
+		mid, err := st.Append(ctx, id, provider.Message{Role: role, Content: "x"}, sessions.MessageMeta{Model: model, CostUSD: priced(cost)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -130,4 +130,12 @@ func TestSessionsRoutesGolden(t *testing.T) {
 	if row.CostUSD != 0.25 || row.Title != "Deploy ***" || len(row.Children) != 2 || row.Children[0].Title != "Child ***" {
 		t.Fatalf("%+v", row)
 	}
+}
+
+// priced returns nil for a cost of 0, so the row stays unpriced.
+func priced(cost float64) *float64 {
+	if cost == 0 {
+		return nil
+	}
+	return &cost
 }

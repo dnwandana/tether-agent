@@ -84,7 +84,7 @@ func TestSignInCardFirstTapWins(t *testing.T) {
 	if a.n.Load() != 0 {
 		t.Fatal("a tap from outside the private owner chat must not answer")
 	}
-	tap(ch, 5, allow)
+	pressUpdate(ch, 5, allow)
 	if a.n.Load() != 1 || !a.allow.Load() {
 		t.Fatal(a.n.Load(), a.allow.Load())
 	}
@@ -136,7 +136,7 @@ func TestSignInCardClosesWithTheContext(t *testing.T) {
 	if got := api.textsOf("editMessageText"); !reflect.DeepEqual(got, []string{signInClosed, signInClosed}) {
 		t.Fatalf("%q", got)
 	}
-	tap(ch, 5, allow)
+	pressUpdate(ch, 5, allow)
 	if a.n.Load() != 0 {
 		t.Fatal("a closed card must not answer")
 	}
@@ -182,7 +182,7 @@ func TestSignInCardTapAfterExpiry(t *testing.T) {
 		c.expires = time.Now().Add(-time.Second)
 	}
 	ch.signInMu.Unlock()
-	tap(ch, 5, allow)
+	pressUpdate(ch, 5, allow)
 	if a.n.Load() != 0 {
 		t.Fatal("a tap after the expiry must not answer")
 	}
@@ -202,7 +202,7 @@ func TestSignInCardTapShowsTheFinalState(t *testing.T) {
 	state := func() string { return "denied" }
 	_ = ch.SendSignInCardState(context.Background(), "Chrome on Android", "10.8.0.5", "4821", time.Now().Add(5*time.Minute), a.f, state)
 	_, allow := cardData(t, api)
-	tap(ch, 5, allow)
+	pressUpdate(ch, 5, allow)
 	if got := api.lastCall("editMessageText").Body["text"]; got != signInDenied {
 		t.Fatalf("%v", got)
 	}
@@ -226,5 +226,33 @@ func TestSignInCardClosesWithTheOtherAnswer(t *testing.T) {
 	}
 	if got := api.textsOf("editMessageText"); !reflect.DeepEqual(got, []string{signInAllowed, signInAllowed}) {
 		t.Fatalf("%q", got)
+	}
+}
+
+// A user that allow_all_users admits, but who is not the owner, taps Allow in the own
+// private chat. The tap is refused, and the card stays open.
+func TestSignInTapFromAllowAllUserRefused(t *testing.T) {
+	api := newFakeBot(t)
+	cfg := config.TelegramConfig{AllowedUsers: []string{"5"}, AllowAllUsers: true}
+	ch := &Channel{C: api.client(), Cfg: cfg}
+	var a answers
+	if err := ch.SendSignInCard(context.Background(), "Chrome on Android", "10.8.0.5", "4821",
+		time.Now().Add(5*time.Minute), a.f); err != nil {
+		t.Fatal(err)
+	}
+	_, allow := cardData(t, api)
+	cq := CallbackQuery{ID: "cb9", From: User{ID: 9},
+		Message: &Message{MessageID: 101, Chat: Chat{ID: 9, Type: "private"}}, Data: allow}
+	ch.handleUpdate(context.Background(), nil, Update{CallbackQuery: &cq})
+	if a.n.Load() != 0 {
+		t.Fatal("a user that is not the owner must not answer the sign-in card")
+	}
+	if got := api.lastCall("answerCallbackQuery").Body["text"]; got != notAuthorized {
+		t.Fatalf("answer %q, want %q", got, notAuthorized)
+	}
+	// The owner can still answer: a tap of user 5 in chat 5 allows.
+	pressUpdate(ch, 5, allow)
+	if a.n.Load() != 1 || !a.allow.Load() {
+		t.Fatal("the owner tap must still allow")
 	}
 }

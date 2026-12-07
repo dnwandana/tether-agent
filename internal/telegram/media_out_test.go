@@ -27,14 +27,14 @@ func tempFile(t *testing.T, name string) string {
 // openPolicy is a non-strict policy with no denied paths. It sends each regular file.
 var openPolicy = &media.Policy{}
 
-func sender(t *testing.T) (*Sender, *fakeBot) {
+func newTestSender(t *testing.T) (*Sender, *fakeBot) {
 	t.Helper()
 	api := newFakeBot(t)
 	return &Sender{C: api.client()}, api
 }
 
 func TestSendByKind(t *testing.T) {
-	s, api := sender(t)
+	s, api := newTestSender(t)
 	files := []media.OutFile{
 		{Path: tempFile(t, "a.png"), Kind: "photo"},
 		{Path: tempFile(t, "b.mp3"), Kind: "audio"},
@@ -68,7 +68,7 @@ func TestAsDocumentFlag(t *testing.T) {
 	if len(files) != 1 || !files[0].AsDocument {
 		t.Fatal(files)
 	}
-	s, api := sender(t)
+	s, api := newTestSender(t)
 	if err := s.SendFiles(ctx, 1, "", files); err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestAsDocumentFlag(t *testing.T) {
 }
 
 func TestVoiceFallsBackToAudio(t *testing.T) {
-	s, api := sender(t)
+	s, api := newTestSender(t)
 	mp3 := tempFile(t, "reply.mp3")
 	if err := s.SendFiles(ctx, 1, "", []media.OutFile{{Path: mp3, Kind: "audio", AsVoice: true}}); err != nil {
 		t.Fatal(err)
@@ -92,7 +92,7 @@ func TestVoiceFallsBackToAudio(t *testing.T) {
 }
 
 func TestVoiceOggSentAsVoice(t *testing.T) {
-	s, api := sender(t)
+	s, api := newTestSender(t)
 	ogg := tempFile(t, "reply.ogg")
 	if err := s.SendFiles(ctx, 1, "", []media.OutFile{{Path: ogg, Kind: "audio", AsVoice: true}}); err != nil {
 		t.Fatal(err)
@@ -103,7 +103,7 @@ func TestVoiceOggSentAsVoice(t *testing.T) {
 }
 
 func TestVoiceConverted(t *testing.T) {
-	s, api := sender(t)
+	s, api := newTestSender(t)
 	mp3 := tempFile(t, "reply.mp3")
 	ogg := tempFile(t, "conv.ogg")
 	s.ConvertVoice = func(_ context.Context, in string) (string, error) {
@@ -124,7 +124,7 @@ func TestVoiceConverted(t *testing.T) {
 }
 
 func TestConvertedVoiceRemovedAfterSend(t *testing.T) {
-	s, api := sender(t)
+	s, api := newTestSender(t)
 	mp3 := tempFile(t, "reply.mp3")
 	ogg := tempFile(t, "reply.mp3.ogg")
 	s.ConvertVoice = func(context.Context, string) (string, error) { return ogg, nil }
@@ -153,7 +153,7 @@ func TestConvertedVoiceRemovedAfterSend(t *testing.T) {
 }
 
 func TestPhotoRejectedSentAsDocument(t *testing.T) {
-	s, api := sender(t)
+	s, api := newTestSender(t)
 	api.setReply(func(method string, _ map[string]any) *APIError {
 		if method == "sendPhoto" {
 			return &APIError{Code: 400, Description: "Bad Request: PHOTO_INVALID_DIMENSIONS"}
@@ -169,7 +169,7 @@ func TestPhotoRejectedSentAsDocument(t *testing.T) {
 }
 
 func TestSendFilesErrorsNameTheFile(t *testing.T) {
-	s, api := sender(t)
+	s, api := newTestSender(t)
 	api.setReply(func(method string, _ map[string]any) *APIError {
 		if method == "sendVideo" {
 			return &APIError{Code: 400, Description: "Bad Request: wrong file"}
@@ -238,7 +238,7 @@ func TestTTSReplySentAsVoiceWithFFmpeg(t *testing.T) {
 	if !strings.HasPrefix(filepath.Base(out), "tether-voice-") || filepath.Ext(out) != ".ogg" {
 		t.Fatal(out)
 	}
-	s, api := sender(t)
+	s, api := newTestSender(t)
 	s.ConvertVoice = conv
 	if err := s.SendFiles(ctx, 5, "", []media.OutFile{{Path: wav, Kind: "audio", AsVoice: true}}); err != nil {
 		t.Fatal(err)
@@ -280,7 +280,7 @@ func TestFFmpegKeepsTheFileNextToTheInput(t *testing.T) {
 	if b, _ := os.ReadFile(out); string(b) != "opus" {
 		t.Fatal(string(b))
 	}
-	s, api := sender(t)
+	s, api := newTestSender(t)
 	s.ConvertVoice = conv
 	if err := s.SendFiles(ctx, 5, "", []media.OutFile{{Path: mp3, Kind: "audio", AsVoice: true}}); err != nil {
 		t.Fatal(err)
@@ -301,7 +301,7 @@ func TestNoFFmpegSendsAudio(t *testing.T) {
 	if FFmpegToOpus("") != nil {
 		t.Fatal("no ffmpeg must give a nil converter")
 	}
-	s, api := sender(t)
+	s, api := newTestSender(t)
 	s.ConvertVoice = FFmpegToOpus("")
 	mp3 := tempFile(t, "reply.mp3")
 	if err := s.SendFiles(ctx, 5, "", []media.OutFile{{Path: mp3, Kind: "audio", AsVoice: true}}); err != nil {
@@ -329,7 +329,7 @@ func TestFFmpegFailureFallsBackToAudio(t *testing.T) {
 	if left, _ := filepath.Glob(filepath.Join(os.Getenv("TMPDIR"), "tether-voice-*")); len(left) != 0 {
 		t.Fatal("a failed conversion must leave no file:", left)
 	}
-	s, api := sender(t)
+	s, api := newTestSender(t)
 	s.ConvertVoice = conv
 	if err := s.SendFiles(ctx, 5, "", []media.OutFile{{Path: mp3, Kind: "audio", AsVoice: true}}); err != nil {
 		t.Fatal(err)
@@ -360,7 +360,7 @@ func TestFFmpegToOpusWithinTimeout(t *testing.T) {
 
 // SendFilesOpts with NoSound adds disable_notification to each upload. SendFiles keeps the sound.
 func TestSendFilesOptsNoSound(t *testing.T) {
-	s, api := sender(t)
+	s, api := newTestSender(t)
 	files := []media.OutFile{{Path: tempFile(t, "a.png"), Kind: "photo"}, {Path: tempFile(t, "d.pdf"), Kind: "document"}}
 	if err := s.SendFilesOpts(ctx, 42, "", files, FileOpts{NoSound: true}); err != nil {
 		t.Fatal(err)

@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -28,6 +29,14 @@ func seedRows(t *testing.T, s *Store, sessionID string, n int) {
 		n, sessionID); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func listRowIDs(l []ListRow) []string {
+	var out []string
+	for _, r := range l {
+		out = append(out, r.ID)
+	}
+	return out
 }
 
 func summaryIDs(l []SessionSummary) []string {
@@ -115,12 +124,13 @@ func TestChildrenOfASession(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedRows(t, s, rev.ID, 2)
-	got, err := s.Children(ctx, parent.ID)
-	if err != nil || !slices.Equal(summaryIDs(got), []string{sub.ID, rev.ID, judge.ID}) || got[1].MessageCount != 2 {
+	byParent, err := s.ChildrenOf(ctx, []string{parent.ID, sub.ID})
+	got := byParent[parent.ID]
+	if err != nil || !slices.Equal(listRowIDs(got), []string{sub.ID, rev.ID, judge.ID}) || got[1].MessageCount != 2 {
 		t.Fatalf("%v %+v", err, got)
 	}
-	if none, err := s.Children(ctx, sub.ID); err != nil || len(none) != 0 {
-		t.Fatal(none, err)
+	if len(byParent[sub.ID]) != 0 {
+		t.Fatal(byParent[sub.ID])
 	}
 }
 
@@ -164,39 +174,6 @@ func TestMessagesPage(t *testing.T) {
 	}
 }
 
-func TestCostSum(t *testing.T) {
-	ctx := context.Background()
-	st, sess := newStoreSession(t)
-	add := func(role provider.Role, meta MessageMeta) {
-		t.Helper()
-		if _, err := st.Append(ctx, sess.ID, provider.Message{Role: role, Content: "x"}, meta); err != nil {
-			t.Fatal(err)
-		}
-	}
-	add(provider.RoleUser, MessageMeta{})
-	add(provider.RoleAssistant, MessageMeta{Model: "glm-4.7", CostUSD: 0.25})
-	add(provider.RoleAssistant, MessageMeta{Model: "glm-4.7", CostUSD: 0.5})
-	if usd, unpriced, err := st.CostSum(ctx, sess.ID); err != nil || usd != 0.75 || unpriced {
-		t.Fatal(usd, unpriced, err)
-	}
-	add(provider.RoleAssistant, MessageMeta{Model: "glm-4.7"})
-	if usd, unpriced, err := st.CostSum(ctx, sess.ID); err != nil || usd != 0.75 || !unpriced {
-		t.Fatal(usd, unpriced, err)
-	}
-	// The copies of a fork are older than the fork, so they do not count for the fork.
-	time.Sleep(2 * time.Millisecond)
-	f, err := st.Fork(ctx, sess.ID, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if usd, unpriced, err := st.CostSum(ctx, f.ID); err != nil || usd != 0 || unpriced {
-		t.Fatal(usd, unpriced, err)
-	}
-	if usd, unpriced, err := st.CostSum(ctx, "nope"); err != nil || usd != 0 || unpriced {
-		t.Fatal(usd, unpriced, err)
-	}
-}
-
 // Each read closes its rows before it returns. A read that keeps its rows open blocks the
 // single connection, and the context deadline then fails the other reads.
 func TestListQueriesReleaseTheConnection(t *testing.T) {
@@ -212,9 +189,9 @@ func TestListQueriesReleaseTheConnection(t *testing.T) {
 	for range 20 {
 		wg.Add(5)
 		go func() { defer wg.Done(); _, _, err := st.ListAll(ctx, ListAllQuery{Limit: 5}); errs <- err }()
-		go func() { defer wg.Done(); _, err := st.Children(ctx, sess.ID); errs <- err }()
+		go func() { defer wg.Done(); _, err := st.ChildrenOf(ctx, []string{sess.ID}); errs <- err }()
 		go func() { defer wg.Done(); _, err := st.MessagesPage(ctx, sess.ID, 0, 0, 10); errs <- err }()
-		go func() { defer wg.Done(); _, _, err := st.CostSum(ctx, sess.ID); errs <- err }()
+		go func() { defer wg.Done(); _, err := st.Row(ctx, sess.ID); errs <- err }()
 		go func() { defer wg.Done(); _, err := st.Get(ctx, sess.ID); errs <- err }()
 	}
 	wg.Wait()
@@ -235,8 +212,85 @@ func TestListHidesTidyChild(t *testing.T) {
 	if err != nil || total != 1 || !slices.Equal(summaryIDs(got), []string{parent.ID}) {
 		t.Fatalf("%v %d %v", summaryIDs(got), total, err)
 	}
-	kids, err := s.Children(ctx, parent.ID)
-	if err != nil || !slices.Equal(summaryIDs(kids), []string{tidy.ID}) {
-		t.Fatalf("%v %v", summaryIDs(kids), err)
+	kids, err := s.ChildrenOf(ctx, []string{parent.ID})
+	if err != nil || !slices.Equal(listRowIDs(kids[parent.ID]), []string{tidy.ID}) {
+		t.Fatalf("%v %v", listRowIDs(kids[parent.ID]), err)
+	}
+}
+
+// A free call with a known price stores 0, and it does not make the session unpriced.
+func TestCostSumKnownZero(t *testing.T) {
+	ctx := context.Background()
+	st, sess := newStoreSession(t)
+	if _, err := st.Append(ctx, sess.ID, provider.Message{Role: provider.RoleAssistant, Content: "x"},
+		MessageMeta{Model: "free-model", CostUSD: new(0.0)}); err != nil {
+		t.Fatal(err)
+	}
+	if row, err := st.Row(ctx, sess.ID); err != nil || row.CostUSD != 0 || row.Unpriced {
+		t.Fatal(row, err)
+	}
+	msgs, err := st.Messages(ctx, sess.ID)
+	if err != nil || len(msgs) != 1 || msgs[0].Meta.CostUSD == nil || *msgs[0].Meta.CostUSD != 0 {
+		t.Fatalf("%+v %v", msgs, err)
+	}
+}
+
+func TestListAllRowsTotals(t *testing.T) {
+	ctx := context.Background()
+	st := New(openTestDB(t))
+	for i := range 5 {
+		sess, err := st.Create(ctx, Session{Key: fmt.Sprintf("cli:%d", i), Source: "cli", Title: "chat"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i >= 3 {
+			if err := st.Archive(ctx, sess.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	want := ListTotals{Active: 3, Archived: 2}
+	for _, c := range []struct {
+		q     ListAllQuery
+		rows  int
+		total ListTotals
+	}{
+		{ListAllQuery{}, 3, want},
+		{ListAllQuery{Archived: true}, 2, want},
+		{ListAllQuery{Search: "zzz"}, 0, ListTotals{}},
+		{ListAllQuery{Offset: 99}, 0, want},
+	} {
+		rows, totals, err := st.ListAllRows(ctx, c.q)
+		if err != nil || len(rows) != c.rows || totals != c.total {
+			t.Fatalf("%+v: %d rows, totals %+v, %v", c.q, len(rows), totals, err)
+		}
+	}
+}
+
+func TestRowParentTitle(t *testing.T) {
+	ctx := context.Background()
+	st := New(openTestDB(t))
+	parent, err := st.Create(ctx, Session{Key: "cli:p", Source: "cli", Title: "Release notes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := st.Create(ctx, Session{Source: "cli", Kind: KindSubagent, ParentID: parent.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row, err := st.Row(ctx, child.ID); err != nil || row.ParentTitle != "Release notes" {
+		t.Fatalf("%+v %v", row, err)
+	}
+	if row, err := st.Row(ctx, parent.ID); err != nil || row.ParentTitle != "" {
+		t.Fatalf("%+v %v", row, err)
+	}
+	rows, _, err := st.ListAllRows(ctx, ListAllQuery{})
+	if err != nil || len(rows) == 0 {
+		t.Fatal(rows, err)
+	}
+	for _, r := range rows {
+		if r.ParentTitle != "" {
+			t.Fatalf("%+v", r)
+		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -29,7 +30,7 @@ func cmdCtx(t *testing.T, key string) (*CommandCtx, *bytes.Buffer) {
 	t.Helper()
 	var out bytes.Buffer
 	d := testDeps(t, &fakeProv{})
-	return &CommandCtx{Deps: d, Key: key, Owner: true, Reply: func(s string) { fmt.Fprintln(&out, s) }}, &out
+	return &CommandCtx{Deps: d, Key: key, Source: "cli", Owner: true, Reply: func(s string) { fmt.Fprintln(&out, s) }}, &out
 }
 
 // run runs one command line in c.
@@ -152,12 +153,21 @@ func TestDeleteWithoutConfirmNeedsConfirmWord(t *testing.T) {
 	}
 }
 
+func TestChannelIsTheSource(t *testing.T) {
+	for _, src := range []string{"cli", "telegram", "dashboard", ""} {
+		c := &CommandCtx{Source: src, Send: func(Reply) {}}
+		if got := c.channel(); got != src {
+			t.Errorf("Source %q: channel %q", src, got)
+		}
+	}
+}
+
 func TestNewCallsBeforeNewHook(t *testing.T) {
 	c, _ := cmdCtx(t, "telegram:dm:1")
 	run(t, c, "/new")
 	old := c.Session
 	var got *sessions.Session
-	c.Hooks.BeforeNew = func(_ context.Context, s *sessions.Session) { got = s }
+	c.Deps.BeforeNew = func(_ context.Context, s *sessions.Session) { got = s }
 	run(t, c, "/reset")
 	if got == nil || got.ID != old.ID || c.Session.ID == old.ID {
 		t.Fatal(got, old)
@@ -262,7 +272,7 @@ func TestUsageCommand(t *testing.T) {
 		sessions.MessageMeta{Model: "glm-4.7", Provider: "primary", Usage: provider.Usage{InputTokens: 188000, OutputTokens: 10}})
 	other, _ := st.Create(ctx, sessions.Session{Key: "cli:other"})
 	st.Append(ctx, other.ID, provider.Message{Role: provider.RoleAssistant, Content: "b"},
-		sessions.MessageMeta{Model: "z-ai/glm-4.7", Provider: "openrouter", CostUSD: 0.07})
+		sessions.MessageMeta{Model: "z-ai/glm-4.7", Provider: "openrouter", CostUSD: new(0.07)})
 
 	run(t, c, "/usage")
 	for _, want := range []string{"📊 **Usage: today · all chats**\n", "glm-4.7", "188k", "z-ai/glm-4.7", "$0.07", "tok/s"} {
@@ -298,7 +308,7 @@ func seedUsage(t *testing.T, c *CommandCtx) []obs.UsageRow {
 		t.Fatal(err)
 	}
 	for _, m := range []sessions.MessageMeta{
-		{Model: "anthropic/claude-sonnet-5", Provider: "openrouter", CostUSD: 1.62, Usage: provider.Usage{InputTokens: 412300, OutputTokens: 21700}},
+		{Model: "anthropic/claude-sonnet-5", Provider: "openrouter", CostUSD: new(1.62), Usage: provider.Usage{InputTokens: 412300, OutputTokens: 21700}},
 		{Model: "zai/glm-4.6", Provider: "primary", Usage: provider.Usage{InputTokens: 88100, OutputTokens: 4200}},
 	} {
 		if _, err := c.Deps.Store.Append(ctx, s.ID, provider.Message{Role: provider.RoleAssistant, Content: "a"}, m); err != nil {
@@ -454,8 +464,10 @@ func TestNewStartsBackgroundReviewOfOldSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Deps.Agent.Tools.Register(tools.MemoryTool{Store: m})
-	fp := c.Deps.Agent.Prov.(*fakeProv)
+	fp := c.Deps.Agent.Chains.Raw["primary"].(*fakeProv)
 	fp.delay = 300 * time.Millisecond
+	// app sets this hook in production. cmdNew has no fallback to the agent.
+	c.Deps.BeforeNew = c.Deps.Agent.ReviewBeforeNew
 	run(t, c, "/new")
 	old := c.Session
 	seedTurns(t, c.Deps.Store, old.ID, 6)
@@ -490,9 +502,22 @@ func TestNewReviewNeedsSixUserTurns(t *testing.T) {
 	seedTurns(t, c.Deps.Store, c.Session.ID, 5)
 	run(t, c, "/new")
 	time.Sleep(50 * time.Millisecond)
-	if n := len(c.Deps.Agent.Prov.(*fakeProv).lastUserTexts()); n != 0 {
+	if n := len(c.Deps.Agent.Chains.Raw["primary"].(*fakeProv).lastUserTexts()); n != 0 {
 		t.Fatal("5 user turns must not start a review:", n)
 	}
+}
+
+// compactView returns the stored view of the session with the latest compaction applied.
+func compactView(ctx context.Context, c *ctxmgr.Compactor, id string) ([]ctxmgr.StoredView, error) {
+	stored, err := c.Store.Messages(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	comps, err := ctxmgr.LatestCompaction(ctx, c.DB, id)
+	if err != nil {
+		return nil, err
+	}
+	return ctxmgr.BuildStoredView(stored, comps), nil
 }
 
 func TestCompactCommand(t *testing.T) {
@@ -509,13 +534,13 @@ func TestCompactCommand(t *testing.T) {
 		t.Fatal(out)
 	}
 	seedTurns(t, c.Deps.Store, c.Session.ID, 15)
-	before, err := c.Deps.Agent.Compactor.View(context.Background(), c.Session.ID)
+	before, err := compactView(context.Background(), c.Deps.Agent.Compactor, c.Session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	out.Reset()
 	run(t, c, "/compact")
-	after, err := c.Deps.Agent.Compactor.View(context.Background(), c.Session.ID)
+	after, err := compactView(context.Background(), c.Deps.Agent.Compactor, c.Session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -682,6 +707,7 @@ func TestDeleteCallsAfterDeleteHook(t *testing.T) {
 func interactiveCtx(t *testing.T) (*CommandCtx, *[]Reply) {
 	t.Helper()
 	c, _ := cmdCtxDB(t, "telegram:dm:1")
+	c.Source = "telegram"
 	var sent []Reply
 	c.Send = func(r Reply) { sent = append(sent, r) }
 	return c, &sent
@@ -1003,8 +1029,8 @@ func TestNewReplyTipOfChannel(t *testing.T) {
 	if got := lastSent(t, sent).Text; !strings.HasSuffix(got, "💡 Tip: telegram") {
 		t.Fatal(got)
 	}
-	// A channel with no buttons gets the tips of the CLI.
-	c.Send = nil
+	// The CLI gets the tips of the CLI.
+	c.Send, c.Source = nil, "cli"
 	if got := c.channel(); got != "cli" {
 		t.Fatal(got)
 	}
@@ -1016,10 +1042,10 @@ func TestNewReplyTipOfChannel(t *testing.T) {
 func TestNewReplyFormat(t *testing.T) {
 	fixTip(t, "T")
 	c, sent := interactiveCtx(t)
-	c.Deps.Agent.Prov = modelProv{fakeProv: &fakeProv{}, model: "anthropic/claude-sonnet-5"}
 	pc := c.Deps.Cfg.Providers["primary"]
 	pc.ContextWindow = 200000
 	c.Deps.Cfg.Providers["primary"] = pc
+	setProviders(c, map[string]provider.Provider{"primary": modelProv{fakeProv: &fakeProv{}, model: "anthropic/claude-sonnet-5"}})
 	want := "✨ Starting new session.\nSend a message to begin.\n\nModel: anthropic/claude-sonnet-5\nContext: 200K tokens\n\n💡 Tip: T"
 	for _, cmd := range []string{"/new", "/reset"} {
 		run(t, c, cmd)
@@ -1036,14 +1062,62 @@ func TestNewReplyFormat(t *testing.T) {
 	}
 }
 
-// statusProv is a primary provider that reports a fallback state.
-type statusProv struct {
-	*fakeProv
-	st provider.FallbackStatus
+// deadProv is a primary provider that fails each call before the first byte.
+type deadProv struct{ *fakeProv }
+
+func (deadProv) Model() string { return "glm-5.3" }
+func (deadProv) Stream(context.Context, provider.Request) (<-chan provider.Event, error) {
+	return nil, fmt.Errorf("%w: %w", &provider.HTTPStatusError{Code: 503}, provider.ErrBeforeFirstByte)
 }
 
-func (s statusProv) Model() string                           { return "glm-5.3" }
-func (s statusProv) FallbackStatus() provider.FallbackStatus { return s.st }
+// deadModelProv is a deadProv with another model name.
+type deadModelProv struct {
+	deadProv
+	model string
+}
+
+func (d deadModelProv) Model() string { return d.model }
+
+// serveFromFallback makes the primary entry of c fail, so the entry "fallback" serves. The
+// entry "fallback" is in the set of the agent, but not in the entries of the commands.
+func serveFromFallback(t *testing.T, c *CommandCtx) {
+	t.Helper()
+	raw := make(map[string]provider.Provider, len(c.Deps.Providers)+1)
+	maps.Copy(raw, c.Deps.Providers)
+	c.Deps.Providers["primary"] = deadProv{&fakeProv{}}
+	raw["primary"] = c.Deps.Providers["primary"]
+	raw["fallback"] = namedProv{fakeProv: &fakeProv{}, name: "fallback", model: "deepseek/deepseek-v4.1-flash-1017"}
+	c.Deps.Cfg.Agent.Fallback = []string{"fallback"}
+	set := provider.NewSet(c.Deps.Agent.Cfg, raw)
+	c.Deps.Agent.Chains = set
+	failPrimary(t, set)
+}
+
+// setProviders rebuilds the provider set of the agent of c over raw, and gives raw to the
+// commands. A set copies the config values at build, so call it after each change of them.
+func setProviders(c *CommandCtx, raw map[string]provider.Provider) *provider.Set {
+	c.Deps.Providers = raw
+	set := provider.NewSet(c.Deps.Agent.Cfg, raw)
+	c.Deps.Agent.Chains = set
+	return set
+}
+
+// rebuildSet builds the provider set again over the entries of c.Deps.Providers.
+func rebuildSet(c *CommandCtx) { setProviders(c, c.Deps.Providers) }
+
+// failPrimary records one failure of the primary entry (a primary entry that fails) in the Health of the
+// set, so the fallback entry serves. A chain of the primary alone takes the failure, and the
+// clock of the gateway moves to 2 minutes after it, as in the old fixed state.
+func failPrimary(t *testing.T, set *provider.Set) {
+	t.Helper()
+	set.Health.Sleep = func(context.Context, time.Duration) error { return nil }
+	c := provider.NewChain([]provider.ChainEntry{{Name: "primary", P: set.Raw["primary"]}}, set.Health, slog.New(slog.DiscardHandler))
+	if ch, err := c.Stream(context.Background(), provider.Request{}); err == nil {
+		for range ch {
+		}
+	}
+	setNow(t, set.Default.FallbackStatus().FailedAt.Add(2*time.Minute))
+}
 
 // namedProv is a provider with the config entry name and the model.
 type namedProv struct {
@@ -1069,13 +1143,15 @@ const fallbackWarningText = "⚠️ The primary model glm-5.3 failed 2 min ago (
 
 func TestNewReplyFallback(t *testing.T) {
 	fixTip(t, "T")
-	setNow(t, fallbackNow)
 	c, sent := interactiveCtx(t)
-	c.Deps.Agent.Prov = statusProv{fakeProv: &fakeProv{}, st: activeStatus()}
-	c.Deps.Agent.Providers["fallback"] = namedProv{fakeProv: &fakeProv{}, name: "fallback", model: "deepseek/deepseek-v4.1-flash-1017"}
 	pc := c.Deps.Cfg.Providers["fallback"]
 	pc.ContextWindow = 64000
 	c.Deps.Cfg.Providers["fallback"] = pc
+	set := setProviders(c, map[string]provider.Provider{
+		"primary":  deadProv{&fakeProv{}},
+		"fallback": namedProv{fakeProv: &fakeProv{}, name: "fallback", model: "deepseek/deepseek-v4.1-flash-1017"},
+	})
+	failPrimary(t, set)
 	want := "✨ Starting new session.\nSend a message to begin.\n\n" +
 		"Model: deepseek/deepseek-v4.1-flash-1017 (fallback)\nContext: 64K tokens\n" +
 		fallbackWarningText + "\n\n" +
@@ -1090,14 +1166,16 @@ func TestNewReplyEscapesModel(t *testing.T) {
 	fixTip(t, "T")
 	setNow(t, fallbackNow)
 	c, sent := interactiveCtx(t)
-	c.Deps.Agent.Prov = modelProv{fakeProv: &fakeProv{}, model: "glm_5*3"}
+	setProviders(c, map[string]provider.Provider{"primary": modelProv{fakeProv: &fakeProv{}, model: "glm_5*3"}})
 	run(t, c, "/new")
 	if r := lastSent(t, sent); !strings.Contains(r.Text, "Model: glm\\_5\\*3\n") {
 		t.Fatalf("got:\n%s", r.Text)
 	}
-	st := activeStatus()
-	st.PrimaryModel = "glm_5"
-	c.Deps.Agent.Prov = statusProv{fakeProv: &fakeProv{}, st: st}
+	set := setProviders(c, map[string]provider.Provider{
+		"primary":  deadModelProv{deadProv{&fakeProv{}}, "glm_5"},
+		"fallback": namedProv{fakeProv: &fakeProv{}, name: "fallback", model: "deepseek/deepseek-v4.1-flash-1017"},
+	})
+	failPrimary(t, set)
 	run(t, c, "/new")
 	if r := lastSent(t, sent); !strings.Contains(r.Text, "primary model glm\\_5 failed") {
 		t.Fatalf("got:\n%s", r.Text)
@@ -1120,14 +1198,12 @@ func modelCtx(t *testing.T) (*CommandCtx, *[]Reply) {
 	c, sent := interactiveCtx(t)
 	fp := &fakeProv{}
 	prim := modelProv{fakeProv: fp, model: "anthropic/claude-sonnet-5"}
-	c.Deps.Agent.Prov = prim
-	c.Deps.Providers = map[string]provider.Provider{"openrouter": fp, "primary": prim, "zai": fp}
-	c.Deps.Agent.Providers = c.Deps.Providers
 	c.Deps.Cfg.Providers = map[string]config.Provider{
 		"openrouter": {Preset: "openrouter"},
 		"primary":    {Preset: "openrouter", Model: "anthropic/claude-sonnet-5"},
 		"zai":        {Preset: "zai"},
 	}
+	setProviders(c, map[string]provider.Provider{"openrouter": fp, "primary": prim, "zai": fp})
 	return c, sent
 }
 
@@ -1202,10 +1278,8 @@ func TestModelShowWithButtons(t *testing.T) {
 // fallbackModelCtx returns modelCtx with a primary that calls its fallback now.
 func fallbackModelCtx(t *testing.T) (*CommandCtx, *[]Reply) {
 	t.Helper()
-	setNow(t, fallbackNow)
 	c, sent := modelCtx(t)
-	sp := statusProv{fakeProv: &fakeProv{}, st: activeStatus()}
-	c.Deps.Agent.Prov, c.Deps.Providers["primary"] = sp, sp
+	serveFromFallback(t, c)
 	return c, sent
 }
 
@@ -1234,10 +1308,8 @@ func TestModelShowNoWarningForOtherEntry(t *testing.T) {
 }
 
 func TestModelShowFallbackCLI(t *testing.T) {
-	setNow(t, fallbackNow)
 	c, out := cmdCtx(t, "cli:t")
-	sp := statusProv{fakeProv: &fakeProv{}, st: activeStatus()}
-	c.Deps.Agent.Prov, c.Deps.Providers["primary"] = sp, sp
+	serveFromFallback(t, c)
 	run(t, c, "/model")
 	want := "🧠 **Model: default**\n`fallback` · deepseek/deepseek-v4.1-flash-1017\n" + fallbackWarningText +
 		"\nSend /model <provider> to see its models. The providers are: cheap, primary.\n"
@@ -1252,6 +1324,7 @@ func TestModelButtonRowsOfTwo(t *testing.T) {
 	for _, n := range []string{"a", "b", "c", "d"} {
 		c.Deps.Providers[n] = fp
 	}
+	rebuildSet(c)
 	run(t, c, "/model")
 	r := lastSent(t, sent)
 	if len(r.Buttons) != 4 || len(r.Buttons[0]) != 2 || len(r.Buttons[3]) != 1 || r.Buttons[3][0].Text != "zai" {
@@ -1407,7 +1480,7 @@ func chainCtx(t *testing.T, edit func(cfg *config.Config)) (*CommandCtx, *[]Repl
 		t.Fatal(err)
 	}
 	ag := c.Deps.Agent
-	ag.Cfg, ag.Chains, ag.Prov, ag.Providers = cfg, set, set.Default, set.All
+	ag.Cfg, ag.Chains = cfg, set
 	c.Deps.Providers = set.All
 	return c, sent, set
 }
@@ -1677,6 +1750,7 @@ func TestModelShowUnusableCLI(t *testing.T) {
 	c, out := cmdCtx(t, "cli:t")
 	c.Deps.Providers["zai"] = &fakeProv{}
 	c.Deps.Cfg.Providers["zai"] = config.Provider{Preset: "zai-coding", Unusable: zaiKeyMissing, UnusableCause: config.UnusableNoKey}
+	rebuildSet(c)
 	run(t, c, "/model")
 	want := "🧠 **Model: default**\n`primary` · fake-model\nSend /model <provider> to see its models. The providers are: cheap, primary, zai (Z.AI Coding Plan, not usable).\n"
 	if out.String() != want {
@@ -1729,6 +1803,7 @@ func TestModelShowStoredUnusableOverrideCLI(t *testing.T) {
 	c.Deps.Providers["zai"] = &fakeProv{}
 	c.Deps.Cfg.Providers["primary"] = config.Provider{Model: "fake-model"}
 	c.Deps.Cfg.Providers["zai"] = config.Provider{Preset: "zai-coding", Unusable: zaiKeyMissing, UnusableCause: config.UnusableNoKey}
+	rebuildSet(c)
 	storeOverride(t, c, "zai:glm-4.7")
 	run(t, c, "/model")
 	want := "🧠 **Model: zai:glm-4.7**\n`primary` · fake-model\n" +
@@ -1745,6 +1820,7 @@ func TestModelUnusableEscapes(t *testing.T) {
 	c, sent := modelCtx(t)
 	c.Deps.Providers["my_box"] = &fakeProv{}
 	c.Deps.Cfg.Providers["my_box"] = box
+	rebuildSet(c)
 	run(t, c, "/model my_box")
 	reply := "⚠️ **my\\_box is not usable**\nproviders.my\\_box needs an API key. Set OPENROUTER\\_API\\_KEY in \\~/.tether/.env, or set providers.my\\_box.api\\_key.\nThis session still uses primary."
 	if r := lastSent(t, sent); r.Text != reply {
@@ -1761,6 +1837,7 @@ func TestModelUnusableEscapes(t *testing.T) {
 	cli, out := cmdCtx(t, "cli:t")
 	cli.Deps.Providers["my_box"] = &fakeProv{}
 	cli.Deps.Cfg.Providers["my_box"] = box
+	rebuildSet(cli)
 	storeOverride(t, cli, "my_box:x")
 	run(t, cli, "/model")
 	if !strings.Contains(out.String(), "\n⚠️ my\\_box has no API key, so calls go to primary. Send /model my\\_box to see how to fix it, or /model clear.\n") ||
@@ -1977,7 +2054,7 @@ func TestMemberNewSkipsTheReview(t *testing.T) {
 	c, _ := cmdCtx(t, "telegram:group:-100:7")
 	run(t, c, "/new")
 	var got context.Context
-	c.Hooks.BeforeNew = func(ctx context.Context, _ *sessions.Session) { got = ctx }
+	c.Deps.BeforeNew = func(ctx context.Context, _ *sessions.Session) { got = ctx }
 	for _, tc := range []struct{ owner, shared, skip bool }{
 		{false, false, true},
 		{true, false, false},
@@ -2003,29 +2080,6 @@ const helpDashboardWant = "📖 **Commands**\n\n**Sessions**\n/new · start a ne
 	"/approvals · see and remove the Always answers\n/approvals log [all] · see the approval decisions\n" +
 	"/mode · set the approval mode of the dashboard\n/secrets · see and save the bound secrets\n" +
 	"/reload-mcp · reload the MCP servers\n/restart · restart the gateway"
-
-func TestChannelFollowsSource(t *testing.T) {
-	for _, c := range []struct {
-		source string
-		send   bool
-		want   string
-	}{
-		{"", false, "cli"},
-		{"", true, "telegram"},
-		{"cli", false, "cli"},
-		{"telegram", true, "telegram"},
-		{"dashboard", true, "dashboard"},
-		{"dashboard", false, "dashboard"},
-	} {
-		cc := &CommandCtx{Source: c.source}
-		if c.send {
-			cc.Send = func(Reply) {}
-		}
-		if got := cc.channel(); got != c.want {
-			t.Errorf("source %q, send %v: got %q, want %q", c.source, c.send, got, c.want)
-		}
-	}
-}
 
 func TestHelpDashboard(t *testing.T) {
 	c, sent := interactiveCtx(t)
@@ -2282,5 +2336,14 @@ func TestArchiveByIDUndoUnarchives(t *testing.T) {
 	run(t, c, r.Buttons[0][0].Data)
 	if got, _ := c.Deps.Store.Get(ctx, old.ID); got.Archived || active(t, c) != cur.ID {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestStopsKeyCommands(t *testing.T) {
+	for name, cmd := range Commands() {
+		want := name == "new" || name == "reset"
+		if cmd.StopsKey != want {
+			t.Errorf("/%s: StopsKey %v, want %v", name, cmd.StopsKey, want)
+		}
 	}
 }

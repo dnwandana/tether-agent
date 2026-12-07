@@ -204,7 +204,7 @@ func TestRoundCacheTTLConfig(t *testing.T) {
 func TestReviewSendsParentCacheTTL(t *testing.T) {
 	now := setTierNow(t, tierBase)
 	a, sess, parentReq, _ := agentAfterTurn(t)
-	fp := a.Prov.(*fakeProv)
+	fp := a.Chains.Raw["primary"].(*fakeProv)
 	review := func() string {
 		t.Helper()
 		fp.script = []step{text("done")}
@@ -227,7 +227,7 @@ func TestReviewSendsParentCacheTTL(t *testing.T) {
 	// With cache_ttl 1h the parent sends 1h, so its review sends 1h too.
 	b, bsess, bReq, _ := agentAfterTurn(t)
 	b.Cfg.Provider.CacheTTL = "1h"
-	bfp := b.Prov.(*fakeProv)
+	bfp := b.Chains.Raw["primary"].(*fakeProv)
 	bfp.script = []step{text("done")}
 	if _, err := b.RunReview(ctx, ReviewRequest{Session: bsess, View: reviewView(t, b, bsess), System: bReq.System,
 		Tools: bReq.Tools, Memory: true, Notify: func(string) {}}); err != nil {

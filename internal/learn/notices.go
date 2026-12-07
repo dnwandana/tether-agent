@@ -2,14 +2,13 @@ package learn
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/memory"
 )
 
 // NoticeItem is one change that a notice covers. Kind is "memory", "skill", or "archive".
@@ -44,15 +43,6 @@ type noticeItemJSON struct {
 	ID   int64  `json:"id"`
 }
 
-// noticeStamp returns 4 random lower-case hex characters.
-func noticeStamp() string {
-	var b [2]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "0000"
-	}
-	return hex.EncodeToString(b[:])
-}
-
 // Create writes a notice with the state "open" and returns it.
 func (n *Notices) Create(ctx context.Context, sessionKey, text string, items []NoticeItem) (Notice, error) {
 	list := make([]noticeItemJSON, 0, len(items))
@@ -63,7 +53,7 @@ func (n *Notices) Create(ctx context.Context, sessionKey, text string, items []N
 	if err != nil {
 		return Notice{}, err
 	}
-	stamp, at := noticeStamp(), n.now()
+	stamp, at := memory.NewStamp(), n.now()
 	res, err := n.db.ExecContext(ctx,
 		`INSERT INTO notices(stamp, at, session_key, text, items, state) VALUES(?, ?, ?, ?, ?, 'open')`,
 		stamp, at.Unix(), sessionKey, text, string(raw))

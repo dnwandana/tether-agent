@@ -1,6 +1,7 @@
 package skills
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,7 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"syscall"
+
+	"github.com/dnwandana/tether-agent/internal/fsutil"
 )
 
 // lockVersion is the only lockfile version that this code reads and writes.
@@ -111,18 +113,21 @@ func UpdateLock(skillsDir string, fn func(*LockFile) error) error {
 // the function that releases it.
 func lockHub(hub string) (func(), error) {
 	path := filepath.Join(hub, "lock.json.lock")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	h, err := fsutil.Lock(context.Background(), path, fsutil.LockOptions{Wait: fsutil.WaitForever})
 	if err != nil {
-		return nil, fmt.Errorf("cannot open the lockfile lock %s: %w", path, err)
+		return nil, lockError("the lockfile lock", path, err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		f.Close()
-		return nil, fmt.Errorf("cannot lock %s: %w", path, err)
+	return func() { _ = h.Release() }, nil
+}
+
+// lockError maps an fsutil error to the text of the skills locks. what names the file in
+// the open error.
+func lockError(what, path string, err error) error {
+	var pe *os.PathError
+	if errors.As(err, &pe) && pe.Op == "flock" {
+		return fmt.Errorf("cannot lock %s: %w", path, pe.Err)
 	}
-	return func() {
-		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		f.Close()
-	}, nil
+	return fmt.Errorf("cannot open %s %s: %w", what, path, err)
 }
 
 // CheckEntry returns an error when a lockfile entry could point a delete or a

@@ -31,7 +31,7 @@ func (a *Agent) ContextEstimate(ctx context.Context, sessionID string) (tokens, 
 		fixed = ctxmgr.EstimateFixed(sh.system, sh.schemas)
 	}
 	tokens = ctxmgr.StoredSize(stored, comps, fixed)
-	window = a.servedWindow(a.providerFor(s))
+	window = a.servedWindow(a.ProviderFor(s))
 	var trigger int
 	if a.Compactor != nil {
 		trigger = a.Compactor.TriggerFor(sessionID, window)

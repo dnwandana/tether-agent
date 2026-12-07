@@ -12,7 +12,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 )
 
 // LoadDotEnv reads the .env file at path and returns its NAME=value pairs.
@@ -130,10 +129,7 @@ func IsSecretName(name string, dotenv map[string]string) bool {
 		}
 	}
 	u := strings.ToUpper(name)
-	boundMu.RLock()
-	_, bound := boundNames[u]
-	boundMu.RUnlock()
-	if bound {
+	if _, bound := currentPolicy().bound[u]; bound {
 		return true
 	}
 	return strings.HasSuffix(u, "_KEY") ||
@@ -207,32 +203,14 @@ func KnownSecretPairs(dotenv map[string]string, environ []string) map[string]str
 	return pairs
 }
 
-var (
-	boundMu    sync.RWMutex
-	boundNames map[string]string // the upper-case name of exec_secrets to its original form
-)
-
-// SetBoundSecretNames sets the names of exec_secrets. IsSecretName returns true for each of
-// them, so ChildEnv strips them from each child. app.New, tether doctor, and tether backup
-// call it after the config loads. Tests reset it with SetBoundSecretNames(nil).
-func SetBoundSecretNames(names []string) {
-	m := make(map[string]string, len(names))
-	for _, n := range names {
-		m[strings.ToUpper(n)] = n
-	}
-	boundMu.Lock()
-	boundNames = m
-	boundMu.Unlock()
-}
-
-// BoundSecretNames returns the names that SetBoundSecretNames set, sorted.
+// BoundSecretNames returns the names of exec_secrets in the policy, sorted. SetPolicy and
+// UpdatePolicy set them. IsSecretName returns true for each of them, so ChildEnv strips them.
 func BoundSecretNames() []string {
-	boundMu.RLock()
-	defer boundMu.RUnlock()
-	if len(boundNames) == 0 {
+	bound := currentPolicy().bound
+	if len(bound) == 0 {
 		return nil
 	}
-	return slices.Sorted(maps.Values(boundNames))
+	return slices.Sorted(maps.Values(bound))
 }
 
 // ChildEnv returns the environment for a child process, as NAME=value

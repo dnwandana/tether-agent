@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/dnwandana/tether-agent/internal/fsutil"
 	"gopkg.in/yaml.v3"
 )
 
@@ -129,15 +130,8 @@ func Load(dir string, external []string, guardOn bool) ([]Skill, []Warning, erro
 	return out, warns, nil
 }
 
-// expandHome replaces a leading "~/" with the home folder of the user.
-func expandHome(p string) string {
-	if p == "~" || strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, strings.TrimPrefix(p, "~"))
-		}
-	}
-	return p
-}
+// expandHome is fsutil.ExpandHome. The callers of this package use the short name.
+var expandHome = fsutil.ExpandHome
 
 // guardExternal scans the folder of an external skill. It returns false and
 // a Warning when the guard policy does not allow the skill.

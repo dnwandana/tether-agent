@@ -536,6 +536,24 @@ func TestReadOnlyPromptHidesCodeNote(t *testing.T) {
 	}
 }
 
+// An MCP write tool is not a built-in tool, so it does not change the read-only prompt.
+func TestReadOnlyPromptIgnoresMCPWriteTools(t *testing.T) {
+	build := func(extra ...tools.Tool) string {
+		base := []tools.Tool{newNamed("terminal", tools.SetTerminal), newNamed("todo_list", tools.SetTodo)}
+		a, sess := newAgent(t, scripted(), append(base, extra...)...)
+		a.Prompts = NewPromptCache(a.SessionPrompt)
+		ro := keyFor(sess, 0)
+		ro.Mode = security.ModeReadOnly
+		p, _ := a.Prompts.Get(ctx, sess, ro, "telegram")
+		return p
+	}
+	with := build(classedTool{namedTool: newNamed("mcp_x_write", tools.SetTodo), class: "write"})
+	without := build()
+	if with != without {
+		t.Fatal("an MCP write tool changed the read-only prompt")
+	}
+}
+
 func TestTurnModeGoesToThePromptKey(t *testing.T) {
 	a, sess := newAgent(t, scripted(text("ok")))
 	var keys []PromptKey

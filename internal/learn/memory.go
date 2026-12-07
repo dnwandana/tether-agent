@@ -3,13 +3,10 @@ package learn
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/dnwandana/tether-agent/internal/db"
 	"github.com/dnwandana/tether-agent/internal/memory"
@@ -25,16 +22,6 @@ var _ memory.History = (*MemoryHistory)(nil)
 // NewMemoryHistory returns a MemoryHistory on d.
 func NewMemoryHistory(d *db.DB) *MemoryHistory { return &MemoryHistory{db: d} }
 
-// editStamp returns 4 random lower-case hex characters.
-func editStamp() string {
-	var b [2]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		// crypto/rand does not fail on a supported system. A stamp of zeros still works.
-		return "0000"
-	}
-	return hex.EncodeToString(b[:])
-}
-
 // nullID returns NULL for 0, else the id.
 func nullID(id int64) any {
 	if id == 0 {
@@ -46,7 +33,7 @@ func nullID(id int64) any {
 // Record stores e and returns the id of the new row.
 func (h *MemoryHistory) Record(ctx context.Context, e memory.Edit) (int64, error) {
 	if e.Stamp == "" {
-		e.Stamp = editStamp()
+		e.Stamp = memory.NewStamp()
 	}
 	if e.At.IsZero() {
 		e.At = time.Now()
@@ -166,7 +153,7 @@ func (h *MemoryHistory) matchingBlocks(ctx context.Context, norm string) ([]int6
 		if err := rows.Scan(&id, &n); err != nil {
 			return nil, fmt.Errorf("learn: read memory block: %w", err)
 		}
-		if blockMatch(n, norm) {
+		if memory.BlockMatch(n, norm) {
 			ids = append(ids, id)
 		}
 	}
@@ -199,19 +186,4 @@ func (h *MemoryHistory) DeleteBlockOf(ctx context.Context, editID int64) error {
 		return fmt.Errorf("learn: delete memory block: %w", err)
 	}
 	return nil
-}
-
-// blockMatch reports whether a and b are the same fact for the block list.
-func blockMatch(a, b string) bool {
-	if a == "" || b == "" {
-		return false
-	}
-	if a == b {
-		return true
-	}
-	long, short := a, b
-	if utf8.RuneCountInString(short) > utf8.RuneCountInString(long) {
-		long, short = short, long
-	}
-	return utf8.RuneCountInString(short) >= 20 && strings.Contains(" "+long+" ", " "+short+" ")
 }

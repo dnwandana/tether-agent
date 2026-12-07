@@ -118,14 +118,11 @@ func (hc *HeldCards) edit(ctx context.Context, cq CallbackQuery, text string, kb
 	}
 }
 
-// tap applies a tap with the arg "s" or "d" on the card of the row id. The caller checked
+// apply applies a tap with the arg "s" or "d" on the card of the row id. The caller checked
 // that an owner tapped.
-func (hc *HeldCards) tap(ctx context.Context, cq CallbackQuery, id, arg string) {
-	answer := func(text string) {
-		if err := hc.C.AnswerCallbackQuery(ctx, cq.ID, text, false); err != nil {
-			hc.logger().Debug("telegram: cannot answer the button press", "err", err.Error())
-		}
-	}
+func (hc *HeldCards) apply(ctx context.Context, t *tap, id, arg string) {
+	cq := t.cq
+	answer := t.answer
 	if hc.Jobs == nil {
 		answer(resolvedText)
 		return
@@ -172,25 +169,18 @@ func (hc *HeldCards) tap(ctx context.Context, cq CallbackQuery, id, arg string) 
 }
 
 // heldCallback handles an "hs:" tap. It returns false for other data.
-func (ch *Channel) heldCallback(ctx context.Context, cq CallbackQuery) bool {
-	kind, id, arg, ok := parseCallback(cq.Data)
+func (ch *Channel) heldCallback(ctx context.Context, t *tap) bool {
+	kind, id, arg, ok := parseCallback(t.cq.Data)
 	if !ok || kind != heldPrefix {
 		return false
 	}
-	answer := func(text string) {
-		if err := ch.C.AnswerCallbackQuery(ctx, cq.ID, text, false); err != nil {
-			ch.logger().Debug("telegram: cannot answer the button press", "err", err.Error())
-		}
-	}
-	if !ch.callbackOwner(ctx, cq) {
-		ch.logger().Warn("telegram: a button press from a user that is not an owner was refused", "user", cq.From.ID)
-		answer(notAuthorized)
+	if !t.requireOwner() {
 		return true
 	}
 	if ch.HeldCards == nil {
-		answer(resolvedText)
+		t.answer(resolvedText)
 		return true
 	}
-	ch.HeldCards.tap(ctx, cq, id, arg)
+	ch.HeldCards.apply(ctx, t, id, arg)
 	return true
 }

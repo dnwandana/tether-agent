@@ -319,3 +319,27 @@ func TestGoalKickTurnRunsWithTheCommandRenderer(t *testing.T) {
 		t.Fatalf("%q", acks)
 	}
 }
+
+func TestGoalBusyCheck(t *testing.T) {
+	cmd := Commands()["goal"]
+	if cmd.BusyCheck == nil || cmd.SlowPath == nil || !cmd.WhileBusy {
+		t.Fatal("/goal must stay WhileBusy and carry its busy check and its slow path")
+	}
+	fp := &fakeProv{}
+	c := &CommandCtx{Deps: goalDeps(t, fp, fixedJudge{reply: doneVerdict}), Key: "k", Source: "telegram"}
+	want := "Agent is running — use /goal status / pause / clear / wait mid-run, or /stop before setting a new goal."
+	for _, args := range []string{"a new goal", "draft a new goal"} {
+		if rep, refused := cmd.BusyCheck(c, args); !refused || rep.Text != want || rep.Buttons != nil {
+			t.Fatalf("%q: %v %+v", args, refused, rep)
+		}
+	}
+	for _, args := range []string{"status", "pause", "clear"} {
+		if _, refused := cmd.BusyCheck(c, args); refused {
+			t.Fatalf("%q must run while busy", args)
+		}
+	}
+	// With no goal manager, the check passes, and /goal replies "Goals unavailable on this session."
+	if _, refused := cmd.BusyCheck(&CommandCtx{Deps: &Deps{}, Key: "k"}, "a new goal"); refused {
+		t.Fatal("no goal manager must pass the check")
+	}
+}

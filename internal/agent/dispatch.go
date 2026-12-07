@@ -72,10 +72,10 @@ func (a *Agent) runRoundTimed(ctx context.Context, calls []provider.ToolCall, en
 		ls.begin(c.ID, c.Name, json.RawMessage(c.Args), tools.ArgPreview(c.Name, c.Args, a.config().Agent.ToolPreviewChars))
 		// todo_list is not parallel-safe, so no other call of the round writes the list
 		// between the two reads.
-		todo := c.Name == "todo_list" && env != nil && env.Kind != KindSubagent
+		todo := c.Name == "todo_list" && env != nil && env.Session != nil && env.Kind != KindSubagent
 		var w0 int64
 		if todo {
-			_, _, w0 = tools.TodoStoreFor(env.Values).Change()
+			_, _, w0 = env.Session.Todo.Change()
 		}
 		t0 := time.Now()
 		if deny != "" && !visible[c.Name] {
@@ -88,7 +88,7 @@ func (a *Agent) runRoundTimed(ctx context.Context, calls []provider.ToolCall, en
 		durs[i] = time.Since(t0)
 		ls.ToolEnd(c.Name, results[i].IsError)
 		if todo && !results[i].IsError {
-			before, items, w1 := tools.TodoStoreFor(env.Values).Change()
+			before, items, w1 := env.Session.Todo.Change()
 			// The store keeps the list before the last write. A call that wrote nothing
 			// changed nothing, so its list before the call is the list now.
 			if w1 == w0 {

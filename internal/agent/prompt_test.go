@@ -284,3 +284,9 @@ func TestContextSectionLabels(t *testing.T) {
 		t.Fatalf("%q", s)
 	}
 }
+
+func TestCapRunesCutsWithNoMark(t *testing.T) {
+	if capRunes("ééé", 2) != "éé" || capRunes("abc", 3) != "abc" || capRunes("abcd", 3) != "abc" {
+		t.Fatal(capRunes("ééé", 2), capRunes("abcd", 3))
+	}
+}

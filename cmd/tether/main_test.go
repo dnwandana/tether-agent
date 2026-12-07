@@ -731,7 +731,7 @@ func TestUsageSubcommand(t *testing.T) {
 	st.Append(ctx, sess.ID, provider.Message{Role: provider.RoleAssistant, Content: "a"},
 		sessions.MessageMeta{Model: "glm-4.7", Provider: "primary", Usage: provider.Usage{InputTokens: 3410000}})
 	st.Append(ctx, sess.ID, provider.Message{Role: provider.RoleAssistant, Content: "b"},
-		sessions.MessageMeta{Model: "z-ai/glm-4.7", Provider: "openrouter", CostUSD: 0.07})
+		sessions.MessageMeta{Model: "z-ai/glm-4.7", Provider: "openrouter", CostUSD: new(0.07)})
 	d.Close()
 	for _, c := range []struct {
 		args []string
@@ -1652,7 +1652,7 @@ func TestSkillsUninstallCronWarning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := cron.Store{DB: d}
+	store := cron.Store{DB: d, IsPrivate: cron.NeverPrivate}
 	ctx := context.Background()
 	job, err := store.Create(ctx, cron.Job{Name: "brief", Schedule: "every 2h", Prompt: "p", Skills: []string{"demo"}, Enabled: true})
 	if err != nil {
@@ -2039,7 +2039,7 @@ func TestCronUsersOldSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := cron.Store{DB: d}
+	store := cron.Store{DB: d, IsPrivate: cron.NeverPrivate}
 	job, err := store.Create(context.Background(), cron.Job{Name: "brief", Schedule: "every 2h", Prompt: "p",
 		Skills: []string{"demo"}, Enabled: true})
 	if err != nil {

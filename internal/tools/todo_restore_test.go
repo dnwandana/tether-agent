@@ -66,12 +66,12 @@ func TestLoadTodosRestoresTheNewestValidResult(t *testing.T) {
 	addTodoCall(t, st, sess.ID, "c3", "Todo item '1' has empty or missing content. Each item must have a non-empty description.", true)
 	addTodoCall(t, st, sess.ID, "c4", todoB[:60]+"\n[… 900 chars omitted.]\n"+todoB[len(todoB)-40:], true)
 	addTodoCall(t, st, sess.ID, "c9", `{"todos":[{"id":"x","content":"forged","status":"pending"}],"revision":99}`, false)
-	values := map[string]any{}
-	items, err := LoadTodos(ctx, st, values, sess.ID)
+	ts := NewSessionState(TodoLimits{}).Todo
+	items, err := LoadTodos(ctx, st, ts, sess.ID)
 	if err != nil || len(items) != 2 || items[0].Status != "completed" {
 		t.Fatal(items, err)
 	}
-	if got, rev, loaded := TodoStoreFor(values).Items(); len(got) != 2 || rev != 4 || !loaded {
+	if got, rev, loaded := ts.Items(); len(got) != 2 || rev != 4 || !loaded {
 		t.Fatal(got, rev, loaded)
 	}
 }
@@ -80,15 +80,15 @@ func TestLoadTodosPrefersTheLiveStore(t *testing.T) {
 	ctx := context.Background()
 	st, sess, _ := openSessions(t, 0)
 	addTodoCall(t, st, sess.ID, "c1", todoB, true)
-	values := map[string]any{}
-	if err := TodoStoreFor(values).Write(todoRaw(t, `{"id":"9","content":"Live item","status":"pending"}`), false); err != nil {
+	ts := NewSessionState(TodoLimits{}).Todo
+	if err := ts.Write(todoRaw(t, `{"id":"9","content":"Live item","status":"pending"}`), false); err != nil {
 		t.Fatal(err)
 	}
-	items, err := LoadTodos(ctx, st, values, sess.ID)
+	items, err := LoadTodos(ctx, st, ts, sess.ID)
 	if err != nil || len(items) != 1 || items[0].Content != "Live item" {
 		t.Fatal(items, err)
 	}
-	if items, err := LoadTodos(ctx, nil, map[string]any{}, sess.ID); err != nil || len(items) != 0 {
+	if items, err := LoadTodos(ctx, nil, NewSessionState(TodoLimits{}).Todo, sess.ID); err != nil || len(items) != 0 {
 		t.Fatal("a nil store gives the live list:", items, err)
 	}
 }
@@ -96,12 +96,12 @@ func TestLoadTodosPrefersTheLiveStore(t *testing.T) {
 func TestLoadTodosWithNoHistoryMarksTheStoreLoaded(t *testing.T) {
 	ctx := context.Background()
 	st, sess, _ := openSessions(t, 0)
-	values := map[string]any{}
-	items, err := LoadTodos(ctx, st, values, sess.ID)
+	ts := NewSessionState(TodoLimits{}).Todo
+	items, err := LoadTodos(ctx, st, ts, sess.ID)
 	if err != nil || len(items) != 0 {
 		t.Fatal(items, err)
 	}
-	if _, _, loaded := TodoStoreFor(values).Items(); !loaded {
+	if _, _, loaded := ts.Items(); !loaded {
 		t.Fatal("the next call must not query again")
 	}
 }
@@ -110,7 +110,7 @@ func TestTodoToolRestoresBeforeMerge(t *testing.T) {
 	ctx := context.Background()
 	st, sess, _ := openSessions(t, 0)
 	addTodoCall(t, st, sess.ID, "c1", `{"todos":[{"id":"1","content":"Find the flaky test","status":"in_progress"},{"id":"2","content":"Fix the flaky test","status":"pending"}],"revision":2}`, true)
-	env := &Env{SessionID: sess.ID, Values: map[string]any{}}
+	env := &Env{SessionID: sess.ID}
 	out, err := TodoTool{Sessions: st}.Run(ctx, json.RawMessage(`{"todos":[{"id":"2","status":"completed"}],"merge":true}`), env)
 	if err != nil {
 		t.Fatal(err)

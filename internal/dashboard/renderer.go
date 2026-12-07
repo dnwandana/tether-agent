@@ -74,14 +74,10 @@ type toolRec struct {
 }
 
 var (
-	_ gateway.Renderer            = (*renderer)(nil)
-	_ gateway.ReplyRenderer       = (*renderer)(nil)
-	_ gateway.HandleRenderer      = (*renderer)(nil)
-	_ gateway.GoalLineRenderer    = (*renderer)(nil)
-	_ gateway.TurnContextRenderer = (*renderer)(nil)
-	_ gateway.SessionRenderer     = (*renderer)(nil)
-	_ agent.PlanSink              = (*renderer)(nil)
-	_ agent.ToolDetailSink        = (*renderer)(nil)
+	_ gateway.Renderer      = (*renderer)(nil)
+	_ gateway.ReplyRenderer = (*renderer)(nil)
+	_ agent.PlanSink        = (*renderer)(nil)
+	_ agent.ToolDetailSink  = (*renderer)(nil)
 )
 
 // NewRenderer returns a renderer for one turn or one command reply.

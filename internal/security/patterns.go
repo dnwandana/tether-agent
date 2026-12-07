@@ -1,12 +1,9 @@
 package security
 
 import (
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"unicode"
 
 	"golang.org/x/text/unicode/norm"
@@ -273,9 +270,8 @@ func MatchAllDangerous(cmd string) []Pattern {
 // text only when the reader could not read the command.
 func MatchAllDangerousParsed(raw string, p Parsed) []Pattern {
 	s := prepare(raw)
-	protectedMu.RLock()
-	extra, paths := protectedPatterns, protectedPaths
-	protectedMu.RUnlock()
+	st := currentPolicy()
+	extra, paths := st.protected, st.protectedLower
 	s2 := secondForm(s, paths)
 	lines := make([]string, 0, len(p.Cmds))
 	for _, c := range p.Cmds {
@@ -332,12 +328,6 @@ func prepare(cmd string) string {
 	return strings.ToLower(NormalizeCommand(cmd))
 }
 
-var (
-	protectedMu       sync.RWMutex
-	protectedPatterns []Pattern
-	protectedPaths    []string
-)
-
 // launcherWords matches the words that start another program before ed or
 // ex.
 const launcherWords = `(?:(?:sudo(?:\s+-\S+)*|setsid(?:\s+-\S+)*|stdbuf(?:\s+-\S+)*|busybox|env(?:\s+-\S+|\s+[a-z_][a-z0-9_]*=\S*)*|nohup|command|exec|time|nice(?:\s+-n\s*-?\d+|\s+-\d+)?|timeout\s+\S+)\s+)*`
@@ -364,54 +354,6 @@ const protectedOps = `(?:>>?\s*["']?` +
 	`(?:-[xw]\s+\S+\s+|-\S+\s+)*?(?:(?:-[a-z0-9]*[ce]|-r|--eval|-)(?:\s|$|["'])|<<)[\s\S]*?` + ")"
 
 var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
-
-// AddProtectedPathPatterns sets the dangerous rules for shell writes to the
-// protected paths. A path that ends in "/" is a folder and covers all files
-// in it. A file path also covers the names that start with it, for example
-// state.db-wal. Each call replaces the rules of the call before it. A path in
-// the home folder also matches the "~", "$HOME", and "${HOME}" forms. A
-// state.db path also gets a use rule that matches each command that names it.
-// The rules also match the quote-free second form of a command, see
-// MatchAllDangerous.
-func AddProtectedPathPatterns(paths []string) {
-	home, _ := os.UserHomeDir()
-	out := make([]Pattern, 0, len(paths))
-	var lower []string
-	for _, p := range paths {
-		if p == "" {
-			continue
-		}
-		dir := strings.HasSuffix(p, "/")
-		base := strings.TrimSuffix(p, "/")
-		forms := []string{base}
-		if home != "" && home != "/" && strings.HasPrefix(base, home+"/") {
-			rest := strings.TrimPrefix(base, home)
-			forms = append(forms, "~"+rest, "$home"+rest, "${home}"+rest)
-		}
-		alts := make([]string, len(forms))
-		for i, f := range forms {
-			alts[i] = regexp.QuoteMeta(strings.ToLower(f))
-			if dir {
-				lower = append(lower, strings.ToLower(f)+"/")
-			} else {
-				lower = append(lower, strings.ToLower(f))
-			}
-		}
-		src := protectedOps + `(?:` + strings.Join(alts, "|") + `)`
-		if dir {
-			src += "(?:/|[\\s\"'`;&|)]|$)"
-		}
-		slug := strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(base), "_"), "_")
-		if filepath.Base(base) == "state.db" {
-			out = append(out, newPattern("protected_path_use_"+slug, "use of the Tether Agent database", "(?:"+strings.Join(alts, "|")+")"))
-		}
-		out = append(out, newPattern("protected_path_write_"+slug, "write to protected path "+p, src))
-	}
-	protectedMu.Lock()
-	protectedPatterns = out
-	protectedPaths = lower
-	protectedMu.Unlock()
-}
 
 // ansiRe is Hermes tools/ansi_strip.py _ANSI_ESCAPE_RE: the ECMA-48 escape
 // sequences and the 8-bit C1 control characters.

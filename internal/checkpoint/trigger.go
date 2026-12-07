@@ -2,19 +2,17 @@ package checkpoint
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/dnwandana/tether-agent/internal/fsutil"
+	"github.com/dnwandana/tether-agent/internal/security"
 )
 
 // commandRE matches the terminal commands that can change or delete files. The list is the
 // Hermes list (agent/tool_dispatch_helpers.py _DESTRUCTIVE_PATTERNS).
 var commandRE = regexp.MustCompile("(?:^|\\s|&&|\\|\\||;|`)(?:rm\\s|rmdir\\s|cp\\s|install\\s|mv\\s|sed\\s+-i|truncate\\s|dd\\s|shred\\s|git\\s+(?:reset|clean|checkout)\\s)")
-
-// laterCDRE matches a cd in the rest of a command, after the leading cd. The parser cannot
-// follow it.
-var laterCDRE = regexp.MustCompile(`(?:^|&&|\|\||;|\|)\s*cd(?:\s|$)`)
 
 // destructive reports whether cmd matches commandRE or overwrites a file with ">".
 func destructive(cmd string) bool {
@@ -52,22 +50,33 @@ func overwrites(cmd string) bool {
 
 // Targets returns the start folders of a tool call that takes a checkpoint, as clean absolute
 // paths, the base folder first and with no duplicates. It returns nil for a call that is no
-// trigger and for a terminal command that the parser cannot read. workDir is the working
-// folder of the session.
-func Targets(tool string, args json.RawMessage, workDir string) []string {
+// trigger. workDir is the working folder of the session. paths holds the resolved paths of a
+// write_file or patch call.
+//
+// For a terminal command, the regex is the trigger and the parse only finds the folders. A
+// cd of the main shell moves the folder of the parts after it. A cd that can run outside the
+// main shell moves nothing. A pushd saves the folder, and a popd goes back to it.
+//
+// For a command that the parser cannot read, a leading "cd <dir> &&" or "cd <dir>;" moves the
+// base folder. The targets are then the base folder and the folder of each absolute path word
+// after the cd.
+func Targets(tool string, args json.RawMessage, workDir string, paths []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		if p != "" && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
 	switch tool {
 	case "write_file", "patch":
-		var a struct {
-			Path string `json:"path"`
+		for _, p := range paths {
+			if filepath.IsAbs(p) {
+				add(filepath.Dir(filepath.Clean(p)))
+			}
 		}
-		if json.Unmarshal(args, &a) != nil || a.Path == "" {
-			return nil
-		}
-		abs := absFrom(workDir, a.Path)
-		if abs == "" {
-			return nil
-		}
-		return []string{filepath.Dir(abs)}
+		return out
 	case "terminal":
 		var a struct {
 			Command    string `json:"command"`
@@ -84,55 +93,89 @@ func Targets(tool string, args json.RawMessage, workDir string) []string {
 		if a.Workdir != "" {
 			base = absFrom(workDir, a.Workdir)
 		}
-		rest := a.Command
-		dir, after, found, ok := leadingCD(a.Command)
-		if !ok {
-			return nil
-		}
-		if found {
-			base = absFrom(base, dir)
-			rest = after
-		}
-		if laterCDRE.MatchString(rest) {
-			return nil
-		}
-		var out []string
-		seen := map[string]bool{}
-		add := func(p string) {
-			if p != "" && !seen[p] {
-				seen[p] = true
-				out = append(out, p)
+		parsed := security.ReadCommand(a.Command)
+		if !parsed.Read {
+			// A missed checkpoint loses data, so the command still takes one.
+			rest := a.Command
+			if dir, after, ok := leadingCD(a.Command); ok {
+				base, rest = absFrom(base, dir), after
 			}
+			add(base)
+			for f := range strings.FieldsSeq(rest) {
+				if i := strings.LastIndexByte(f, '>'); i >= 0 {
+					f = f[i+1:]
+				}
+				add(wordFolder(f))
+			}
+			return out
 		}
-		add(base)
-		for _, p := range pathArgs(rest) {
-			add(p)
+		cwd := base
+		// stack holds the folders that pushd saved, the newest last.
+		var stack []string
+		for _, c := range parsed.Cmds {
+			if len(c.Argv) == 0 {
+				continue
+			}
+			if c.Depth == 0 && !parsed.CdOutsideMain {
+				switch filepath.Base(c.Argv[0]) {
+				case "popd":
+					// The terminal tool starts a new shell, so the stack starts empty. A popd
+					// with an empty stack fails and keeps the folder. A popd with an argument
+					// makes the folder unknown, so the later parts add only their absolute
+					// paths.
+					switch {
+					case len(c.Argv) > 1:
+						cwd = ""
+					case len(stack) > 0:
+						cwd, stack = stack[len(stack)-1], stack[:len(stack)-1]
+					}
+					continue
+				case "cd", "pushd":
+					next, ok := moveDir(cwd, c.Argv[1:])
+					if !ok {
+						return nil
+					}
+					if filepath.Base(c.Argv[0]) == "pushd" {
+						stack = append(stack, cwd)
+					}
+					cwd = next
+					continue
+				}
+			}
+			add(cwd)
+			for _, w := range c.Argv {
+				add(wordFolder(w))
+			}
+			for i := 0; i+1 < len(c.Redirs); i += 2 {
+				if security.RedirectWrites(c.Redirs[i : i+2]) {
+					add(wordFolder(c.Redirs[i+1]))
+				}
+			}
 		}
 		return out
 	}
 	return nil
 }
 
-// leadingCD reads a leading "cd <dir> &&" or "cd <dir>;". found is false when cmd does not
-// start with cd. ok is false when it starts with a cd that the parser cannot read.
-func leadingCD(cmd string) (dir, rest string, found, ok bool) {
+// leadingCD reads a leading "cd <dir> &&" or "cd <dir>;" from the text of cmd. ok is false
+// when cmd does not start with such a cd, or when the word of the cd is not literal.
+func leadingCD(cmd string) (dir, rest string, ok bool) {
 	s := strings.TrimLeft(cmd, " \t")
 	if !strings.HasPrefix(s, "cd") || len(s) < 3 || (s[2] != ' ' && s[2] != '\t') {
-		return "", "", false, true
+		return "", "", false
 	}
 	s = strings.TrimLeft(s[2:], " \t")
 	if s == "" {
-		return "", "", true, false
+		return "", "", false
 	}
-	var word string
 	if q := s[0]; q == '"' || q == '\'' {
 		end := strings.IndexByte(s[1:], q)
 		if end < 0 {
-			return "", "", true, false
+			return "", "", false
 		}
-		word = s[1 : 1+end]
-		if q == '"' && strings.ContainsAny(word, "$`\\") {
-			return "", "", true, false
+		dir = s[1 : 1+end]
+		if q == '"' && strings.ContainsAny(dir, "$`\\") {
+			return "", "", false
 		}
 		s = s[end+2:]
 	} else {
@@ -140,23 +183,47 @@ func leadingCD(cmd string) (dir, rest string, found, ok bool) {
 		if end < 0 {
 			end = len(s)
 		}
-		word = s[:end]
-		if strings.ContainsAny(word, "$`\\*?({") {
-			return "", "", true, false
+		dir = s[:end]
+		if strings.ContainsAny(dir, "$`\\*?({") {
+			return "", "", false
 		}
 		s = s[end:]
 	}
-	if word == "" || word == "-" {
-		return "", "", true, false
+	if dir == "" || dir == "-" {
+		return "", "", false
 	}
 	s = strings.TrimLeft(s, " \t")
 	switch {
 	case strings.HasPrefix(s, "&&"):
-		return word, s[2:], true, true
+		return dir, s[2:], true
 	case strings.HasPrefix(s, ";"):
-		return word, s[1:], true, true
+		return dir, s[1:], true
 	}
-	return "", "", true, false
+	return "", "", false
+}
+
+// moveDir returns the folder after a cd or pushd with the arguments args. ok is false when
+// the folder is not known.
+func moveDir(cwd string, args []string) (string, bool) {
+	args = append([]string(nil), args...)
+	for i, a := range args {
+		if a == "~" || strings.HasPrefix(a, "~/") {
+			if args[i] = absFrom("", a); args[i] == "" {
+				return cwd, false
+			}
+		}
+	}
+	return security.MoveDir(cwd, cwd != "" || firstIsAbs(args), args)
+}
+
+// firstIsAbs reports whether the first word of args that is no option is an absolute path.
+func firstIsAbs(args []string) bool {
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			return filepath.IsAbs(a)
+		}
+	}
+	return false
 }
 
 // absFrom returns p as a clean absolute path. "~" and "~/" use the home folder. A relative
@@ -164,11 +231,10 @@ func leadingCD(cmd string) (dir, rest string, found, ok bool) {
 func absFrom(base, p string) string {
 	switch {
 	case p == "~" || strings.HasPrefix(p, "~/"):
-		home := os.Getenv("HOME")
-		if home == "" {
+		if p = fsutil.ExpandHome(p); !filepath.IsAbs(p) {
 			return ""
 		}
-		return filepath.Join(home, p[1:])
+		return p
 	case filepath.IsAbs(p):
 		return filepath.Clean(p)
 	case base == "" || !filepath.IsAbs(base):
@@ -177,37 +243,30 @@ func absFrom(base, p string) string {
 	return filepath.Join(base, p)
 }
 
-// pathArgs returns the folder of each absolute path argument of cmd.
-func pathArgs(cmd string) []string {
-	var out []string
-	for f := range strings.FieldsSeq(cmd) {
-		if len(f) >= 2 && (f[0] == '\'' || f[0] == '"') && f[len(f)-1] == f[0] {
-			f = f[1 : len(f)-1]
-		}
-		if i := strings.LastIndexByte(f, '>'); i >= 0 {
-			f = f[i+1:]
-		}
-		if strings.HasPrefix(f, "-") && strings.Contains(f, "=") {
-			f = f[strings.IndexByte(f, '=')+1:]
-		}
-		if !strings.HasPrefix(f, "/") && !strings.HasPrefix(f, "~/") {
-			continue
-		}
-		if strings.ContainsAny(f, "$`*?") {
-			continue
-		}
-		if f == "/dev/null" || strings.HasPrefix(f, "/dev/") || strings.HasPrefix(f, "/proc/") {
-			continue
-		}
-		abs := absFrom("", f)
-		if abs == "" {
-			continue
-		}
-		if strings.HasSuffix(f, "/") {
-			out = append(out, abs)
-		} else {
-			out = append(out, filepath.Dir(abs))
-		}
+// wordFolder returns the folder of one word of a command when the word is an absolute path
+// that a checkpoint can use. It returns "" for any other word.
+func wordFolder(f string) string {
+	if len(f) >= 2 && (f[0] == '\'' || f[0] == '"') && f[len(f)-1] == f[0] {
+		f = f[1 : len(f)-1]
 	}
-	return out
+	if strings.HasPrefix(f, "-") && strings.Contains(f, "=") {
+		f = f[strings.IndexByte(f, '=')+1:]
+	}
+	if !strings.HasPrefix(f, "/") && !strings.HasPrefix(f, "~/") {
+		return ""
+	}
+	if strings.ContainsAny(f, "$`*?") {
+		return ""
+	}
+	if f == "/dev/null" || strings.HasPrefix(f, "/dev/") || strings.HasPrefix(f, "/proc/") {
+		return ""
+	}
+	abs := absFrom("", f)
+	if abs == "" {
+		return ""
+	}
+	if strings.HasSuffix(f, "/") {
+		return abs
+	}
+	return filepath.Dir(abs)
 }

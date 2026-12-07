@@ -21,7 +21,7 @@ func TestRegistersRequestSecret(t *testing.T) {
 	if rs, ok := tool.(tools.RequestSecretTool); !ok || len(rs.Bound) != 0 {
 		t.Fatalf("%#v", tool)
 	}
-	t.Cleanup(func() { security.SetBoundSecretNames(nil) })
+	t.Cleanup(security.ResetPolicy)
 	dir := t.TempDir()
 	writeConfig(t, dir, fakeProviderURL(t), "exec_secrets:\n  PYPI_TOKEN:\n    commands: [\"twine upload\"]\n")
 	b, err := New(ctx, Options{DataDir: dir})
@@ -36,7 +36,7 @@ func TestRegistersRequestSecret(t *testing.T) {
 }
 
 func TestNewWiresBoundSecrets(t *testing.T) {
-	t.Cleanup(func() { security.SetBoundSecretNames(nil) })
+	t.Cleanup(security.ResetPolicy)
 	dir := t.TempDir()
 	writeConfig(t, dir, fakeProviderURL(t), "exec_secrets:\n  PYPI_TOKEN:\n    commands: [\"twine upload\", \"uv publish\"]\n"+
 		"  GITHUB_PAT:\n    commands: [\"gh release\"]\n")

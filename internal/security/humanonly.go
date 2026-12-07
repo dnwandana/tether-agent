@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 )
 
 // humanOnlyAnchor starts each raw regex at a command position: the start, a separator, or a
@@ -48,11 +47,6 @@ var HumanOnlyPatterns = func() []Pattern {
 	}
 	return out
 }()
-
-var (
-	humanOnlyMu     sync.RWMutex
-	humanOnlyRaised map[string]bool // the entries of approvals.human_only
-)
 
 var (
 	rawRedirAuthRe = regexp.MustCompile(`(?is)^[&\d]*>{1,2}\|?\s*(\S*authorized_keys)(?:\s|$|[;&|)'"])`)
@@ -463,41 +457,28 @@ func MatchHumanOnlyScript(code string) (Pattern, bool) {
 	return Pattern{}, false
 }
 
-// SetHumanOnlyRules sets the raise list: the entries of approvals.human_only. An entry is a
-// rule ID or "mcp:<server>.<tool>". A nil list clears it.
-func SetHumanOnlyRules(entries []string) {
-	m := make(map[string]bool, len(entries))
-	for _, e := range entries {
-		m[e] = true
-	}
-	humanOnlyMu.Lock()
-	humanOnlyRaised = m
-	humanOnlyMu.Unlock()
-}
-
 // IsHumanOnlyRaised reports whether the raise list holds the rule ID.
 func IsHumanOnlyRaised(patternID string) bool {
 	if strings.HasPrefix(patternID, "mcp:") {
 		return false
 	}
-	humanOnlyMu.RLock()
-	defer humanOnlyMu.RUnlock()
-	return humanOnlyRaised[patternID]
+	return currentPolicy().humanOnly[patternID]
 }
 
 // IsHumanOnlyMCP reports whether the raise list holds the MCP tool. It compares the whole
 // string "mcp:<server>.<tool>", because a name can hold a ".".
 func IsHumanOnlyMCP(server, tool string) bool {
-	humanOnlyMu.RLock()
-	defer humanOnlyMu.RUnlock()
-	return humanOnlyRaised["mcp:"+server+"."+tool]
+	return currentPolicy().humanOnly["mcp:"+server+"."+tool]
 }
 
 // CheckHumanOnly returns an error for the first entry that is not an "mcp:" entry or the ID of
 // a dangerous rule.
 func CheckHumanOnly(entries []string) error {
 	for _, e := range entries {
-		if strings.HasPrefix(e, "mcp:") {
+		if rest, ok := strings.CutPrefix(e, "mcp:"); ok {
+			if rest == "" {
+				return fmt.Errorf("approvals.human_only: %q is not an mcp:<server>.<tool> entry. Use mcp:<server>.<tool>", e)
+			}
 			continue
 		}
 		if _, ok := PatternByID(e); ok {

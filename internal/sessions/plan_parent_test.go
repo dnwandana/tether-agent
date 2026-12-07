@@ -15,9 +15,9 @@ func TestParentQueriesUseIndex(t *testing.T) {
 		query string
 		args  []any
 	}{
-		{"children of one parent", childrenQuery, []any{"p1", KindSubagent, KindReview, KindGoalJudge, KindTidy}},
 		{"aux session of a parent", auxIDQuery(false), []any{KindAux, "p1"}},
 		{"aux session with no parent", auxIDQuery(true), []any{KindAux, "", auxTitle, auxOrphanSource}},
+		{"one row", rowQuery, []any{"s1"}},
 		{"clear one parent", clearParentsQuery(1), []any{"p1"}},
 		{"clear three parents", clearParentsQuery(3), []any{"p1", "p2", "p3"}},
 	}

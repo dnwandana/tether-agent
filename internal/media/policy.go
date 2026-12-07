@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dnwandana/tether-agent/internal/fsutil"
 	"github.com/dnwandana/tether-agent/internal/security"
 )
 
@@ -258,11 +259,10 @@ func pathCannotStartAfter(c byte) bool {
 		('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
 }
 
+// expandHome expands a leading "~/" only. A bare "~" stays as it is.
 func expandHome(p string) string {
-	if rest, ok := strings.CutPrefix(p, "~/"); ok {
-		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, rest)
-		}
+	if strings.HasPrefix(p, "~/") {
+		return fsutil.ExpandHome(p)
 	}
 	return p
 }

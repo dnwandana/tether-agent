@@ -1,0 +1,76 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/dnwandana/tether-agent/internal/provider"
+	"github.com/dnwandana/tether-agent/internal/security"
+	"github.com/dnwandana/tether-agent/internal/tools"
+)
+
+// mcpTool is one tool of an MCP server in the registry. A read call runs with no gate.
+// Each other call goes through the approval gate. An owner answer can replace the arguments with a
+// redacted copy. apply sets class
+// (the final class) and hash (the ConfigHash of the server entry).
+type mcpTool struct {
+	m                  *Manager
+	server, tool, name string
+	def                ToolDef
+	parallel           bool
+	class              Class
+	hash               string
+}
+
+func (t *mcpTool) Name() string       { return t.name }
+func (t *mcpTool) Toolset() string    { return tools.MCPPrefix + t.server }
+func (t *mcpTool) ParallelSafe() bool { return t.parallel && t.class == ClassRead }
+
+// MCPClass returns the final class of the tool.
+func (t *mcpTool) MCPClass() string { return string(t.class) }
+
+// firstSentence returns the first line of s, cut after the first ". ".
+func firstSentence(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	if i := strings.Index(s, ". "); i >= 0 {
+		s = s[:i+1]
+	}
+	return strings.TrimSpace(s)
+}
+
+func (t *mcpTool) Schema() provider.ToolSchema {
+	params := t.def.InputSchema
+	if len(params) == 0 || string(params) == "null" || string(params) == "{}" {
+		params = json.RawMessage(`{"type":"object"}`)
+	}
+	return provider.ToolSchema{Name: t.name, Description: t.def.Description, Parameters: params}
+}
+
+func (t *mcpTool) Run(ctx context.Context, args json.RawMessage, env *tools.Env) (string, error) {
+	if t.class != ClassRead {
+		if env == nil || env.Gate == nil {
+			return "", fmt.Errorf("%w: approval gate missing: the MCP call %s cannot run without a gate", tools.ErrToolError, t.name)
+		}
+		call := security.MCPCall{Server: t.server, Tool: t.tool, Class: string(t.class), ConfigHash: t.hash,
+			Summary: firstSentence(t.def.Description), Args: args}
+		sendArgs, err := tools.GateOf(env).CheckMCP(ctx, env, call)
+		if err != nil {
+			return "", fmt.Errorf("%w: %s", tools.ErrToolError, err.Error())
+		}
+		if sendArgs != nil {
+			args = sendArgs
+		}
+	}
+	out, err := t.m.call(ctx, t.server, t.tool, t.class, args)
+	var remote *tools.RemoteError
+	if err != nil && !errors.Is(err, tools.ErrToolError) && !errors.As(err, &remote) {
+		// The client error text is for the model, and it has no credentials.
+		err = fmt.Errorf("%w: %s", tools.ErrToolError, err.Error())
+	}
+	return out, err
+}

@@ -68,11 +68,33 @@ func (r *slowRunner) specByGoal(goal string) ChildSpecLite {
 
 // envDepth returns an Env of a run at depth d.
 func envDepth(d int) *Env {
-	e := &Env{SessionID: "s1", SessionKey: "cli:test", Values: map[string]any{}}
-	if d > 0 {
-		e.Values[DelegateDepthKey] = d
+	return &Env{SessionID: "s1", SessionKey: "cli:test", Depth: d}
+}
+
+func TestDepthAndChildNameAreFields(t *testing.T) {
+	if got := delegateDepth(&Env{Depth: 2}); got != 2 {
+		t.Fatalf("depth = %d, want 2", got)
 	}
-	return e
+	if got := childName(&Env{ChildName: "1/3"}); got != "1/3" {
+		t.Fatalf("child name = %q, want 1/3", got)
+	}
+	if delegateDepth(nil) != 0 || childName(nil) != "" {
+		t.Fatal("a nil env must give the zero values")
+	}
+}
+
+func TestSetTurnToolsMakesTheState(t *testing.T) {
+	e := &Env{}
+	sets := map[string]bool{"file": true}
+	names := map[string]bool{"read_file": true}
+	SetTurnTools(e, sets, names)
+	if e.Session == nil || e.Turn == nil {
+		t.Fatal("SetTurnTools must make the session state and the turn state")
+	}
+	gs, gn := TurnTools(e)
+	if !gs["file"] || !gn["read_file"] || len(gs) != 1 || len(gn) != 1 {
+		t.Fatalf("TurnTools = %v, %v", gs, gn)
+	}
 }
 
 func delegateTool(r ChildRunner) DelegateTool {
@@ -436,7 +458,7 @@ func TestDelegateAddsChildSources(t *testing.T) {
 		return ChildResultLite{Status: "ok", Summary: "s", Outside: OutsideFacts{Sources: []string{"web_fetch"}, Hosts: []string{"x.io"}}}
 	})
 	tool := DelegateTool{Runner: runner}
-	env := &Env{SessionID: "p", SessionKey: "cli:t", Values: map[string]any{}}
+	env := &Env{SessionID: "p", SessionKey: "cli:t"}
 	out, err := tool.Run(context.Background(), json.RawMessage(`{"goal":"x"}`), env)
 	if err != nil || strings.Contains(out, "Outside") || strings.Contains(out, "web_fetch") {
 		t.Fatalf("%q %v", out, err)

@@ -396,7 +396,7 @@ export interface JobRow {
   pause_reason: string;
   next_run: string;
   last_run: string;
-  last_status: string;
+  last_status: RunStatus;
   fail_streak: number;
   watch: boolean;
   draft_only: boolean;
@@ -405,7 +405,7 @@ export interface JobRow {
   cost_7d_known: boolean;
   cost_7d_unpriced: boolean;
   history_off: boolean;
-  last7: string[];
+  last7: RunStatus[];
 }
 
 export type JobState = "done" | "failing" | "ok" | "paused" | "pending" | "watch";
@@ -628,7 +628,7 @@ export interface RunRow {
   started_at: string;
   finished_at: string;
   duration_ms: number;
-  status: string;
+  status: RunStatus;
   delivery: string;
   output: string;
   delivery_err: string;
@@ -637,6 +637,8 @@ export interface RunRow {
   cost_known: boolean;
   cost_flag: boolean;
 }
+
+export type RunStatus = "" | "delivery_failed" | "error" | "ok" | "stopped";
 
 export interface RuntimeACP {
   session_id: string;
@@ -740,6 +742,8 @@ export interface SecurityView {
 export interface SessionPage {
   rows: SessionRow[];
   total: number;
+  active_total: number;
+  archived_total: number;
 }
 
 export interface SessionRow {
@@ -756,6 +760,7 @@ export interface SessionRow {
   archived: boolean;
   read_only: boolean;
   children: SessionRow[];
+  parent_title?: string;
 }
 
 export interface SessionView {
@@ -935,6 +940,12 @@ export interface UpdateInfo {
   writable: boolean;
   path: string;
   checked_at: string;
+}
+
+export interface UsageAll {
+  usage: UsageView;
+  daily: DailyView;
+  cron: CronUsageView;
 }
 
 export interface UsageModelRow {

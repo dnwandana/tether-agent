@@ -45,7 +45,7 @@ func TestQueueViewAndHook(t *testing.T) {
 	photo.IsText, photo.Images = false, []provider.Image{{Path: "/tmp/a.jpg", MIME: "image/jpeg"}}
 	g.Submit(ctx, photo, f.new, nil)
 	g.Submit(ctx, inb("k1", "/frobnicate "+strings.Repeat("x", 100)), f.new, nil)
-	if err := g.Enqueue(ctx, "k1", "[batch b1 done]"); err != nil {
+	if err := g.EnqueueAs(ctx, "k1", "[batch b1 done]", true); err != nil {
 		t.Fatal(err)
 	}
 	want := []QueueItem{

@@ -179,7 +179,7 @@ func TestHTTPErrorIsRemote(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	tool := fetchTool(srv)
-	_, err := tool.Run(ctx, json.RawMessage(fmt.Sprintf(`{"urls":[%q]}`, srv.URL)), &Env{Values: map[string]any{}})
+	_, err := tool.Run(ctx, json.RawMessage(fmt.Sprintf(`{"urls":[%q]}`, srv.URL)), &Env{})
 	var re *RemoteError
 	if !errors.As(err, &re) || !strings.Contains(re.Text, "HTTP 503") {
 		t.Fatal(err)
@@ -192,7 +192,7 @@ func TestHTTPErrorIsRemote(t *testing.T) {
 
 func TestLocalFetchErrorIsNotRemote(t *testing.T) {
 	srv := typedServer(t, "text/plain", "x")
-	_, err := fetchTool(srv).Run(ctx, json.RawMessage(`{"urls":["ftp://x/y"]}`), &Env{Values: map[string]any{}})
+	_, err := fetchTool(srv).Run(ctx, json.RawMessage(`{"urls":["ftp://x/y"]}`), &Env{})
 	var re *RemoteError
 	if err == nil || errors.As(err, &re) || !errors.Is(err, ErrToolError) {
 		t.Fatal(err)

@@ -78,13 +78,13 @@ func deletedIDs(api *fakeBot) []int {
 }
 
 func TestToolEmojiTodoList(t *testing.T) {
-	if got := ToolLine("all", "todo_list", "planning 3 task(s)", "{}"); got != `📋 todo_list: "planning 3 task(s)"` {
+	if got := tools.ToolLine("all", "todo_list", "planning 3 task(s)", "{}", 0); got != `📋 todo_list: "planning 3 task(s)"` {
 		t.Fatal(got)
 	}
 }
 
 func TestToolEmojiACPDelegate(t *testing.T) {
-	if got := ToolLine("all", "acp_delegate", "fix the tests", "{}"); got != `🤖 acp_delegate: "fix the tests"` {
+	if got := tools.ToolLine("all", "acp_delegate", "fix the tests", "{}", 0); got != `🤖 acp_delegate: "fix the tests"` {
 		t.Fatal(got)
 	}
 }
@@ -191,7 +191,7 @@ func TestRendererGoalLineAndPlan(t *testing.T) {
 	api := newFakeBot(t)
 	ch := &Channel{C: api.client(), Cfg: config.Default().Telegram, typingEvery: 20 * time.Millisecond}
 	r := ch.newRenderer(ctx, 42, "", true)
-	var _ gateway.GoalLineRenderer = r
+	var _ gateway.Renderer = r
 	var _ agent.PlanSink = r
 	r.GoalLine(goalLine)
 	r.Plan(nil, planItems())

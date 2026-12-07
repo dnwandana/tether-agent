@@ -70,19 +70,13 @@ func (c *Curator) now() time.Time {
 	return time.Now()
 }
 
-// limits gives the effective times. A value of 0 or less uses the default.
-// An archive time below the stale time uses the stale time.
+// limits gives the times of the config. config.Load fills each default. An archive time
+// under the stale time uses the stale time.
 func (c *Curator) limits() (interval, idle time.Duration, stale, archive time.Duration) {
-	pick := func(v, def int) int {
-		if v <= 0 {
-			return def
-		}
-		return v
-	}
-	interval = time.Duration(pick(c.Cfg.IntervalHours, 168)) * time.Hour
-	idle = time.Duration(pick(c.Cfg.MinIdleHours, 2)) * time.Hour
-	stale = time.Duration(pick(c.Cfg.StaleAfterDays, 14)) * day
-	archive = max(time.Duration(pick(c.Cfg.ArchiveAfterDays, 30))*day, stale)
+	interval = time.Duration(c.Cfg.IntervalHours) * time.Hour
+	idle = time.Duration(c.Cfg.MinIdleHours) * time.Hour
+	stale = time.Duration(c.Cfg.StaleAfterDays) * day
+	archive = max(time.Duration(c.Cfg.ArchiveAfterDays)*day, stale)
 	return
 }
 
@@ -339,9 +333,22 @@ func (c *Curator) Run(ctx context.Context, force bool, idleSince time.Time) (rep
 		}
 	}
 	if len(due) > 0 {
-		unlock, err := LockSkills(c.Dir)
-		if err != nil {
-			return rep, false, err
+		// A held lock skips the tick. A stopped CLI process must not stall the cron tick.
+		var unlock func()
+		if force {
+			unlock, err = LockSkills(c.Dir)
+			if err != nil {
+				return rep, false, err
+			}
+		} else {
+			var got bool
+			unlock, got, err = TryLockSkills(c.Dir)
+			if err != nil {
+				return rep, false, err
+			}
+			if !got {
+				return rep, false, nil
+			}
 		}
 		defer unlock()
 		if err := os.MkdirAll(filepath.Join(c.Dir, ".archive"), 0o700); err != nil {

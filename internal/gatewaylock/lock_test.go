@@ -109,3 +109,26 @@ func TestSecondLockIsLockedError(t *testing.T) {
 		t.Fatal(le.PID)
 	}
 }
+
+func TestAcquireKeepsModeAndTexts(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "gateway.lock")
+	rel, err := Acquire(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rel()
+	b, _ := os.ReadFile(p)
+	if st, _ := os.Stat(p); st.Mode().Perm() != 0o600 || string(b) != strconv.Itoa(os.Getpid())+"\n" {
+		t.Fatalf("%v %q", st.Mode(), b)
+	}
+	missing := filepath.Join(dir, "missing", "gateway.lock")
+	if _, err := Acquire(missing); err == nil || !strings.HasPrefix(err.Error(), "gateway: cannot open the lock file "+missing+": ") {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "file")
+	os.WriteFile(file, nil, 0o600)
+	if _, err := Held(filepath.Join(file, "gateway.lock")); err == nil || !strings.HasPrefix(err.Error(), "gateway: cannot open the lock file ") {
+		t.Fatal(err)
+	}
+}

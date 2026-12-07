@@ -124,6 +124,14 @@ const (
 	retryLine    = "An earlier start of this run failed after it used tools. Check what it did before you act again."
 )
 
+// record returns the run record of the outcome. The scheduler sets the fields that depend on the
+// delivery and on the pause.
+func (o RunOutcome) record(j Job, ranAt, finishedAt time.Time) RunRecord {
+	return RunRecord{Status: o.Status, LastStatus: o.Status, Output: o.Text, SessionID: o.SessionID,
+		RanAt: ranAt, FinishedAt: finishedAt, WatchHash: o.WatchHash, WatchOutput: o.WatchOutput,
+		RunScript: j.Script, RunWorkdir: j.Workdir, CostUSD: o.CostUSD}
+}
+
 // errKey returns the key of a failed run for the quiet repeat. It has no provider body and
 // no digits, so the same failure gives the same key.
 func errKey(err error, alert string) string {
@@ -184,7 +192,7 @@ func (r *Runner) Run(ctx context.Context, j Job, manual bool) RunOutcome {
 	o, err := r.runAgentJob(ctx, j, manual)
 	if err != nil {
 		r.log().Error("cron job failed", "job", j.ID, "name", j.Name, "err", err)
-		o.Text, o.Send, o.Status = fmt.Sprintf("⚠ Cron job %s failed: %v", j.Name, err), true, "error"
+		o.Text, o.Send, o.Status = fmt.Sprintf("⚠ Cron job %s failed: %v", j.Name, err), true, StatusError
 		o.ErrKey = errKey(err, o.Text)
 	}
 	if r.Cost != nil && len(o.SessionIDs) > 0 {
@@ -202,13 +210,13 @@ func (r *Runner) runScriptJob(ctx context.Context, j Job) RunOutcome {
 	path, err := ResolveScript(j.Script, r.ScriptsDir)
 	if err != nil {
 		text := fmt.Sprintf("⚠ Cron job %s failed: %v", j.Name, err)
-		return RunOutcome{Text: text, Send: true, Status: "error", ErrKey: textKey(text)}
+		return RunOutcome{Text: text, Send: true, Status: StatusError, ErrKey: textKey(text)}
 	}
 	res := RunScriptSpill(ctx, path, j.Workdir, r.Env, r.Script, r.SpillDir)
 	text, send := ScriptJobMessage(j, res, r.Script)
-	status, key := "ok", ""
+	status, key := StatusOK, ""
 	if res.TimedOut || res.ExitCode != 0 {
-		status, key = "error", scriptErrKey(res)
+		status, key = StatusError, scriptErrKey(res)
 	}
 	return RunOutcome{Text: text, Send: send, Status: status, ErrKey: key}
 }
@@ -247,7 +255,7 @@ func (r *Runner) runAgentJob(ctx context.Context, j Job, manual bool) (RunOutcom
 	o := RunOutcome{Manual: manual}
 	if j.Watch && sr != nil {
 		if sr.failed() {
-			o.Text, o.Send, o.Status = r.scriptAlert(j, *sr), true, "error"
+			o.Text, o.Send, o.Status = r.scriptAlert(j, *sr), true, StatusError
 			if sr.err != nil {
 				o.ErrKey = textKey(o.Text)
 			} else {
@@ -261,7 +269,7 @@ func (r *Runner) runAgentJob(ctx context.Context, j Job, manual bool) (RunOutcom
 			return o, err
 		}
 		if !wake {
-			o.Skipped, o.Status = true, "ok"
+			o.Skipped, o.Status = true, StatusOK
 			if capped {
 				o.Text, o.WatchHash, o.WatchOutput = watchCapText, "", ""
 			}
@@ -338,7 +346,7 @@ func (r *Runner) runAgentJob(ctx context.Context, j Job, manual bool) (RunOutcom
 			if strings.TrimSpace(final) != "" {
 				o.Text += partialAnswerMark + "\n\n" + final
 			}
-			o.Send, o.Status, o.ErrKey = true, "error", "timeout"
+			o.Send, o.Status, o.ErrKey = true, StatusError, "timeout"
 			return o, nil
 		}
 		return o, err
@@ -346,16 +354,16 @@ func (r *Runner) runAgentJob(ctx context.Context, j Job, manual bool) (RunOutcom
 	if strings.TrimSpace(final) == "" {
 		// An empty answer is a fault of the model or the provider, so it counts as a failure (Hermes).
 		o.Text = fmt.Sprintf("⚠ Cron job %s finished, but the model gave no text.", j.Name)
-		o.Send, o.Status, o.ErrKey = true, "error", "empty"
+		o.Send, o.Status, o.ErrKey = true, StatusError, "empty"
 		return o, nil
 	}
 	// The model must report a failed data script, so that run skips the silence check.
 	if !scriptFailed && IsSilent(final) {
 		r.log().Info("cron job answered [SILENT]; no delivery", "job", j.ID, "name", j.Name)
-		o.Text, o.Send, o.Status, o.Silent = final, false, "ok", true
+		o.Text, o.Send, o.Status, o.Silent = final, false, StatusOK, true
 		return o, nil
 	}
-	o.Text, o.Send, o.Status = final, true, "ok"
+	o.Text, o.Send, o.Status = final, true, StatusOK
 	return o, nil
 }
 

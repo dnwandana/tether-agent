@@ -447,6 +447,14 @@ func UTF16Len(s string) int {
 	return n
 }
 
+// cutUTF16 cuts s to at most limit UTF-16 code units, at a rune border.
+func cutUTF16(s string, limit int) string {
+	if UTF16Len(s) <= limit {
+		return s
+	}
+	return SplitUTF16(s, limit)[0]
+}
+
 func runeUnits(r rune) int {
 	if n := utf16.RuneLen(r); n > 0 {
 		return n

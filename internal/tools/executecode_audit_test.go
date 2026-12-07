@@ -77,7 +77,7 @@ func auditServer(log CodeCallLog, buf *bytes.Buffer, ts ...Tool) *RPCServer {
 	for _, t := range ts {
 		names = append(names, t.Name())
 	}
-	env := &Env{SessionID: "s1", Values: map[string]any{}, Log: slog.New(slog.NewTextHandler(buf, nil))}
+	env := &Env{SessionID: "s1", Log: slog.New(slog.NewTextHandler(buf, nil))}
 	return &RPCServer{Reg: regWith(ts...), Env: env, Visible: vis(names...), MaxCalls: 50,
 		Ctx: security.WithToolCallID(context.Background(), "call_0"), CodeCalls: log,
 		Redactor: security.NewRedactor([]string{"zz-secret-value-123"})}

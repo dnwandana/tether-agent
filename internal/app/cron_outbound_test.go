@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/cron"
-	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/gateway"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
@@ -48,7 +47,8 @@ func TestCronDelivererWiring(t *testing.T) {
 		{cron.Target{Source: "telegram", ChatID: "6"}, false},
 		{cron.Target{Source: "telegram", ChatID: "-100", ThreadID: "9"}, false},
 		{cron.Target{Source: "telegram", ChatID: "-1007"}, true},
-		{cron.Target{}, true},
+		{cron.Target{}, false},
+		{cron.Target{ChatID: "5"}, false},
 	} {
 		if got := d.IsPrivate(ctx, tc.t); got != tc.want {
 			t.Errorf("deliverer %+v: %v", tc.t, got)
@@ -110,9 +110,10 @@ func TestStoreIsPrivateInChatRole(t *testing.T) {
 	if a.Cron.IsPrivate == nil {
 		t.Fatal("the chat role needs the draft-only check too")
 	}
-	if !a.Cron.IsPrivate(ctx, cron.Target{Source: "cli"}) || !a.Cron.IsPrivate(ctx, cron.Target{}) ||
+	if !a.Cron.IsPrivate(ctx, cron.Target{Source: "cli"}) || !a.Cron.IsPrivate(ctx, cron.Target{Source: "local"}) ||
+		a.Cron.IsPrivate(ctx, cron.Target{}) ||
 		a.Cron.IsPrivate(ctx, cron.Target{Source: "telegram", ChatID: "-100"}) {
-		t.Fatal("cli and local are private; a group is not")
+		t.Fatal("cli and local are private; a group and an empty source are not")
 	}
 }
 
@@ -125,7 +126,8 @@ func TestChatTitlesCache(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
-	c := &chatTitles{C: &telegram.Client{Token: "T", BaseURL: srv.URL}, TTL: time.Hour, Now: func() time.Time { return now }}
+	c := telegram.NewChatTitles(&telegram.Client{Token: "T", BaseURL: srv.URL}, nil)
+	c.Now = func() time.Time { return now }
 	for range 2 {
 		if got := targetInfo(ctx, cron.Target{Source: "telegram", ChatID: "-100"}, c); got != (cron.TargetInfo{Kind: "group", Title: "Family"}) {
 			t.Fatalf("%+v", got)
@@ -253,6 +255,10 @@ func TestDraftOnlyAppWiring(t *testing.T) {
 	}
 	if !pt(ctx, a.NewEnv(nil, "cli"), "") {
 		t.Fatal("a CLI job is checked again at the run")
+	}
+	// A cronjob call with no channel counts as local, as before.
+	if !pt(ctx, a.NewEnv(nil, ""), "") {
+		t.Fatal("an empty channel is local for the draft-only check")
 	}
 }
 
@@ -398,158 +404,6 @@ func TestHoldDeliveryPublishesHeld(t *testing.T) {
 	}
 }
 
-func TestChatTitlesPut(t *testing.T) {
-	now := time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
-	c := &chatTitles{TTL: time.Hour, Now: func() time.Time { return now }}
-	c.put(telegram.Chat{ID: 7}, 0, "", true) // no name: skipped, and the nil map is safe
-	if _, _, ok := c.names(ctx, 7, 0); ok {
-		t.Fatal("a chat with no name must not go into the cache")
-	}
-	c.put(telegram.Chat{ID: -100, Type: "supergroup", Title: "Ops"}, 9, "Alerts", true)
-	c.put(telegram.Chat{ID: -100, Type: "supergroup", Title: "Ops"}, 9, "", true) // an icon-only rename keeps the name
-	if chat, topic, ok := c.names(ctx, -100, 9); !ok || chat != "Ops" || topic != "Alerts" {
-		t.Fatalf("%q %q %v", chat, topic, ok)
-	}
-	if chat, topic, ok := c.names(ctx, -100, 0); !ok || chat != "Ops" || topic != "" {
-		t.Fatalf("no thread: %q %q %v", chat, topic, ok)
-	}
-	if _, _, ok := c.names(ctx, 5, 0); ok {
-		t.Fatal("an unknown chat")
-	}
-	// The map holds at most 1000 chats. A put into a full map removes the oldest entry.
-	for i := int64(1); i <= 1000; i++ {
-		now = now.Add(time.Second)
-		c.put(telegram.Chat{ID: 1000 + i, FirstName: "U"}, 0, "", true)
-	}
-	if len(c.m) != 1000 {
-		t.Fatalf("%d chats, want 1000", len(c.m))
-	}
-	if _, _, ok := c.names(ctx, -100, 0); ok {
-		t.Fatal("the oldest chat must go")
-	}
-	if chat, _, ok := c.names(ctx, 2000, 0); !ok || chat != "U" {
-		t.Fatal("the newest chat must stay")
-	}
-}
-
-func TestChatTitlesKV(t *testing.T) {
-	d := dbtest.Open(t)
-	kv := func(key string) string {
-		t.Helper()
-		v, _, err := d.KVGet(ctx, key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return v
-	}
-	c := &chatTitles{TTL: time.Hour, DB: d}
-	c.put(telegram.Chat{ID: -100, Title: "Ops"}, 9, "Alerts", true)
-	if kv("tg.chat.-100") != "Ops" || kv("tg.topic.-100.9") != "Alerts" {
-		t.Fatalf("%q %q", kv("tg.chat.-100"), kv("tg.topic.-100.9"))
-	}
-	// The same name makes no write.
-	if err := d.KVDelete(ctx, "tg.chat.-100"); err != nil {
-		t.Fatal(err)
-	}
-	c.put(telegram.Chat{ID: -100, Title: "Ops"}, 0, "", true)
-	if v := kv("tg.chat.-100"); v != "" {
-		t.Fatalf("the same name wrote %q", v)
-	}
-	c.put(telegram.Chat{ID: -100, Title: "Ops 2"}, 0, "", true)
-	if v := kv("tg.chat.-100"); v != "Ops 2" {
-		t.Fatalf("a new name must be written: %q", v)
-	}
-	// After a restart, a new cache with the same database reads the names.
-	c2 := &chatTitles{TTL: time.Hour, DB: d}
-	if chat, topic, ok := c2.names(ctx, -100, 9); !ok || chat != "Ops 2" || topic != "Alerts" {
-		t.Fatalf("%q %q %v", chat, topic, ok)
-	}
-	if _, _, ok := c2.names(ctx, -300, 0); ok {
-		t.Fatal("an unknown chat")
-	}
-}
-
-// A message in a topic replies to the service message that created the topic, so it holds the
-// first topic name. That name fills a gap, but it must not undo a rename, also after a restart.
-func TestChatTitlesReplyNameKeepsRename(t *testing.T) {
-	d := dbtest.Open(t)
-	ops := telegram.Chat{ID: -100, Type: "supergroup", Title: "Ops"}
-	c := &chatTitles{TTL: time.Hour, DB: d}
-	c.put(ops, 9, "Alerts", false) // no name yet: the reply name fills the gap
-	if _, topic, _ := c.names(ctx, -100, 9); topic != "Alerts" {
-		t.Fatalf("gap: %q", topic)
-	}
-	c.put(ops, 9, "Ops alerts", true) // the rename
-	c.put(ops, 9, "Alerts", false)    // the next message in the topic
-	if _, topic, _ := c.names(ctx, -100, 9); topic != "Ops alerts" {
-		t.Fatalf("memory: %q", topic)
-	}
-	if v, _, _ := d.KVGet(ctx, "tg.topic.-100.9"); v != "Ops alerts" {
-		t.Fatalf("kv: %q", v)
-	}
-	// After a restart, the memory is empty and the KV table holds the rename.
-	c2 := &chatTitles{TTL: time.Hour, DB: d}
-	c2.put(ops, 9, "Alerts", false)
-	if _, topic, _ := c2.names(ctx, -100, 9); topic != "Ops alerts" {
-		t.Fatalf("restart memory: %q", topic)
-	}
-	if v, _, _ := d.KVGet(ctx, "tg.topic.-100.9"); v != "Ops alerts" {
-		t.Fatalf("restart kv: %q", v)
-	}
-}
-
-// A getChat answer fills the memory only. A later message with the same name must still write
-// the name to the KV table, so the name stays after a restart.
-func TestChatTitlesPutWritesNameFromGetChat(t *testing.T) {
-	d := dbtest.Open(t)
-	ops := telegram.Chat{ID: -100, Type: "supergroup", Title: "Ops"}
-	c := &chatTitles{TTL: time.Hour, DB: d}
-	c.mu.Lock()
-	c.storeChat(ops.ID, titleEntry{chat: ops, at: time.Now()}) // what get stores
-	c.mu.Unlock()
-	c.put(ops, 0, "", true)
-	if v, _, _ := d.KVGet(ctx, "tg.chat.-100"); v != "Ops" {
-		t.Fatalf("kv: %q", v)
-	}
-}
-
-// names keeps a miss for a short time, so a list of unknown chats makes no KV read for each
-// row. A put clears the miss at once.
-func TestChatTitlesNamesCachesMiss(t *testing.T) {
-	d := dbtest.Open(t)
-	now := time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
-	c := &chatTitles{TTL: time.Hour, DB: d, Now: func() time.Time { return now }}
-	if _, _, ok := c.names(ctx, -100, 0); ok {
-		t.Fatal("unknown chat")
-	}
-	if err := d.KVSet(ctx, "tg.chat.-100", "Ops"); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, ok := c.names(ctx, -100, 0); ok {
-		t.Fatal("a cached miss must skip the KV read")
-	}
-	now = now.Add(2 * time.Minute)
-	if chat, _, ok := c.names(ctx, -100, 0); !ok || chat != "Ops" {
-		t.Fatalf("after the miss time: %q %v", chat, ok)
-	}
-	// A topic miss, then a put of the topic name.
-	if _, topic, _ := c.names(ctx, -100, 9); topic != "" {
-		t.Fatalf("topic: %q", topic)
-	}
-	c.put(telegram.Chat{ID: -100, Title: "Ops"}, 9, "Alerts", true)
-	if _, topic, _ := c.names(ctx, -100, 9); topic != "Alerts" {
-		t.Fatalf("a put must clear the miss: %q", topic)
-	}
-	// A chat miss, then a put of the chat.
-	if _, _, ok := c.names(ctx, -300, 0); ok {
-		t.Fatal("unknown chat")
-	}
-	c.put(telegram.Chat{ID: -300, Title: "Dev"}, 0, "", true)
-	if chat, _, ok := c.names(ctx, -300, 0); !ok || chat != "Dev" {
-		t.Fatalf("a put must clear the chat miss: %q %v", chat, ok)
-	}
-}
-
 func TestBootChatTitleFromChatSeen(t *testing.T) {
 	url, _, _ := fakeBotAPI(t, true)
 	a := gatewayApp(t, url, outboundTG)
@@ -569,8 +423,50 @@ func TestBootChatTitleFromChatSeen(t *testing.T) {
 		}
 	}
 	// A restart: a new cache with the same database.
-	a.titles = &chatTitles{C: a.titles.C, TTL: time.Hour, DB: a.DB}
+	a.titles = telegram.NewChatTitles(a.titles.C, a.DB)
 	if chat, topic, ok := a.bootChatTitle("-100", "7"); !ok || chat != "Ops" || topic != "Alerts" {
 		t.Fatalf("after a restart: %q %q %v", chat, topic, ok)
+	}
+}
+
+func TestNewSchedulerBuildsThroughNewDeliverer(t *testing.T) {
+	a := gatewayApp(t, "", "")
+	s, err := a.newScheduler()
+	if err != nil || s.Deliver == nil || s.Deliver.IsPrivate == nil {
+		t.Fatalf("%+v %v", s, err)
+	}
+	// A missing hook is an error at build.
+	if _, err := cron.NewStore(cron.StoreDeps{DB: a.DB}); !errors.Is(err, cron.ErrIsPrivateRequired) {
+		t.Fatal(err)
+	}
+}
+
+// The dashboard reads the chat and topic names from the cache of the Telegram channel.
+func TestDashboardChatTitleReadsCache(t *testing.T) {
+	url, _, _ := fakeBotAPI(t, true)
+	a := gatewayApp(t, url, outboundTG)
+	if _, err := a.AddTelegram(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a.titles.Put(telegram.Chat{ID: -100, Title: "Team"}, 7, "Ops", true)
+	chat, topic, ok := a.bootChatTitle("-100", "7")
+	if !ok || chat != "Team" || topic != "Ops" {
+		t.Fatalf("%q %q %v", chat, topic, ok)
+	}
+}
+
+func TestJobLogScope(t *testing.T) {
+	for _, c := range []struct {
+		origin cron.Origin
+		want   string
+	}{
+		{cron.Origin{Source: "telegram", ChatID: "-1001", ThreadID: "42"}, "telegram:-1001:42"},
+		{cron.Origin{Source: "telegram", ChatID: "-1001"}, "telegram:-1001:0"},
+		{cron.Origin{Source: "telegram"}, ""},
+		{cron.Origin{Source: "cli"}, ""},
+	} {
+		if got := jobLogScope(cron.Job{Origin: c.origin}); got != c.want {
+			t.Errorf("%+v: got %q, want %q", c.origin, got, c.want)
+		}
 	}
 }

@@ -712,3 +712,27 @@ func TestInstallUnscannedFileCommunity(t *testing.T) {
 		t.Fatal(e.ScanVerdict)
 	}
 }
+
+func TestInstallWaitsForSkillsLock(t *testing.T) {
+	src := localSkill(t, t.TempDir(), "pdf", safeBody)
+	in, out := newInstaller(t, &fakePrompt{term: true, confirm: true})
+	in.FindGit = noGit
+	release, err := LockSkills(in.SkillsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := in.Install(context.Background(), InstallRequest{Source: src}); done <- err }()
+	select {
+	case err := <-done:
+		t.Fatalf("Install did not wait for LockSkills: %v\n%s", err, out)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if installed(t, in.SkillsDir, "pdf") {
+		t.Fatal("Install wrote skills/pdf under a held LockSkills")
+	}
+	release()
+	if err := <-done; err != nil || !installed(t, in.SkillsDir, "pdf") {
+		t.Fatalf("Install after the release: %v\n%s", err, out)
+	}
+}

@@ -343,7 +343,7 @@ func TestNoticeArchiveRestore(t *testing.T) {
 	st := &archiveStore{flags: map[string]skills.Flag{"graphkb": {ID: 7, Name: "graphkb", RelDir: "research/graphkb",
 		ArchivedAt: time.Now(), ArchivedPath: arch}}}
 	refresh := 0
-	e.c.Deps.Learn.Curator = &skills.Curator{Dir: dir, Store: st, Now: time.Now}
+	e.c.Deps.Learn.Curator = &skills.Curator{Dir: dir, Store: st, Cfg: curatorTestConfig(), Now: time.Now}
 	e.c.Deps.Learn.RefreshMenu = func(context.Context) { refresh++ }
 	n := e.notice(t, "🗄 Archived graphkb", learn.NoticeItem{Kind: "archive", ID: 7})
 	r := CardReply(n, true)
@@ -685,5 +685,26 @@ func TestCLICardTextLine(t *testing.T) {
 	line := agent.Notice{Text: "💾 Memory updated (add)", Line: true}
 	if got := c.cardText(context.Background(), line); got != line.Text {
 		t.Fatalf("%q", got)
+	}
+}
+
+func TestCardForWithNoRow(t *testing.T) {
+	ctx := context.Background()
+	if _, ok := cardFor(ctx, Deps{}, agent.Notice{ID: 0, Text: "x"}, true); ok {
+		t.Fatal("a card with no learn deps gave a row")
+	}
+	if _, ok := cardFor(ctx, Deps{Learn: &LearnDeps{}}, agent.Notice{ID: 7}, false); ok {
+		t.Fatal("a card with no notices store gave a row")
+	}
+	e, n, _ := oneUserNotice(t)
+	row, err := e.c.Deps.Learn.Notices.Get(ctx, n.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, interactive := range []bool{true, false} {
+		rep, ok := cardFor(ctx, *e.c.Deps, agent.Notice{Text: n.Text, ID: n.ID, Stamp: n.Stamp}, interactive)
+		if !ok || !reflect.DeepEqual(rep, CardReply(row, interactive)) {
+			t.Fatalf("interactive %v: %+v %v", interactive, rep, ok)
+		}
 	}
 }

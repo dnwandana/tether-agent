@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/security"
+	"github.com/dnwandana/tether-agent/internal/textutil"
 )
 
 // maxChoiceRunes is the limit of one choice text of the Ask fallback.
@@ -18,7 +19,7 @@ type Hooks struct {
 	// Progress gets the kind and the title of each tool_call of the agent.
 	Progress func(kind, title string)
 	// Approve asks the user about a permission request. It is
-	// GateApprover.AskPermission of the turn. A nil Approve rejects each request.
+	// tools.Gate.AskPermission of the turn. A nil Approve rejects each request.
 	Approve func(ctx context.Context, req security.ApprovalRequest) (security.Scope, error)
 	// Ask asks the user a question with choices. It is the question of the turn. The
 	// bridge uses it when a permission request has no allow_once or no reject_once option.
@@ -207,7 +208,7 @@ func (b *bridge) askChoice(ctx context.Context, in permissionInput, pn pathNotes
 		if o.Kind == "allow_always" {
 			continue
 		}
-		text := cutRunes(security.CleanSummary(o.Name), maxChoiceRunes)
+		text := textutil.CutRunes(security.CleanSummary(o.Name), maxChoiceRunes)
 		if text == "" {
 			text = o.ID
 		}
@@ -238,7 +239,7 @@ func (b *bridge) askChoice(ctx context.Context, in permissionInput, pn pathNotes
 // fenceBody makes the text safe for a code fence. It shows hidden runes, cuts the text, and
 // replaces each run of three or more backticks with three single quotes.
 func fenceBody(s string) string {
-	s = cutRunes(security.ShowHidden(s), maxFallbackBodyRunes)
+	s = textutil.CutRunes(security.ShowHidden(s), maxFallbackBodyRunes)
 	var sb strings.Builder
 	for i := 0; i < len(s); {
 		if s[i] != '`' {
@@ -258,16 +259,4 @@ func fenceBody(s string) string {
 		i = j
 	}
 	return sb.String()
-}
-
-// cutRunes returns the first n runes of s.
-func cutRunes(s string, n int) string {
-	i := 0
-	for pos := range s {
-		if i == n {
-			return s[:pos]
-		}
-		i++
-	}
-	return s
 }

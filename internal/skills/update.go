@@ -294,6 +294,22 @@ func (in *Installer) updateOne(ctx context.Context, name string, entry LockEntry
 		return err
 	}
 
+	unlock, err := LockSkills(in.SkillsDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// The agent can edit the folder while the owner reads the prompt. The
+	// check under the lock decides, before the backup and the swap.
+	hash, _, err = ContentHash(dir)
+	if err != nil {
+		return err
+	}
+	modified = hash != entry.ContentHash
+	if modified && !req.Force {
+		//lint:ignore ST1005 the text is a fixed user message with full sentences.
+		return fmt.Errorf("the folder skills/%s changed since install during the update. Run the update again.", name)
+	}
 	if modified {
 		if err := in.backup(dir, name, stamp); err != nil {
 			return err

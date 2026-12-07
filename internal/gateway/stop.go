@@ -96,7 +96,7 @@ func (g *Gateway) NotifyStopping(ctx context.Context, text, skipKey string) {
 	}
 }
 
-// ErrStopping is the error of Submit, Handle, and Enqueue after BeginStopping.
+// ErrStopping is the error of Submit, Handle, and EnqueueAs after BeginStopping.
 var ErrStopping = errors.New("gateway: the gateway is stopping, so it takes no new work")
 
 // The texts of the busy acks at a stop of the gateway. The marker keeps the steer and the
@@ -280,7 +280,7 @@ func waitAckEdits(dones []<-chan struct{}, deadline time.Time) {
 func stopQueued(key string, ks *keyState, d *Debouncer) []sessions.QueuedText {
 	var out []sessions.QueuedText
 	if ks.busy {
-		if p := ks.current; p != nil && ks.running == nil && !p.discard {
+		if p := ks.current; p != nil && ks.running == nil && !p.dropped() {
 			out = append(out, queuedTexts([]*pendingTurn{p})...)
 		}
 		if rs := ks.running; rs != nil && !rs.stopped {

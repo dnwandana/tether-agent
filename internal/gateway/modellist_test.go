@@ -40,6 +40,7 @@ func serveModels(t *testing.T, c *CommandCtx, entry, model string, code int, ids
 	t.Cleanup(srv.Close)
 	c.Deps.Cfg.Providers[entry] = config.Provider{Format: "openai", BaseURL: srv.URL, Model: model}
 	c.Deps.Providers[entry] = &fakeProv{}
+	rebuildSet(c)
 	c.Deps.Models = provider.NewModelCache(srv.Client())
 	return &calls
 }

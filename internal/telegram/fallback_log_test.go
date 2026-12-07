@@ -230,3 +230,34 @@ func TestPromptFallbackLogsWarn(t *testing.T) {
 		t.Fatalf("log must not have the text: %q", buf.String())
 	}
 }
+
+func TestEditFinalFallbackLogsThePart(t *testing.T) {
+	s, api, _ := streamer(t, false)
+	log, buf := captureLog(t)
+	s.Log = log
+	api.setReply(rejectMarkdown)
+	s.Delta(ctx, "Working on it")
+	text := strings.Repeat("a ", 3000)
+	if err := s.Finish(ctx, text); err != nil {
+		t.Fatal(err)
+	}
+	lines := warnLines(buf)
+	if len(lines) == 0 {
+		t.Fatalf("want a Warn line, got %q", logLines(buf))
+	}
+	mustContain(t, lines[0], "op=edit_final", "chat=42", "part=1/2")
+	want := StripMarkdownV2(finalParts(text)[0])
+	var edits []apiCall
+	for _, c := range api.all() {
+		if c.Method == "editMessageText" {
+			edits = append(edits, c)
+		}
+	}
+	if len(edits) < 2 {
+		t.Fatalf("want a fallback edit, got %v", api.methods())
+	}
+	fb := edits[1]
+	if fb.Body["text"] != want || fb.Body["parse_mode"] != nil {
+		t.Fatalf("fallback edit: %v", fb.Body)
+	}
+}

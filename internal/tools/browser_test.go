@@ -47,7 +47,7 @@ func browserTools(t *testing.T) *BrowserTools {
 
 // sessEnv returns an Env for the session id.
 func sessEnv(id string) *Env {
-	return &Env{SessionID: id, Log: slog.New(slog.DiscardHandler), Values: map[string]any{}}
+	return &Env{SessionID: id, Log: slog.New(slog.DiscardHandler)}
 }
 
 // mediaPath returns the path of the first MEDIA tag in out.

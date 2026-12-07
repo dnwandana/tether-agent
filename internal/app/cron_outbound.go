@@ -4,14 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/cron"
-	"github.com/dnwandana/tether-agent/internal/db"
 	"github.com/dnwandana/tether-agent/internal/gateway"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/telegram"
@@ -24,14 +21,11 @@ const heldExpiry = 24 * time.Hour
 // errNoOwnerChat means that no private chat of an owner exists for a card or a note.
 var errNoOwnerChat = errors.New("no private chat of an owner exists")
 
-// isPrivateTarget reports whether a send to t stays with the owner. A target with no source is local.
+// isPrivateTarget reports whether a send to t stays with the owner. A target with no source is
+// not private, so the delivery scan covers it.
 func (a *App) isPrivateTarget(ctx context.Context, t cron.Target) bool {
-	src := t.Source
-	if src == "" {
-		src = "local"
-	}
 	ch := a.ownerChannel()
-	return security.IsPrivateTarget(src, t.ChatID, func(id int64) bool {
+	return security.IsPrivateTarget(t.Source, t.ChatID, func(id int64) bool {
 		return ch.IsOwnerPrivateChat(ctx, id)
 	}, a.Cfg.Outbound.PrivateChats)
 }
@@ -42,6 +36,8 @@ func (a *App) ownerChannel() *telegram.Channel {
 	if a.Telegram != nil {
 		return a.Telegram
 	}
+	// The literal needs only the owner check. It never handles a button press, so it does not
+	// need the hooks of telegram.NewChannel.
 	return &telegram.Channel{Cfg: a.Cfg.Telegram, DB: a.DB, Pair: &telegram.Pairing{DB: a.DB}}
 }
 
@@ -72,268 +68,8 @@ func (a *App) channelOutbound() func(sid string, chat int64, text string) (strin
 	}
 }
 
-type titleEntry struct {
-	chat telegram.Chat
-	at   time.Time
-	// kv is true when the KV table holds the name. A getChat answer is in memory only.
-	kv bool
-}
-
-type topicEntry struct {
-	name string
-	at   time.Time
-}
-
-type topicKey struct {
-	chat   int64
-	thread int
-}
-
-// maxTitles is the limit of the chat map and of the topic map. A new entry in a full map
-// removes the oldest entry.
-const maxTitles = 1000
-
-// missTTL is how long names keeps a KV miss. A list of chats with no name then makes no KV
-// read for each row. A put clears the miss at once.
-const missTTL = time.Minute
-
-// chatTitles keeps the chat names and the topic names of Telegram. The getChat answers, the
-// incoming updates, and the KV table fill it. It holds at most maxTitles chats and maxTitles topics.
-type chatTitles struct {
-	C   *telegram.Client
-	TTL time.Duration
-	Now func() time.Time
-	// DB keeps the names across a restart. Nil keeps them in memory only.
-	DB *db.DB
-	// Log gets the debug line of a KV error. Nil writes no log line.
-	Log *slog.Logger
-
-	mu     sync.Mutex
-	m      map[int64]titleEntry
-	topics map[topicKey]topicEntry
-	// misses holds the time of each KV miss. The key {chat, 0} is a chat miss, and the key
-	// {chat, thread} is a topic miss.
-	misses   map[topicKey]time.Time
-	kvLogged bool
-}
-
-// missed reports whether names had a KV miss for k less than missTTL ago. The caller holds c.mu.
-func (c *chatTitles) missed(k topicKey) bool {
-	at, ok := c.misses[k]
-	return ok && c.now().Sub(at) < missTTL
-}
-
-// addMiss keeps a KV miss for k. A full map starts again empty. The caller holds c.mu.
-func (c *chatTitles) addMiss(k topicKey) {
-	if c.misses == nil || len(c.misses) >= maxTitles {
-		c.misses = map[topicKey]time.Time{}
-	}
-	c.misses[k] = c.now()
-}
-
-func (c *chatTitles) now() time.Time {
-	if c.Now != nil {
-		return c.Now()
-	}
-	return time.Now()
-}
-
-// displayName returns the title, else the first name, else the username of chat.
-func displayName(chat telegram.Chat) string {
-	switch {
-	case chat.Title != "":
-		return chat.Title
-	case chat.FirstName != "":
-		return chat.FirstName
-	}
-	return chat.Username
-}
-
-// storeChat keeps e under id. It removes the oldest entry when the map is full and id is new.
-// The caller holds c.mu.
-func (c *chatTitles) storeChat(id int64, e titleEntry) {
-	if c.m == nil {
-		c.m = map[int64]titleEntry{}
-	}
-	if _, ok := c.m[id]; !ok && len(c.m) >= maxTitles {
-		var oldest int64
-		var at time.Time
-		first := true
-		for k, v := range c.m {
-			if first || v.at.Before(at) {
-				oldest, at, first = k, v.at, false
-			}
-		}
-		delete(c.m, oldest)
-	}
-	c.m[id] = e
-}
-
-// storeTopic keeps e under k with the same limit as storeChat. The caller holds c.mu.
-func (c *chatTitles) storeTopic(k topicKey, e topicEntry) {
-	if c.topics == nil {
-		c.topics = map[topicKey]topicEntry{}
-	}
-	if _, ok := c.topics[k]; !ok && len(c.topics) >= maxTitles {
-		var oldest topicKey
-		var at time.Time
-		first := true
-		for key, v := range c.topics {
-			if first || v.at.Before(at) {
-				oldest, at, first = key, v.at, false
-			}
-		}
-		delete(c.topics, oldest)
-	}
-	c.topics[k] = e
-}
-
-func chatKey(id int64) string { return "tg.chat." + strconv.FormatInt(id, 10) }
-
-func topicKV(id int64, thread int) string {
-	return "tg.topic." + strconv.FormatInt(id, 10) + "." + strconv.Itoa(thread)
-}
-
-// kvFailed writes one debug line for the first KV error.
-func (c *chatTitles) kvFailed() {
-	c.mu.Lock()
-	first := !c.kvLogged
-	c.kvLogged = true
-	c.mu.Unlock()
-	if first && c.Log != nil {
-		c.Log.Debug("telegram names: cannot write the KV table; the names stay in memory")
-	}
-}
-
-// put keeps the display name of chat and, for a thread id that is not 0, the topic name.
-// It skips a chat with no title, no first name, and no username, and an empty topic name.
-// It writes a KV key only when the name differs from the cached name. A topic name that is
-// not exact can be the old name of a renamed topic, so it only fills a gap: it is kept only
-// when neither the memory nor the KV table has a name for the topic.
-func (c *chatTitles) put(chat telegram.Chat, threadID int, topic string, exact bool) {
-	name := displayName(chat)
-	if name == "" {
-		return
-	}
-	ctx := context.Background()
-	k := topicKey{chat.ID, threadID}
-	fromKV := false
-	if threadID != 0 && topic != "" && !exact {
-		c.mu.Lock()
-		_, cached := c.topics[k]
-		c.mu.Unlock()
-		if cached {
-			topic = ""
-		} else if c.DB != nil {
-			v, hit, err := c.DB.KVGet(ctx, topicKV(chat.ID, threadID))
-			if err == nil && hit && v != "" {
-				topic, fromKV = v, true
-			}
-		}
-	}
-	now := c.now()
-	c.mu.Lock()
-	prev, had := c.m[chat.ID]
-	writeChat := !had || !prev.kv || displayName(prev.chat) != name
-	c.storeChat(chat.ID, titleEntry{chat: chat, at: now, kv: c.DB != nil})
-	delete(c.misses, topicKey{chat.ID, 0})
-	delete(c.misses, k)
-	writeTopic := false
-	if threadID != 0 && topic != "" {
-		pt, ok := c.topics[k]
-		writeTopic = !fromKV && (!ok || pt.name != topic)
-		c.storeTopic(k, topicEntry{name: topic, at: now})
-	}
-	c.mu.Unlock()
-	if c.DB == nil {
-		return
-	}
-	if writeChat {
-		if err := c.DB.KVSet(ctx, chatKey(chat.ID), name); err != nil {
-			c.kvFailed()
-		}
-	}
-	if writeTopic {
-		if err := c.DB.KVSet(ctx, topicKV(chat.ID, threadID), topic); err != nil {
-			c.kvFailed()
-		}
-	}
-}
-
-// names returns the display name of the chat and, for a thread id that is not 0, the topic
-// name. It reads the memory cache first, then the KV table, and puts a KV hit into memory.
-// ok is false when the chat name is not known. It never calls getChat.
-func (c *chatTitles) names(ctx context.Context, chatID int64, threadID int) (chat, topic string, ok bool) {
-	ck := topicKey{chatID, 0}
-	c.mu.Lock()
-	e, found := c.m[chatID]
-	skip := c.missed(ck)
-	c.mu.Unlock()
-	if found {
-		chat = displayName(e.chat)
-	}
-	if chat == "" && c.DB != nil && !skip {
-		v, hit, err := c.DB.KVGet(ctx, chatKey(chatID))
-		c.mu.Lock()
-		if err == nil && hit && v != "" {
-			chat = v
-			if _, again := c.m[chatID]; !again {
-				c.storeChat(chatID, titleEntry{chat: telegram.Chat{ID: chatID, Title: v}, kv: true})
-			}
-		} else if err == nil {
-			c.addMiss(ck)
-		}
-		c.mu.Unlock()
-	}
-	if chat == "" {
-		return "", "", false
-	}
-	if threadID == 0 {
-		return chat, "", true
-	}
-	k := topicKey{chatID, threadID}
-	c.mu.Lock()
-	te, found := c.topics[k]
-	skip = c.missed(k)
-	c.mu.Unlock()
-	if found {
-		return chat, te.name, true
-	}
-	if c.DB != nil && !skip {
-		v, hit, err := c.DB.KVGet(ctx, topicKV(chatID, threadID))
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if err == nil && hit && v != "" {
-			c.storeTopic(k, topicEntry{name: v})
-			return chat, v, true
-		}
-		if err == nil {
-			c.addMiss(k)
-		}
-	}
-	return chat, "", true
-}
-
-// get returns the chat from the cache or from getChat. Only a successful answer goes into the cache.
-func (c *chatTitles) get(ctx context.Context, id int64) (telegram.Chat, bool) {
-	c.mu.Lock()
-	e, ok := c.m[id]
-	c.mu.Unlock()
-	if ok && c.now().Sub(e.at) < c.TTL {
-		return e.chat, true
-	}
-	chat, err := c.C.GetChat(ctx, id)
-	if err != nil {
-		return telegram.Chat{}, false
-	}
-	c.mu.Lock()
-	c.storeChat(id, titleEntry{chat: chat, at: c.now()})
-	c.mu.Unlock()
-	return chat, true
-}
-
 // targetInfo returns the kind and the title of t. A failed getChat gives the chat id as the title.
-func targetInfo(ctx context.Context, t cron.Target, c *chatTitles) cron.TargetInfo {
+func targetInfo(ctx context.Context, t cron.Target, c *telegram.ChatTitles) cron.TargetInfo {
 	info := cron.TargetInfo{Title: t.ChatID}
 	id, err := strconv.ParseInt(t.ChatID, 10, 64)
 	switch {
@@ -347,7 +83,7 @@ func targetInfo(ctx context.Context, t cron.Target, c *chatTitles) cron.TargetIn
 	if err != nil || c == nil || c.C == nil || t.Source != "telegram" {
 		return info
 	}
-	chat, ok := c.get(ctx, id)
+	chat, ok := c.Get(ctx, id)
 	if !ok {
 		return info
 	}
@@ -504,22 +240,55 @@ func (a *App) sendHeld(ctx context.Context, h cron.HeldSend) error {
 
 // logDeliveryDecision writes the model_guard decision of a delivery to approval_log.
 func (a *App) logDeliveryDecision(ctx context.Context, j cron.Job, decision, reason string) {
-	scope := ""
-	if j.Origin.Source == "telegram" && j.Origin.ChatID != "" {
-		scope = gateway.ScopeFor("telegram", j.Origin.ChatID, j.Origin.ThreadID)
-	}
 	a.Gate.RecordDecision(ctx, security.ApprovalRequest{Kind: "cron", Tool: "cron_delivery", Command: reason,
-		JobName: j.Name, LogScope: scope}, decision, "model-guard", "")
+		JobName: j.Name, LogScope: jobLogScope(j)}, decision, "model-guard", "")
 }
 
-// sweepHeld ends each held send older than 24 h and edits its card to "Expired.". It also
-// sweeps the held memory writes and the old notice cards, and it runs the curator check. It also
-// starts the weekly copy of state.db.
-func (a *App) sweepHeld(ctx context.Context) {
-	// The weekly copy comes first, so the early return below cannot skip it.
-	a.startWeeklySnapshot(ctx, time.Now(), func() bool { return len(a.Gateway().BusyKeys()) > 0 })
-	a.sweepLearn(ctx)
-	a.pruneCheckpoints(ctx)
+// jobLogScope returns the log scope of the origin chat of the job j, or "" when the job has no origin chat.
+func jobLogScope(j cron.Job) string {
+	if j.Origin.Source == "telegram" && j.Origin.ChatID != "" {
+		return gateway.ScopeFor("telegram", j.Origin.ChatID, j.Origin.ThreadID)
+	}
+	return ""
+}
+
+// tickTask is one named task of the scheduler tick.
+type tickTask struct {
+	name string
+	run  func(ctx context.Context)
+}
+
+// newTickTasks returns the tasks of the tick in run order. The weekly copy comes first, so a
+// failed claim of the held sends cannot skip it.
+func (a *App) newTickTasks() []tickTask {
+	return []tickTask{
+		{"snapshot", func(ctx context.Context) {
+			a.startWeeklySnapshot(ctx, time.Now(), func() bool { return len(a.Gateway().BusyKeys()) > 0 })
+		}},
+		{"learn", a.sweepLearn},
+		{"curator", func(ctx context.Context) { a.curatorTick(ctx, a.now()) }},
+		{"ckprune", a.pruneCheckpoints},
+		{"held", a.sweepHeldSends},
+	}
+}
+
+// tick runs each task of a.tickTasks in order. A panic in one task is logged and does not
+// stop the next task.
+func (a *App) tick(ctx context.Context) {
+	for _, k := range a.tickTasks {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					a.Log.Error("cron: a tick task failed", "task", k.name, "panic", r)
+				}
+			}()
+			k.run(ctx)
+		}()
+	}
+}
+
+// sweepHeldSends ends each held send older than 24 h and edits its card to "Expired.".
+func (a *App) sweepHeldSends(ctx context.Context) {
 	held := a.Sched.Deliver.Held
 	rows, err := held.ClaimExpired(ctx, time.Now().Add(-heldExpiry))
 	if err != nil {
@@ -542,8 +311,8 @@ func (a *App) draftPrivateTarget(ctx context.Context, env *tools.Env, deliver st
 	case d == "local":
 		return true
 	case strings.HasPrefix(d, "telegram:"):
-		chat, thread, _ := strings.Cut(strings.TrimPrefix(d, "telegram:"), ":")
-		return a.Cron.IsPrivate != nil && a.Cron.IsPrivate(ctx, cron.Target{Source: "telegram", ChatID: chat, ThreadID: thread})
+		t, ok := cron.ParseDeliver(d)
+		return ok && a.Cron.IsPrivate(ctx, t)
 	}
 	// An empty value and "origin" use the chat of the session. The run checks the home target again.
 	if env != nil && env.Channel == "telegram" {
@@ -551,11 +320,15 @@ func (a *App) draftPrivateTarget(ctx context.Context, env *tools.Env, deliver st
 		if err != nil || sess == nil {
 			return false
 		}
-		return a.Cron.IsPrivate != nil && a.Cron.IsPrivate(ctx, cron.Target{Source: "telegram", ChatID: sess.ChatID, ThreadID: sess.ThreadID})
+		return a.Cron.IsPrivate(ctx, cron.Target{Source: "telegram", ChatID: sess.ChatID, ThreadID: sess.ThreadID})
 	}
 	src := ""
 	if env != nil {
 		src = env.Channel
 	}
-	return a.Cron.IsPrivate != nil && a.Cron.IsPrivate(ctx, cron.Target{Source: src})
+	// A call with no channel counts as local, as before.
+	if src == "" {
+		src = "local"
+	}
+	return a.Cron.IsPrivate(ctx, cron.Target{Source: src})
 }

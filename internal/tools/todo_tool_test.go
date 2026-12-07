@@ -15,7 +15,7 @@ type todoResult struct {
 	Summary  map[string]int `json:"summary"`
 }
 
-// callTodo runs todo_list through a registry with the Values map of env.
+// callTodo runs todo_list through a registry with the session state of env.
 func callTodo(t *testing.T, env *Env, args string) (todoResult, Result) {
 	t.Helper()
 	r := NewRegistry()
@@ -31,7 +31,7 @@ func callTodo(t *testing.T, env *Env, args string) (todoResult, Result) {
 }
 
 func TestTodoToolWriteReadMerge(t *testing.T) {
-	env := &Env{Values: map[string]any{}}
+	env := &Env{}
 	out, res := callTodo(t, env, `{"todos":[{"id":"a","content":"First","status":"pending"},{"id":"b","content":"Second","status":"in_progress"}]}`)
 	if res.IsError || todoIDs(out.Todos) != "b,a" || out.Revision != 1 {
 		t.Fatal(res.Text)
@@ -54,7 +54,7 @@ func TestTodoToolWriteReadMerge(t *testing.T) {
 }
 
 func TestTodoToolArgumentShapes(t *testing.T) {
-	env := &Env{Values: map[string]any{}}
+	env := &Env{}
 	out, res := callTodo(t, env, `{"todos":"[{\"id\":\"t1\",\"content\":\"Do A\",\"status\":\"pending\"},{\"id\":\"t2\",\"content\":\"Do B\",\"status\":\"in_progress\"}]"}`)
 	if res.IsError || out.Summary["total"] != 2 {
 		t.Fatal("a JSON string must parse:", res.Text)
@@ -72,23 +72,23 @@ func TestTodoToolArgumentShapes(t *testing.T) {
 	if out, _ := callTodo(t, env, `{}`); out.Summary["total"] != 2 {
 		t.Fatal("a failed write must keep the list:", out)
 	}
-	bad, _ := callTodo(t, &Env{Values: map[string]any{}}, `{"todos":["bad","also bad"]}`)
+	bad, _ := callTodo(t, &Env{}, `{"todos":["bad","also bad"]}`)
 	if bad.Summary["total"] != 2 || bad.Summary["pending"] != 2 {
 		t.Fatalf("%+v", bad)
 	}
-	_, res = callTodo(t, &Env{Values: map[string]any{}}, `{"todos":[{"id":"1","content":"a <b> & c","status":"pending"}]}`)
+	_, res = callTodo(t, &Env{}, `{"todos":[{"id":"1","content":"a <b> & c","status":"pending"}]}`)
 	if !strings.Contains(res.Text, "a <b> & c") {
 		t.Fatal("no HTML escape:", res.Text)
 	}
 }
 
-func TestTodoToolOneListForEachValuesMap(t *testing.T) {
-	values := map[string]any{}
-	callTodo(t, &Env{Values: values}, `{"todos":[{"id":"1","content":"Parent task","status":"pending"}]}`)
-	if out, _ := callTodo(t, &Env{Values: values}, `{}`); len(out.Todos) != 1 {
+func TestTodoToolOneListForEachSessionState(t *testing.T) {
+	state := NewSessionState(TodoLimits{})
+	callTodo(t, &Env{Session: state}, `{"todos":[{"id":"1","content":"Parent task","status":"pending"}]}`)
+	if out, _ := callTodo(t, &Env{Session: state}, `{}`); len(out.Todos) != 1 {
 		t.Fatal("the same session must see its list")
 	}
-	if out, _ := callTodo(t, &Env{Values: map[string]any{}}, `{}`); len(out.Todos) != 0 {
+	if out, _ := callTodo(t, &Env{}, `{}`); len(out.Todos) != 0 {
 		t.Fatal("a child has its own list")
 	}
 }
@@ -118,7 +118,7 @@ func TestTodoToolSchemaAndToolset(t *testing.T) {
 }
 
 func TestTodoToolUsesEnvLimits(t *testing.T) {
-	env := &Env{Values: map[string]any{}, Todo: TodoLimits{MaxItems: 2}}
+	env := &Env{Todo: TodoLimits{MaxItems: 2}}
 	out, res := callTodo(t, env, `{"todos":[{"id":"a","content":"A","status":"pending"},{"id":"b","content":"B","status":"pending"},{"id":"c","content":"C","status":"pending"}]}`)
 	if res.IsError || todoIDs(out.Todos) != "a,b" {
 		t.Fatal(res.Text)

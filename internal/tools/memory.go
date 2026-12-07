@@ -190,19 +190,9 @@ func (t MemoryTool) Run(ctx context.Context, raw json.RawMessage, env *Env) (str
 				return "", toolErr("%s", msg)
 			}
 		}
-		if a.Target == memory.TargetRule && (source == memory.SourceReview || source == memory.SourceCron) {
-			return "", toolErr("Owner rules come only from the owner's words in a chat turn.")
-		}
-		if a.Target == memory.TargetRule && source == memory.SourceTidy && !(a.Action == memory.ActionMove && a.To == "file") {
-			return "", toolErr("In a memory tidy, a rule comes only from a move of an owner rule from a note.")
-		}
-		if a.Action == memory.ActionMove {
-			if source == memory.SourceCron {
-				return "", toolErr("A cron run cannot move memory entries.")
-			}
-			if a.To != "note" && a.To != "file" {
-				return "", toolErr(`to must be "note" or "file" for move`)
-			}
+		rules := memory.RulesFor(source, a.Target, a.Action, a.To, false, a.Quote != "")
+		if rules.Allowed != nil {
+			return "", toolErr("%v", rules.Allowed)
 		}
 		sessionID := ""
 		if env != nil {
@@ -221,6 +211,9 @@ func (t MemoryTool) Run(ctx context.Context, raw json.RawMessage, env *Env) (str
 				// remove matches the whole entry.
 				op.OldText, op.Exact = entry, true
 			}
+		}
+		if source == memory.SourceTidy && a.Action == memory.ActionRemove {
+			op.Action = memory.ActionArchive
 		}
 		if err := t.checkQuote(ctx, env, &op); err != nil {
 			return "", err

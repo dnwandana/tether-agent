@@ -1,6 +1,9 @@
 package cron
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"reflect"
 	"sync"
 	"testing"
@@ -209,5 +212,24 @@ func TestHeldList(t *testing.T) {
 	}
 	if got, err := store(t, c).HeldList(ctx, now); err != nil || len(got) != 0 {
 		t.Fatalf("an empty table: %v %v", got, err)
+	}
+}
+
+func TestTxTextsKeep(t *testing.T) {
+	s := store(t, fixedNow(2026, 11, 18, 12, 0))
+	done, cancel := context.WithCancel(context.Background())
+	cancel()
+	called := false
+	err := s.inTx(done, func(*sql.Tx) error { called = true; return nil })
+	if err == nil || err.Error() != "cron: begin transaction: context canceled" || called {
+		t.Fatal(err, called)
+	}
+	errStop := errors.New("stop")
+	if err := s.inTx(context.Background(), func(*sql.Tx) error { return errStop }); err != errStop {
+		t.Fatal("the error of fn comes back with no wrap:", err)
+	}
+	hs := &HeldStore{DB: s.DB}
+	if err := hs.Restore(done, heldRow("h1", "j1", time.Now())); err == nil || err.Error() != "cron: restore held send h1: context canceled" {
+		t.Fatal(err)
 	}
 }

@@ -13,7 +13,6 @@ import (
 	"github.com/dnwandana/tether-agent/internal/goals"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
-	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 // The replies of /goal wait, /goal unwait, /goal gate, and /subgoal. Hermes gives each
@@ -460,36 +459,20 @@ func addGate(ctx context.Context, d *Deps, sessionID, command string) (Reply, er
 	return Reply{Text: gateAddedLine(added)}, nil
 }
 
-// gateOf returns the approval gate of the session, or nil.
-func gateOf(c *CommandCtx, sess *sessions.Session) *security.Gate {
-	if c.Deps.NewEnv == nil {
-		return nil
-	}
-	channel, _, _ := strings.Cut(c.Key, ":")
-	env := c.Deps.NewEnv(sess, channel)
-	if env == nil {
-		return nil
-	}
-	switch g := env.Gate.(type) {
-	case tools.GateApprover:
-		return g.Gate
-	case *tools.GateApprover:
-		if g != nil {
-			return g.Gate
-		}
-	}
-	return nil
+// gateOf returns the approval gate of the process, or nil when Deps holds none.
+func gateOf(c *CommandCtx) *security.Gate {
+	return c.Deps.SecurityGate
 }
 
 // recordGateAdd writes the log row of one gate add. A session with no gate writes nothing.
 func recordGateAdd(ctx context.Context, c *CommandCtx, sess *sessions.Session, command, decision string) {
-	if g := gateOf(c, sess); g != nil {
+	if g := gateOf(c); g != nil {
 		g.RecordGateAdd(ctx, ModeScope(sess), command, decision)
 	}
 }
 
 // sudoPasswordSet reports whether the approval gate of the session knows a sudo password.
 func sudoPasswordSet(c *CommandCtx, sess *sessions.Session) bool {
-	g := gateOf(c, sess)
+	g := gateOf(c)
 	return g != nil && g.SudoPasswordSet
 }

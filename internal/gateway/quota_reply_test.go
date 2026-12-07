@@ -48,7 +48,7 @@ func TestQuotaFailReplyInGateway(t *testing.T) {
 // The CLI prints the quota text in place of "error: <raw error>".
 func TestQuotaFailReplyInCLI(t *testing.T) {
 	var out bytes.Buffer
-	c := &CLI{In: strings.NewReader("hi\nagain\n"), Out: &out, Store: sessions.New(openTestDB(t)), Key: "cli:test",
+	c := &CLI{In: strings.NewReader("hi\nagain\n"), Out: &out, Deps: &Deps{Store: sessions.New(openTestDB(t))}, Key: "cli:test",
 		Turn: func(_ context.Context, _ *sessions.Session, text string, _ io.Writer) (agent.TurnResult, error) {
 			if text == "hi" {
 				return agent.TurnResult{}, fmt.Errorf("agent: the model call to primary failed: %w", quotaFailure())

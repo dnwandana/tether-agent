@@ -45,7 +45,6 @@ func runChat(args []string, stdout, stderr io.Writer) int {
 	cli := &gateway.CLI{
 		In:          stdin,
 		Out:         stdout,
-		Store:       a.Store,
 		Key:         "cli:" + osUserName(),
 		Log:         a.Log,
 		HistoryFile: filepath.Join(dir, ".history"),

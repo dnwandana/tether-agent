@@ -357,8 +357,8 @@ func TestSecurityScopeLabels(t *testing.T) {
 }
 
 func TestSecurityLogRuleDescription(t *testing.T) {
-	t.Cleanup(func() { security.AddProtectedPathPatterns(nil) })
-	security.AddProtectedPathPatterns([]string{"/srv/x/.env"})
+	t.Cleanup(security.ResetPolicy)
+	security.UpdatePolicy(func(p *security.Policy) { p.ProtectedPaths = []string{"/srv/x/.env"} })
 	ctx := context.Background()
 	d := securityDB(t)
 	rules := []string{"recursive_delete", "recursive_delete_home_directory", "protected_path_write_srv_x_env", "old_rule_x"}
@@ -385,5 +385,31 @@ func TestSecurityLogRuleDescription(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestSecurityErrorIsMasked(t *testing.T) {
+	d := securityDB(t)
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	api := NewSecurityAPI(&security.Gate{DB: d}, gateway.SecretsDeps{}, SecurityFixed{}, NewStore(d), securityNow)
+	api.Redact = func(s string) string { return strings.ReplaceAll(s, "database", "[MASKED]") }
+	mux := securityMux(api)
+	for _, path := range []string{"/api/security", "/api/devices"} {
+		rec := securityDo(t, mux, http.MethodGet, path, "", "")
+		body := rec.Body.String()
+		if rec.Code != http.StatusInternalServerError || !strings.Contains(body, "[MASKED]") || strings.Contains(body, "database") {
+			t.Errorf("%s: %d %s", path, rec.Code, body)
+		}
+	}
+}
+
+func TestSecurityLogBadPageText(t *testing.T) {
+	d := securityDB(t)
+	api := NewSecurityAPI(&security.Gate{DB: d}, gateway.SecretsDeps{}, SecurityFixed{}, NewStore(d), securityNow)
+	rec := securityDo(t, securityMux(api), http.MethodGet, "/api/security/log?limit=x", "", "")
+	if rec.Code != http.StatusBadRequest || strings.TrimSpace(rec.Body.String()) != `{"error":"offset and limit must be whole numbers."}` {
+		t.Errorf("%d %s", rec.Code, rec.Body.String())
 	}
 }

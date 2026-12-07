@@ -168,6 +168,11 @@ func (in *Installer) installSource(ctx context.Context, src Source, req InstallR
 	if err := ctx.Err(); err != nil {
 		return InstallResult{}, err
 	}
+	unlock, err := LockSkills(in.SkillsDir)
+	if err != nil {
+		return InstallResult{}, err
+	}
+	defer unlock()
 	undo, err := swapIn(filepath.Join(in.SkillsDir, name), s.st.Skill(), s.st.Old(), col.Replace)
 	if err != nil {
 		return InstallResult{}, err

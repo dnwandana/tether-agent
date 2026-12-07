@@ -270,3 +270,23 @@ func TestTasksListRoute(t *testing.T) {
 		t.Fatalf("no task gives [] and not null: %s", body)
 	}
 }
+
+func TestTasksRouteBodies(t *testing.T) {
+	tk, _ := tasksNew(t, context.Background())
+	mux := http.NewServeMux()
+	NewTasksAPI(tk).Register(mux)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/tasks", nil))
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "application/json" {
+		t.Fatal(rec.Code, rec.Header(), rec.Body)
+	}
+	var list []TaskView
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatal(err, rec.Body)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/tasks/nope", nil))
+	if rec.Code != 404 || strings.TrimSpace(rec.Body.String()) != `{"error":"No task with this id."}` {
+		t.Fatal(rec.Code, rec.Body)
+	}
+}

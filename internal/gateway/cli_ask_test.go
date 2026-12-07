@@ -214,7 +214,7 @@ func approvalDeps(t *testing.T, fp *fakeProv) *Deps {
 	gate := &security.Gate{Mode: "manual"}
 	d.CLIAsk = ask
 	d.NewEnv = func(_ *sessions.Session, channel string) *tools.Env {
-		return &tools.Env{Channel: channel, WorkDir: workDir, Gate: tools.GateApprover{Gate: gate, Prompter: ask}, Ask: ask, Values: map[string]any{}}
+		return &tools.Env{Channel: channel, WorkDir: workDir, Gate: tools.GateApprover{Gate: gate, Prompter: ask}, Ask: ask}
 	}
 	return d
 }

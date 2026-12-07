@@ -48,6 +48,10 @@ func cmdDoctor(ctx context.Context, c *CommandCtx, _ string) error {
 	bctx := context.WithoutCancel(ctx)
 	go func() {
 		lines, at, cached := c.Deps.Doctor(bctx)
+		if len(lines) == 0 && at.IsZero() && !cached {
+			c.send(Reply{Text: doctorUnavailable})
+			return
+		}
 		text := doctorReply(lines, at, cached, nowFunc())
 		if !group {
 			c.send(Reply{Text: text})

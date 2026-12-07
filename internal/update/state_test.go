@@ -239,3 +239,17 @@ func TestSkippedList(t *testing.T) {
 		t.Fatal("a file that does not parse must give an error")
 	}
 }
+
+func TestWriteStateKeepsRules(t *testing.T) {
+	data := t.TempDir()
+	os.MkdirAll(StateDir(data), 0o755)
+	if err := writeState(data, "x.json", []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := os.Stat(StateDir(data))
+	file, _ := os.Stat(filepath.Join(StateDir(data), "x.json"))
+	left, _ := filepath.Glob(filepath.Join(StateDir(data), "x.json.*.tmp"))
+	if dir.Mode().Perm() != 0o700 || file.Mode().Perm() != 0o600 || len(left) != 0 {
+		t.Fatal(dir.Mode(), file.Mode(), left)
+	}
+}

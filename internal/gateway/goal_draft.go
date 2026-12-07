@@ -23,11 +23,11 @@ func init() {
 }
 
 // goalDraftVerb runs /goal draft in the command itself. The gateway runs /goal draft through
-// slowRest. The CLI and a direct call of the command run goalDraftVerb, because they have no
-// update loop.
+// slowRest, and both paths share draftGoal. The CLI and a direct call of the command run
+// goalDraftVerb, because they have no update loop.
 func goalDraftVerb(ctx context.Context, c *CommandCtx, sess *sessions.Session, cmd goals.Command) (Reply, error) {
 	c.reply(draftingReply)
-	return draftGoal(ctx, c, sess, cmd.Text, nil)
+	return draftGoal(ctx, c, sess, cmd.Text)
 }
 
 // goalSetHead returns the first lines of the reply to a new goal: the set line, and the
@@ -48,15 +48,15 @@ func goalSetHead(st goals.State, previous string) string {
 }
 
 // draftGoal makes the draft call for objective, sets the goal, and starts the kick turn.
-// It returns the reply. When keep is not nil and returns false after the call, it sets
-// nothing and returns an empty reply.
-func draftGoal(ctx context.Context, c *CommandCtx, sess *sessions.Session, objective string, keep func() bool) (Reply, error) {
+// It returns the reply. When c.kept returns false after the call, it sets nothing and
+// returns an empty reply. The slow path of the gateway sets c.Keep before the call.
+func draftGoal(ctx context.Context, c *CommandCtx, sess *sessions.Session, objective string) (Reply, error) {
 	m := c.Deps.Goals
 	st := goals.NewState(objective, goals.Contract{}, goalMaxTurns(c.Deps), nowFunc())
 	// Judge binds the record to st, so the draft call goes into the new judge session of
 	// this goal.
 	contract, ok := goals.DraftContract(ctx, m.Judge(sess, &st), m.JudgeProvider(sess), objective)
-	if keep != nil && !keep() {
+	if !c.kept() {
 		return Reply{}, nil
 	}
 	if ok {
@@ -65,7 +65,7 @@ func draftGoal(ctx context.Context, c *CommandCtx, sess *sessions.Session, objec
 	var previous string
 	st, err := m.Update(ctx, sess.ID, func(row *goals.State, exists bool) error {
 		// A /stop can come during the database work too.
-		if keep != nil && !keep() {
+		if !c.kept() {
 			return errDraftDropped
 		}
 		previous = ""

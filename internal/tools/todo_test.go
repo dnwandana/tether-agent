@@ -35,7 +35,7 @@ func todoIDs(items []TodoItem) string {
 // newTodoStore returns a store with items written in replace mode.
 func newTodoStore(t *testing.T, items ...string) *TodoStore {
 	t.Helper()
-	s := TodoStoreFor(map[string]any{})
+	s := NewSessionState(TodoLimits{}).Todo
 	if err := s.Write(todoRaw(t, items...), false); err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestTodoRevisionAndRestore(t *testing.T) {
 	if _, rev, _ := s.Items(); rev != 1 {
 		t.Fatal("the same list must keep the revision:", rev)
 	}
-	r := TodoStoreFor(map[string]any{})
+	r := NewSessionState(TodoLimits{}).Todo
 	if _, _, loaded := r.Items(); loaded {
 		t.Fatal("a new store is not loaded")
 	}
@@ -226,7 +226,7 @@ func TestTodoRevisionAndRestore(t *testing.T) {
 	if items, rev, _ := r.Items(); rev != 8 || len(items) != 1 {
 		t.Fatal("a loaded store must keep its list:", items, rev)
 	}
-	empty := TodoStoreFor(map[string]any{})
+	empty := NewSessionState(TodoLimits{}).Todo
 	empty.Restore(nil, -3)
 	if _, rev, loaded := empty.Items(); rev != 0 || !loaded {
 		t.Fatal(rev, loaded)
@@ -270,24 +270,19 @@ func TestTodoLevel(t *testing.T) {
 }
 
 func TestTodoStoreForCreatesOnce(t *testing.T) {
-	values := map[string]any{}
-	env := &Env{Values: values}
+	env := &Env{}
 	stores := make([]*TodoStore, 32)
 	var wg sync.WaitGroup
 	for i := range stores {
 		wg.Go(func() {
-			stores[i] = TodoStoreFor(values)
-			readState(env) // another Values writer of the same session
+			stores[i] = env.session().Todo
 		})
 	}
 	wg.Wait()
 	for _, s := range stores {
 		if s == nil || s != stores[0] {
-			t.Fatal("TodoStoreFor must return one store for each map")
+			t.Fatal("session must return one todo store for each env")
 		}
-	}
-	if TodoStoreFor(nil) == nil {
-		t.Fatal("a nil map gives a new store")
 	}
 }
 
@@ -332,7 +327,7 @@ func TestTodoReadWaitsForTheWriter(t *testing.T) {
 }
 
 func TestTodoChangeAfterWrite(t *testing.T) {
-	s := TodoStoreFor(map[string]any{})
+	s := NewSessionState(TodoLimits{}).Todo
 	if before, items, writes := s.Change(); len(before) != 0 || len(items) != 0 || writes != 0 {
 		t.Fatal("a new store:", before, items, writes)
 	}
@@ -376,7 +371,7 @@ func TestTodoChangeAfterSameWrite(t *testing.T) {
 
 func TestTodoChangeAfterRestore(t *testing.T) {
 	pending := []TodoItem{{ID: "1", Content: "task 1", Status: "pending"}}
-	s := TodoStoreFor(map[string]any{})
+	s := NewSessionState(TodoLimits{}).Todo
 	s.Restore(pending, 7)
 	if before, items, writes := s.Change(); len(before) != 0 || !reflect.DeepEqual(items, pending) || writes != 0 {
 		t.Fatal("a restore must not change before or writes:", before, items, writes)
@@ -408,11 +403,7 @@ func TestTodoStoreWithLimits(t *testing.T) {
 	five := todoRaw(t, todoItem("1", "pending", ""), todoItem("2", "pending", ""), todoItem("3", "pending", ""),
 		todoItem("4", "pending", ""), todoItem("5", "pending", ""))
 
-	values := map[string]any{}
-	s := TodoStoreWith(values, TodoLimits{MaxItems: 3})
-	if s != TodoStoreFor(values) {
-		t.Fatal("TodoStoreWith must return the store of the values map")
-	}
+	s := NewSessionState(TodoLimits{MaxItems: 3}).Todo
 	if err := s.Write(five, false); err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +411,7 @@ func TestTodoStoreWithLimits(t *testing.T) {
 		t.Fatal("MaxItems 3 must keep 3 items:", todoIDs(items))
 	}
 
-	c := TodoStoreWith(map[string]any{}, TodoLimits{MaxChars: 200})
+	c := NewSessionState(TodoLimits{MaxChars: 200}).Todo
 	long, _ := json.Marshal(map[string]string{"id": "1", "content": strings.Repeat("A", 300), "status": "pending"})
 	if err := c.Write([]json.RawMessage{long}, false); err != nil {
 		t.Fatal(err)
@@ -438,25 +429,24 @@ func TestTodoStoreWithLimits(t *testing.T) {
 	}
 
 	// A lower limit cuts a longer list on the next write. A zero field keeps the limit of the store.
-	v := map[string]any{}
-	if err := TodoStoreWith(v, TodoLimits{}).Write(five, false); err != nil {
+	low := NewSessionState(TodoLimits{MaxItems: 2}).Todo
+	if err := low.Write(five, false); err != nil {
 		t.Fatal(err)
 	}
-	low := TodoStoreWith(v, TodoLimits{MaxItems: 2})
 	if err := low.Write(todoRaw(t, `{"id":"1","status":"completed"}`), true); err != nil {
 		t.Fatal(err)
 	}
 	if items, _, _ := low.Items(); len(items) != 2 {
 		t.Fatal("a lower limit must cut the list on the next write:", todoIDs(items))
 	}
-	if err := TodoStoreWith(v, TodoLimits{}).Write(five, false); err != nil {
+	if err := low.Write(five, false); err != nil {
 		t.Fatal(err)
 	}
 	if items, _, _ := low.Items(); len(items) != 2 {
 		t.Fatal("a zero field must keep the limit of the store:", todoIDs(items))
 	}
 
-	r := TodoStoreWith(map[string]any{}, TodoLimits{MaxItems: 1})
+	r := NewSessionState(TodoLimits{MaxItems: 1}).Todo
 	r.Restore([]TodoItem{{ID: "a", Content: "A", Status: "pending"}, {ID: "b", Content: "B", Status: "pending"}}, 4)
 	if items, rev, _ := r.Items(); len(items) != 1 || rev != 4 {
 		t.Fatal("a restore must cut to MaxItems:", todoIDs(items), rev)

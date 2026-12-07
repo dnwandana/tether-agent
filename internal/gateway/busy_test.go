@@ -214,7 +214,7 @@ func TestSystemEntriesDoNotFillTheQueue(t *testing.T) {
 	f := &replyFactory{}
 	system := []string{"batch result one", "batch result two", "batch result three"}
 	for _, text := range system {
-		if err := g.Enqueue(context.Background(), "k", text); err != nil {
+		if err := g.EnqueueAs(context.Background(), "k", text, true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -438,19 +438,35 @@ func TestMediaWhileBusyIsQueuedNotSteered(t *testing.T) {
 func TestSteerBeforeAgentStartsQueues(t *testing.T) {
 	g := &Gateway{Deps: testDeps(t, &fakeProv{})}
 	r := &recRenderer{}
-	if g.onBusy(context.Background(), &RunState{Started: time.Now()}, inb("k", "x"), r) {
-		t.Fatal("a run with no steer queue cannot take a steer")
+	admit := func(rs *RunState, text string) (admission, *keyState) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		ks := g.key("k")
+		ks.busy, ks.running = true, rs
+		p := &pendingTurn{in: inb("k", text), newRenderer: func() Renderer { return r }}
+		ad := g.admitLocked(ks, p, 20)
+		ks.queue = nil
+		return ad, ks
 	}
-	if g.onBusy(context.Background(), nil, inb("k", "x"), r) {
-		t.Fatal("no run cannot take a steer")
+	if ad, _ := admit(&RunState{Started: time.Now()}, "x"); ad.outcome != admitQueued {
+		t.Fatal("a run with no steer queue cannot take a steer", ad.outcome)
+	}
+	if ad, _ := admit(nil, "x"); ad.outcome != admitQueued {
+		t.Fatal("no run cannot take a steer", ad.outcome)
 	}
 	rs := &RunState{Steer: agent.NewSteerQueue(), Started: time.Now()}
-	if g.onBusy(context.Background(), rs, inb("k", "   "), r) {
+	if ad, _ := admit(rs, "   "); ad.outcome == admitSteered {
 		t.Fatal("an empty text cannot be steered")
 	}
-	if !g.onBusy(context.Background(), rs, inb("k", "go"), r) || rs.Steer.Pending() != "go" || len(r.acks) != 1 {
-		t.Fatal(rs.Steer.Pending(), r.acks)
+	r.acks = nil
+	ad, _ := admit(rs, "go")
+	ad.after()
+	if ad.outcome != admitSteered || rs.Steer.Pending() != "go" || len(r.acks) != 1 {
+		t.Fatal(ad.outcome, rs.Steer.Pending(), r.acks)
 	}
+	g.mu.Lock()
+	g.keys = map[string]*keyState{}
+	g.mu.Unlock()
 
 	// Through Handle: the key is busy, but the agent did not start yet.
 	g.debounce = NewDebouncer(time.Millisecond, 10*time.Millisecond)
@@ -609,13 +625,13 @@ func TestStopAndSteerInCommandTable(t *testing.T) {
 
 func TestQueuedSlashCommandDiscarded(t *testing.T) {
 	g, f, _, done := busyGateway(t)
-	if err := g.Enqueue(context.Background(), "k", "/frobnicate"); err != nil {
+	if err := g.EnqueueAs(context.Background(), "k", "/frobnicate", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.Enqueue(context.Background(), "k", "after"); err != nil {
+	if err := g.EnqueueAs(context.Background(), "k", "after", true); err != nil {
 		t.Fatal(err)
 	}
-	fp := g.Deps.Agent.Prov.(*fakeProv)
+	fp := g.Deps.Agent.Chains.Raw["primary"].(*fakeProv)
 	g.mustRun(t, "k").Cancel()
 	<-done
 	fp.release() // the turn of "after"
@@ -1046,7 +1062,7 @@ func TestNowWhileTheGatewayStops(t *testing.T) {
 	_ = g.Handle(context.Background(), inb("k", "/stop"), func() Renderer { return &recRenderer{} })
 	// A stopping gateway sends no reply to /now.
 	var got []string
-	c := &CommandCtx{Owner: true, Reply: func(s string) { got = append(got, s) }, Hooks: CommandHooks{
+	c := &CommandCtx{Source: "cli", Owner: true, Reply: func(s string) { got = append(got, s) }, Hooks: CommandHooks{
 		Now: func(int) (bool, int, bool) { return false, 0, true },
 	}}
 	if err := cmdNow(context.Background(), c, ""); err != nil || len(got) != 0 {
@@ -1057,7 +1073,7 @@ func TestNowWhileTheGatewayStops(t *testing.T) {
 func TestNowWithNoHookRepliesNothingWaits(t *testing.T) {
 	// The CLI sets no Now hook.
 	var got []string
-	c := &CommandCtx{Owner: true, Reply: func(s string) { got = append(got, s) }}
+	c := &CommandCtx{Source: "cli", Owner: true, Reply: func(s string) { got = append(got, s) }}
 	if err := cmdNow(context.Background(), c, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -1069,7 +1085,7 @@ func TestNowWithNoHookRepliesNothingWaits(t *testing.T) {
 func TestNowSkipsEnqueuedTurns(t *testing.T) {
 	g, f, _, done, fp := busyGatewayProv(t)
 	rs := g.mustRun(t, "k")
-	if err := g.Enqueue(context.Background(), "k", "batch result"); err != nil {
+	if err := g.EnqueueAs(context.Background(), "k", "batch result", true); err != nil {
 		t.Fatal(err)
 	}
 	wantNowReply(t, sendNow(t, g, "/now"), nowNothingReply)
@@ -1108,7 +1124,7 @@ func TestNowBeforeTheAgentStarts(t *testing.T) {
 	g.mu.Unlock()
 	took, waiting, _ := g.takeOver("k", 0, 0)
 	g.mu.Lock()
-	discard, takeOver := first.discard, first.takeOver
+	discard, takeOver := first.dropped(), first.tookOver()
 	g.mu.Unlock()
 	if !took || waiting != 1 || !discard || !takeOver {
 		t.Fatal(took, waiting, discard, takeOver)
@@ -1145,13 +1161,14 @@ func TestNowAfterStopDoesNothing(t *testing.T) {
 	g, _ := gatewayWithSlowProvider(t, 0)
 	first, rs := stoppedKey(g)
 	g.mu.Lock()
-	first.discard, rs.stopped = true, true
+	first.setStop(stopDropped)
+	rs.stopped = true
 	g.mu.Unlock()
 	if took, waiting, _ := g.takeOver("k", first.turn, 0); took || waiting != 0 {
 		t.Fatal(took, waiting)
 	}
 	g.mu.Lock()
-	takeOver, queued := first.takeOver, len(g.key("k").queue)
+	takeOver, queued := first.tookOver(), len(g.key("k").queue)
 	g.mu.Unlock()
 	// The stopped steer stays where the end of the turn drops it.
 	if takeOver || queued != 1 || rs.Steer.Pending() != "held" {
@@ -1167,7 +1184,7 @@ func TestStopAfterNowDropsTheSteer(t *testing.T) {
 	}
 	g.stopKey("k")
 	g.mu.Lock()
-	takeOver, queued := first.takeOver, len(g.key("k").queue)
+	takeOver, queued := first.tookOver(), len(g.key("k").queue)
 	g.mu.Unlock()
 	if takeOver || queued != 0 {
 		t.Fatal(takeOver, queued)
@@ -1176,7 +1193,7 @@ func TestStopAfterNowDropsTheSteer(t *testing.T) {
 
 func TestNowCountsAResumedText(t *testing.T) {
 	g, _, _, done, fp := busyGatewayProv(t)
-	// A restart resumes a queued text of the owner with enqueue, not with Enqueue.
+	// A restart resumes a queued text of the owner with enqueue, not with EnqueueAs.
 	if err := g.enqueue(context.Background(), "k", "resumed", false, true); err != nil {
 		t.Fatal(err)
 	}

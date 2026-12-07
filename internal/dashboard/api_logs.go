@@ -1,9 +1,7 @@
 package dashboard
 
 import (
-	"encoding/json"
 	"net/http"
-	"strconv"
 	"sync"
 	"time"
 
@@ -100,16 +98,13 @@ func (a *LogsAPI) Close() {
 
 func (a *LogsAPI) get(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	limit := logsDefaultLimit
-	if s := q.Get("limit"); s != "" {
-		n, err := strconv.Atoi(s)
-		if err != nil || n < 1 || n > logsMaxLimit {
-			logsErr(w, http.StatusBadRequest, "limit must be a number from 1 to 2000.")
-			return
-		}
-		limit = n
+	n, err := queryInt(r, "limit", logsDefaultLimit)
+	if err != nil || n < 1 || n > logsMaxLimit {
+		writeErr(w, http.StatusBadRequest, "limit must be a number from 1 to 2000.")
+		return
 	}
-	logsJSON(w, http.StatusOK, LogView{Lines: logsViews(a.ring.Lines(q.Get("level"), q.Get("q"), limit))})
+	limit := int(n)
+	respondJSON(w, http.StatusOK, LogView{Lines: logsViews(a.ring.Lines(q.Get("level"), q.Get("q"), limit))})
 }
 
 // logsViews converts ring lines to page lines. The result is never nil.
@@ -119,14 +114,4 @@ func logsViews(lines []obs.LogLine) []LogLineView {
 		out = append(out, LogLineView{Time: l.Time, Level: l.Level, Msg: l.Msg, Attrs: l.Attrs})
 	}
 	return out
-}
-
-func logsJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-func logsErr(w http.ResponseWriter, status int, msg string) {
-	logsJSON(w, status, map[string]string{"error": msg})
 }

@@ -32,6 +32,11 @@ type Parsed struct {
 	Cmds        []SimpleCmd
 	RuntimeText bool
 	View        string
+	// CdOutsideMain is true when a cd, pushd, or popd can run outside the main shell: in a
+	// subshell, a substitution, a coprocess, a function body, a pipeline, or a background
+	// job. A program word that is not a literal can be a cd, so it counts too. It is also
+	// true when Read is false.
+	CdOutsideMain bool
 
 	// lookupChanged is true when the command changes how the shell finds a program: it sets
 	// PATH or BASH_CMDS, or runs hash or enable.
@@ -103,6 +108,7 @@ type walkCtx struct {
 
 	piped   bool               // a pipe reads the output of the node
 	inSubst bool               // the node is inside a CmdSubst or a ProcSubst
+	outside bool               // the node runs outside the main shell
 	rds     []*syntax.Redirect // the redirects of the statement and of the enclosing statements
 	own     []*syntax.Redirect // the redirects of the statement of the node
 }
@@ -124,6 +130,7 @@ func ReadCommand(text string) (res Parsed) {
 	r := &reader{out: &res, shadow: map[string]bool{}}
 	r.parse(text, walkCtx{})
 	res.Read = res.Why == ""
+	res.CdOutsideMain = res.CdOutsideMain || !res.Read
 	if res.Read {
 		r.endData()
 		res.View = buildView(text, r.spans)
@@ -201,6 +208,9 @@ func (r *reader) stmt(s *syntax.Stmt, wc walkCtx) {
 	}
 	if s.Cmd != nil {
 		sc := wc
+		if s.Background {
+			sc.outside = true
+		}
 		sc.own = s.Redirs
 		sc.rds = append(slices.Clone(wc.rds), s.Redirs...)
 		r.command(s.Cmd, all, sc)
@@ -303,6 +313,7 @@ func (r *reader) command(cmd syntax.Command, redirs []string, wc walkCtx) {
 		// input.
 		r.noData = true
 		inner.piped = true
+		inner.outside = true
 		r.stmt(c.Stmt, inner)
 	case *syntax.Block:
 		r.stmts(c.Stmts, inner)
@@ -312,6 +323,7 @@ func (r *reader) command(cmd syntax.Command, redirs []string, wc walkCtx) {
 			return
 		}
 		inner.nest++
+		inner.outside = true
 		r.stmts(c.Stmts, inner)
 	case *syntax.IfClause:
 		for ic := c; ic != nil; ic = ic.Else {
@@ -346,11 +358,14 @@ func (r *reader) command(cmd syntax.Command, redirs []string, wc walkCtx) {
 		for _, n := range c.Names {
 			r.shadow[n.Value] = true
 		}
+		inner.outside = true
 		r.stmt(c.Body, inner)
 	case *syntax.BinaryCmd:
 		x := inner
 		if c.Op == syntax.Pipe || c.Op == syntax.PipeAll {
 			x.piped = true
+			x.outside = true
+			inner.outside = true
 		}
 		r.stmt(c.X, x)
 		r.stmt(c.Y, inner)
@@ -406,6 +421,16 @@ func (r *reader) add(c SimpleCmd, lit []bool, wc walkCtx) {
 	c.Via = append([]string(nil), wc.via...)
 	idx := len(r.out.Cmds)
 	r.out.Cmds = append(r.out.Cmds, c)
+	if wc.outside {
+		switch filepath.Base(c.Argv[0]) {
+		case "cd", "pushd", "popd":
+			r.out.CdOutsideMain = true
+		default:
+			if !lit[0] {
+				r.out.CdOutsideMain = true
+			}
+		}
+	}
 	switch filepath.Base(c.Argv[0]) {
 	case "exec":
 		// An exec with a redirect changes the output of all later commands.
@@ -482,6 +507,7 @@ func (r *reader) nested(list []*syntax.Stmt, wc walkCtx) {
 	wc.rds = nil
 	wc.own = nil
 	wc.inSubst = true
+	wc.outside = true
 	r.stmts(list, wc)
 }
 

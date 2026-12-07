@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -294,4 +295,113 @@ func isPaceHold(err error) (time.Duration, bool) {
 		return ph.Wait, true
 	}
 	return 0, false
+}
+
+// pace takes a place in the budget of the chat for one counted call. A
+// holding class never waits: it returns a *paceHold. A blocking class waits
+// for its place with ctx. The release function gives the place back, for
+// a request that does not go out. On an error, pace takes no place.
+func (c *Client) pace(ctx context.Context, method string, chatID int64) (release func(), err error) {
+	class := c.classFor(method)
+	if class == paceQueue || class == paceInterim {
+		wait, release := c.Pace.TryReserve(chatID, class)
+		if wait > 0 {
+			c.logger().Debug("telegram pace hold", "method", method, "chat", chatID, "wait_s", wait.Seconds())
+			return nil, &paceHold{Wait: wait}
+		}
+		return release, nil
+	}
+	for {
+		if class == paceWait {
+			// Wait with no record until the place is near. A far record
+			// would also hold the reply class, because each call keeps the
+			// slot after the last record.
+			if place := c.Pace.Next(chatID, class); place > paceSlot {
+				if err := c.paceSleep(ctx, method, chatID, place, place-paceSlot); err != nil {
+					return nil, err
+				}
+				continue
+			}
+		}
+		wait, release := c.Pace.Reserve(chatID, class)
+		if wait == 0 {
+			return release, nil
+		}
+		if err := c.paceSleep(ctx, method, chatID, wait, wait); err != nil {
+			release()
+			return nil, err
+		}
+		if !c.Pace.FloodEnd(chatID).After(c.paceNow()) {
+			return release, nil
+		}
+		// A 429 during the wait moved the flood end. Take a new place after it.
+		release()
+	}
+}
+
+// paceSleep sleeps for d of a pace wait. place is the wait until the place
+// of the call. It fails at once with a *paceHold when ctx ends before the
+// place, because a sleep to the deadline gives the same failure later.
+func (c *Client) paceSleep(ctx context.Context, method string, chatID int64, place, d time.Duration) error {
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) < place {
+		return &paceHold{Wait: place}
+	}
+	if place > paceLogWait {
+		c.logger().Info("telegram pace wait", "method", method, "chat", chatID, "wait_s", place.Seconds())
+	}
+	return c.wait(ctx, d)
+}
+
+// paceNow returns the current time of the pace.
+func (c *Client) paceNow() time.Time {
+	if c.Pace != nil && c.Pace.Now != nil {
+		return c.Pace.Now()
+	}
+	return time.Now()
+}
+
+// classFor returns the pace class of a counted call of the method. With
+// paceDefault, an edit is a reply and every other call waits.
+func (c *Client) classFor(method string) paceClass {
+	if c.class != paceDefault {
+		return c.class
+	}
+	if method == "editMessageText" {
+		return paceReply
+	}
+	return paceWait
+}
+
+// withClass returns a copy of c whose counted calls use the class. The copy
+// shares the pace and keeps the sleep function.
+func withClass(c *Client, class paceClass) *Client {
+	cc := *c
+	cc.class = class
+	return &cc
+}
+
+// replyClient returns a copy of c for a direct reply to the user. Its calls
+// wait for the slot and the flood end, but not for the group window.
+func replyClient(c *Client) *Client {
+	return withClass(c, paceReply)
+}
+
+// queueClient returns a copy of c for a send that can wait in a queue. When
+// the chat budget is full, a call fails at once with a *paceHold.
+func queueClient(c *Client) *Client {
+	return withClass(noWaitClient(c), paceQueue)
+}
+
+// interimClient returns a copy of c for a preview or status edit. It can use
+// only a part of the group window, and it holds like queueClient.
+func interimClient(c *Client) *Client {
+	return withClass(noWaitClient(c), paceInterim)
+}
+
+// finalEditClient returns a copy of c for the final edit after a flood. It
+// waits like replyClient, but it returns the first 429 with no retry.
+func finalEditClient(c *Client) *Client {
+	cc := withClass(c, paceReply)
+	cc.noRetry = true
+	return cc
 }

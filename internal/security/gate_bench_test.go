@@ -57,13 +57,15 @@ func benchRequest(cmd string) security.ApprovalRequest {
 
 func newBenchGate(tb testing.TB) (*security.Gate, *benchPrompter) {
 	tb.Helper()
-	security.AddProtectedPathPatterns([]string{
-		"/home/bench/.ssh/",
-		"/home/bench/.tether/.env",
-		"/home/bench/.tether/state.db",
-		"/home/bench/.tether/skills/",
+	security.UpdatePolicy(func(p *security.Policy) {
+		p.ProtectedPaths = []string{
+			"/home/bench/.ssh/",
+			"/home/bench/.tether/.env",
+			"/home/bench/.tether/state.db",
+			"/home/bench/.tether/skills/",
+		}
 	})
-	tb.Cleanup(func() { security.AddProtectedPathPatterns(nil) })
+	tb.Cleanup(security.ResetPolicy)
 	g := &security.Gate{Mode: "manual", CronMode: "deny", Timeout: 5 * time.Second, DB: dbtest.Open(tb)}
 	return g, &benchPrompter{}
 }

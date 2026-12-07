@@ -161,7 +161,7 @@ func TestSlashMarkResetOnCopies(t *testing.T) {
 	ks := g.key("k")
 	ks.last, ks.lastRenderer = last, f.new
 	g.mu.Unlock()
-	if err := g.Enqueue(ctx, "k", "/arxiv from a batch"); err != nil {
+	if err := g.EnqueueAs(ctx, "k", "/arxiv from a batch", true); err != nil {
 		t.Fatal(err)
 	}
 	if err := g.enqueue(ctx, "k", "[background task done]", false, true); err != nil {

@@ -18,6 +18,7 @@ import (
 
 // recRenderer records the output of one turn.
 type recRenderer struct {
+	NopRenderer
 	mu    sync.Mutex
 	text  strings.Builder
 	final string
@@ -33,10 +34,11 @@ func (r *recRenderer) ToolStart(name, _ string) {
 	r.tools = append(r.tools, name)
 	r.mu.Unlock()
 }
-func (r *recRenderer) ToolEnd(string, bool) {}
-func (r *recRenderer) Boundary()            {}
-func (r *recRenderer) Notice(string)        {}
-func (r *recRenderer) Ack(s string)         { r.mu.Lock(); r.acks = append(r.acks, s); r.mu.Unlock() }
+func (r *recRenderer) AckReplyHandle(rep Reply) AckHandle { r.Ack(rep.Text); return nil }
+func (r *recRenderer) ToolEnd(string, bool)               {}
+func (r *recRenderer) Boundary()                          {}
+func (r *recRenderer) Notice(string)                      {}
+func (r *recRenderer) Ack(s string)                       { r.mu.Lock(); r.acks = append(r.acks, s); r.mu.Unlock() }
 func (r *recRenderer) Done(final string, err error) {
 	r.mu.Lock()
 	r.final, r.err, r.done = final, err, true
@@ -196,7 +198,7 @@ func TestEnqueueRunsAfterCurrentTurn(t *testing.T) {
 	done := make(chan struct{})
 	go func() { _ = g.Handle(ctx, inb("k1", "first"), f.new); close(done) }()
 	waitFor(t, func() bool { _, ok := g.Running("k1"); return ok })
-	if err := g.Enqueue(ctx, "k1", "[background task done]"); err != nil {
+	if err := g.EnqueueAs(ctx, "k1", "[background task done]", true); err != nil {
 		t.Fatal(err)
 	}
 	// One release is for each of the two turns.
@@ -218,13 +220,13 @@ func TestEnqueueRunsAfterCurrentTurn(t *testing.T) {
 func TestEnqueueUnknownKeyUsesSessionChannel(t *testing.T) {
 	ctx := context.Background()
 	g, _ := gatewayWithSlowProvider(t, 0)
-	if err := g.Enqueue(ctx, "nokey", "x"); err == nil {
+	if err := g.EnqueueAs(ctx, "nokey", "x", true); err == nil {
 		t.Fatal("a key with no session must fail")
 	}
 	sess, _ := g.Deps.Store.ActiveOrCreate(ctx, "telegram:dm:5", sessions.Session{Source: "telegram", ChatID: "5"})
 	ch := &recChannel{sent: make(chan Outbound, 1)}
 	g.Channels = map[string]Channel{"telegram": ch}
-	if err := g.Enqueue(ctx, sess.Key, "hello"); err != nil {
+	if err := g.EnqueueAs(ctx, sess.Key, "hello", true); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -445,6 +447,8 @@ type replyRenderer struct {
 	replies []Reply
 }
 
+func (r *replyRenderer) AckReplyHandle(rep Reply) AckHandle { r.AckReply(rep); return nil }
+
 func (r *replyRenderer) AckReply(rep Reply) {
 	r.mu.Lock()
 	r.replies = append(r.replies, rep)
@@ -525,19 +529,6 @@ func TestRunCommandFallsBackToAckText(t *testing.T) {
 	}
 }
 
-func TestLazyRendererAckReply(t *testing.T) {
-	rr := &replyRenderer{}
-	(&lazyRenderer{new: func() Renderer { return rr }}).AckReply(Reply{Text: "y"})
-	if len(rr.replies) != 1 || rr.replies[0].Text != "y" {
-		t.Fatalf("%+v", rr.replies)
-	}
-	plain := &recRenderer{}
-	(&lazyRenderer{new: func() Renderer { return plain }}).AckReply(Reply{Text: "z"})
-	if !reflect.DeepEqual(plain.acks, []string{"z"}) {
-		t.Fatal(plain.acks)
-	}
-}
-
 func TestTurnUserReachesNewTurnEnv(t *testing.T) {
 	ctx := context.Background()
 	g := &Gateway{Deps: testDeps(t, &fakeProv{})}
@@ -547,7 +538,7 @@ func TestTurnUserReachesNewTurnEnv(t *testing.T) {
 		mu.Lock()
 		users = append(users, userID)
 		mu.Unlock()
-		return &tools.Env{SessionID: sess.ID, SessionKey: sess.Key, Values: map[string]any{}}
+		return &tools.Env{SessionID: sess.ID, SessionKey: sess.Key}
 	}
 	key := "telegram:group:-100:17"
 	a := inb(key, "hi")
@@ -560,7 +551,7 @@ func TestTurnUserReachesNewTurnEnv(t *testing.T) {
 		}
 	}
 	// An enqueued turn has no user.
-	if err := g.Enqueue(ctx, key, "batch result"); err != nil {
+	if err := g.EnqueueAs(ctx, key, "batch result", true); err != nil {
 		t.Fatal(err)
 	}
 	if !g.Wait(5 * time.Second) {
@@ -581,7 +572,7 @@ func TestTurnUserReachesNewTurnEnv(t *testing.T) {
 	called := false
 	g.Deps.NewEnv = func(sess *sessions.Session, _ string) *tools.Env {
 		called = true
-		return &tools.Env{SessionID: sess.ID, SessionKey: sess.Key, Values: map[string]any{}}
+		return &tools.Env{SessionID: sess.ID, SessionKey: sess.Key}
 	}
 	_ = g.Handle(ctx, b, func() Renderer { return &recRenderer{} })
 	if !called {
@@ -598,7 +589,7 @@ func recordTurnUsers(g *Gateway) func() []string {
 		mu.Lock()
 		users = append(users, userID)
 		mu.Unlock()
-		return &tools.Env{SessionID: sess.ID, SessionKey: sess.Key, Values: map[string]any{}}
+		return &tools.Env{SessionID: sess.ID, SessionKey: sess.Key}
 	}
 	return func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(users) }
 }
@@ -620,7 +611,7 @@ func TestSenderIDReachesNewTurnEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An enqueued turn copies the route of the newest message, but it has no sender.
-	if err := g.Enqueue(ctx, key, "batch result"); err != nil {
+	if err := g.EnqueueAs(ctx, key, "batch result", true); err != nil {
 		t.Fatal(err)
 	}
 	if !g.Wait(5 * time.Second) {
@@ -716,26 +707,5 @@ func TestSendRendererAckSilent(t *testing.T) {
 	case m := <-ch.sent:
 		t.Fatalf("an empty line must send nothing: %q", m.Text)
 	default:
-	}
-}
-
-// lazyRenderer passes AckSilent to an inner SilentAcker, else it calls Ack.
-func TestLazyRendererAckSilent(t *testing.T) {
-	inner := &silentRec{}
-	(&lazyRenderer{new: func() Renderer { return inner }}).AckSilent("a")
-	if !reflect.DeepEqual(inner.silent, []string{"a"}) || len(inner.acks) != 0 {
-		t.Fatalf("%q %q", inner.silent, inner.acks)
-	}
-	plain := &recRenderer{}
-	(&lazyRenderer{new: func() Renderer { return plain }}).AckSilent("b")
-	if !reflect.DeepEqual(plain.acks, []string{"b"}) {
-		t.Fatal(plain.acks)
-	}
-	// ackLine sees a ReplyRenderer first. A silent reply with no buttons still goes out with
-	// no sound when the inner renderer has no AckReply.
-	inner = &silentRec{}
-	ackLine(&lazyRenderer{new: func() Renderer { return inner }}, "c")
-	if !reflect.DeepEqual(inner.silent, []string{"c"}) || len(inner.acks) != 0 {
-		t.Fatalf("%q %q", inner.silent, inner.acks)
 	}
 }

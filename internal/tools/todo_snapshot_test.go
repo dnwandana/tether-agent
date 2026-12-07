@@ -47,7 +47,7 @@ func TestFormatTodoSnapshotOnlyOpenItems(t *testing.T) {
 }
 
 func TestFormatTodoSnapshotIsBounded(t *testing.T) {
-	s := TodoStoreFor(map[string]any{})
+	s := NewSessionState(TodoLimits{}).Todo
 	long, _ := json.Marshal(map[string]string{"id": "1", "content": strings.Repeat("A", 50001), "status": "pending"})
 	if err := s.Write([]json.RawMessage{long}, false); err != nil {
 		t.Fatal(err)

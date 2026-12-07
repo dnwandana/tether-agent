@@ -123,6 +123,11 @@ func (in *Installer) Uninstall(ctx context.Context, req UninstallRequest) error 
 		return err
 	}
 
+	unlock, err := LockSkills(in.SkillsDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if gone {
 		in.printf("The folder skills/%s was already gone.\n", name)
 	} else if err := os.RemoveAll(dir); err != nil {

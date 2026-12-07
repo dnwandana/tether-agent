@@ -15,29 +15,29 @@ import (
 	"github.com/dnwandana/tether-agent/internal/cron"
 	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/sessions"
+	"github.com/dnwandana/tether-agent/internal/textutil"
 )
 
 // cronNow is the fixed time of the cron tool tests.
 var cronNow = time.Date(2026, 10, 27, 10, 0, 0, 0, time.UTC)
 
 // cronTool returns a cronjob tool over a new state.db with a fixed clock.
-// CurrentProvider reads the provider name that tgEnv stores.
+// CurrentProvider reads the provider name that tgEnv stores in UserID.
 func cronTool(t *testing.T) CronJobTool {
 	t.Helper()
 	d := dbtest.Open(t)
 	return CronJobTool{
 		Store: &cron.Store{DB: d, Loc: time.UTC, Now: func() time.Time { return cronNow }, RunHistory: 50,
-			ValidToolset: func(s string) bool { return ValidToolset(s, nil) }},
+			ValidToolset: func(s string) bool { return ValidToolset(s, nil) }, IsPrivate: cron.NeverPrivate},
 		CurrentProvider: func(env *Env) string {
-			p, _ := env.Values["test_provider"].(string)
-			return p
+			return env.UserID
 		},
 	}
 }
 
 // tgEnv returns an Env for the session key, with the current provider prov.
 func tgEnv(key, prov string) *Env {
-	return &Env{SessionID: "sess1", SessionKey: key, Values: map[string]any{"test_provider": prov}}
+	return &Env{SessionID: "sess1", SessionKey: key, UserID: prov}
 }
 
 // onlyJob returns the one job of the tool store.
@@ -459,7 +459,7 @@ func TestCronRunsOutputCut(t *testing.T) {
 	if !strings.HasPrefix(one, "- run 1 · ") || !strings.Contains(one, "\n  "+long) || strings.Contains(one, "runs of job") {
 		t.Fatal(one)
 	}
-	if two := runsText(t, tool, id, `,"run_id":2`); !strings.Contains(two, "\n  "+cron.TruncateRunes(huge, cron.RunOutputMaxRunes)) {
+	if two := runsText(t, tool, id, `,"run_id":2`); !strings.Contains(two, "\n  "+textutil.TruncateMark(huge, cron.RunOutputMaxRunes)) {
 		t.Fatal("run_id shows the stored output, cut to 4000 runes:", len(two))
 	}
 }
@@ -800,6 +800,23 @@ func TestCronSchemaHasWatchFields(t *testing.T) {
 	} {
 		if !strings.Contains(d, w) {
 			t.Errorf("the description has no %q", w)
+		}
+	}
+}
+
+func TestCheckDeliverUsesParseDeliver(t *testing.T) {
+	f := newScopeFixture(t)
+	tool := CronJobTool{Store: f.jobs, Sessions: f.store}
+	ctx := context.Background()
+	for _, d := range []string{"origin", "local", "telegram:100", "telegram:100:42"} {
+		if err := tool.checkDeliver(ctx, d, sessions.Scope{}, f.aliceEnv); err != nil {
+			t.Errorf("%q: %v", d, err)
+		}
+	}
+	for _, d := range []string{"telegram:-5", "telegram:-5:7", "telegram:"} {
+		err := tool.checkDeliver(ctx, d, sessions.Scope{}, f.aliceEnv)
+		if err == nil || !strings.Contains(err.Error(), "is outside this chat") {
+			t.Errorf("%q: got %v", d, err)
 		}
 	}
 }

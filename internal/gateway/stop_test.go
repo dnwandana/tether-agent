@@ -265,7 +265,7 @@ func TestStoppingRefusesNewWork(t *testing.T) {
 	ctx := context.Background()
 	g, fp := gatewayWithSlowProvider(t, 0)
 	g.BeginStopping(stopCtx(t))
-	if err := g.Enqueue(ctx, "k", "follow-up"); !errors.Is(err, ErrStopping) {
+	if err := g.EnqueueAs(ctx, "k", "follow-up", true); !errors.Is(err, ErrStopping) {
 		t.Fatal(err)
 	}
 	f := &recFactory{}

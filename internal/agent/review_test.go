@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"strings"
 	"sync"
@@ -24,6 +23,19 @@ import (
 
 // agentAfterTurn returns an Agent with the memory tool, terminal (a fake), and echo,
 // a session after one turn, and the last request of that turn.
+// downProvider replaces the set of a with a set whose only entry has just failed.
+func downProvider(t *testing.T, a *Agent) {
+	t.Helper()
+	useProviders(t, a, map[string]provider.Provider{"primary": failProv{"primary", "m"}})
+	a.Chains.Health.Sleep = func(context.Context, time.Duration) error { return nil }
+	ch, err := a.Chains.Default.Stream(ctx, provider.Request{})
+	if err == nil {
+		for range ch {
+		}
+		t.Fatal("the call must fail")
+	}
+}
+
 func agentAfterTurn(t *testing.T) (*Agent, *sessions.Session, provider.Request, namedTool) {
 	t.Helper()
 	m, err := memory.Open(t.TempDir(), 2200, 1375, 1000)
@@ -68,7 +80,7 @@ func (acceptQuotes) HasQuote(context.Context, string, string) (bool, error) { re
 func TestReviewUsesParentToolsAndSystem(t *testing.T) {
 	a, sess, parentReq, _ := agentAfterTurn(t)
 	a.Memory.History = &memHistory{}
-	fp := a.Prov.(*fakeProv)
+	fp := a.Chains.Raw["primary"].(*fakeProv)
 	fp.script = []step{toolCalls(tc("r1", "memory", `{"action":"add","target":"memory","content":"The user prefers Go"}`)), text("done")}
 	var notified []string
 	saved, err := a.RunReview(ctx, ReviewRequest{Session: sess, View: reviewView(t, a, sess), System: parentReq.System, Tools: parentReq.Tools,
@@ -143,7 +155,7 @@ func TestReviewFailureStillNotifies(t *testing.T) {
 
 func TestReviewDispatchWhitelist(t *testing.T) {
 	a, sess, parentReq, cmd := agentAfterTurn(t)
-	fp := a.Prov.(*fakeProv)
+	fp := a.Chains.Raw["primary"].(*fakeProv)
 	fp.script = []step{toolCalls(tc("r1", "terminal", `{"command":"rm -rf /tmp/x"}`)), text("done")}
 	saved, err := a.RunReview(ctx, ReviewRequest{Session: sess, View: reviewView(t, a, sess), System: parentReq.System, Tools: parentReq.Tools, Skills: true})
 	if err != nil || len(saved) != 0 {
@@ -159,7 +171,7 @@ func TestReviewDispatchWhitelist(t *testing.T) {
 
 func TestMainSessionUntouched(t *testing.T) {
 	a, sess, parentReq, _ := agentAfterTurn(t)
-	fp := a.Prov.(*fakeProv)
+	fp := a.Chains.Raw["primary"].(*fakeProv)
 	fp.script = []step{toolCalls(tc("r1", "memory", `{"action":"add","target":"memory","content":"VPS = hetzner"}`)), text("done")}
 	before := len(messages(t, a, sess.ID))
 	if _, err := a.RunReview(ctx, ReviewRequest{Session: sess, View: reviewView(t, a, sess), System: parentReq.System, Tools: parentReq.Tools, Memory: true, Skills: true}); err != nil {
@@ -183,7 +195,7 @@ func TestMainSessionUntouched(t *testing.T) {
 
 func TestReviewFocusRange(t *testing.T) {
 	a, sess, parentReq, _ := agentAfterTurn(t)
-	fp := a.Prov.(*fakeProv)
+	fp := a.Chains.Raw["primary"].(*fakeProv)
 	fp.script = []step{text("Nothing to save.")}
 	if _, err := a.RunReview(ctx, ReviewRequest{Session: sess, View: reviewView(t, a, sess), System: parentReq.System, Tools: parentReq.Tools,
 		Memory: true, FocusRange: &[2]int{3, 60}}); err != nil {
@@ -292,7 +304,7 @@ func TestMemoryNotices(t *testing.T) {
 			reg := tools.NewRegistry()
 			reg.Register(tools.MemoryTool{Store: m})
 			run := func(args string) tools.Result {
-				return reg.Dispatch(ctx, "memory", json.RawMessage(args), &tools.Env{Kind: "chat", Values: map[string]any{}}, map[string]bool{"memory": true})
+				return reg.Dispatch(ctx, "memory", json.RawMessage(args), &tools.Env{Kind: "chat"}, map[string]bool{"memory": true})
 			}
 			for _, s := range c.setup {
 				if res := run(s); res.IsError {
@@ -370,7 +382,7 @@ func TestNoticesKeepOrderUnderConcurrency(t *testing.T) {
 
 func TestReviewReleasesApprovalSession(t *testing.T) {
 	a, sess, parentReq, _ := agentAfterTurn(t)
-	a.Prov.(*fakeProv).script = []step{text("nothing to save")}
+	a.Chains.Raw["primary"].(*fakeProv).script = []step{text("nothing to save")}
 	gate := &resetGate{}
 	if _, err := a.RunReview(ctx, ReviewRequest{Session: sess, System: parentReq.System, Memory: true, ParentEnv: &tools.Env{Gate: gate}}); err != nil {
 		t.Fatal(err)
@@ -383,7 +395,7 @@ func TestReviewReleasesApprovalSession(t *testing.T) {
 
 func TestCancelledBackgroundStopsRunningReview(t *testing.T) {
 	a, sess, parentReq, _ := agentAfterTurn(t)
-	fp := a.Prov.(*fakeProv)
+	fp := a.Chains.Raw["primary"].(*fakeProv)
 	fp.script = []step{{stall: true}}
 	bg, stopBg := context.WithCancel(context.Background())
 	defer stopBg()
@@ -432,7 +444,7 @@ func TestNoReviewInsideReview(t *testing.T) {
 
 func TestReviewLimitSummary(t *testing.T) {
 	a, sess, parentReq, _ := agentAfterTurn(t)
-	fp := a.Prov.(*fakeProv)
+	fp := a.Chains.Raw["primary"].(*fakeProv)
 	steps := make([]step, 0, reviewMaxTurns+1)
 	for i := range reviewMaxTurns {
 		steps = append(steps, toolCalls(tc(fmt.Sprintf("r%d", i+1), "memory", `{"action":"add","target":"memory","content":"VPS = hetzner"}`)))
@@ -561,7 +573,7 @@ func TestMemoryToolUseResetsCounter(t *testing.T) {
 	for i := 0; i < 9; i++ {
 		userTurn(t, a, sess, "hi")
 	}
-	fp := a.Prov.(*fakeProv)
+	fp := a.Chains.Raw["primary"].(*fakeProv)
 	fp.script = []step{toolCalls(tc("m1", "memory", `{"action":"add","target":"memory","content":"x"}`)), text("saved")}
 	userTurn(t, a, sess, "remember x")
 	checkMemoryReset(t, a, sess, reviews)
@@ -597,7 +609,7 @@ func TestMemorySearchDoesNotResetCounter(t *testing.T) {
 	for range 9 {
 		userTurn(t, a, sess, "hi")
 	}
-	fp := a.Prov.(*fakeProv)
+	fp := a.Chains.Raw["primary"].(*fakeProv)
 	fp.script = []step{toolCalls(tc("m1", "memory", `{"action":"search","query":"rpc"}`),
 		tc("m2", "memory", `{"action":"read","topic":"rpc"}`)), text("found")}
 	userTurn(t, a, sess, "find rpc")
@@ -609,7 +621,7 @@ func TestFailedMemoryAddResetsCounter(t *testing.T) {
 	for range 9 {
 		userTurn(t, a, sess, "hi")
 	}
-	fp := a.Prov.(*fakeProv)
+	fp := a.Chains.Raw["primary"].(*fakeProv)
 	fp.script = []step{toolCalls(tc("m1", "memory", `{"action":"add","target":"memory"}`)), text("failed")}
 	userTurn(t, a, sess, "remember")
 	checkMemoryReset(t, a, sess, reviews)
@@ -636,7 +648,7 @@ func TestMemoryAndSkillReviewDueTogetherRunAsOne(t *testing.T) {
 	for i := 0; i < 9; i++ {
 		userTurn(t, a, sess, "hi")
 	}
-	fp := a.Prov.(*fakeProv)
+	fp := a.Chains.Raw["primary"].(*fakeProv)
 	for i := 0; i < 10; i++ {
 		fp.script = append(fp.script, toolCalls(tc(fmt.Sprint("c", i), "echo", `{"s":"x"}`)))
 	}
@@ -685,7 +697,7 @@ func TestNoReviewAfterError(t *testing.T) {
 	for i := 0; i < 9; i++ {
 		userTurn(t, a, sess, "hi")
 	}
-	a.Prov.(*fakeProv).script = []step{{err: errors.New("boom")}}
+	a.Chains.Raw["primary"].(*fakeProv).script = []step{{err: errors.New("boom")}}
 	if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "hi", Toolsets: all(), System: "SYS"}); err == nil {
 		t.Fatal("want an error")
 	}
@@ -720,9 +732,9 @@ func TestCompactionReviewNeeds6UserTurnsAndIsBackground(t *testing.T) {
 	a.reviewHook = func(ReviewRequest) { <-release; close(done) }
 	a.Compactor = &ctxmgr.Compactor{Store: a.Store, DB: a.DB, Cfg: a.Cfg.Context, OnCompact: a.ReviewOnCompaction}
 	seedHistory(t, a, sess.ID, 40)
-	fp := a.Prov.(*fakeProv)
+	fp := a.Chains.Raw["primary"].(*fakeProv)
 	fp.script = []step{text("SUMMARY")}
-	did, err := a.Compactor.Maybe(ctx, sess, fp, 2000, true)
+	did, err := maybe(ctx, a.Compactor, sess, fp, 2000, true)
 	if err != nil || !did {
 		t.Fatal(did, err)
 	}
@@ -757,7 +769,7 @@ func TestTriggeredReviewRunsAndNotifies(t *testing.T) {
 	for i := 0; i < 9; i++ {
 		userTurn(t, a, sess, "hi")
 	}
-	fp := a.Prov.(*fakeProv)
+	fp := a.Chains.Raw["primary"].(*fakeProv)
 	fp.script = []step{text("answer"), toolCalls(tc("r1", "memory", `{"action":"add","target":"memory","content":"likes Go"}`)), text("done")}
 	var mu sync.Mutex
 	var notices []string
@@ -787,7 +799,7 @@ func TestCompactNowForcesAndCounts(t *testing.T) {
 	system := strings.Repeat("s", 4000)
 	a.Reviews.remember(sess.ID, system, nil, nil, nil, nil, "")
 	fixed := ctxmgr.EstimateFixed(system, nil)
-	before, err := a.Compactor.View(ctx, sess.ID)
+	before, err := view(ctx, a.Compactor, sess.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -798,7 +810,7 @@ func TestCompactNowForcesAndCounts(t *testing.T) {
 	if v, _ := a.View(ctx, sess.ID); len(v) != 3+1+20 {
 		t.Fatal(len(v))
 	}
-	after, err := a.Compactor.View(ctx, sess.ID)
+	after, err := view(ctx, a.Compactor, sess.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -814,7 +826,7 @@ func TestCompactNowForcesAndCounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedHistory(t, a, other.ID, 30)
-	view, err := a.Compactor.View(ctx, other.ID)
+	view, err := view(ctx, a.Compactor, other.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -881,13 +893,7 @@ func TestReviewPromptMarksToolTextAsData(t *testing.T) {
 
 func TestNoReviewSessionWhenTheProviderIsDown(t *testing.T) {
 	a, sess, parentReq, _ := agentAfterTurn(t)
-	health := provider.NewHealth(nil)
-	health.Sleep = func(context.Context, time.Duration) error { return nil }
-	chain := provider.NewChain([]provider.ChainEntry{{Name: "primary", P: failProv{"primary", "m"}}}, health, slog.New(slog.DiscardHandler))
-	if _, err := chain.Stream(ctx, provider.Request{}); err == nil {
-		t.Fatal("the call must fail")
-	}
-	a.Prov = chain
+	downProvider(t, a)
 	_, err := a.RunReview(ctx, ReviewRequest{Session: sess, System: parentReq.System, Memory: true})
 	if !errors.Is(err, ErrReviewProviderDown) {
 		t.Fatal(err)
@@ -904,22 +910,15 @@ func TestDueReviewWaitsWhileTheProviderIsDown(t *testing.T) {
 	for range 9 {
 		userTurn(t, a, sess, "hi")
 	}
-	up := a.Prov
-	health := provider.NewHealth(nil)
-	health.Sleep = func(context.Context, time.Duration) error { return nil }
-	chain := provider.NewChain([]provider.ChainEntry{{Name: "primary", P: failProv{"primary", "m"}}},
-		health, slog.New(slog.DiscardHandler))
-	if _, err := chain.Stream(ctx, provider.Request{}); err == nil {
-		t.Fatal("the call must fail")
-	}
-	a.Prov = chain
+	up := a.Chains
+	downProvider(t, a)
 	req := provider.Request{System: "SYS", Tools: []provider.ToolSchema{{Name: "memory"}}}
 	a.MaybeStartReviews(ctx, sess, req, TurnResult{Final: "ok"}, nil, nil)
 	time.Sleep(20 * time.Millisecond)
 	if n := len(reviews()); n != 0 {
 		t.Fatal("no review while the provider is down:", n)
 	}
-	a.Prov = up
+	a.Chains = up
 	a.MaybeStartReviews(ctx, sess, req, TurnResult{Final: "ok"}, nil, nil)
 	waitUntil(t, func() bool { return len(reviews()) == 1 })
 }
@@ -955,7 +954,7 @@ func TestBackgroundReviewsRunAtMostTwoAtATime(t *testing.T) {
 func TestReviewRoundsFromConfig(t *testing.T) {
 	a, sess, parentReq, _ := agentAfterTurn(t)
 	a.Cfg.Review.MaxRounds = 2
-	fp := a.Prov.(*fakeProv)
+	fp := a.Chains.Raw["primary"].(*fakeProv)
 	fp.script = []step{
 		toolCalls(tc("r1", "memory", `{"action":"add","target":"memory","content":"VPS = hetzner"}`)),
 		toolCalls(tc("r2", "memory", `{"action":"add","target":"memory","content":"DNS = cloudflare"}`)),
@@ -1191,4 +1190,23 @@ func TestReviewSendsParentSystemStable(t *testing.T) {
 		req.SystemStable != parentReq.SystemStable {
 		t.Fatalf("review SystemStable = %d, parent = %d", req.SystemStable, parentReq.SystemStable)
 	}
+}
+
+// MaybeStartReviews starts no review from a context of WithNoReview, also when a count is due.
+func TestMaybeStartReviewsReadsNoReview(t *testing.T) {
+	ctx := context.Background()
+	a, sess, reviews := reviewAgent(t, scriptedForever(text("ok")))
+	req := provider.Request{System: "SYS", Tools: []provider.ToolSchema{{Name: "memory"}, {Name: "skill_manage"}}}
+	every := a.config().Memory.ReviewIntervalTurns
+	for range every * 2 {
+		a.MaybeStartReviews(WithNoReview(ctx), sess, req, TurnResult{Final: "ok"}, nil, nil)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if n := len(reviews()); n != 0 {
+		t.Fatal("a context of WithNoReview must start no review:", n)
+	}
+	for range every {
+		a.MaybeStartReviews(ctx, sess, req, TurnResult{Final: "ok"}, nil, nil)
+	}
+	waitUntil(t, func() bool { return len(reviews()) == 1 })
 }

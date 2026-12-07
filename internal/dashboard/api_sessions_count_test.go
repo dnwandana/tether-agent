@@ -59,3 +59,18 @@ func TestSessionsListEmptyPage(t *testing.T) {
 		t.Fatalf("an empty page ran %d queries, want 1: the count", got)
 	}
 }
+
+// TestSessionsOneTwoQueries checks that the detail route runs Row and ChildrenOf, and no
+// query for each child.
+func TestSessionsOneTwoQueries(t *testing.T) {
+	mux, st, d := countedSessionsMux(t)
+	_, parent := goldenSessionsFixture(t, st, d)
+	dbtest.ResetCounts(d)
+	var row SessionRow
+	if code := sessGet(t, mux, "/api/sessions/"+parent, &row); code != http.StatusOK {
+		t.Fatal(code, row)
+	}
+	if got := dbtest.Counts(d).Queries; got != 2 {
+		t.Fatalf("GET /api/sessions/<id> ran %d queries, want 2: the row and the children", got)
+	}
+}

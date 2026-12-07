@@ -176,7 +176,7 @@ func (m *Messages) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	mr, err := r.MultipartReader()
 	if err != nil {
-		authError(w, http.StatusBadRequest, textBadUpload)
+		writeErr(w, http.StatusBadRequest, textBadUpload)
 		return
 	}
 
@@ -196,12 +196,12 @@ func (m *Messages) handle(w http.ResponseWriter, r *http.Request) {
 			m.finish(clientID, entry, code, res, text)
 		}
 		if code == http.StatusOK {
-			writeJSON(w, res)
+			respondJSON(w, http.StatusOK, res)
 			return
 		}
-		authError(w, code, text)
+		writeErr(w, code, text)
 	}
-	fail := func(code int, text string) {
+	reject := func(code int, text string) {
 		m.removeSaved(st.saved)
 		reply(code, MessageResult{}, text)
 	}
@@ -219,7 +219,7 @@ func (m *Messages) handle(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if err != nil {
-			m.readFail(err, fail)
+			m.readFail(err, reject)
 			return
 		}
 		field := part.FormName()
@@ -227,12 +227,12 @@ func (m *Messages) handle(w http.ResponseWriter, r *http.Request) {
 			seenPart = true
 			b, err := io.ReadAll(io.LimitReader(part, 128))
 			if err != nil {
-				m.readFail(err, fail)
+				m.readFail(err, reject)
 				return
 			}
 			id := strings.TrimSpace(string(b))
 			if !upClientID.MatchString(id) {
-				fail(http.StatusBadRequest, textBadClientID)
+				reject(http.StatusBadRequest, textBadClientID)
 				return
 			}
 			e, owner := m.claim(id)
@@ -244,9 +244,9 @@ func (m *Messages) handle(w http.ResponseWriter, r *http.Request) {
 				}
 				answered = true
 				if e.status == http.StatusOK {
-					writeJSON(w, e.result)
+					respondJSON(w, http.StatusOK, e.result)
 				} else {
-					authError(w, e.status, e.errMsg)
+					writeErr(w, e.status, e.errMsg)
 				}
 				return
 			}
@@ -257,7 +257,7 @@ func (m *Messages) handle(w http.ResponseWriter, r *http.Request) {
 		if !checked {
 			checked = true
 			if stopping {
-				fail(http.StatusServiceUnavailable, textStopping)
+				reject(http.StatusServiceUnavailable, textStopping)
 				return
 			}
 		}
@@ -265,33 +265,33 @@ func (m *Messages) handle(w http.ResponseWriter, r *http.Request) {
 		case "text":
 			b, err := io.ReadAll(io.LimitReader(part, upTextMax))
 			if err != nil {
-				m.readFail(err, fail)
+				m.readFail(err, reject)
 				return
 			}
 			st.text = string(b)
 		case "files":
 			if err := m.saveFile(&st, part); err != nil {
-				m.readFail(err, fail)
+				m.readFail(err, reject)
 				return
 			}
 		case "voice":
 			if st.voice {
-				fail(http.StatusBadRequest, textOneVoice)
+				reject(http.StatusBadRequest, textOneVoice)
 				return
 			}
 			st.voice = true
 			if err := m.saveVoice(r.Context(), &st, part); err != nil {
-				m.readFail(err, fail)
+				m.readFail(err, reject)
 				return
 			}
 		}
 	}
 	if !checked && stopping {
-		fail(http.StatusServiceUnavailable, textStopping)
+		reject(http.StatusServiceUnavailable, textStopping)
 		return
 	}
 	if !st.hasFil && strings.TrimSpace(st.text) == "" {
-		fail(http.StatusBadRequest, textEmptyMessage)
+		reject(http.StatusBadRequest, textEmptyMessage)
 		return
 	}
 
@@ -323,12 +323,12 @@ func (m *Messages) handle(w http.ResponseWriter, r *http.Request) {
 		parts = append(parts, t)
 	}
 	if len(parts) == 0 {
-		fail(http.StatusBadRequest, textEmptyMessage)
+		reject(http.StatusBadRequest, textEmptyMessage)
 		return
 	}
 	gw := m.ch.Gateway()
 	if gw == nil {
-		fail(http.StatusServiceUnavailable, textStopping)
+		reject(http.StatusServiceUnavailable, textStopping)
 		return
 	}
 	in := m.ch.Inbound(st.text)
@@ -344,17 +344,17 @@ func (m *Messages) handle(w http.ResponseWriter, r *http.Request) {
 }
 
 // readFail maps a read or save error to a reply.
-func (m *Messages) readFail(err error, fail func(int, string)) {
+func (m *Messages) readFail(err error, reject func(int, string)) {
 	var tooBig *http.MaxBytesError
 	var uf *upFail
 	switch {
 	case errors.As(err, &tooBig):
-		fail(http.StatusRequestEntityTooLarge,
+		reject(http.StatusRequestEntityTooLarge,
 			fmt.Sprintf("The upload is larger than dashboard.max_upload_mb (%d MB).", m.d.MaxRequestBytes>>20))
 	case errors.As(err, &uf):
-		fail(uf.code, uf.text)
+		reject(uf.code, uf.text)
 	default:
-		fail(http.StatusBadRequest, textBadUpload)
+		reject(http.StatusBadRequest, textBadUpload)
 	}
 }
 

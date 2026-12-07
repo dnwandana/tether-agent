@@ -1,8 +1,10 @@
 package dashboard
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -137,7 +139,7 @@ func TestSessionsListAPI(t *testing.T) {
 	cli, _ := st.Create(ctx, sessions.Session{Key: "cli:user", Source: "cli", Title: "notes"})
 	child, _ := st.Create(ctx, sessions.Session{Source: ChannelName, Kind: sessions.KindSubagent, ParentID: dash.ID})
 	if _, err := st.Append(ctx, dash.ID, provider.Message{Role: provider.RoleAssistant, Content: "ok"},
-		sessions.MessageMeta{Model: "glm-4.7", CostUSD: 0.25}); err != nil {
+		sessions.MessageMeta{Model: "glm-4.7", CostUSD: new(0.25)}); err != nil {
 		t.Fatal(err)
 	}
 	var page SessionPage
@@ -202,7 +204,7 @@ func TestTranscriptViews(t *testing.T) {
 	call := add(provider.Message{Role: provider.RoleAssistant, Reasoning: &provider.Reasoning{Text: "think about it"},
 		ToolCalls: []provider.ToolCall{{ID: "c1", Name: "terminal", Args: `{"command":"echo sk-live-123"}`}}},
 		sessions.MessageMeta{Usage: provider.Usage{InputTokens: 120, OutputTokens: 30, CacheReadTokens: 100, CacheWriteTokens: 30, FirstTokenMS: 400, TotalMS: 1500},
-			Model: "glm-4.7", Provider: "primary", CostUSD: 0.002})
+			Model: "glm-4.7", Provider: "primary", CostUSD: new(0.002)})
 	toolRow := add(provider.Message{Role: provider.RoleTool, ToolCallID: "c1", ToolName: "terminal", Content: strings.Repeat("x", 20000)},
 		sessions.MessageMeta{Observed: true})
 	add(provider.Message{Role: provider.RoleAssistant, Content: "done"}, sessions.MessageMeta{Model: "glm-4.7", Provider: "primary"})
@@ -747,5 +749,75 @@ func TestSessionsSourceLabelFallback(t *testing.T) {
 	a.ChatTitle = func(chatID, threadID string) (string, string, bool) { return "Ops", "", true }
 	if got := a.sourceLabel(sessions.Session{Source: "telegram", ChatID: "42", ThreadID: "7"}); got != "Telegram › Ops › topic 7" {
 		t.Fatalf("%q", got)
+	}
+}
+
+// A sessions route that fails shows the redacted cause. A missing session shows a fixed text.
+func TestSessionsFailShowsRedactedCause(t *testing.T) {
+	d := dbtest.Open(t)
+	st := sessions.New(d)
+	var logs bytes.Buffer
+	api := &SessionsAPI{D: Deps{DB: d, Sessions: st, Redact: strings.ToUpper,
+		Log: slog.New(slog.NewTextHandler(&logs, nil))}}
+	mux := http.NewServeMux()
+	api.Register(mux)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/sessions/nope", nil))
+	if rec.Code != http.StatusNotFound || strings.TrimSpace(rec.Body.String()) != `{"error":"Not found."}` {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/sessions?limit=x", nil))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `the value of \"limit\" is not a valid number`) {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/sessions", nil))
+	body := rec.Body.String()
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(body, "DATABASE IS CLOSED") ||
+		strings.Contains(body, "The request failed.") {
+		t.Fatalf("%d %s", rec.Code, body)
+	}
+	if !strings.Contains(logs.String(), "dashboard: a route failed") {
+		t.Fatalf("log: %s", logs.String())
+	}
+}
+
+func TestSessionsTotalsAndParentTitle(t *testing.T) {
+	d := dbtest.Open(t)
+	st := sessions.New(d)
+	api := &SessionsAPI{D: Deps{DB: d, Sessions: st, Redact: strings.ToUpper}}
+	mux := http.NewServeMux()
+	api.Register(mux)
+	ctx := context.Background()
+	parent, err := st.Create(ctx, sessions.Session{Key: SessionKey, Source: ChannelName, Title: "Release notes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := st.Create(ctx, sessions.Session{Source: ChannelName, Kind: sessions.KindSubagent, ParentID: parent.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string) string {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+		return rec.Body.String()
+	}
+	if body := get("/api/sessions"); !strings.Contains(body, `"active_total":1`) || !strings.Contains(body, `"archived_total":0`) {
+		t.Fatal(body)
+	}
+	if body := get("/api/sessions/" + child.ID); !strings.Contains(body, `"parent_title":"RELEASE NOTES"`) {
+		t.Fatal(body)
+	}
+	if body := get("/api/sessions/" + parent.ID); strings.Contains(body, "parent_title") {
+		t.Fatal(body)
 	}
 }

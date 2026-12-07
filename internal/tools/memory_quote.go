@@ -21,17 +21,8 @@ const quoteMinWords = 3
 // checkQuote checks the quote of a write. A required check refuses the write on a
 // miss. An optional check never refuses: it only sets op.QuoteOK.
 func (t MemoryTool) checkQuote(ctx context.Context, env *Env, op *memory.Op) error {
-	toFile := op.Action == memory.ActionMove && op.To == "file"
-	required := (op.Source == memory.SourceReview || op.Source == memory.SourceTidy) &&
-		op.Target == memory.TargetUser && (op.Action == "add" || op.Action == "replace" || toFile)
-	if op.Source == memory.SourceChat && op.Target == memory.TargetRule &&
-		(op.Action == "add" || op.Action == "replace" || toFile) {
-		required = true
-	}
-	if op.Source == memory.SourceTidy && op.Target == memory.TargetRule && toFile {
-		required = true
-	}
-	optional := op.Source == memory.SourceChat && op.Quote != "" && op.Action != "remove"
+	r := memory.RulesFor(op.Source, op.Target, op.Action, op.To, false, op.Quote != "")
+	required, optional := r.QuoteRequired, r.QuoteOptional
 	if !required && !optional {
 		return nil
 	}

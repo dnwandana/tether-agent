@@ -30,7 +30,7 @@ func store(t *testing.T, c *clock) *Store {
 	t.Helper()
 	d := dbtest.Open(t)
 	valid := map[string]bool{"web": true, "terminal": true, "file": true}
-	return &Store{DB: d, Loc: time.UTC, Now: c.Now, ValidToolset: func(s string) bool { return valid[s] }}
+	return &Store{DB: d, Loc: time.UTC, Now: c.Now, ValidToolset: func(s string) bool { return valid[s] }, IsPrivate: NeverPrivate}
 }
 
 // histStore returns a store that keeps runHistory runs of each job and pauses at 10 failures.
@@ -42,7 +42,7 @@ func histStore(t *testing.T, c *clock, runHistory int) *Store {
 }
 
 // runRec is the record of a run that ended at once and was sent.
-func runRec(status, output string, at time.Time) RunRecord {
+func runRec(status RunStatus, output string, at time.Time) RunRecord {
 	return RunRecord{Status: status, LastStatus: status, Delivery: DeliverySent, Output: output,
 		RanAt: at, FinishedAt: at.Add(time.Second)}
 }
@@ -445,8 +445,8 @@ func TestJobVisibleAcrossProcesses(t *testing.T) {
 	defer d1.Close()
 	d2, _ := db.Open(p)
 	defer d2.Close()
-	chat := &Store{DB: d1, Loc: time.UTC, Now: c.Now}
-	gw := &Store{DB: d2, Loc: time.UTC, Now: c.Now}
+	chat := &Store{DB: d1, Loc: time.UTC, Now: c.Now, IsPrivate: NeverPrivate}
+	gw := &Store{DB: d2, Loc: time.UTC, Now: c.Now, IsPrivate: NeverPrivate}
 	j, err := chat.Create(ctx, Job{Schedule: "30m", Prompt: "x", Enabled: true})
 	if err != nil {
 		t.Fatal(err)
@@ -629,23 +629,6 @@ func TestMarkRunHistoryZero(t *testing.T) {
 	}
 }
 
-func TestTruncateRunes(t *testing.T) {
-	for _, c := range []struct {
-		in   string
-		n    int
-		want string
-	}{
-		{"", 5, ""},
-		{"abc", 3, "abc"},
-		{"abcd", 3, "abc…"},
-		{"ééé", 2, "éé…"},
-	} {
-		if got := TruncateRunes(c.in, c.n); got != c.want {
-			t.Errorf("TruncateRunes(%q, %d) = %q, want %q", c.in, c.n, got, c.want)
-		}
-	}
-}
-
 // The row keeps 4000 runes of the output and "…". last_output keeps the full text.
 func TestMarkRunCutsOutput(t *testing.T) {
 	c := fixedNow(2026, 11, 16, 10, 0)
@@ -746,7 +729,7 @@ func TestMarkRunBadScheduleWritesRow(t *testing.T) {
 			if _, err := s.DB.ExecContext(ctx, `UPDATE cron_jobs SET schedule='sometimes', fail_streak=2 WHERE id=?`, j.ID); err != nil {
 				t.Fatal(err)
 			}
-			r := runRec(tc.status, "run text", c.t)
+			r := runRec(RunStatus(tc.status), "run text", c.t)
 			r.Pause, r.Streak = tc.pause, 10
 			if err := s.MarkRun(ctx, j.ID, r); !errors.Is(err, errBadSchedule) {
 				t.Fatal(err)
@@ -785,7 +768,7 @@ func TestMarkStoppedWritesRow(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 	rows := storedRuns(t, s, j.ID)
-	if len(rows) != 1 || rows[0].status != StatusStopped || rows[0].delivery != DeliveryNone || rows[0].output != "stopped" {
+	if len(rows) != 1 || rows[0].status != string(StatusStopped) || rows[0].delivery != DeliveryNone || rows[0].output != "stopped" {
 		t.Fatal(rows)
 	}
 	one, _ := s.Create(ctx, Job{Schedule: "2026-11-17T09:00", Prompt: "x", Enabled: true})
@@ -991,13 +974,13 @@ func TestDraftOnlySaveChecks(t *testing.T) {
 		want      error
 		wantText  string
 	}{
-		{"local", Job{Deliver: "local"}, nil, nil, ""},
+		{"local", Job{Deliver: "local"}, NeverPrivate, nil, ""},
 		{"private chat", Job{Deliver: "telegram:5"}, private, nil, ""},
 		{"origin private chat", Job{Origin: Origin{Source: "telegram", ChatID: "5"}}, private, nil, ""},
 		{"cli origin", Job{Origin: Origin{Source: "cli"}}, private, nil, ""},
 		{"group", Job{Deliver: "telegram:-100"}, private, ErrDraftDeliver, ""},
 		{"origin group topic", Job{Origin: Origin{Source: "telegram", ChatID: "-100", ThreadID: "9"}}, private, ErrDraftDeliver, ""},
-		{"no check function", Job{Deliver: "telegram:5"}, nil, ErrDraftDeliver, ""},
+		{"never private", Job{Deliver: "telegram:5"}, NeverPrivate, ErrDraftDeliver, ""},
 		{"no_agent", Job{Deliver: "local", NoAgent: true, Script: "x.sh", Prompt: ""}, private, nil,
 			"cron: a no_agent job cannot be draft-only, because it has no tools to remove"},
 	} {
@@ -1678,5 +1661,46 @@ func TestSkipBreaksStopChain(t *testing.T) {
 	got, _ := s.Get(ctx, j.ID)
 	if got.RepeatLeft != 1 || !got.Enabled {
 		t.Fatalf("a skip between two stops must keep the job: %+v", got)
+	}
+}
+
+func TestNewStoreRequiresIsPrivate(t *testing.T) {
+	d := dbtest.Open(t)
+	if _, err := NewStore(StoreDeps{DB: d}); !errors.Is(err, ErrIsPrivateRequired) {
+		t.Fatal(err)
+	}
+	s, err := NewStore(StoreDeps{DB: d, Loc: time.UTC, RunHistory: 7, FailStreakLimit: 3, IsPrivate: NeverPrivate})
+	if err != nil || s.DB != d || s.Loc != time.UTC || s.RunHistory != 7 || s.FailStreakLimit != 3 || s.IsPrivate == nil {
+		t.Fatalf("%+v %v", s, err)
+	}
+}
+
+// A draft-only job with an empty origin source counts as local, as today.
+func TestDraftCheckMapsEmptySourceToLocal(t *testing.T) {
+	s := store(t, fixedNow(2026, 12, 7, 9, 0))
+	s.IsPrivate = func(_ context.Context, t Target) bool { return t.Source == "local" }
+	if err := s.checkDraftTarget(context.Background(), Job{DraftOnly: true, Deliver: "origin"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The typed statuses go to the database and come back as the same strings.
+func TestRunStatusRoundTrip(t *testing.T) {
+	c := fixedNow(2026, 10, 28, 8, 0)
+	s := store(t, c)
+	j, err := s.Create(ctx, Job{Schedule: "0 1 * * *", Prompt: "x", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range []RunStatus{StatusOK, StatusError, StatusDeliveryFailed} {
+		rec := runRec(StatusOK, "done", c.t)
+		rec.LastStatus = st
+		if err := s.MarkRun(ctx, j.ID, rec); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.Get(ctx, j.ID)
+		if err != nil || got.LastStatus != st {
+			t.Fatalf("%q: got %q %v", st, got.LastStatus, err)
+		}
 	}
 }

@@ -155,3 +155,47 @@ func TestSaveDotEnvLockTimeout(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+func TestLockDotEnvKeepsModeAndText(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, ".env.lock")
+	unlock, err := lockDotEnv(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if st, _ := os.Stat(p); st.Mode().Perm() != 0o600 {
+		t.Fatal(st.Mode())
+	}
+	missing := filepath.Join(dir, "missing", ".env.lock")
+	if _, err := lockDotEnv(missing); err == nil || !strings.HasPrefix(err.Error(), ".env: cannot open the lock file "+missing+": ") {
+		t.Fatal(err)
+	}
+}
+
+func TestSaveDotEnvWriteKeepsRules(t *testing.T) {
+	p := writeDotEnv(t, "A=1\n")
+	if err := SaveDotEnv(p, "B", "2"); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := os.Stat(p)
+	left, _ := filepath.Glob(filepath.Join(filepath.Dir(p), ".env-save-*"))
+	if readText(t, p) != "A=1\nB=2\n" || st.Mode().Perm() != 0o600 || len(left) != 0 {
+		t.Fatal(readText(t, p), st.Mode(), left)
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root can write a read-only folder")
+	}
+	// The link is in a folder that can take the lock file. Its target is in a read-only folder.
+	ro := t.TempDir()
+	target := filepath.Join(ro, ".env")
+	os.WriteFile(target, []byte("A=1\n"), 0o600)
+	os.Chmod(ro, 0o500)
+	t.Cleanup(func() { os.Chmod(ro, 0o700) })
+	link := filepath.Join(t.TempDir(), ".env")
+	os.Symlink(target, link)
+	err := SaveDotEnv(link, "B", "2")
+	if err == nil || !strings.HasPrefix(err.Error(), ".env: cannot write a temp file next to "+target+": ") {
+		t.Fatal(err)
+	}
+}

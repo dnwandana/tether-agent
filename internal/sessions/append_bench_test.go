@@ -25,7 +25,7 @@ func newAppendBench(tb testing.TB) (*Store, string) {
 func TestAppendBenchFixture(t *testing.T) {
 	s, id := newAppendBench(t)
 	if _, err := s.Append(context.Background(), id, provider.Message{Role: provider.RoleAssistant, Content: "ok"},
-		MessageMeta{Model: "test-model", Provider: "primary", CostUSD: 0.001}); err != nil {
+		MessageMeta{Model: "test-model", Provider: "primary"}); err != nil {
 		t.Fatal(err)
 	}
 	var sync int
@@ -45,7 +45,7 @@ func BenchmarkAppend(b *testing.B) {
 		{"tool", provider.Message{Role: provider.RoleTool, Content: strings.Repeat("x", 4096),
 			ToolCallID: "call-1", ToolName: "terminal"}, MessageMeta{}},
 		{"assistant", provider.Message{Role: provider.RoleAssistant, Content: "ok"},
-			MessageMeta{Model: "test-model", Provider: "primary", CostUSD: 0.001}},
+			MessageMeta{Model: "test-model", Provider: "primary"}},
 	}
 	for _, c := range cases {
 		b.Run(c.name, func(b *testing.B) {

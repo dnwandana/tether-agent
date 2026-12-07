@@ -75,9 +75,8 @@ func TestTurnExpandsSkillCommand(t *testing.T) {
 	d := testDeps(t, fp)
 	cat := addTurnSkill(t, d, "arxiv", "required_environment_variables:\n  - ARXIV_KEY\n",
 		"Run ${HERMES_SKILL_DIR}/scripts/search.py for session ${HERMES_SESSION_ID}.\n")
-	vals := map[string]any{}
 	d.NewEnv = func(s *sessions.Session, _ string) *tools.Env {
-		return &tools.Env{SessionID: s.ID, Values: vals}
+		return &tools.Env{SessionID: s.ID}
 	}
 	d.EnvStatus = func(names []string) []string { return []string{"passed"} }
 	sess := skillTurn(t, d, "/arxiv transformers 2026", true)
@@ -103,9 +102,6 @@ func TestTurnExpandsSkillCommand(t *testing.T) {
 	s, err := d.Store.Get(context.Background(), sess.ID)
 	if err != nil || s.Title != "/arxiv transformers 2026" {
 		t.Fatalf("the title: %+v %v", s, err)
-	}
-	if _, ok := vals["env_passthrough"]; ok {
-		t.Fatal("a skill command must not register env names")
 	}
 }
 
@@ -156,17 +152,13 @@ func TestTurnWithoutSlashKeepsText(t *testing.T) {
 	fp := &fakeProv{}
 	d := testDeps(t, fp)
 	addTurnSkill(t, d, "arxiv", "required_environment_variables:\n  - ARXIV_KEY\n", "Search arXiv.\n")
-	vals := map[string]any{}
 	d.NewEnv = func(s *sessions.Session, _ string) *tools.Env {
-		return &tools.Env{SessionID: s.ID, Values: vals}
+		return &tools.Env{SessionID: s.ID}
 	}
 	// A goal kick, a steer, or a system text has Slash false, also when it starts with /arxiv.
 	skillTurn(t, d, "/arxiv x", false)
 	if got := fp.lastUserTexts(); len(got) != 1 || got[0] != "/arxiv x" {
 		t.Fatalf("%q", got)
-	}
-	if _, ok := vals["env_passthrough"]; ok {
-		t.Fatal("a skill command must not register env names")
 	}
 }
 

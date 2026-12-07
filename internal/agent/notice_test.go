@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -71,15 +70,12 @@ func quotaAgent(t *testing.T, n int) (*Agent, *sessions.Session) {
 	}
 	sec := &fakeProv{name: "fallback", model: "deepseek/deepseek-v4.1-flash-1017", stamp: true, script: steps}
 	a, sess := newAgent(t, scripted())
-	h := provider.NewHealth(nil)
-	h.Sleep = func(context.Context, time.Duration) error { return nil }
-	a.Prov = provider.NewChain([]provider.ChainEntry{{Name: "primary", P: quotaPrimary{}, ZAI: true}, {Name: "fallback", P: sec}},
-		h, slog.New(slog.DiscardHandler))
-	a.Providers = map[string]provider.Provider{"primary": a.Prov, "fallback": sec}
 	a.Cfg.Providers = map[string]config.Provider{
-		"primary":  {Model: "glm-5.3"},
+		"primary":  {Preset: "zai", Model: "glm-5.3"},
 		"fallback": {Model: "deepseek/deepseek-v4.1-flash-1017"},
 	}
+	useProviders(t, a, map[string]provider.Provider{"primary": quotaPrimary{}, "fallback": sec})
+	a.Chains.Health.Sleep = func(context.Context, time.Duration) error { return nil }
 	return a, sess
 }
 

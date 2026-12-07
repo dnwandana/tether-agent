@@ -2,9 +2,7 @@ package learn
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -13,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/memory"
 	"github.com/dnwandana/tether-agent/internal/skills"
 )
 
@@ -36,21 +35,11 @@ const (
 	kvCuratorBackfilled = "skills.curator.backfilled"
 )
 
-// copyStamp returns 4 random lower-case hex characters.
-func copyStamp() string {
-	var b [2]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		// crypto/rand does not fail on a supported system. A stamp of zeros still works.
-		return "0000"
-	}
-	return hex.EncodeToString(b[:])
-}
-
 // AddCopy stores c and returns it with its ID and Stamp. A copy that is not a create
 // and has no Path gets the path .history/<id>.
 func (l *SkillLog) AddCopy(c skills.Copy) (skills.Copy, error) {
 	if c.Stamp == "" {
-		c.Stamp = copyStamp()
+		c.Stamp = memory.NewStamp()
 	}
 	if c.At.IsZero() {
 		c.At = l.now()
@@ -320,18 +309,16 @@ func (l *SkillLog) Backfill(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	tx, err := l.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("learn: backfill skill reads: %w", err)
-	}
-	defer tx.Rollback()
-	for _, r := range reads {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO skill_reads(name, at, source, session_id) VALUES (?, ?, ?, ?)`,
-			r.name, r.at, r.source, r.session); err != nil {
-			return fmt.Errorf("learn: backfill skill reads: %w", err)
+	err = l.db.InTx(ctx, func(tx *sql.Tx) error {
+		for _, r := range reads {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO skill_reads(name, at, source, session_id) VALUES (?, ?, ?, ?)`,
+				r.name, r.at, r.source, r.session); err != nil {
+				return err
+			}
 		}
-	}
-	if err := tx.Commit(); err != nil {
+		return nil
+	})
+	if err != nil {
 		return fmt.Errorf("learn: backfill skill reads: %w", err)
 	}
 	return l.db.KVSet(ctx, kvCuratorBackfilled, strconv.FormatInt(l.now().Unix(), 10))

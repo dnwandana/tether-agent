@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -203,5 +204,12 @@ func TestFormat(t *testing.T) {
 	}
 	if got := Format(Report{Days: 1}); got != "Failures of the last 1 day (no row with an error flag yet):\n\nNo failures.\n" {
 		t.Fatalf("%q", got)
+	}
+}
+
+func TestFormatCutsLongKind(t *testing.T) {
+	out := Format(Report{Days: 1, Items: []Item{{Kind: strings.Repeat("k", 20), Text: "t", Count: 1}}})
+	if !strings.Contains(out, "   1×  "+strings.Repeat("k", 12)+"…  t") {
+		t.Fatalf("%q", out)
 	}
 }

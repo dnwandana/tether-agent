@@ -35,12 +35,12 @@ func TestRunTurnSetsSession(t *testing.T) {
 	}
 }
 
-func TestLazyRendererForwardsSetSession(t *testing.T) {
-	inner := &sessRenderer{got: make(chan string, 1)}
-	l := &lazyRenderer{new: func() Renderer { return inner }}
-	var sr SessionRenderer = l
-	sr.SetSession("s9")
-	if id := <-inner.got; id != "s9" {
-		t.Fatal(id)
+func TestNopRenderer(t *testing.T) {
+	var n NopRenderer
+	if n.AckReplyHandle(Reply{Text: "x"}) != nil {
+		t.Fatal("AckReplyHandle returned a handle")
 	}
+	n.GoalLine("g")
+	n.TurnContext(context.Background())
+	n.SetSession("s")
 }

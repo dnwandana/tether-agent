@@ -5,13 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/dnwandana/tether-agent/internal/security"
 )
 
-// modeGate is an Approver with a fixed topic mode. It keeps the scopes that Dispatch asked for.
+// modeGate is a Gate with a fixed topic mode. It keeps the scopes that Dispatch asked for.
 type modeGate struct {
+	NopGate
 	mode   string
 	scopes *[]string
 }
@@ -100,9 +102,17 @@ func TestDispatchOtherModesAndNoScope(t *testing.T) {
 	if res := dispatch(t, tool, `{}`, env); res.IsError || len(scopes) != 0 {
 		t.Fatalf("%+v %v", res, scopes)
 	}
-	// A gate with no ModeReader counts as guarded.
-	if res := dispatch(t, tool, `{}`, &Env{ModeScope: "telegram:5:0"}); res.IsError {
-		t.Fatalf("%+v", res)
+	// A gate that cannot give the mode refuses, closed toward read-only.
+	for name, env := range map[string]*Env{
+		"no gate":        {ModeScope: "telegram:5:0"},
+		"nil inner gate": {ModeScope: "telegram:5:0", Gate: GateApprover{}},
+	} {
+		if res := dispatch(t, tool, `{}`, env); !res.IsError || res.Text != readOnlyRefusal(tool, json.RawMessage(`{}`)) {
+			t.Errorf("%s: %+v", name, res)
+		}
+	}
+	if _, err := (GateApprover{}).ModeCheck(context.Background(), "telegram:5:0"); !errors.Is(err, errNoGate) {
+		t.Fatal(err)
 	}
 }
 
@@ -124,9 +134,6 @@ func TestReadOnlyAllowedMixedToolWithNoMethod(t *testing.T) {
 		t.Fatal("a mixed tool with no ReadOnlyCall must be refused")
 	}
 }
-
-var _ ModeReader = GateApprover{}
-var _ ModeReader = GateApprover{}
 
 func TestReadOnlyCallActions(t *testing.T) {
 	cookies, ok := (&BrowserTools{}).Tool("browser_cookies").(ReadOnlyCaller)
@@ -190,5 +197,19 @@ func TestReadOnlyRefusesMemoryAddWithCaseKey(t *testing.T) {
 	}
 	if res := dispatch(t, tool, `{"action":"search","query":"go"}`, readOnlyEnv(security.ModeReadOnly, nil)); res.IsError {
 		t.Fatalf("a read must run in read-only mode: %+v", res)
+	}
+}
+
+func TestReadOnlyHidden(t *testing.T) {
+	var none *Registry
+	if !slices.Equal(none.ReadOnlyHidden(), ReadOnlyDenied()) {
+		t.Fatal(none.ReadOnlyHidden())
+	}
+	r := NewRegistry()
+	r.Register(mcpStub{fakeTool{name: "mcp_s_read"}, "read"})
+	r.Register(mcpStub{fakeTool{name: "mcp_s_write"}, "write"})
+	want := append(ReadOnlyDenied(), "mcp_s_write")
+	if got := r.ReadOnlyHidden(); !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }

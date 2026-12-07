@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dnwandana/tether-agent/internal/security"
 )
@@ -666,5 +667,11 @@ func TestBridgeMemberFallbackRefused(t *testing.T) {
 	b = newBridge(context.Background(), "claude", h, nil)
 	if got := b.decide(context.Background(), "acp-1", execInput("x")); got != (permissionOutcome{OptionID: "allow-once"}) {
 		t.Fatal(got)
+	}
+}
+
+func TestFenceBodyCutsAt1000Runes(t *testing.T) {
+	if got := fenceBody(strings.Repeat("é", 1100)); got != strings.Repeat("é", 1000) {
+		t.Fatalf("%d runes", utf8.RuneCountInString(got))
 	}
 }

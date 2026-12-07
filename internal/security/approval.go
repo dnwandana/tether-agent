@@ -2,21 +2,12 @@ package security
 
 import (
 	"context"
-	"crypto/sha256"
-	"database/sql"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
-	"regexp"
-	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/db"
@@ -143,68 +134,6 @@ func ToolCallIDFrom(ctx context.Context) string {
 	return id
 }
 
-// PromptAnswer is the end of one approval prompt.
-type PromptAnswer int
-
-const (
-	// PromptAllowed means that the owner let the call run.
-	PromptAllowed PromptAnswer = iota
-	// PromptDenied means that the owner denied the call, or that the prompt failed.
-	PromptDenied
-	// PromptTimedOut means that the owner did not answer in time.
-	PromptTimedOut
-)
-
-// PromptWait gets the start and the end of each approval prompt of a request. The execute_code
-// server pauses the script clock with it. A nil function is not called.
-type PromptWait struct {
-	Start func()
-	End   func(answer PromptAnswer)
-}
-
-type promptWaitKey struct{}
-
-type noPromptKey struct{}
-
-// WithPromptWait returns ctx with w. Gate.prompt calls w.Start before it asks and w.End with
-// the answer after the wait.
-func WithPromptWait(ctx context.Context, w PromptWait) context.Context {
-	return context.WithValue(ctx, promptWaitKey{}, w)
-}
-
-// WithNoPrompt returns ctx with text. The gate denies each request of ctx that would ask the
-// owner, with text as the reason and with no prompt.
-func WithNoPrompt(ctx context.Context, text string) context.Context {
-	return context.WithValue(ctx, noPromptKey{}, text)
-}
-
-// noPromptText returns the text of WithNoPrompt, and false when ctx has none.
-func noPromptText(ctx context.Context) (string, bool) {
-	text, ok := ctx.Value(noPromptKey{}).(string)
-	return text, ok
-}
-
-// sourceScriptDenied is the source of a request that WithNoPrompt denied.
-const sourceScriptDenied = "script-denied"
-
-// promptAnswer maps the result of Gate.prompt to a PromptAnswer. It gives the final decision
-// of the gate, not only the answer of the owner. "Send redacted" with no findings is a denial,
-// and so is an Allow answer when the mode changed to read-only during the wait.
-func (g *Gate) promptAnswer(ctx context.Context, req ApprovalRequest, scope Scope, err error) PromptAnswer {
-	switch {
-	case err == nil && (scope == ScopeOnce || scope == ScopeSession || scope == ScopeAlways ||
-		scope == ScopeRedacted && len(req.Findings) > 0):
-		// Each caller of Gate.prompt reads the mode again after an Allow answer.
-		if ctx.Err() != nil || g.ModeOf(ctx, req.Scope) == ModeReadOnly {
-			return PromptDenied
-		}
-		return PromptAllowed
-	case scope == ScopeTimeout || errors.Is(err, context.DeadlineExceeded):
-		return PromptTimedOut
-	}
-	return PromptDenied
-}
-
 // Prompter asks the user about one dangerous command. It is the UI of a
 // channel. It must return when ctx ends.
 type Prompter interface {
@@ -284,66 +213,6 @@ type Gate struct {
 	sessions map[string]map[string]bool
 }
 
-// GrantsOff reports whether the gate turned off all saved answers, because the grant store is
-// damaged. cause is the first error. A restart clears it.
-func (g *Gate) GrantsOff() (off bool, cause string) {
-	if !g.grantsOff.Load() {
-		return false, ""
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return true, g.offCause
-}
-
-// setGrantsOff turns off all saved answers. It keeps the first cause and logs it one time.
-func (g *Gate) setGrantsOff(cause string) {
-	g.mu.Lock()
-	first := !g.grantsOff.Load()
-	if first {
-		g.offCause = cause
-		g.grantsOff.Store(true)
-	}
-	g.mu.Unlock()
-	if first {
-		g.logf("approval: the grant store is damaged, so the gate asks each time and saves no answer", "cause", cause)
-	}
-}
-
-// grantStoreDamaged reports whether err shows a damaged grant store. A stop, a timeout, and a
-// busy database are not damage.
-func grantStoreDamaged(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return false
-	}
-	text := err.Error()
-	if strings.Contains(text, "SQLITE_BUSY") || strings.Contains(text, "database is locked") {
-		return false
-	}
-	for _, s := range []string{"no such table", "no such column", "sql: Scan error"} {
-		if strings.Contains(text, s) {
-			return true
-		}
-	}
-	return false
-}
-
-// grantKey returns the session grant key of a rule: the rule ID, plus the wrapper text.
-func grantKey(patternID, via string) string {
-	if via == "" {
-		return patternID
-	}
-	return patternID + " via " + via
-}
-
-// scriptGrantKey returns the session grant key of a script: the SHA-256 hex of the exact bytes.
-func scriptGrantKey(code string) string {
-	sum := sha256.Sum256([]byte(code))
-	return ScriptPatternID + ":" + hex.EncodeToString(sum[:])
-}
-
-// shellExpansion matches a variable expansion in a command.
-var shellExpansion = regexp.MustCompile(`\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*`)
-
 // hasCredential reports whether the redactor masks a part of the command. A variable expansion
 // is not a secret, so it does not count.
 func (g *Gate) hasCredential(command string) bool {
@@ -404,20 +273,6 @@ func (g *Gate) liveMode(ctx context.Context, scope string) (mode, source string)
 	return g.Mode, sourceModeOff
 }
 
-// humanOnlyCommand returns the first human-only rule of a command: a built-in rule, else the first
-// dangerous rule that the raise list names.
-func humanOnlyCommand(raw string, p Parsed, pats []Pattern) (Pattern, bool) {
-	if pat, ok := MatchHumanOnlyParsed(raw, p); ok {
-		return pat, true
-	}
-	for _, pat := range pats {
-		if IsHumanOnlyRaised(pat.ID) {
-			return pat, true
-		}
-	}
-	return Pattern{}, false
-}
-
 // Check returns nil when the command may run. Otherwise it returns a
 // *BlockedError with the text for the model. The order is the hardline
 // list, the sudo guard, the gateway self-kill rules, the human-only rules, the
@@ -433,15 +288,16 @@ func humanOnlyCommand(raw string, p Parsed, pats []Pattern) (Pattern, bool) {
 // no earlier answer and saves none. A protected rule never goes to the smart
 // judge. The gate asks the user.
 func (g *Gate) Check(ctx context.Context, req ApprovalRequest, p Prompter) error {
-	parsed := ReadCommand(req.Command)
+	c := Classify(req.Command, ClassifyOpts{InGateway: g.InGateway, SudoSet: g.SudoPasswordSet, Cron: isCron(req)})
+	parsed, pats := c.Parsed, c.Patterns
 	req.Via = parsed.ViaKey()
-	if rule, _, err := g.floorRule(req, g.SudoPasswordSet, parsed); err != nil {
-		req.PatternID = rule
+	switch c.Stage {
+	case StageFloor:
+		req.PatternID = c.Patterns[0].ID
 		g.record(ctx, req, DecisionBlocked, sourceHardline, "")
-		return err
-	}
-	pats := MatchAllDangerousParsed(req.Command, parsed)
-	if pat, ok := humanOnlyCommand(req.Command, parsed, pats); ok {
+		return c.FloorErr
+	case StageHumanOnly:
+		pat := c.Patterns[0]
 		req.PatternID, req.Description = pat.ID, pat.Description
 		req.HumanOnly, req.NoSession, req.NoAlways = true, true, true
 		return g.humanOnlyAsk(ctx, req, p)
@@ -554,93 +410,8 @@ func (g *Gate) FloorLabel(req ApprovalRequest, sudoPasswordSet bool) (label stri
 
 // floorRule is floorMatch with a command that the caller already read.
 func (g *Gate) floorRule(req ApprovalRequest, sudoPasswordSet bool, p Parsed) (rule, label string, err error) {
-	if pat, ok := MatchHardlineParsed(req.Command, p); ok {
-		return pat.ID, "hardline: " + pat.Description, endBlock(req, "BLOCKED (hardline): %s. This command is on the unconditional blocklist. "+
-			"No approval mode, cron setting, or earlier answer can allow it. "+
-			"If you really need it, the user must run it in a terminal outside the agent.", pat.Description)
-	}
-	if MatchSudoStdin(req.Command, sudoPasswordSet) {
-		return sudoStdinRule, "sudo -S", blocked("BLOCKED: sudo password guessing via stdin (sudo -S). " +
-			"Do not pipe passwords to 'sudo -S'. Set SUDO_PASSWORD in the .env file " +
-			"if the agent needs sudo, or run the sudo command in your own terminal.")
-	}
-	if g.InGateway && !isCron(req) {
-		if pat, ok := MatchGatewaySelf(req.Command); ok {
-			return pat.ID, "gateway self-stop", blocked("%s", GatewaySelfBlocked)
-		}
-	}
-	return "", "", nil
-}
-
-// CheckScript returns nil when the script in req.Command may run. It asks one
-// time for each script with the rule ScriptPatternID. A literal match of a
-// danger rule makes the gate ask each time. A human-only match asks each time in each mode. In a
-// cron run, each script follows approvals.cron_mode. A script never reads or writes
-// approval_grants. A member request reads no earlier answer and saves none. A script is Python,
-// so the gate does not read it as a shell command.
-func (g *Gate) CheckScript(ctx context.Context, req ApprovalRequest, p Prompter) error {
-	if rule, _, err := g.floorRule(req, g.SudoPasswordSet, Parsed{}); err != nil {
-		req.PatternID = rule
-		g.record(ctx, req, DecisionBlocked, sourceHardline, "")
-		return err
-	}
-	pats := MatchAllDangerousParsed(req.Command, Parsed{})
-	req.PatternID, req.Description, req.NoAlways = ScriptPatternID, scriptDescription, true
-	if pat, ok := humanOnlyScript(req.Command, pats); ok {
-		req.PatternID = pat.ID
-		req.Description = scriptDescription + " (" + pat.Description + ")"
-		req.HumanOnly, req.NoSession = true, true
-		return g.humanOnlyAsk(ctx, req, p)
-	}
-	mode, offSource := g.liveMode(ctx, req.Scope)
-	if mode == "off" {
-		g.record(ctx, req, DecisionAllowed, offSource, "")
-		return nil
-	}
-	var pat Pattern
-	literal := len(pats) > 0
-	if literal {
-		pat = pats[0]
-		req.NoSession = true
-		req.Description = scriptDescription + " (" + pat.Description + ")"
-	} else {
-		req.GrantKey = scriptGrantKey(req.Command)
-		if !req.Member && g.sessionApproved(sessionOf(req), req.GrantKey) {
-			g.record(ctx, req, DecisionAllowed, sourceGrant, "")
-			return nil
-		}
-	}
-	if req.Member || g.grantsOff.Load() {
-		req.NoSession = true
-	}
-	if isCron(req) {
-		if cronApproves(g.CronMode) {
-			g.record(ctx, req, DecisionAllowed, sourceCronMode, "")
-			return nil
-		}
-		g.record(ctx, req, DecisionBlocked, sourceCronMode, "")
-		if literal {
-			return endBlock(req, "BLOCKED: Command flagged as dangerous (%s) but cron jobs run without a user "+
-				"present to approve it. Find an alternative approach that avoids this command. "+
-				"To allow dangerous commands in cron jobs, set approvals.cron_mode: approve in config.yaml.",
-				pat.Description)
-		}
-		return blocked("%s", cronScriptBlocked(g.ScriptsDir))
-	}
-	// A script with a protected literal match never goes to the judge, the same as a command.
-	protected := literal && IsProtectedPatternID(pat.ID)
-	if sj, ok := g.Judge.(ScriptJudge); ok && mode == "smart" && !protected &&
-		utf8.RuneCountInString(req.Command) <= g.scriptMax() {
-		risky, err := sj.JudgeScript(ctx, req.Command, req.Description, req.SessionID)
-		if err != nil {
-			g.logf("approval: the smart judge failed, so the gate asks the user", "pattern", ScriptPatternID, "err", err)
-		}
-		if err == nil && !risky {
-			g.record(ctx, req, DecisionAllowed, sourceSmart, "")
-			return nil
-		}
-	}
-	return g.ask(ctx, req, p, nil)
+	pat, label, err := floorBlock(req.Command, p, sudoPasswordSet, g.InGateway && !isCron(req))
+	return pat.ID, label, err
 }
 
 // maxStageNames is the most paths that the text of the stage step names.
@@ -683,105 +454,32 @@ func (g *Gate) humanOnlyAsk(ctx context.Context, req ApprovalRequest, p Prompter
 	return humanOnlyBlocked(req)
 }
 
-// humanOnlyScript returns the first human-only rule of a script: a built-in script rule, else
-// the first literal rule that the raise list names.
-func humanOnlyScript(code string, pats []Pattern) (Pattern, bool) {
-	if pat, ok := MatchHumanOnlyScript(code); ok {
-		return pat, true
-	}
-	for _, pat := range pats {
-		if IsHumanOnlyRaised(pat.ID) {
-			return pat, true
-		}
-	}
-	return Pattern{}, false
-}
-
-// cronScriptBlocked returns the block text for a script with no literal match
-// in a cron run. It names the scripts folder when scriptsDir is set.
-func cronScriptBlocked(scriptsDir string) string {
-	where := "the scripts folder of the data folder"
-	if scriptsDir != "" {
-		where = scriptsDir + "/"
-	}
-	return "BLOCKED: execute_code runs Python on the host, and cron jobs run without a user present to approve it. " +
-		"Ask the user to move the code to a cron script in " + where + ", or to set approvals.cron_mode: approve in config.yaml. " +
-		blockSentence
-}
-
-// scriptMax returns the longest script, in runes, that goes to the judge.
-func (g *Gate) scriptMax() int {
-	if g.SmartScriptMaxChars > 0 {
-		return g.SmartScriptMaxChars
-	}
-	return SmartScriptMaxChars
-}
-
 // ask puts the question to the user and applies the answer.
 func (g *Gate) ask(ctx context.Context, req ApprovalRequest, p Prompter, b *alwaysBind) error {
-	if p == nil {
-		g.record(ctx, req, DecisionBlocked, sourceNoPrompter, "")
+	pol := askPolicy{maxScope: ScopeAlways}
+	if b != nil {
+		pol.saveAlways = func() error { return g.saveAlways(ctx, req.PatternID, *b) }
+	}
+	out := g.askOwner(ctx, req, p, pol)
+	switch out.reason {
+	case askNoPrompter:
 		return blocked("BLOCKED: Command flagged as dangerous (%s), and no user is present to approve it. "+
 			"Find an alternative approach that avoids this command.", req.Description)
-	}
-	if text, ok := noPromptText(ctx); ok {
-		g.record(ctx, req, DecisionDenied, sourceScriptDenied, "")
-		return blocked("%s", text)
-	}
-	scope, err := g.prompt(ctx, req, p)
-	switch {
-	case ctx.Err() != nil:
-		g.record(ctx, req, DecisionDenied, sourceStopped, "")
-		return blocked("BLOCKED: the approval request for %s stopped (%v). Do NOT retry.", req.Description, ctx.Err())
-	case scope == ScopeTimeout || errors.Is(err, context.DeadlineExceeded):
-		g.record(ctx, req, DecisionDenied, sourceTimeout, "")
+	case askScriptDenied:
+		return out.err
+	case askStopped:
+		return blocked("BLOCKED: the approval request for %s stopped (%v). Do NOT retry.", req.Description, out.err)
+	case askTimeout:
 		return blocked("BLOCKED: approval denied (timeout): %s. The user did not answer in time. %s "+
 			"Silence is not consent.", req.Description, noConsent)
-	case err != nil:
-		g.record(ctx, req, DecisionDenied, sourcePromptError, "")
-		return blocked("BLOCKED: Failed to send the approval request to the user (%v). Do NOT retry.", err)
-	}
-	if scope == ScopeOnce || scope == ScopeSession || scope == ScopeAlways {
-		// The owner can change the mode while the prompt waits. Read it again before the
-		// command runs and before the gate saves a grant.
-		if g.ModeOf(ctx, req.Scope) == ModeReadOnly {
-			g.record(ctx, req, DecisionBlocked, sourceModeReadOnly, "")
-			return blocked("BLOCKED: The mode of this topic changed to read-only while the approval waited.")
-		}
-	}
-	switch scope {
-	case ScopeOnce:
-		g.record(ctx, req, DecisionAllowed, sourceOwner, string(ScopeOnce))
-		return nil
-	case ScopeSession:
-		applied := ScopeOnce
-		if !req.NoSession {
-			g.approveSession(sessionOf(req), sessionKey(req))
-			applied = ScopeSession
-		}
-		g.record(ctx, req, DecisionAllowed, sourceOwner, string(applied))
-		return nil
-	case ScopeAlways:
-		if req.NoSession {
-			g.record(ctx, req, DecisionAllowed, sourceOwner, string(ScopeOnce))
-			return nil
-		}
-		g.approveSession(sessionOf(req), sessionKey(req))
-		applied := ScopeSession
-		if !req.NoAlways && b != nil {
-			if err := g.saveAlways(ctx, req.PatternID, *b); err != nil {
-				g.logf("approval: cannot save the Always answer, so it holds for this session only",
-					"pattern", req.PatternID, "err", err)
-			} else {
-				applied = ScopeAlways
-			}
-		}
-		g.record(ctx, req, DecisionAllowed, sourceOwner, string(applied))
-		return nil
-	default:
-		g.record(ctx, req, DecisionDenied, sourceOwner, "")
+	case askPromptError:
+		return blocked("BLOCKED: Failed to send the approval request to the user (%v). Do NOT retry.", out.err)
+	case askReadOnlyAfterWait:
+		return blocked("BLOCKED: The mode of this topic changed to read-only while the approval waited.")
+	case askOwnerDeny:
 		return endBlock(req, "BLOCKED by user: %s. %s", req.Description, noConsent)
 	}
+	return nil
 }
 
 // sessionKey returns the key of the session grant of req.
@@ -790,39 +488,6 @@ func sessionKey(req ApprovalRequest) string {
 		return req.GrantKey
 	}
 	return req.PatternID
-}
-
-// prompt calls p under the gate timeout. It also stops at the timeout when
-// p does not obey its context.
-func (g *Gate) prompt(ctx context.Context, req ApprovalRequest, p Prompter) (scope Scope, err error) {
-	if w, _ := ctx.Value(promptWaitKey{}).(PromptWait); w.Start != nil || w.End != nil {
-		if w.Start != nil {
-			w.Start()
-		}
-		if w.End != nil {
-			defer func() { w.End(g.promptAnswer(ctx, req, scope, err)) }()
-		}
-	}
-	pctx, cancel := context.WithTimeout(ctx, g.timeout())
-	defer cancel()
-	type answer struct {
-		scope Scope
-		err   error
-	}
-	ch := make(chan answer, 1)
-	go func() {
-		s, err := p.PromptApproval(pctx, req)
-		ch <- answer{s, err}
-	}()
-	select {
-	case a := <-ch:
-		if a.err != nil && pctx.Err() != nil {
-			return ScopeTimeout, pctx.Err()
-		}
-		return a.scope, a.err
-	case <-pctx.Done():
-		return ScopeTimeout, pctx.Err()
-	}
 }
 
 // AskACP asks the user about one permission request of a coding agent. It
@@ -836,6 +501,7 @@ func (g *Gate) prompt(ctx context.Context, req ApprovalRequest, p Prompter) (sco
 //   - the end of ctx: (ScopeTimeout, ctx.Err()).
 //   - an error of p: (ScopeDeny, err).
 //   - a nil p: (ScopeDeny, nil).
+//   - a ctx from WithNoPrompt: (ScopeDeny, nil), with no prompt.
 //
 // An "always" answer becomes ScopeSession. With req.NoSession, a "this
 // session" or "always" answer becomes ScopeOnce, and the gate saves nothing. A
@@ -857,369 +523,32 @@ func (g *Gate) AskACP(ctx context.Context, req ApprovalRequest, p Prompter) (Sco
 			return ScopeDeny, nil
 		}
 	}
-	if p == nil {
-		g.record(ctx, req, DecisionBlocked, sourceNoPrompter, "")
-		return ScopeDeny, nil
-	}
 	req.NoAlways = true
 	req.GrantKey = req.PatternID
 	if req.Member || g.grantsOff.Load() {
 		req.NoSession = true
 	}
 	session := sessionOf(req)
-	if !req.NoSession && g.sessionApproved(session, req.PatternID) {
+	out := g.askOwner(ctx, req, p, askPolicy{maxScope: ScopeSession, preCheck: func() (Scope, bool) {
+		if req.NoSession || !g.sessionApproved(session, req.PatternID) {
+			return ScopeDeny, false
+		}
 		g.record(ctx, req, DecisionAllowed, sourceGrant, "")
+		return ScopeSession, true
+	}})
+	switch out.reason {
+	case askPreCheck:
 		return ScopeSession, nil
-	}
-	scope, err := g.prompt(ctx, req, p)
-	switch {
-	case ctx.Err() != nil:
-		g.record(ctx, req, DecisionDenied, sourceStopped, "")
-		return ScopeTimeout, ctx.Err()
-	case scope == ScopeTimeout || errors.Is(err, context.DeadlineExceeded):
-		g.record(ctx, req, DecisionDenied, sourceTimeout, "")
+	case askStopped:
+		return ScopeTimeout, out.err
+	case askTimeout:
 		return ScopeTimeout, nil
-	case err != nil:
-		g.record(ctx, req, DecisionDenied, sourcePromptError, "")
-		return ScopeDeny, err
+	case askPromptError:
+		return ScopeDeny, out.err
+	case askAllowed:
+		return out.scope, nil
 	}
-	if scope == ScopeOnce || scope == ScopeSession || scope == ScopeAlways {
-		// The owner can change the mode while the prompt waits. Read it again before the
-		// coding agent gets the permission and before the gate saves an answer.
-		if g.ModeOf(ctx, req.Scope) == ModeReadOnly {
-			g.record(ctx, req, DecisionBlocked, sourceModeReadOnly, "")
-			return ScopeDeny, nil
-		}
-	}
-	switch scope {
-	case ScopeOnce:
-		g.record(ctx, req, DecisionAllowed, sourceOwner, string(ScopeOnce))
-		return ScopeOnce, nil
-	case ScopeSession, ScopeAlways:
-		if req.NoSession {
-			g.record(ctx, req, DecisionAllowed, sourceOwner, string(ScopeOnce))
-			return ScopeOnce, nil
-		}
-		g.approveSession(session, req.PatternID)
-		g.record(ctx, req, DecisionAllowed, sourceOwner, string(ScopeSession))
-		return ScopeSession, nil
-	default:
-		g.record(ctx, req, DecisionDenied, sourceOwner, "")
-		return ScopeDeny, nil
-	}
-}
-
-// sessionApproved reports whether the session memory has a "this session"
-// answer for the rule. Unlike granted, it does not read approval_grants.
-func (g *Gate) sessionApproved(session, patternID string) bool {
-	if session == "" || g.grantsOff.Load() {
-		return false
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.sessions[session][patternID]
-}
-
-// ResetSession removes the "This session" answers of sessionID.
-func (g *Gate) ResetSession(sessionID string) {
-	g.mu.Lock()
-	delete(g.sessions, sessionID)
-	g.mu.Unlock()
-}
-
-func (g *Gate) timeout() time.Duration {
-	if g.Timeout <= 0 {
-		return DefaultApprovalTimeout
-	}
-	return g.Timeout
-}
-
-// sessionOf returns the key for the session answers of req.
-func sessionOf(req ApprovalRequest) string {
-	if req.SessionID != "" {
-		return req.SessionID
-	}
-	return req.SessionKey
-}
-
-func (g *Gate) approveSession(session, patternID string) {
-	if session == "" {
-		return
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.sessions == nil {
-		g.sessions = map[string]map[string]bool{}
-	}
-	if g.sessions[session] == nil {
-		g.sessions[session] = map[string]bool{}
-	}
-	g.sessions[session][patternID] = true
-}
-
-// firstUngranted returns the first rule in pats that has no grant. It checks
-// each protected rule and the first general rule. Like Hermes, it ignores the
-// general rules after the first. It returns false when each checked rule has a
-// grant. pats must be in the order of MatchAllDangerous. via is the wrapper text of the
-// command. A nil b means that no Always row can cover the request.
-func (g *Gate) firstUngranted(ctx context.Context, session string, pats []Pattern, via string, b *alwaysBind) (Pattern, bool) {
-	for _, pat := range pats {
-		if !g.granted(ctx, session, pat.ID, via, b) {
-			return pat, true
-		}
-		if !IsProtectedPatternID(pat.ID) {
-			break
-		}
-	}
-	return Pattern{}, false
-}
-
-// granted reports whether an earlier answer allows the rule. A state.db rule
-// never has a grant. A protected rule reads only the session answers. A general
-// rule reads the session answers and, with a bind, the Always rows.
-func (g *Gate) granted(ctx context.Context, session, patternID, via string, b *alwaysBind) bool {
-	key := grantKey(patternID, via)
-	switch {
-	case g.grantsOff.Load(), IsStateDBPatternID(patternID):
-		return false
-	case IsProtectedPatternID(patternID):
-		return g.sessionApproved(session, key)
-	}
-	if g.sessionApproved(session, key) {
-		return true
-	}
-	return b != nil && g.alwaysGranted(ctx, patternID, *b)
-}
-
-// alwaysBind is what an Always row binds: the command bytes, the workdir, the wrappers, and
-// the real paths of the programs.
-type alwaysBind struct {
-	Content, Workdir, Via, Preview string
-	Programs                       []string
-}
-
-// commandHash returns the SHA-256 hex of the command with the outer white space trimmed.
-func commandHash(command string) string {
-	sum := sha256.Sum256([]byte(strings.TrimSpace(command)))
-	return hex.EncodeToString(sum[:])
-}
-
-// grantID returns the row id of a grant: the SHA-256 hex of the four values joined with "\x00".
-func grantID(patternID, content, workdir, via string) string {
-	sum := sha256.Sum256([]byte(patternID + "\x00" + content + "\x00" + workdir + "\x00" + via))
-	return hex.EncodeToString(sum[:])
-}
-
-// grantPreview returns the one-line text that /approvals shows for a command.
-func (g *Gate) grantPreview(command string) string {
-	if g.Redactor != nil {
-		command = g.Redactor.Redact(command)
-	}
-	line := ShowHidden(strings.TrimSpace(command))
-	line = strings.NewReplacer("\n", " ", "\r", " ").Replace(line)
-	return cutRunes(line, 60)
-}
-
-// bindAlways returns the bind of an Always answer for the request. It returns false when the
-// request is not eligible: no workdir, a command that the reader could not read, or a program
-// that the gate cannot resolve.
-func (g *Gate) bindAlways(req ApprovalRequest, p Parsed) (alwaysBind, bool) {
-	if req.Workdir == "" || !p.Read || p.RuntimeText || g.hasCredential(req.Command) {
-		return alwaysBind{}, false
-	}
-	programs, ok := ResolvePrograms(p, req.Workdir, req.Path)
-	if !ok {
-		return alwaysBind{}, false
-	}
-	return alwaysBind{
-		Content:  commandHash(req.Command),
-		Workdir:  req.Workdir,
-		Via:      p.ViaKey(),
-		Preview:  g.grantPreview(req.Command),
-		Programs: programs,
-	}, true
-}
-
-// programsJSON returns the JSON list of programs. A nil list gives "[]".
-func programsJSON(programs []string) string {
-	if programs == nil {
-		programs = []string{}
-	}
-	out, err := json.Marshal(programs)
-	if err != nil {
-		return "[]"
-	}
-	return string(out)
-}
-
-// alwaysGranted reports whether approval_grants has a row for the rule and the bind, and the
-// row has the same programs. A database error counts as "no grant", so the gate asks.
-func (g *Gate) alwaysGranted(ctx context.Context, patternID string, b alwaysBind) bool {
-	if g.DB == nil || g.grantsOff.Load() {
-		return false
-	}
-	id := grantID(patternID, b.Content, b.Workdir, b.Via)
-	var raw string
-	err := g.DB.QueryRowContext(ctx, "SELECT programs FROM approval_grants WHERE id=?", id).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false
-	}
-	if err != nil {
-		if grantStoreDamaged(err) {
-			g.setGrantsOff(err.Error())
-		} else {
-			g.logf("approval: cannot read approval_grants", "pattern", patternID, "err", err)
-		}
-		return false
-	}
-	var stored []string
-	if err := json.Unmarshal([]byte(raw), &stored); err != nil {
-		g.setGrantsOff("the programs value of the grant " + id + " is not a JSON list of strings")
-		return false
-	}
-	return slices.Equal(stored, b.Programs)
-}
-
-// saveAlways stores an "Always" answer in approval_grants. A row with the same id gets the new
-// programs, preview, and time.
-func (g *Gate) saveAlways(ctx context.Context, patternID string, b alwaysBind) error {
-	if g.DB == nil {
-		return errors.New("no state.db")
-	}
-	_, err := g.DB.ExecContext(ctx, `INSERT INTO approval_grants(id, pattern_id, content_sha256, workdir, via,
-		programs, preview, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET programs=excluded.programs, preview=excluded.preview,
-		created_at=excluded.created_at`,
-		grantID(patternID, b.Content, b.Workdir, b.Via), patternID, b.Content, b.Workdir, b.Via,
-		programsJSON(b.Programs), b.Preview, time.Now().UnixMilli())
-	if err != nil {
-		return fmt.Errorf("approval: save Always answer for %s: %w", patternID, err)
-	}
-	return nil
-}
-
-// removedAlwaysKey is the kv key of the count of the Always rows that an update removed.
-const removedAlwaysKey = "approvals_always_removed"
-
-// RemovedAlwaysCount returns the count of the old Always answers that the update removed. 0
-// means that no notice is due. A nil DB gives 0.
-func (g *Gate) RemovedAlwaysCount(ctx context.Context) (int, error) {
-	if g.DB == nil {
-		return 0, nil
-	}
-	v, ok, err := g.DB.KVGet(ctx, removedAlwaysKey)
-	if err != nil {
-		return 0, fmt.Errorf("approval: read the count of removed Always answers: %w", err)
-	}
-	if !ok {
-		return 0, nil
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(v))
-	if err != nil {
-		return 0, fmt.Errorf("approval: the count of removed Always answers is not a number: %w", err)
-	}
-	return n, nil
-}
-
-// ClearRemovedAlways deletes the notice count, so the notice shows one time only.
-func (g *Gate) ClearRemovedAlways(ctx context.Context) error {
-	if g.DB == nil {
-		return nil
-	}
-	if _, err := g.DB.ExecContext(ctx, "DELETE FROM kv WHERE key = '"+removedAlwaysKey+"'"); err != nil {
-		return fmt.Errorf("approval: clear the count of removed Always answers: %w", err)
-	}
-	return nil
-}
-
-// AlwaysRow is one stored "Always" answer. ID is the row id. Preview is the redacted command
-// and Workdir is the folder of the command. Server and ToolName are set for an MCP row.
-type AlwaysRow struct {
-	ID, PatternID, Preview, Workdir, Server, ToolName string
-	// Via is the wrapper text of the command, for example `bash -c`. Programs are the real
-	// paths of the programs, in command order.
-	Via       string
-	Programs  []string
-	CreatedAt time.Time
-}
-
-// ListAlways returns the stored "Always" answers, newest first. It leaves out
-// the rows of protected rules, because the gate never reads them.
-func (g *Gate) ListAlways(ctx context.Context) ([]AlwaysRow, error) {
-	if g.DB == nil {
-		return nil, nil
-	}
-	rows, err := g.DB.QueryContext(ctx, `SELECT id, pattern_id, preview, workdir, server, tool_name, via, programs, created_at
-		FROM approval_grants ORDER BY created_at DESC, pattern_id, id`)
-	if err != nil {
-		g.noteDamage(err)
-		return nil, fmt.Errorf("approval: list the Always answers: %w", err)
-	}
-	defer rows.Close()
-	var out []AlwaysRow
-	for rows.Next() {
-		var r AlwaysRow
-		var ms int64
-		var programs string
-		if err := rows.Scan(&r.ID, &r.PatternID, &r.Preview, &r.Workdir, &r.Server, &r.ToolName, &r.Via, &programs, &ms); err != nil {
-			g.noteDamage(err)
-			return nil, fmt.Errorf("approval: read an Always answer: %w", err)
-		}
-		var list []string
-		if err := json.Unmarshal([]byte(programs), &list); err != nil {
-			g.setGrantsOff("the programs value of the grant " + r.ID + " is not a JSON list of strings")
-			continue
-		}
-		if IsProtectedPatternID(r.PatternID) {
-			continue
-		}
-		r.Programs = list
-		r.CreatedAt = time.UnixMilli(ms)
-		out = append(out, r)
-	}
-	if err := rows.Err(); err != nil {
-		g.noteDamage(err)
-		return nil, fmt.Errorf("approval: list the Always answers: %w", err)
-	}
-	return out, nil
-}
-
-// noteDamage turns off all saved answers when err shows a damaged grant store.
-func (g *Gate) noteDamage(err error) {
-	if grantStoreDamaged(err) {
-		g.setGrantsOff(err.Error())
-	}
-}
-
-// RemoveAlways removes the "Always" row with the row id. It also removes the "this session"
-// answers for the rule of the row from each session of this gate: the keys with the rule ID,
-// with the rule ID and a wrapper text, and, for an MCP rule, the keys of its content hashes.
-func (g *Gate) RemoveAlways(ctx context.Context, id string) error {
-	if g.DB == nil {
-		return nil
-	}
-	var patternID string
-	err := g.DB.QueryRowContext(ctx, "SELECT pattern_id FROM approval_grants WHERE id = ?", id).Scan(&patternID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("approval: find the Always answer %s: %w", id, err)
-	}
-	if _, err := g.DB.ExecContext(ctx, "DELETE FROM approval_grants WHERE id = ?", id); err != nil {
-		return fmt.Errorf("approval: remove the Always answer for %s: %w", patternID, err)
-	}
-	g.mu.Lock()
-	for _, m := range g.sessions {
-		for k := range m {
-			if k == patternID || strings.HasPrefix(k, patternID+" via ") ||
-				(strings.HasPrefix(patternID, "mcp:") && strings.HasPrefix(k, patternID+":")) {
-				delete(m, k)
-			}
-		}
-	}
-	g.mu.Unlock()
-	return nil
+	return ScopeDeny, nil
 }
 
 func (g *Gate) logf(msg string, args ...any) {

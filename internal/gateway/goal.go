@@ -26,13 +26,59 @@ var errNoGoalRow = errors.New("gateway: no goal to change")
 
 func init() {
 	Register(Command{Name: "goal", Help: "Work toward a goal over several turns: /goal <text> | status | pause | resume | clear",
-		Run: cmdGoal, WhileBusy: true})
+		Run: cmdGoal, WhileBusy: true, BusyCheck: goalBusyCheck, SlowPath: goalSlowPath})
 	registerGoalVerb(goals.VerbStatus, goalStatus)
 	registerGoalVerb(goals.VerbShow, goalShow)
 	registerGoalVerb(goals.VerbSet, goalSet)
 	registerGoalVerb(goals.VerbPause, goalPause)
 	registerGoalVerb(goals.VerbResume, goalResume)
 	registerGoalVerb(goals.VerbClear, goalClear)
+}
+
+// goalBusyCheck refuses a new goal text and /goal draft on a busy key (Hermes). The
+// control verbs run while busy. With no goal manager, it passes, and /goal replies that
+// goals are unavailable.
+func goalBusyCheck(c *CommandCtx, args string) (Reply, bool) {
+	if c.Deps.Goals == nil {
+		return Reply{}, false
+	}
+	if gc, _, err := goalArgs(args); err == nil && (gc.Verb == goals.VerbSet || gc.Verb == goals.VerbDraft) {
+		return Reply{Text: goalRunningReply}, true
+	}
+	return Reply{}, false
+}
+
+// goalSlowPath returns the slow form of /goal draft, because the draft call can take
+// long. Other forms of /goal run in place.
+func goalSlowPath(c *CommandCtx, args string) (slowOpts, bool) {
+	if c.Deps.Goals == nil {
+		return slowOpts{}, false
+	}
+	gc, id, err := goalArgs(args)
+	if err != nil || id != "" || gc.Verb != goals.VerbDraft || gc.Usage != "" {
+		return slowOpts{}, false
+	}
+	return slowOpts{
+		BusyReply: Reply{Text: goalRunningReply},
+		FirstAck:  draftingReply,
+		ErrorReply: func(err error) Reply {
+			if errors.Is(err, errSlowPanic) {
+				err = errors.New("internal error in the goal draft")
+			}
+			return draftErrorReply(err)
+		},
+		Run: func(ctx context.Context, keep func() bool) error {
+			c.Keep = keep
+			rep, err := draftGoal(ctx, c, c.Session, gc.Text)
+			if err != nil {
+				return err
+			}
+			if rep.Text != "" {
+				c.send(rep)
+			}
+			return nil
+		},
+	}, true
 }
 
 // goalVerbFunc runs one /goal verb for sess and returns the reply. A reply with no text

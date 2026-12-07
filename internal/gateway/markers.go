@@ -207,7 +207,7 @@ func (w *markerWriter) run(op markerOp) {
 func queuedTexts(q []*pendingTurn) []sessions.QueuedText {
 	var out []sessions.QueuedText
 	for _, p := range q {
-		if p.goalTurn || isCommandText(p.in) {
+		if p.isGoal() || isCommandText(p.in) {
 			continue
 		}
 		owner := p.in.Owner // a copy, so no two entries share one pointer

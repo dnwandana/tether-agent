@@ -105,12 +105,13 @@ func harness(t *testing.T, prov *tgProv, mut func(*config.TelegramConfig)) *tgHa
 	if mut != nil {
 		mut(&cfg.Telegram)
 	}
-	ag := &agent.Agent{Prov: prov, Providers: map[string]provider.Provider{"primary": prov}, Tools: reg, Store: st,
+	raw := map[string]provider.Provider{"primary": prov}
+	ag := &agent.Agent{Chains: provider.NewSet(&cfg, raw), Tools: reg, Store: st,
 		Cfg: &cfg, SpillDir: t.TempDir()}
 	log := slog.New(slog.DiscardHandler)
-	deps := &gateway.Deps{Cfg: &cfg, Store: st, Agent: ag, Providers: ag.Providers, Log: log}
+	deps := &gateway.Deps{Cfg: &cfg, Store: st, Agent: ag, Providers: raw, Log: log}
 	c := api.client()
-	ch := &Channel{
+	ch := newTestChannel(t, ChannelDeps{
 		Cfg:   cfg.Telegram,
 		C:     c,
 		DB:    d,
@@ -121,11 +122,8 @@ func harness(t *testing.T, prov *tgProv, mut func(*config.TelegramConfig)) *tgHa
 		Bot:   User{ID: 99, IsBot: true, Username: "tether_bot"},
 		Log:   log,
 		UI:    &Interactions{C: c},
-
-		typingEvery: 20 * time.Millisecond,
-	}
-	ch.UI.Authorized = ch.callbackAuthorized
-	ch.UI.Owner = ch.callbackOwner
+	})
+	ch.typingEvery = 20 * time.Millisecond
 	gw := &gateway.Gateway{Deps: deps, Channels: map[string]gateway.Channel{"telegram": ch}, Log: log}
 	return &tgHarness{t: t, api: api, prov: prov, ch: ch, gw: gw, st: st}
 }
@@ -641,7 +639,7 @@ func TestChildProgressLinesInStatus(t *testing.T) {
 	h := harness(t, prov, func(c *config.TelegramConfig) { c.AllowedUsers = []string{"5"} })
 	h.gw.Deps.Agent.Tools.Register(progressTool{})
 	h.gw.Deps.NewEnv = func(sess *sessions.Session, _ string) *tools.Env {
-		return &tools.Env{SessionID: sess.ID, SessionKey: sess.Key, Values: map[string]any{},
+		return &tools.Env{SessionID: sess.ID, SessionKey: sess.Key,
 			Progress: func(b uint64, c, tl, p string) { h.ch.Progress(sess.Key, b, c, tl, p) }}
 	}
 	h.update(dmText(5, "split the work"))
@@ -1176,6 +1174,7 @@ func TestMigrationMovesChatModes(t *testing.T) {
 	migrate := `{"message_id":4,"from":{"id":5,"first_name":"Alice"},"chat":{"id":-1234567890,"title":"Test Group","type":"group"},"migrate_to_chat_id":-1001234567890}`
 	from := `{"message_id":1,"from":{"id":5,"first_name":"Alice"},"chat":{"id":-1001234567890,"title":"Test Group","type":"supergroup"},"migrate_from_chat_id":-1234567890}`
 	h := harness(t, &tgProv{}, func(*config.TelegramConfig) {})
+	h.ch.MoveModes = (&security.Gate{DB: h.ch.DB}).MoveModeScopes // app.AddTelegram sets this hook
 	rows := map[string]string{
 		"telegram:-1234567890:0":    "read-only",
 		"telegram:-1234567890:7":    "full",
@@ -1761,7 +1760,7 @@ func TestSharedTopicClarifyBindsTheTurnUser(t *testing.T) {
 	h.gw.Deps.NewTurnEnv = func(sess *sessions.Session, _ string, userID string) *tools.Env {
 		chat, _ := strconv.ParseInt(sess.ChatID, 10, 64)
 		ui := h.ch.UI.For(chat, sess.ThreadID, userID)
-		return &tools.Env{SessionID: sess.ID, SessionKey: sess.Key, Values: map[string]any{}, Ask: ui}
+		return &tools.Env{SessionID: sess.ID, SessionKey: sess.Key, Ask: ui}
 	}
 	h.update(fromUser(topic("17585", "@tether_bot hi"), 7, "A"))
 	h.waitIdle()
@@ -1800,7 +1799,7 @@ func TestObservedChatClarifyBindsTheMember(t *testing.T) {
 	h.gw.Deps.NewTurnEnv = func(sess *sessions.Session, _ string, userID string) *tools.Env {
 		chat, _ := strconv.ParseInt(sess.ChatID, 10, 64)
 		ui := h.ch.UI.For(chat, sess.ThreadID, userID)
-		return &tools.Env{SessionID: sess.ID, SessionKey: sess.Key, Values: map[string]any{}, Ask: ui}
+		return &tools.Env{SessionID: sess.ID, SessionKey: sess.Key, Ask: ui}
 	}
 	// User 456 is a member: only group_allowed_chats admits the user.
 	h.update(fromUser(group("@tether_bot pick a color"), 456, "M"))
@@ -1978,4 +1977,41 @@ func TestChatSeenForCallback(t *testing.T) {
 	h.ch.ChatSeen = nil
 	h.ch.handleUpdate(ctx, h.gw, Update{UpdateID: 62, CallbackQuery: &CallbackQuery{ID: "cb2", From: User{ID: 5},
 		Message: &Message{MessageID: 102, Chat: Chat{ID: -100, Title: "G"}}, Data: "x"}})
+}
+
+// newTestChannel builds a Channel through NewChannel and fails the test on an error.
+func newTestChannel(t *testing.T, d ChannelDeps) *Channel {
+	t.Helper()
+	ch, err := NewChannel(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ch
+}
+
+func TestNewChannelLinksTheHooks(t *testing.T) {
+	api := newFakeBot(t)
+	c := api.client()
+	d := openTestDB(t)
+	secrets := &SecretCards{C: c, DB: d}
+	ch, err := NewChannel(ChannelDeps{C: c, DB: d, Pair: &Pairing{DB: d}, UI: &Interactions{C: c},
+		Secrets: secrets, SaveSecret: func(string, string) error { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch.UI.Authorized == nil || ch.UI.Owner == nil || ch.UI.Mask == nil || ch.UI.OwnerChat == nil ||
+		ch.UI.Secrets != secrets || secrets.Save == nil || ch.Held == nil {
+		t.Fatalf("%+v", ch.UI)
+	}
+	for _, tc := range []struct {
+		d    ChannelDeps
+		want string
+	}{
+		{ChannelDeps{DB: d, Pair: &Pairing{DB: d}, UI: &Interactions{C: c}}, "telegram: ChannelDeps.C is required"},
+		{ChannelDeps{C: c, DB: d, Pair: &Pairing{DB: d}}, "telegram: ChannelDeps.UI is required"},
+	} {
+		if _, err := NewChannel(tc.d); err == nil || err.Error() != tc.want {
+			t.Errorf("%v, want %q", err, tc.want)
+		}
+	}
 }

@@ -2,8 +2,8 @@ package dashboard
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,11 +18,13 @@ import (
 
 // OpsOptions holds what the routes of the operations page need.
 type OpsOptions struct {
-	DataDir     string // the data dir; the archives are in <DataDir>/backups
-	ConfigPath  string // the config.yaml of the running gateway
-	Version     string // goes into the backup manifest
-	DotEnv      func() (map[string]string, error)
-	Redact      func(string) string
+	DataDir    string // the data dir; the archives are in <DataDir>/backups
+	ConfigPath string // the config.yaml of the running gateway
+	Version    string // goes into the backup manifest
+	DotEnv     func() (map[string]string, error)
+	Redact     func(string) string
+	// Log gets the errors of the routes. Nil logs nothing.
+	Log         *slog.Logger
 	Tasks       *Tasks
 	UpdateCheck func(ctx context.Context) (UpdateInfo, error)
 	UpdateRun   func(ctx context.Context) error
@@ -117,38 +119,28 @@ func (a *OpsAPI) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/update", a.updateStart)
 }
 
-func opsJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-func opsErr(w http.ResponseWriter, status int, msg string) {
-	opsJSON(w, status, map[string]string{"error": msg})
-}
-
 func (a *OpsAPI) backupDir() string { return filepath.Join(a.o.DataDir, "backups") }
 
 func (a *OpsAPI) config(w http.ResponseWriter, r *http.Request) {
 	raw, err := os.ReadFile(a.o.ConfigPath)
 	if errors.Is(err, os.ErrNotExist) {
-		opsErr(w, http.StatusNotFound, "No config.yaml in the data dir.")
+		writeErr(w, http.StatusNotFound, "No config.yaml in the data dir.")
 		return
 	}
 	if err != nil {
-		opsErr(w, http.StatusInternalServerError, "Cannot read config.yaml.")
+		writeErr(w, http.StatusInternalServerError, "Cannot read config.yaml.")
 		return
 	}
 	masked, err := backup.MaskConfig(raw)
 	if err != nil {
-		opsErr(w, http.StatusInternalServerError, err.Error())
+		fail(w, a.o.Log, a.o.Redact, err)
 		return
 	}
 	text := string(masked)
 	if a.o.Redact != nil {
 		text = a.o.Redact(text)
 	}
-	opsJSON(w, http.StatusOK, ConfigView{Path: a.o.ConfigPath, Text: text})
+	respondJSON(w, http.StatusOK, ConfigView{Path: a.o.ConfigPath, Text: text})
 }
 
 func (a *OpsAPI) backups(w http.ResponseWriter, r *http.Request) {
@@ -174,7 +166,7 @@ func (a *OpsAPI) backups(w http.ResponseWriter, r *http.Request) {
 	if len(v.Files) > 20 {
 		v.Files = v.Files[:20]
 	}
-	opsJSON(w, http.StatusOK, v)
+	respondJSON(w, http.StatusOK, v)
 }
 
 func (a *OpsAPI) backupStart(w http.ResponseWriter, r *http.Request) {
@@ -204,7 +196,7 @@ func (a *OpsAPI) backupStart(w http.ResponseWriter, r *http.Request) {
 		})
 		return "Saved " + filepath.Base(res.Path) + " (" + strconv.FormatInt(res.Size, 10) + " bytes).", nil
 	})
-	opsStarted(w, id, err)
+	a.started(w, id, err)
 }
 
 // redactErr returns err with the secrets masked in its text. A nil Redact returns err.
@@ -212,36 +204,34 @@ func (a *OpsAPI) redactErr(err error) error {
 	if a.o.Redact == nil {
 		return err
 	}
-	return errors.New(a.o.Redact(err.Error()))
+	return errors.New(redactText(a.o.Redact, err.Error()))
 }
 
-func opsStarted(w http.ResponseWriter, id string, err error) {
-	if errors.Is(err, ErrTaskBusy) {
-		opsErr(w, http.StatusConflict, err.Error())
-		return
-	}
+// started answers a task start. A busy task gives 409, any other error gives the masked 500, and
+// no error gives 202 with the task id.
+func (a *OpsAPI) started(w http.ResponseWriter, id string, err error) {
 	if err != nil {
-		opsErr(w, http.StatusInternalServerError, err.Error())
+		fail(w, a.o.Log, a.o.Redact, err)
 		return
 	}
-	opsJSON(w, http.StatusAccepted, map[string]string{"task_id": id})
+	respondJSON(w, http.StatusAccepted, map[string]string{"task_id": id})
 }
 
 func (a *OpsAPI) download(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("file")
 	if name == "" || filepath.Base(name) != name || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".tar.gz") {
-		opsErr(w, http.StatusNotFound, "No such backup.")
+		writeErr(w, http.StatusNotFound, "No such backup.")
 		return
 	}
 	path := filepath.Join(a.backupDir(), name)
 	fi, err := os.Lstat(path)
 	if err != nil || !fi.Mode().IsRegular() {
-		opsErr(w, http.StatusNotFound, "No such backup.")
+		writeErr(w, http.StatusNotFound, "No such backup.")
 		return
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		opsErr(w, http.StatusNotFound, "No such backup.")
+		writeErr(w, http.StatusNotFound, "No such backup.")
 		return
 	}
 	defer f.Close()
@@ -252,36 +242,39 @@ func (a *OpsAPI) download(w http.ResponseWriter, r *http.Request) {
 
 func (a *OpsAPI) updateInfo(w http.ResponseWriter, r *http.Request) {
 	if a.o.UpdateCheck == nil {
-		opsErr(w, http.StatusBadGateway, "The update check is not available.")
+		writeErr(w, http.StatusBadGateway, "The update check is not available.")
 		return
 	}
 	info, err := a.checkUpdate(r.Context(), false)
 	if err != nil {
-		opsErr(w, http.StatusBadGateway, a.redactErr(err).Error())
+		writeErr(w, http.StatusBadGateway, maskErr(a.o.Redact, err))
 		return
 	}
-	opsJSON(w, http.StatusOK, info)
+	respondJSON(w, http.StatusOK, info)
 }
 
 func (a *OpsAPI) updateStart(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Confirm bool `json:"confirm"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body); err != nil || !body.Confirm {
-		opsErr(w, http.StatusBadRequest, "Confirm the update.")
+	if !decodeBody(w, r, 1024, &body, decodeOptions{BadText: "Confirm the update."}) {
+		return
+	}
+	if !body.Confirm {
+		writeErr(w, http.StatusBadRequest, "Confirm the update.")
 		return
 	}
 	if a.o.UpdateCheck == nil || a.o.UpdateRun == nil {
-		opsErr(w, http.StatusBadGateway, "The update is not available.")
+		writeErr(w, http.StatusBadGateway, "The update is not available.")
 		return
 	}
 	info, err := a.checkUpdate(r.Context(), true)
 	if err != nil {
-		opsErr(w, http.StatusBadGateway, a.redactErr(err).Error())
+		writeErr(w, http.StatusBadGateway, maskErr(a.o.Redact, err))
 		return
 	}
 	if !info.Writable {
-		opsErr(w, http.StatusForbidden, "The binary at "+info.Path+
+		writeErr(w, http.StatusForbidden, "The binary at "+info.Path+
 			" is not writable by this user. Run `tether update` as a user who can write it.")
 		return
 	}
@@ -291,5 +284,5 @@ func (a *OpsAPI) updateStart(w http.ResponseWriter, r *http.Request) {
 		}
 		return "Update installed. The gateway restarts.", nil
 	})
-	opsStarted(w, id, err)
+	a.started(w, id, err)
 }

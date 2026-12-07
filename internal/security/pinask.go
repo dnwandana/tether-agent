@@ -26,41 +26,22 @@ func (g *Gate) AskPin(ctx context.Context, req ApprovalRequest, p Prompter) (boo
 		req.Description = "a printed credential after outside content"
 	}
 	req.NoAlways, req.NoSession = true, true
-	if p == nil {
-		g.record(ctx, req, DecisionBlocked, sourceNoPrompter, "")
-		return false, ErrNoPrompter
-	}
-	if req.Member {
+	out := g.askOwner(ctx, req, p, askPolicy{maxScope: ScopeOnce, preCheck: func() (Scope, bool) {
+		if !req.Member {
+			return ScopeDeny, false
+		}
 		g.record(ctx, req, DecisionBlocked, sourceMember, "")
-		return false, nil
+		return ScopeDeny, true
+	}})
+	switch out.reason {
+	case askNoPrompter:
+		return false, ErrNoPrompter
+	case askScriptDenied, askStopped:
+		return false, out.err
+	case askAllowed:
+		return true, nil
 	}
-	if text, ok := noPromptText(ctx); ok {
-		g.record(ctx, req, DecisionDenied, sourceScriptDenied, "")
-		return false, blocked("%s", text)
-	}
-	scope, err := g.prompt(ctx, req, p)
-	switch {
-	case ctx.Err() != nil:
-		g.record(ctx, req, DecisionDenied, sourceStopped, "")
-		return false, ctx.Err()
-	case scope == ScopeTimeout || errors.Is(err, context.DeadlineExceeded):
-		g.record(ctx, req, DecisionDenied, sourceTimeout, "")
-		return false, nil
-	case err != nil:
-		g.record(ctx, req, DecisionDenied, sourcePromptError, "")
-		return false, nil
-	}
-	if scope != ScopeOnce && scope != ScopeSession && scope != ScopeAlways {
-		g.record(ctx, req, DecisionDenied, sourceOwner, "")
-		return false, nil
-	}
-	// The owner can change the mode while the prompt waits. Read it again before the secret goes out.
-	if g.ModeOf(ctx, req.Scope) == ModeReadOnly {
-		g.record(ctx, req, DecisionBlocked, sourceModeReadOnly, "")
-		return false, nil
-	}
-	g.record(ctx, req, DecisionAllowed, sourceOwner, string(ScopeOnce))
-	return true, nil
+	return false, nil
 }
 
 // RecordDecision writes one row of approval_log for a decision that the gate did not make.

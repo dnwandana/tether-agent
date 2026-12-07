@@ -197,12 +197,6 @@ func TestRecoverLostKeepsOwnAndForeignBatches(t *testing.T) {
 	}
 }
 
-func TestChildDepthKeyMatchesTools(t *testing.T) {
-	if ChildDepthKey != tools.DelegateDepthKey {
-		t.Fatal("agent and tools must use the same depth key")
-	}
-}
-
 // delegatorAgent returns an agent with delegate_task over a Delegator, and a parent session.
 func delegatorAgent(t *testing.T, fp *fakeProv, ts ...tools.Tool) (*Agent, *Delegator) {
 	t.Helper()
@@ -216,7 +210,7 @@ func TestDelegatorRunsChildWithTurnToolsets(t *testing.T) {
 	fp := scripted(toolCalls(tc("c1", "web_x", `{"q":"go"}`)), text("child done"))
 	a, dl := delegatorAgent(t, fp, echoTool{}, newNamed("web_x", tools.SetWeb))
 	parent, _ := a.Store.Create(ctx, sessionsFor("telegram:dm:1"))
-	env := &tools.Env{SessionID: parent.ID, SessionKey: parent.Key, Values: map[string]any{}}
+	env := &tools.Env{SessionID: parent.ID, SessionKey: parent.Key}
 	tools.SetTurnTools(env, tools.Resolve([]string{tools.SetWeb}, nil, nil), nil)
 	var starts []string
 	r := dl.RunChild(ctx, tools.ChildSpecLite{Goal: "x", Name: "1/1", ParentEnv: env,
@@ -236,7 +230,7 @@ func TestDelegatorChildToolEnd(t *testing.T) {
 	fp := scripted(toolCalls(tc("c1", "web_x", `{"q":"go"}`)), text("child done"))
 	a, dl := delegatorAgent(t, fp, echoTool{}, newNamed("web_x", tools.SetWeb))
 	parent, _ := a.Store.Create(ctx, sessionsFor("telegram:dm:1"))
-	env := &tools.Env{SessionID: parent.ID, SessionKey: parent.Key, Values: map[string]any{}}
+	env := &tools.Env{SessionID: parent.ID, SessionKey: parent.Key}
 	tools.SetTurnTools(env, tools.Resolve([]string{tools.SetWeb}, nil, nil), nil)
 	var ends []string
 	r := dl.RunChild(ctx, tools.ChildSpecLite{Goal: "x", Name: "1/1", ParentEnv: env,
@@ -259,7 +253,7 @@ func TestStartBackgroundClearsChildTime(t *testing.T) {
 	q := &enqueued{}
 	dl.Batches.Enqueue = q.fn
 	parent, _ := a.Store.Create(ctx, sessionsFor("telegram:dm:1"))
-	env := &tools.Env{SessionID: parent.ID, SessionKey: parent.Key, Values: map[string]any{},
+	env := &tools.Env{SessionID: parent.ID, SessionKey: parent.Key,
 		ChildTime: func(uint64, string) func() { t.Error("no child time after the turn"); return func() {} }}
 	tools.SetTurnTools(env, all(), nil)
 	spec := tools.ChildSpecLite{Goal: "x", Name: "1/1", ParentEnv: env,
@@ -307,7 +301,7 @@ func TestDelegatorBackgroundEnqueuesResults(t *testing.T) {
 	q := &enqueued{}
 	dl.Batches.Enqueue = q.fn
 	parent, _ := a.Store.Create(ctx, sessionsFor("telegram:dm:1"))
-	env := &tools.Env{SessionID: parent.ID, SessionKey: parent.Key, Values: map[string]any{}, Progress: func(uint64, string, string, string) { t.Error("no progress after the turn") }}
+	env := &tools.Env{SessionID: parent.ID, SessionKey: parent.Key, Progress: func(uint64, string, string, string) { t.Error("no progress after the turn") }}
 	tools.SetTurnTools(env, all(), nil)
 	id, err := dl.StartBackground(ctx, env, []tools.ChildSpecLite{{Goal: "x", Name: "1/1", ParentEnv: env}})
 	if err != nil || id == "" {
@@ -335,7 +329,7 @@ func TestDelegatorSharesTheLimit(t *testing.T) {
 	q := &enqueued{}
 	dl.Batches.Enqueue = q.fn
 	parent, _ := a.Store.Create(ctx, sessionsFor("telegram:dm:1"))
-	env := &tools.Env{SessionID: parent.ID, SessionKey: parent.Key, Values: map[string]any{}}
+	env := &tools.Env{SessionID: parent.ID, SessionKey: parent.Key}
 	bg := []tools.ChildSpecLite{{Goal: "a", ParentEnv: env}, {Goal: "b", ParentEnv: env}, {Goal: "c", ParentEnv: env}}
 	if _, err := dl.StartBackground(ctx, env, bg); err != nil {
 		t.Fatal(err)
@@ -573,4 +567,19 @@ func TestBatchesRunningAny(t *testing.T) {
 	}
 	stop()
 	waitUntil(t, func() bool { return b.RunningAny() == 0 })
+}
+
+func TestWaitTimeout(t *testing.T) {
+	var wg sync.WaitGroup
+	if !waitTimeout(&wg, time.Millisecond) {
+		t.Fatal("an empty group returns true at once")
+	}
+	wg.Add(1)
+	if waitTimeout(&wg, 10*time.Millisecond) {
+		t.Fatal("a running member gives false at the timeout")
+	}
+	go func() { time.Sleep(5 * time.Millisecond); wg.Done() }()
+	if !waitTimeout(&wg, time.Second) {
+		t.Fatal("the end of the last member gives true")
+	}
 }

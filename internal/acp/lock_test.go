@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -81,5 +82,14 @@ func TestErrSessionLockedText(t *testing.T) {
 	want := "acp: this coding agent session is in use by another tether process. Wait for it to finish, or use /new for a new session."
 	if ErrSessionLocked.Error() != want {
 		t.Fatal(ErrSessionLocked)
+	}
+}
+
+func TestAcquireSessionLockFolderErrorText(t *testing.T) {
+	data := filepath.Join(t.TempDir(), "file")
+	os.WriteFile(data, nil, 0o600)
+	_, err := AcquireSessionLock(data, "s1", "claude-code")
+	if err == nil || !strings.HasPrefix(err.Error(), "acp: cannot create the lock folder "+filepath.Join(data, "acp", "locks")+": ") {
+		t.Fatal(err)
 	}
 }

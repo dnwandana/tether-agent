@@ -312,7 +312,7 @@ func TestChannelSessionEvent(t *testing.T) {
 	}
 	waitStreams(t, c.hub, 1)
 
-	c.NewRenderer("r1").(gateway.SessionRenderer).SetSession("s1")
+	c.NewRenderer("r1").SetSession("s1")
 	e := nextEvent(t, events)
 	var got SessionView
 	if e.Name != "session" || json.Unmarshal(e.Data, &got) != nil || got.ID != "s1" || got.Title != "First" {
@@ -474,7 +474,7 @@ func TestChannelQueueRedacts(t *testing.T) {
 	ev := cmdEvents(t, h.ch.Hub())
 	ctx := context.Background()
 	h.gw.Submit(ctx, h.ch.Inbound("hi"), func() gateway.Renderer { return h.ch.NewRenderer("r1") }, nil)
-	if err := h.gw.Enqueue(ctx, SessionKey, "pw hunter22secret"); err != nil {
+	if err := h.gw.EnqueueAs(ctx, SessionKey, "pw hunter22secret", true); err != nil {
 		t.Fatal(err)
 	}
 	got := cmdEvent(t, ev, "queue", `"kind":"system"`)

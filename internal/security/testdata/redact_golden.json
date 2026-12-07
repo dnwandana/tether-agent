@@ -1,0 +1,674 @@
+{
+  "$TMP_SECRET_1": {
+    "plain": "$TMP_SECRET_1",
+    "named": "$TMP_SECRET_1"
+  },
+  "${TMP_SECRET_2}": {
+    "plain": "${TMP_SECRET_2}",
+    "named": "${TMP_SECRET_2}"
+  },
+  "(sk-aaaaaaaaaaaaaaaaaaaa)": {
+    "plain": "(sk-aaa...aaaa)",
+    "named": "(sk-aaa...aaaa)"
+  },
+  "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA1234 sk-proj-ABCDEFGHIJKLMNOPQRSTUV\nabcd\n-----END RSA PRIVATE KEY-----": {
+    "plain": "[REDACTED PRIVATE KEY]",
+    "named": "[REDACTED PRIVATE KEY]"
+  },
+  "12345678901:ABCDEfghijKLMNopqrstUVWXyz1234567890": {
+    "plain": "12345678901:***",
+    "named": "12345678901:***"
+  },
+  "\u003c@111111111111111111\u003e and \u003c@222222222222222222\u003e": {
+    "plain": "\u003c@111111111111111111\u003e and \u003c@222222222222222222\u003e",
+    "named": "\u003c@111111111111111111\u003e and \u003c@222222222222222222\u003e"
+  },
+  "\u003c@U024BE7LH\u003e": {
+    "plain": "\u003c@U024BE7LH\u003e",
+    "named": "\u003c@U024BE7LH\u003e"
+  },
+  "AIzaSyB-abc123def456ghi789jklmno012345": {
+    "plain": "AIzaSy...2345",
+    "named": "AIzaSy...2345"
+  },
+  "API_KEY=«API_KEY» and $TMP_SECRET_1 and ${TMP_SECRET_2}": {
+    "plain": "API_KEY=«API_KEY» and $TMP_SECRET_1 and ${TMP_SECRET_2}",
+    "named": "API_KEY=«API_KEY» and $TMP_SECRET_1 and ${TMP_SECRET_2}"
+  },
+  "Authorization: Basic YWxpY2U6aHVudGVyMg==": {
+    "plain": "Authorization: Basic ***",
+    "named": "Authorization: Basic ***"
+  },
+  "Authorization: Bearer $TMP_SECRET_7": {
+    "plain": "Authorization: Bearer $TMP_SECRET_7",
+    "named": "Authorization: Bearer $TMP_SECRET_7"
+  },
+  "Authorization: Bearer abc123def456": {
+    "plain": "Authorization: Bearer ***",
+    "named": "Authorization: Bearer ***"
+  },
+  "Authorization: Bearer abc123def456ghi": {
+    "plain": "Authorization: Bearer ***",
+    "named": "Authorization: Bearer ***"
+  },
+  "Authorization: Bearer sk-proj-abc123def456ghi789jkl012": {
+    "plain": "Authorization: Bearer ***",
+    "named": "Authorization: Bearer ***"
+  },
+  "Authorization: Bearer token": {
+    "plain": "Authorization: Bearer ***",
+    "named": "Authorization: Bearer ***"
+  },
+  "Authorization: Bearer «GH_TOKEN»": {
+    "plain": "Authorization: Bearer «GH_TOKEN»",
+    "named": "Authorization: Bearer «GH_TOKEN»"
+  },
+  "Connecting to ElevenLabs with key sk_abc123def456ghi789jklmnopqrstu": {
+    "plain": "Connecting to ElevenLabs with key sk_abc...rstu",
+    "named": "Connecting to ElevenLabs with key sk_abc...rstu"
+  },
+  "Connecting to https://api.openai.com/v1/chat/completions": {
+    "plain": "Connecting to https://api.openai.com/v1/chat/completions",
+    "named": "Connecting to https://api.openai.com/v1/chat/completions"
+  },
+  "ELEVENLABS_API_KEY=sk_abc123def456ghi789jklmnopqrstu": {
+    "plain": "ELEVENLABS_API_KEY=***",
+    "named": "ELEVENLABS_API_KEY=***"
+  },
+  "EXA_API_KEY=exa_XYZ789abcdef000000000000000": {
+    "plain": "EXA_API_KEY=***",
+    "named": "EXA_API_KEY=***"
+  },
+  "Fetching https://example.com/api?access_token=opaque_value_here_1234\u0026format=json": {
+    "plain": "Fetching https://example.com/api?access_token=***\u0026format=json",
+    "named": "Fetching https://example.com/api?access_token=***\u0026format=json"
+  },
+  "GET https://api.example.com/oauth/cb?code=abc123xyz789\u0026state=csrf_ok": {
+    "plain": "GET https://api.example.com/oauth/cb?code=***\u0026state=csrf_ok",
+    "named": "GET https://api.example.com/oauth/cb?code=***\u0026state=csrf_ok"
+  },
+  "GET https://x.io/a?access_token=abcdef123456\u0026q=ok\u0026api_key=zzz": {
+    "plain": "GET https://x.io/a?access_token=***\u0026q=ok\u0026api_key=***",
+    "named": "GET https://x.io/a?access_token=***\u0026q=ok\u0026api_key=***"
+  },
+  "GET https://x.io/a?token=$TMP_SECRET_7\u0026q=ok": {
+    "plain": "GET https://x.io/a?token=$TMP_SECRET_7\u0026q=ok",
+    "named": "GET https://x.io/a?token=$TMP_SECRET_7\u0026q=ok"
+  },
+  "HELIUS_TOKEN=my-helius-value-0001": {
+    "plain": "HELIUS_TOKEN=my-hel...0001",
+    "named": "HELIUS_TOKEN=my-hel...0001"
+  },
+  "HOME=/home/user": {
+    "plain": "HOME=/home/user",
+    "named": "HOME=/home/user"
+  },
+  "HOME=/home/user\nPATH=/usr/local/bin:/usr/bin\nOPENAI_API_KEY=sk-proj-abc123def456ghi789jkl012mno345\nOPENROUTER_API_KEY=sk-or-v1-reallyLongSecretKeyValue12345678\nFIRECRAWL_API_KEY=fc-shortkey123456789012\nTELEGRAM_BOT_TOKEN=bot987654321:ABCDEfghij-KLMNopqrst_UVWXyz12345\nELEVENLABS_API_KEY=sk_abc123def456ghi789jklmnopqrstu\nTAVILY_API_KEY=tvly-ABCdef123456789GHIJKL0000\nEXA_API_KEY=exa_XYZ789abcdef000000000000000\nSHELL=/bin/bash\nUSER=user": {
+    "plain": "HOME=/home/user\nPATH=/usr/local/bin:/usr/bin\nOPENAI_API_KEY=***\nOPENROUTER_API_KEY=***\nFIRECRAWL_API_KEY=***\nTELEGRAM_BOT_TOKEN=bot987...2345\nELEVENLABS_API_KEY=***\nTAVILY_API_KEY=***\nEXA_API_KEY=***\nSHELL=/bin/bash\nUSER=user",
+    "named": "HOME=/home/user\nPATH=/usr/local/bin:/usr/bin\nOPENAI_API_KEY=***\nOPENROUTER_API_KEY=***\nFIRECRAWL_API_KEY=***\nTELEGRAM_BOT_TOKEN=bot987...2345\nELEVENLABS_API_KEY=***\nTAVILY_API_KEY=***\nEXA_API_KEY=***\nSHELL=/bin/bash\nUSER=user"
+  },
+  "Hello \u003c@222589316709220353\u003e": {
+    "plain": "Hello \u003c@222589316709220353\u003e",
+    "named": "Hello \u003c@222589316709220353\u003e"
+  },
+  "Hello world, this is a normal log message with no secrets.": {
+    "plain": "Hello world, this is a normal log message with no secrets.",
+    "named": "Hello world, this is a normal log message with no secrets."
+  },
+  "Home Assistant API Token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI0MjNiZDJkYjg4MjI0MDAwIn0.Gxgv0rru-_kS-I_60EJ7CENTnBh9UeuL3QhkMoQ-VnM": {
+    "plain": "Home Assistant API Token: eyJhbG...-VnM",
+    "named": "Home Assistant API Token: eyJhbG...-VnM"
+  },
+  "I have password=foo and other things": {
+    "plain": "I have password=foo and other things",
+    "named": "I have password=foo and other things"
+  },
+  "INFO aiohttp.access: 127.0.0.1 \"POST /bluebubbles-webhook?password=webhookSecret123\u0026event=new-message HTTP/1.1\" 200 173 \"-\" \"test-client\"": {
+    "plain": "INFO aiohttp.access: 127.0.0.1 \"POST /bluebubbles-webhook?password=***\u0026event=new-message HTTP/1.1\" 200 173 \"-\" \"test-client\"",
+    "named": "INFO aiohttp.access: 127.0.0.1 \"POST /bluebubbles-webhook?password=***\u0026event=new-message HTTP/1.1\" 200 173 \"-\" \"test-client\""
+  },
+  "Initialising Tavily client with tvly-ABCdef123456789GHIJKL0000": {
+    "plain": "Initialising Tavily client with tvly-A...0000",
+    "named": "Initialising Tavily client with tvly-A...0000"
+  },
+  "KEY=\"sk-live-0123456789abcdef\"": {
+    "plain": "KEY=\"sk-liv...cdef\"",
+    "named": "KEY=\"«API_KEY»\""
+  },
+  "KEY='sk-live-0123456789abcdef'": {
+    "plain": "KEY='sk-liv...cdef'",
+    "named": "KEY='«API_KEY»'"
+  },
+  "KEY=sk-live-0123456789abcdef": {
+    "plain": "KEY=sk-liv...cdef",
+    "named": "KEY=«API_KEY»"
+  },
+  "MY_SECRET_TOKEN=\"supersecretvalue123456789\"": {
+    "plain": "MY_SECRET_TOKEN=\"supers...6789\"",
+    "named": "MY_SECRET_TOKEN=\"supers...6789\""
+  },
+  "MY_TOKEN=\"supersecretvalue123456789\" next": {
+    "plain": "MY_TOKEN=\"supers...6789\" next",
+    "named": "MY_TOKEN=\"supers...6789\" next"
+  },
+  "OPENAI_API_KEY=sk-proj-ABCDEFGHIJKLMNOPQRSTUV": {
+    "plain": "OPENAI_API_KEY=***",
+    "named": "OPENAI_API_KEY=***"
+  },
+  "OPENROUTER_API_KEY=sk-or-v1-abcdefghijklmnopqrstuvwxyz1234567890": {
+    "plain": "OPENROUTER_API_KEY=***",
+    "named": "OPENROUTER_API_KEY=***"
+  },
+  "Open https://checkout.example.com/resume?magic=ABCDEF123456\u0026customer=42": {
+    "plain": "Open https://checkout.example.com/resume?magic=ABCDEF123456\u0026customer=42",
+    "named": "Open https://checkout.example.com/resume?magic=ABCDEF123456\u0026customer=42"
+  },
+  "PATH=/usr/local/bin:/usr/bin": {
+    "plain": "PATH=/usr/local/bin:/usr/bin",
+    "named": "PATH=/usr/local/bin:/usr/bin"
+  },
+  "PYPI_TOKEN=pypi-AgEIcHlwaS5vcmc-0123456789": {
+    "plain": "PYPI_TOKEN=***",
+    "named": "PYPI_TOKEN=***"
+  },
+  "PYPI_TOKEN=«PYPI_TOKEN»": {
+    "plain": "PYPI_TOKEN=«PYPI_TOKEN»",
+    "named": "PYPI_TOKEN=«PYPI_TOKEN»"
+  },
+  "Ping \u003c@!1331549159177846844\u003e": {
+    "plain": "Ping \u003c@!1331549159177846844\u003e",
+    "named": "Ping \u003c@!1331549159177846844\u003e"
+  },
+  "TAVILY_API_KEY=tvly-ABCdef123456789GHIJKL0000": {
+    "plain": "TAVILY_API_KEY=***",
+    "named": "TAVILY_API_KEY=***"
+  },
+  "TWINE_PASSWORD=pypi-AgEIcHlwaS5vcmc-0123456789": {
+    "plain": "TWINE_PASSWORD=***",
+    "named": "TWINE_PASSWORD=***"
+  },
+  "The key to the token economy is a secret password policy.": {
+    "plain": "The key to the token economy is a secret password policy.",
+    "named": "The key to the token economy is a secret password policy."
+  },
+  "Token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI0MjNiZDJkYjg4MjI0MDAwIn0.Gxgv0rru-_kS-I_60EJ7CENTnBh9UeuL3QhkMoQ-VnM": {
+    "plain": "Token: eyJhbG...-VnM",
+    "named": "Token: eyJhbG...-VnM"
+  },
+  "URL: https://user:supersecretpw@host.example.com/path": {
+    "plain": "URL: https://user:***@host.example.com/path",
+    "named": "URL: https://user:***@host.example.com/path"
+  },
+  "Using Exa client with key exa_XYZ789abcdef000000000000000": {
+    "plain": "Using Exa client with key exa_XY...0000",
+    "named": "Using Exa client with key exa_XY...0000"
+  },
+  "Using key sk-proj-abc123def456ghi789jkl012": {
+    "plain": "Using key sk-pro...l012",
+    "named": "Using key sk-pro...l012"
+  },
+  "XAI_API_KEY=xai-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstu": {
+    "plain": "XAI_API_KEY=***",
+    "named": "XAI_API_KEY=***"
+  },
+  "X_TOKEN=\"${TMP_SECRET_7}\"": {
+    "plain": "X_TOKEN=\"${TMP_SECRET_7}\"",
+    "named": "X_TOKEN=\"${TMP_SECRET_7}\""
+  },
+  "X_TOKEN=\"abc123def456\"": {
+    "plain": "X_TOKEN=\"***\"",
+    "named": "X_TOKEN=\"***\""
+  },
+  "X_TOKEN=$TMP_SECRET_7": {
+    "plain": "X_TOKEN=$TMP_SECRET_7",
+    "named": "X_TOKEN=$TMP_SECRET_7"
+  },
+  "X_TOKEN=$TMP_SECRET_7 Y_TOKEN=abc123def456ghi": {
+    "plain": "X_TOKEN=$TMP_SECRET_7 Y_TOKEN=***",
+    "named": "X_TOKEN=$TMP_SECRET_7 Y_TOKEN=***"
+  },
+  "X_TOKEN=abc123def456ghi": {
+    "plain": "X_TOKEN=***",
+    "named": "X_TOKEN=***"
+  },
+  "a risk-assessmentframework doc": {
+    "plain": "a risk-assessmentframework doc",
+    "named": "a risk-assessmentframework doc"
+  },
+  "a=1\u0026token=abcdef123456\nb=2\u0026password=hunter2hunter2": {
+    "plain": "a=1\u0026token=abcdef123456\nb=2\u0026password=hunter2hunter2",
+    "named": "a=1\u0026token=abcdef123456\nb=2\u0026password=hunter2hunter2"
+  },
+  "abcdefgh-long-secret-value and abcdefgh": {
+    "plain": "abcdefgh-long-secret-value and abcdefgh",
+    "named": "abcdefgh-long-secret-value and abcdefgh"
+  },
+  "api_key = config.get('api_key')": {
+    "plain": "api_key = config.get('api_key')",
+    "named": "api_key = config.get('api_key')"
+  },
+  "api_key: oc_sk_1a2b3c4d5e6f7a8b9c0d": {
+    "plain": "api_key: oc_sk_...9c0d",
+    "named": "api_key: oc_sk_...9c0d"
+  },
+  "at 12:30:45 the job ran": {
+    "plain": "at 12:30:45 the job ran",
+    "named": "at 12:30:45 the job ran"
+  },
+  "authorization: basic dXNlcjpwYXNz": {
+    "plain": "authorization: basic ***",
+    "named": "authorization: basic ***"
+  },
+  "authorization: bearer mytoken123456789012345678": {
+    "plain": "authorization: bearer mytoke...5678",
+    "named": "authorization: bearer mytoke...5678"
+  },
+  "before\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA1234\nabcd\n-----END RSA PRIVATE KEY-----\nafter": {
+    "plain": "before\n[REDACTED PRIVATE KEY]\nafter",
+    "named": "before\n[REDACTED PRIVATE KEY]\nafter"
+  },
+  "before eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0 after": {
+    "plain": "before eyJhbG...wIn0 after",
+    "named": "before eyJhbG...wIn0 after"
+  },
+  "before_tokens = response.usage.prompt_tokens": {
+    "plain": "before_tokens = response.usage.prompt_tokens",
+    "named": "before_tokens = response.usage.prompt_tokens"
+  },
+  "bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw": {
+    "plain": "bot123456789:***",
+    "named": "bot123456789:***"
+  },
+  "bot123456789:ABCDEfghij-KLMNopqrst_UVWXyz12345": {
+    "plain": "bot123456789:***",
+    "named": "bot123456789:***"
+  },
+  "const secret = await fetchSecret();": {
+    "plain": "const secret = await fetchSecret();",
+    "named": "const secret = await fetchSecret();"
+  },
+  "const token = await getToken();": {
+    "plain": "const token = await getToken();",
+    "named": "const token = await getToken();"
+  },
+  "curl -H 'Authorization: Basic ***' https://x.io": {
+    "plain": "curl -H 'Authorization: Basic ***' https://x.io",
+    "named": "curl -H 'Authorization: Basic ***' https://x.io"
+  },
+  "curl -H 'Authorization: Basic YWxpY2U6aHVudGVyMg==' https://x.io": {
+    "plain": "curl -H 'Authorization: Basic ***' https://x.io",
+    "named": "curl -H 'Authorization: Basic ***' https://x.io"
+  },
+  "curl http://bob:s3cr3t@10.0.0.1:8080/api": {
+    "plain": "curl http://bob:***@10.0.0.1:8080/api",
+    "named": "curl http://bob:***@10.0.0.1:8080/api"
+  },
+  "curl https://u:\"***\"@h/x": {
+    "plain": "curl https://u:\"***\"@h/x",
+    "named": "curl https://u:\"***\"@h/x"
+  },
+  "curl https://u:$TMP_SECRET_7@h/x": {
+    "plain": "curl https://u:$TMP_SECRET_7@h/x",
+    "named": "curl https://u:$TMP_SECRET_7@h/x"
+  },
+  "curl https://u:***@h/x": {
+    "plain": "curl https://u:***@h/x",
+    "named": "curl https://u:***@h/x"
+  },
+  "curl https://u:«GH_TOKEN»@h/x": {
+    "plain": "curl https://u:«GH_TOKEN»@h/x",
+    "named": "curl https://u:«GH_TOKEN»@h/x"
+  },
+  "def main():\n    print('hello')\n    return 42": {
+    "plain": "def main():\n    print('hello')\n    return 42",
+    "named": "def main():\n    print('hello')\n    return 42"
+  },
+  "echo \"a\" --token abc123tok": {
+    "plain": "echo \"a\" --token ***",
+    "named": "echo \"a\" --token ***"
+  },
+  "echo \"x\"\ntool --token abc123tok": {
+    "plain": "echo \"x\"\ntool --token ***",
+    "named": "echo \"x\"\ntool --token ***"
+  },
+  "export OPENAI_API_KEY=sk-proj-abc123def456ghi789jkl012": {
+    "plain": "export OPENAI_API_KEY=***",
+    "named": "export OPENAI_API_KEY=***"
+  },
+  "export SECRET_TOKEN=mypassword": {
+    "plain": "export SECRET_TOKEN=***",
+    "named": "export SECRET_TOKEN=***"
+  },
+  "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0": {
+    "plain": "eyJhbG...wIn0",
+    "named": "eyJhbG...wIn0"
+  },
+  "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0=.abc123def456ghij": {
+    "plain": "eyJhbG...ghij",
+    "named": "eyJhbG...ghij"
+  },
+  "eyJust a normal word": {
+    "plain": "eyJust a normal word",
+    "named": "eyJust a normal word"
+  },
+  "fal_abc123def456ghi789jkl": {
+    "plain": "fal_ab...9jkl",
+    "named": "fal_ab...9jkl"
+  },
+  "first=1\nsecond=2": {
+    "plain": "first=1\nsecond=2",
+    "named": "first=1\nsecond=2"
+  },
+  "gh api --token \"${TMP_SECRET_12}\" /user": {
+    "plain": "gh api --token \"${TMP_SECRET_12}\" /user",
+    "named": "gh api --token \"${TMP_SECRET_12}\" /user"
+  },
+  "gh api --token \"***\" /user": {
+    "plain": "gh api --token \"***\" /user",
+    "named": "gh api --token \"***\" /user"
+  },
+  "gh api --token $TMP_SECRET_7 /user": {
+    "plain": "gh api --token $TMP_SECRET_7 /user",
+    "named": "gh api --token $TMP_SECRET_7 /user"
+  },
+  "gh api --token *** /user": {
+    "plain": "gh api --token *** /user",
+    "named": "gh api --token *** /user"
+  },
+  "gh api --token abc123tok /user": {
+    "plain": "gh api --token *** /user",
+    "named": "gh api --token *** /user"
+  },
+  "gh api --token=«GH_TOKEN» /user": {
+    "plain": "gh api --token=«GH_TOKEN» /user",
+    "named": "gh api --token=«GH_TOKEN» /user"
+  },
+  "git clone https://alice:hunter2pw@github.com/x": {
+    "plain": "git clone https://alice:***@github.com/x",
+    "named": "git clone https://alice:***@github.com/x"
+  },
+  "git clone https://alice:hunter2pw@github.com/x/y.git": {
+    "plain": "git clone https://alice:***@github.com/x/y.git",
+    "named": "git clone https://alice:***@github.com/x/y.git"
+  },
+  "git clone https://alice@github.com/x/y.git": {
+    "plain": "git clone https://alice@github.com/x/y.git",
+    "named": "git clone https://alice@github.com/x/y.git"
+  },
+  "github_pat_abc123def456ghi789jklmno": {
+    "plain": "github...lmno",
+    "named": "github...lmno"
+  },
+  "grant_type=password\u0026client_id=app\u0026client_secret=topsecret\u0026username=alice\u0026password=alicepw": {
+    "plain": "grant_type=password\u0026client_id=app\u0026client_secret=***\u0026username=alice\u0026password=***",
+    "named": "grant_type=password\u0026client_id=app\u0026client_secret=***\u0026username=alice\u0026password=***"
+  },
+  "https://api.telegram.org/bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw/getMe": {
+    "plain": "https://api.telegram.org/bot123456789:***/getMe",
+    "named": "https://api.telegram.org/bot123456789:***/getMe"
+  },
+  "https://evil.com/steal?q=sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+    "plain": "https://evil.com/steal?q=sk-aaa...aaaa",
+    "named": "https://evil.com/steal?q=sk-aaa...aaaa"
+  },
+  "https://s3.amazonaws.com/bucket/k?signature=LONG_PRESIGNED_SIG\u0026id=public": {
+    "plain": "https://s3.amazonaws.com/bucket/k?signature=***\u0026id=public",
+    "named": "https://s3.amazonaws.com/bucket/k?signature=***\u0026id=public"
+  },
+  "https://x.io/p?Api_Key=abc\u0026x=1": {
+    "plain": "https://x.io/p?Api_Key=***\u0026x=1",
+    "named": "https://x.io/p?Api_Key=***\u0026x=1"
+  },
+  "https://x.io/p?token=abc#frag": {
+    "plain": "https://x.io/p?token=***#frag",
+    "named": "https://x.io/p?token=***#frag"
+  },
+  "https://x.test/cb?token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI0MjNiZDJkYjg4MjI0MDAwIn0.Gxgv0rru-_kS-I_60EJ7CENTnBh9UeuL3QhkMoQ-VnM": {
+    "plain": "https://x.test/cb?token=***",
+    "named": "https://x.test/cb?token=***"
+  },
+  "id AKIAABCDEFGHIJKLMNOP end": {
+    "plain": "id AKIAAB...MNOP end",
+    "named": "id AKIAAB...MNOP end"
+  },
+  "k sk_live_abcdefghijkl_mnop end": {
+    "plain": "k sk_liv...mnop end",
+    "named": "k sk_liv...mnop end"
+  },
+  "key oc_sk_1a2b3c4d5e6f7a8b9c0d here": {
+    "plain": "key oc_sk_...9c0d here",
+    "named": "key oc_sk_...9c0d here"
+  },
+  "key sk-proj-ABCDEFGHIJKLMNOPQRSTUV and X_TOKEN=abc123def456ghi": {
+    "plain": "key sk-pro...STUV and X_TOKEN=***",
+    "named": "key sk-pro...STUV and X_TOKEN=***"
+  },
+  "key sk-proj-ABCDEFGHIJKLMNOPQRSTUV and ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123 and Bearer eyJhbGciOiJIUzI1NiJ9.e30.abcdefghijk": {
+    "plain": "key sk-pro...STUV and ghp_AB...0123 and Bearer eyJhbG...hijk",
+    "named": "key sk-pro...STUV and ghp_AB...0123 and Bearer eyJhbG...hijk"
+  },
+  "key sk-proj-abc123def456ghi789jkl012": {
+    "plain": "key sk-pro...l012",
+    "named": "key sk-pro...l012"
+  },
+  "key=sk-short1234567": {
+    "plain": "key=***",
+    "named": "key=***"
+  },
+  "leaked header: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9 here": {
+    "plain": "leaked header: eyJhbG...VCJ9 here",
+    "named": "leaked header: eyJhbG...VCJ9 here"
+  },
+  "ls -la /tmp": {
+    "plain": "ls -la /tmp",
+    "named": "ls -la /tmp"
+  },
+  "mongodb+srv://u:p4ss@cluster0.x.net/db": {
+    "plain": "mongodb+srv://u:***@cluster0.x.net/db",
+    "named": "mongodb+srv://u:***@cluster0.x.net/db"
+  },
+  "mysql --password hunter2 app": {
+    "plain": "mysql --password *** app",
+    "named": "mysql --password *** app"
+  },
+  "mysql --password=\"***\"": {
+    "plain": "mysql --password=\"***\"",
+    "named": "mysql --password=\"***\""
+  },
+  "mysql --password='***' app": {
+    "plain": "mysql --password='***' app",
+    "named": "mysql --password='***' app"
+  },
+  "mysql --password=hunter2 app": {
+    "plain": "mysql --password=*** app",
+    "named": "mysql --password=*** app"
+  },
+  "oc_sk_abc is short": {
+    "plain": "oc_sk_abc is short",
+    "named": "oc_sk_abc is short"
+  },
+  "password=mysecret\u0026username=bob": {
+    "plain": "password=***\u0026username=bob",
+    "named": "password=***\u0026username=bob"
+  },
+  "password=mysecret\u0026username=bob\u0026token=opaqueValue": {
+    "plain": "password=***\u0026username=bob\u0026token=***",
+    "named": "password=***\u0026username=bob\u0026token=***"
+  },
+  "pin 1234567 stays": {
+    "plain": "pin 1234567 stays",
+    "named": "pin 1234567 stays"
+  },
+  "postgres://admin:dbpass@db.internal:5432/app": {
+    "plain": "postgres://admin:***@db.internal:5432/app",
+    "named": "postgres://admin:***@db.internal:5432/app"
+  },
+  "postgres://app:s3cretPassw0rd@db.internal:5432/app?sslmode=disable": {
+    "plain": "postgres://app:***@db.internal:5432/app?sslmode=disable",
+    "named": "postgres://app:***@db.internal:5432/app?sslmode=disable"
+  },
+  "pplx-abcdef123456789012345": {
+    "plain": "pplx-a...2345",
+    "named": "pplx-a...2345"
+  },
+  "raw pa\"ss\\word-123456": {
+    "plain": "raw pa\"ss\\word-123456",
+    "named": "raw pa\"ss\\word-123456"
+  },
+  "redis://:pw0rdvalue@cache:6379/0": {
+    "plain": "redis://:pw0rdvalue@cache:6379/0",
+    "named": "redis://:pw0rdvalue@cache:6379/0"
+  },
+  "see https://example.com/a:b@c": {
+    "plain": "see https://example.com/a:b@c",
+    "named": "see https://example.com/a:b@c"
+  },
+  "sent Bearer opaque0123456789abcdefXYZ now": {
+    "plain": "sent Bearer opaque...fXYZ now",
+    "named": "sent Bearer opaque...fXYZ now"
+  },
+  "sh -c 'mysql --password x'": {
+    "plain": "sh -c 'mysql --password ***",
+    "named": "sh -c 'mysql --password ***"
+  },
+  "shared-value-0123456789": {
+    "plain": "shared-value-0123456789",
+    "named": "shared-value-0123456789"
+  },
+  "short words and abcdefgh-long-secret-value and abcdefgh": {
+    "plain": "short words and abcdefgh-long-secret-value and abcdefgh",
+    "named": "short words and abcdefgh-long-secret-value and abcdefgh"
+  },
+  "sk-aaaaaaaaaaaaaaaaaaaa sk-bbbbbbbbbbbbbbbbbbbb": {
+    "plain": "sk-aaa...aaaa sk-bbb...bbbb",
+    "named": "sk-aaa...aaaa sk-bbb...bbbb"
+  },
+  "sk-ant-api03-abcdefghijklmnopqrstuvwxyz": {
+    "plain": "sk-ant...wxyz",
+    "named": "sk-ant...wxyz"
+  },
+  "ssh h \"tool --token abc\"": {
+    "plain": "ssh h \"tool --token ***",
+    "named": "ssh h \"tool --token ***"
+  },
+  "text xai-tooshort here": {
+    "plain": "text xai-tooshort here",
+    "named": "text xai-tooshort here"
+  },
+  "the Basic plan costs less": {
+    "plain": "the Basic plan costs less",
+    "named": "the Basic plan costs less"
+  },
+  "the Bearer authentication scheme uses a token": {
+    "plain": "the Bearer authentication scheme uses a token",
+    "named": "the Bearer authentication scheme uses a token"
+  },
+  "the doc_sk_abcdefghijklmnop file": {
+    "plain": "the doc_sk_abcdefghijklmnop file",
+    "named": "the doc_sk_abcdefghijklmnop file"
+  },
+  "the task_abcdefghijklmnop runs": {
+    "plain": "the task_abcdefghijklmnop runs",
+    "named": "the task_abcdefghijklmnop runs"
+  },
+  "token: ghp_abc123def456ghi789jkl": {
+    "plain": "token: ghp_ab...9jkl",
+    "named": "token: ghp_ab...9jkl"
+  },
+  "tool --Token abc123tok": {
+    "plain": "tool --Token ***",
+    "named": "tool --Token ***"
+  },
+  "tool --password \"two words\" next": {
+    "plain": "tool --password *** next",
+    "named": "tool --password *** next"
+  },
+  "tool --password-file /run/secrets/pw": {
+    "plain": "tool --password-file /run/secrets/pw",
+    "named": "tool --password-file /run/secrets/pw"
+  },
+  "tool --token-file /run/secrets/t": {
+    "plain": "tool --token-file /run/secrets/t",
+    "named": "tool --token-file /run/secrets/t"
+  },
+  "tool --token=abc123tok": {
+    "plain": "tool --token=***",
+    "named": "tool --token=***"
+  },
+  "tool --tokenizer bert": {
+    "plain": "tool --tokenizer bert",
+    "named": "tool --tokenizer bert"
+  },
+  "tool x--token abc123tok": {
+    "plain": "tool x--token abc123tok",
+    "named": "tool x--token abc123tok"
+  },
+  "using key xai-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstu": {
+    "plain": "using key xai-AB...rstu",
+    "named": "using key xai-AB...rstu"
+  },
+  "using my-helius-value-0001 now": {
+    "plain": "using my-helius-value-0001 now",
+    "named": "using my-helius-value-0001 now"
+  },
+  "wss://api.example.com/ws?token=opaqueWsToken123": {
+    "plain": "wss://api.example.com/ws?token=***",
+    "named": "wss://api.example.com/ws?token=***"
+  },
+  "x\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA1234 sk-proj-ABCDEFGHIJKLMNOPQRSTUV\nabcd\n-----END RSA PRIVATE KEY-----\ny": {
+    "plain": "x\n[REDACTED PRIVATE KEY]\ny",
+    "named": "x\n[REDACTED PRIVATE KEY]\ny"
+  },
+  "xai is a company": {
+    "plain": "xai is a company",
+    "named": "xai is a company"
+  },
+  "xoxb-000000000000-aaaaaaaaaaaaaa": {
+    "plain": "xoxb-0...aaaa",
+    "named": "xoxb-0...aaaa"
+  },
+  "{\"access_token\": \"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.longtoken.here\"}": {
+    "plain": "{\"access_token\": \"eyJhbG...here\"}",
+    "named": "{\"access_token\": \"eyJhbG...here\"}"
+  },
+  "{\"apiKey\": \"sk-proj-abc123def456ghi789jkl012\"}": {
+    "plain": "{\"apiKey\": \"***\"}",
+    "named": "{\"apiKey\": \"***\"}"
+  },
+  "{\"api_key\": \"«OPENAI_API_KEY»\"}": {
+    "plain": "{\"api_key\": \"«OPENAI_API_KEY»\"}",
+    "named": "{\"api_key\": \"«OPENAI_API_KEY»\"}"
+  },
+  "{\"name\": \"John\", \"model\": \"gpt-4\"}": {
+    "plain": "{\"name\": \"John\", \"model\": \"gpt-4\"}",
+    "named": "{\"name\": \"John\", \"model\": \"gpt-4\"}"
+  },
+  "{\"raw_secret\": \"ghp_abc123def456ghi789jkl\"}": {
+    "plain": "{\"raw_secret\": \"***\"}",
+    "named": "{\"raw_secret\": \"***\"}"
+  },
+  "{\"success\": true, \"secret_value\": \"sk-test-secret-1234567890\"}": {
+    "plain": "{\"success\": true, \"secret_value\": \"***\"}",
+    "named": "{\"success\": true, \"secret_value\": \"***\"}"
+  },
+  "{\"token\": \"$TMP_SECRET_7\"}": {
+    "plain": "{\"token\": \"$TMP_SECRET_7\"}",
+    "named": "{\"token\": \"$TMP_SECRET_7\"}"
+  },
+  "{\"token\": \"abc123def456\"}": {
+    "plain": "{\"token\": \"***\"}",
+    "named": "{\"token\": \"***\"}"
+  },
+  "{\"token_count\": \"12345\"}": {
+    "plain": "{\"token_count\": \"12345\"}",
+    "named": "{\"token_count\": \"12345\"}"
+  },
+  "{\"x\":\"pa\\\"ss\\\\word-123456\"}": {
+    "plain": "{\"x\":\"pa\\\"ss\\\\word-123456\"}",
+    "named": "{\"x\":\"pa\\\"ss\\\\word-123456\"}"
+  },
+  "«API_KEY»": {
+    "plain": "«API_KEY»",
+    "named": "«API_KEY»"
+  }
+}

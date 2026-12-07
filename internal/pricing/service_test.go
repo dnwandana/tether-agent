@@ -521,3 +521,16 @@ func TestCostWritePriceFromLiteLLM(t *testing.T) {
 		t.Fatal("glm", usd, known)
 	}
 }
+
+func TestSaveCacheKeepsRules(t *testing.T) {
+	s := &Service{cacheDir: filepath.Join(t.TempDir(), "cache")}
+	if err := s.saveCache(); err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := os.Stat(s.cacheDir)
+	file, _ := os.Stat(s.cachePath())
+	left, _ := filepath.Glob(filepath.Join(s.cacheDir, cacheFileName+".tmp-*"))
+	if dir.Mode().Perm() != 0o700 || file.Mode().Perm() != 0o600 || len(left) != 0 {
+		t.Fatal(dir.Mode(), file.Mode(), left)
+	}
+}

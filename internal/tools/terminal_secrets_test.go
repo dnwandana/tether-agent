@@ -56,6 +56,7 @@ func boundFixture(t *testing.T, script string) (*TerminalTool, string) {
 // pinGate lets each command run and records each check. It answers each pin question with
 // allow and err.
 type pinGate struct {
+	NopGate
 	allow  bool
 	err    error
 	checks *[]CommandCheck
@@ -122,43 +123,43 @@ func TestBoundSecretWithheld(t *testing.T) {
 	const notYet = "is not allowed yet. Run the command once in a Telegram chat turn, so that the owner can allow it]"
 	for _, c := range []struct {
 		name, command string
-		gate          func() (Approver, *[]PinRequest)
+		gate          func() (Gate, *[]PinRequest)
 		member        bool
 		script        bool
 		want          func(twine string) string
 	}{
 		{"deny", "twine upload dist/x",
-			func() (Approver, *[]PinRequest) { g, _, a := newPinGate(false, nil); return g, a }, false, false,
+			func() (Gate, *[]PinRequest) { g, _, a := newPinGate(false, nil); return g, a }, false, false,
 			func(p string) string {
 				return "twine got nothing\n[PYPI_TOKEN was not given: the owner did not allow the program " + p + "]"
 			}},
 		{"no prompter", "twine upload dist/x",
-			func() (Approver, *[]PinRequest) { g, _, a := newPinGate(false, security.ErrNoPrompter); return g, a }, false, false,
+			func() (Gate, *[]PinRequest) { g, _, a := newPinGate(false, security.ErrNoPrompter); return g, a }, false, false,
 			func(p string) string {
 				return "twine got nothing\n[PYPI_TOKEN was not given: the program " + p + " " + notYet
 			}},
 		{"gate with no pinner", "twine upload dist/x",
-			func() (Approver, *[]PinRequest) { return allowAll{}, &[]PinRequest{} }, false, false,
+			func() (Gate, *[]PinRequest) { return allowAll{}, &[]PinRequest{} }, false, false,
 			func(p string) string {
 				return "twine got nothing\n[PYPI_TOKEN was not given: the program " + p + " " + notYet
 			}},
 		{"other part", "twine upload dist/x; echo done",
-			func() (Approver, *[]PinRequest) { g, _, a := newPinGate(true, nil); return g, a }, false, false,
+			func() (Gate, *[]PinRequest) { g, _, a := newPinGate(true, nil); return g, a }, false, false,
 			func(string) string {
 				return "twine got nothing\ndone\n[PYPI_TOKEN was not given: the command has more than one part. A bound secret goes only to a command that runs alone]"
 			}},
 		{"member", "twine upload dist/x",
-			func() (Approver, *[]PinRequest) { g, _, a := newPinGate(true, nil); return g, a }, true, false,
+			func() (Gate, *[]PinRequest) { g, _, a := newPinGate(true, nil); return g, a }, true, false,
 			func(string) string {
 				return "twine got nothing\n[PYPI_TOKEN was not given: this run cannot use bound secrets]"
 			}},
 		{"script call", "twine upload dist/x",
-			func() (Approver, *[]PinRequest) { g, _, a := newPinGate(true, nil); return g, a }, false, true,
+			func() (Gate, *[]PinRequest) { g, _, a := newPinGate(true, nil); return g, a }, false, true,
 			func(string) string {
 				return "twine got nothing\n[PYPI_TOKEN was not given: this run cannot use bound secrets]"
 			}},
 		{"no candidate", "echo hi",
-			func() (Approver, *[]PinRequest) { g, _, a := newPinGate(true, nil); return g, a }, false, false,
+			func() (Gate, *[]PinRequest) { g, _, a := newPinGate(true, nil); return g, a }, false, false,
 			func(string) string { return "hi\n" }},
 	} {
 		t.Run(c.name, func(t *testing.T) {

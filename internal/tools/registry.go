@@ -64,7 +64,7 @@ type Env struct {
 	DataDir  string
 	Log      *slog.Logger
 	Ask      Asker
-	Gate     Approver
+	Gate     Gate
 	Progress ProgressFunc
 	// Tail shows the output of a running foreground terminal call. Nil shows no output.
 	// Only a turn whose sink shows a tail sets it.
@@ -72,8 +72,18 @@ type Env struct {
 	// ChildTime shows the elapsed time of a terminal call of a foreground child. Nil
 	// shows no time.
 	ChildTime ChildTimeFunc
-	// Values holds per-session tool state, for example the read tracker.
-	Values map[string]any
+	// Session is the state of the session that lives across turns. Use session() to read
+	// it. It is created on first use.
+	Session *SessionState
+	// Turn is the state of the current turn. Use turn() to read it. ResetTurn clears it
+	// in place.
+	Turn *TurnState
+	// Depth is the depth of the run: 0 for a top-level run, 1 for a child of a top-level
+	// run. RunChild sets it before RunTurn, and turnSetup does not touch it.
+	Depth int
+	// ChildName is the name of the child of the run. It is empty for a top-level run.
+	// RunChild sets it before RunTurn, and turnSetup does not touch it.
+	ChildName string
 	// Todo holds the todo limits of the session. A zero field uses the const.
 	Todo TodoLimits
 	// ScriptCall is true for a call from an execute_code script. The script reads a
@@ -103,6 +113,16 @@ type Env struct {
 	// CheckpointTurn is the checkpoint turn of the run. A foreground child gets the turn of its
 	// parent. "" takes no checkpoint.
 	CheckpointTurn string
+}
+
+// session returns the SessionState of e, and creates it on the first call.
+func (e *Env) session() *SessionState {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	if e.Session == nil {
+		e.Session = NewSessionState(e.Todo)
+	}
+	return e.Session
 }
 
 // RunRootKind returns the kind of the top-level run of env: RootKind, or Kind for a
@@ -160,30 +180,6 @@ type CommandCheck struct {
 	StageUnchecked                  bool
 }
 
-// Approver checks a shell command against the approval gate.
-type Approver interface {
-	CheckCommand(ctx context.Context, env *Env, c CommandCheck) error
-}
-
-// ScriptApprover is an optional interface of Env.Gate. It checks the full text of an
-// execute_code script. execute_code refuses a script when the gate does not implement it.
-type ScriptApprover interface {
-	CheckScript(ctx context.Context, env *Env, code, summary string) error
-}
-
-// PermissionAsker asks the user about one permission request of a coding agent. The
-// acp_delegate tool reads it from env.Gate with a type assertion.
-type PermissionAsker interface {
-	AskPermission(ctx context.Context, env *Env, req security.ApprovalRequest) (security.Scope, error)
-}
-
-// MCPApprover is an optional interface of Env.Gate. An MCP tool of a class other than read
-// reads it with a type assertion. With no MCPApprover, such a call does not run. The result
-// args is the argument object to send, or nil to send the arguments of the model.
-type MCPApprover interface {
-	CheckMCP(ctx context.Context, env *Env, call security.MCPCall) (json.RawMessage, error)
-}
-
 // PinRequest asks the owner to allow one program for a bound secret, or to allow the
 // printed credentials that a command names after the turn read outside content. Name, Path,
 // and SHA256 describe the program. Handles and Sources describe the credentials.
@@ -191,12 +187,6 @@ type PinRequest struct {
 	Name, Path, SHA256, Command string
 	Handles                     []string
 	Sources                     []string
-}
-
-// SecretPinner is an optional interface of Env.Gate. The terminal tool reads it with a type
-// assertion. Without it, a program that has no pin does not get the secret.
-type SecretPinner interface {
-	AskPin(ctx context.Context, env *Env, r PinRequest) (bool, error)
 }
 
 // SecretQuestion asks the owner for the value of one bound secret. Commands holds the
@@ -217,13 +207,6 @@ type SecretAsker interface {
 type SecretMarks interface {
 	Mark(ctx context.Context, name string, at time.Time) error
 	Clear(ctx context.Context, name string) error
-}
-
-// ACPFloor is an optional interface of Env.Gate. The acp_delegate tool reads it with a type
-// assertion. It checks the command of a permission request of a coding agent against the
-// floor of the gate. label is the short text for the progress line.
-type ACPFloor interface {
-	ACPFloor(env *Env, command string) (label string, err error)
 }
 
 // Result is the result of one tool call for the model.
@@ -257,9 +240,10 @@ func (e *RemoteError) Error() string { return e.Text }
 
 // Checkpointer takes a file checkpoint before a tool call that can change files. app sets it,
 // so tools does not import the checkpoint package. Before logs its own errors and never stops
-// the call.
+// the call. paths holds the resolved path of a write_file or patch call, and nil for any other
+// tool.
 type Checkpointer interface {
-	Before(ctx context.Context, env *Env, tool string, args json.RawMessage)
+	Before(ctx context.Context, env *Env, tool string, args json.RawMessage, paths []string)
 }
 
 // Registry holds the tools by name. It is safe for concurrent use: /reload-mcp
@@ -307,7 +291,16 @@ func (r *Registry) checkpoint(ctx context.Context, env *Env, name string, args j
 			log.Warn("tools: the checkpoint failed, so the call runs with no checkpoint", "tool", name, "panic", fmt.Sprint(p))
 		}
 	}()
-	c.Before(ctx, env, name, args)
+	var paths []string
+	if name == "write_file" || name == "patch" {
+		var a struct {
+			Path string `json:"path"`
+		}
+		if json.Unmarshal(args, &a) == nil && a.Path != "" {
+			paths = []string{resolvePath(env, a.Path)}
+		}
+	}
+	c.Before(ctx, env, name, args, paths)
 	return d
 }
 
@@ -411,17 +404,15 @@ func (r *Registry) Dispatch(ctx context.Context, name string, args json.RawMessa
 		}
 	}()
 	if env.ModeScope != "" && !ReadOnlyAllowed(t, args) {
-		if mr, ok := env.Gate.(ModeReader); ok {
-			mode, err := mr.ModeCheck(ctx, env.ModeScope)
-			if err != nil {
-				// Closed toward read-only: refuse and log one line.
-				if env.Log != nil {
-					env.Log.Warn("tools: cannot read the mode, so the call is refused", "scope", env.ModeScope, "err", err)
-				}
+		mode, err := GateOf(env).ModeCheck(ctx, env.ModeScope)
+		if err != nil {
+			// Closed toward read-only: refuse and log one line.
+			if env.Log != nil {
+				env.Log.Warn("tools: cannot read the mode, so the call is refused", "scope", env.ModeScope, "err", err)
 			}
-			if err != nil || mode == security.ModeReadOnly {
-				return Result{Text: readOnlyRefusal(t, args), IsError: true}
-			}
+		}
+		if err != nil || mode == security.ModeReadOnly {
+			return Result{Text: readOnlyRefusal(t, args), IsError: true}
 		}
 	}
 	// The check runs under the recover. A panic result replaces the whole

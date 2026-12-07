@@ -4,6 +4,7 @@ import (
 	"context"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -226,5 +227,35 @@ func TestSkillLogListCopiesPage(t *testing.T) {
 	}
 	if rows, _ := l.ListCopiesPage(1, 1); len(rows) != 1 || rows[0].Name != "b" {
 		t.Fatalf("%+v", rows)
+	}
+}
+
+func TestSkillLogBackfillRollsBack(t *testing.T) {
+	ctx := context.Background()
+	d := skillLogDB(t)
+	skillSession(t, d, "c1", "chat")
+	t1, t2 := time.Unix(1764100000, 0), time.Unix(1764200000, 0)
+	skillMessage(t, d, "c1", "assistant", "", `[{"ID":"a","Name":"skill_view","Args":"{\"name\":\"one\"}"}]`, t1)
+	skillMessage(t, d, "c1", "assistant", "", `[{"ID":"b","Name":"skill_view","Args":"{\"name\":\"two\"}"}]`, t2)
+	if _, err := d.Exec(`CREATE TEMP TRIGGER stop_reads BEFORE INSERT ON skill_reads
+		WHEN (SELECT count(*) FROM skill_reads) >= 1 BEGIN SELECT RAISE(ABORT, 'stop'); END`); err != nil {
+		t.Fatal(err)
+	}
+	err := NewSkillLog(d).Backfill(ctx)
+	if err == nil || !strings.HasPrefix(err.Error(), "learn: backfill skill reads: ") {
+		t.Fatal(err)
+	}
+	var n int
+	d.QueryRow(`SELECT count(*) FROM skill_reads`).Scan(&n)
+	if _, ok, _ := d.KVGet(ctx, kvCuratorBackfilled); n != 0 || ok {
+		t.Fatal("a failed backfill writes no row and no mark:", n, ok)
+	}
+}
+
+func TestSkillLogCopyStamp(t *testing.T) {
+	l := NewSkillLog(skillLogDB(t))
+	c, err := l.AddCopy(skills.Copy{Name: "daily-brief", RelDir: "daily-brief", Action: "create", Source: "chat"})
+	if err != nil || !regexp.MustCompile(`^[0-9a-f]{4}$`).MatchString(c.Stamp) {
+		t.Fatalf("%+v %v", c, err)
 	}
 }

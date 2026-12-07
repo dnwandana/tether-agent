@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 // glyphFile maps each mark of a Go text to the icon that the dashboard draws for it.
@@ -127,35 +129,16 @@ func TestGlyphsCover(t *testing.T) {
 	})
 
 	t.Run("tools", func(t *testing.T) {
-		_, f := parseGo(t, "../tools/emoji.go")
 		var names []string
-		ast.Inspect(f, func(n ast.Node) bool {
-			vs, ok := n.(*ast.ValueSpec)
-			if !ok || len(vs.Names) != 1 || vs.Names[0].Name != "toolEmoji" || len(vs.Values) != 1 {
-				return true
+		for name, sp := range tools.Specs() {
+			if sp.Emoji != "" {
+				names = append(names, name)
 			}
-			lit, ok := vs.Values[0].(*ast.CompositeLit)
-			if !ok {
-				return false
-			}
-			for _, e := range lit.Elts {
-				kv, ok := e.(*ast.KeyValueExpr)
-				if !ok {
-					continue
-				}
-				key, ok := kv.Key.(*ast.BasicLit)
-				if !ok {
-					continue
-				}
-				if name, err := strconv.Unquote(key.Value); err == nil {
-					names = append(names, name)
-				}
-			}
-			return false
-		})
-		if len(names) == 0 {
-			t.Fatal("found no toolEmoji map literal in internal/tools/emoji.go")
 		}
+		if len(names) == 0 {
+			t.Fatal("found no tool spec with an Emoji value")
+		}
+		slices.Sort(names)
 		for _, name := range names {
 			if _, ok := g.Tools[name]; !ok {
 				t.Errorf("tool %q has no row in tools of web/src/lib/glyphs.json. Give it a Lucide icon.", name)

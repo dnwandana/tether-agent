@@ -1,15 +1,16 @@
 package security
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/dnwandana/tether-agent/internal/fsutil"
 )
 
 // dotEnvLockWait is the longest wait for the .env lock. Tests make it shorter.
@@ -50,29 +51,18 @@ func QuoteDotEnvValue(v string) string {
 // lockDotEnv takes an exclusive flock on lockPath. It tries again every 10 ms for up to
 // dotEnvLockWait. unlock releases the lock and closes the file, and keeps the file.
 func lockDotEnv(lockPath string) (unlock func(), err error) {
-	f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
+	h, err := fsutil.Lock(context.Background(), lockPath, fsutil.LockOptions{Wait: dotEnvLockWait, PollEvery: 10 * time.Millisecond})
 	if err != nil {
+		var pe *os.PathError
+		switch {
+		case errors.Is(err, fsutil.ErrLocked):
+			return nil, ErrDotEnvLocked
+		case errors.As(err, &pe) && pe.Op == "flock":
+			return nil, fmt.Errorf(".env: cannot lock %s: %w", lockPath, pe.Err)
+		}
 		return nil, fmt.Errorf(".env: cannot open the lock file %s: %w", lockPath, err)
 	}
-	deadline := time.Now().Add(dotEnvLockWait)
-	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			return func() {
-				_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-				_ = f.Close()
-			}, nil
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) {
-			_ = f.Close()
-			return nil, fmt.Errorf(".env: cannot lock %s: %w", lockPath, err)
-		}
-		if !time.Now().Before(deadline) {
-			_ = f.Close()
-			return nil, ErrDotEnvLocked
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	return func() { _ = h.Release() }, nil
 }
 
 // dotEnvLineName returns the variable name of a line, with the same parse as LoadDotEnv.
@@ -148,29 +138,17 @@ func SaveDotEnv(path, name, value string) error {
 	}
 	out := setDotEnvLine(text, name, name+"="+QuoteDotEnvValue(value))
 
-	tmp, err := os.CreateTemp(filepath.Dir(target), ".env-save-*")
-	if err != nil {
+	err = fsutil.WriteAtomic(target, []byte(out), fsutil.WriteOptions{Mode: 0o600, TempPattern: ".env-save-*"})
+	var pathErr *fs.PathError
+	var linkErr *os.LinkError
+	switch {
+	case err == nil:
+	case errors.As(err, &pathErr) && (pathErr.Op == "open" || pathErr.Op == "createtemp"):
 		return fmt.Errorf(".env: cannot write a temp file next to %s: %w", target, err)
-	}
-	tmpName := tmp.Name()
-	fail := func(err error) error {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return fmt.Errorf(".env: cannot write %s: %w", target, err)
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		return fail(err)
-	}
-	if _, err := tmp.WriteString(out); err != nil {
-		return fail(err)
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return fmt.Errorf(".env: cannot write %s: %w", target, err)
-	}
-	if err := os.Rename(tmpName, target); err != nil {
-		_ = os.Remove(tmpName)
+	case errors.As(err, &linkErr):
 		return fmt.Errorf(".env: cannot replace %s: %w", target, err)
+	default:
+		return fmt.Errorf(".env: cannot write %s: %w", target, err)
 	}
 	return nil
 }

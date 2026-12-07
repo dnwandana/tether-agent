@@ -29,9 +29,10 @@ func heldCards(t *testing.T) (*Channel, *HeldCards, *cron.Store, *fakeBot) {
 		CardChat: "5", CardMsgID: 101, CreatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	st := &cron.Store{DB: d}
+	st := &cron.Store{DB: d, IsPrivate: cron.NeverPrivate}
 	hc := &HeldCards{Jobs: st, C: api.client()}
 	ch := &Channel{C: api.client(), Cfg: config.TelegramConfig{AllowedUsers: []string{"5"}}, HeldCards: hc}
+	linkTapHooks(ch)
 	return ch, hc, st, api
 }
 
@@ -48,7 +49,7 @@ func heldState(t *testing.T, st *cron.Store) (exists bool, delivery string) {
 	return ok, delivery
 }
 
-func tap(ch *Channel, chat int64, data string) {
+func pressUpdate(ch *Channel, chat int64, data string) {
 	cq := press(chat, data)
 	ch.handleUpdate(context.Background(), nil, Update{CallbackQuery: &cq})
 }
@@ -102,7 +103,7 @@ func TestHeldCardSendErrorPutsRowBack(t *testing.T) {
 		sends.Add(1)
 		return &APIError{Code: 403, Description: "Forbidden: bot was blocked by the user"}
 	}
-	tap(ch, 5, "hs:h1:s")
+	pressUpdate(ch, 5, "hs:h1:s")
 	edit := api.lastCall("editMessageText")
 	if edit.Body["text"] != "Not sent: telegram API error 403: Forbidden: bot was blocked by the user. Tap Send to try again." ||
 		edit.Body["reply_markup"] == nil {
@@ -117,7 +118,7 @@ func TestHeldCardSendErrorPutsRowBack(t *testing.T) {
 		}
 		return nil
 	}
-	tap(ch, 5, "hs:h1:s")
+	pressUpdate(ch, 5, "hs:h1:s")
 	if e := api.lastCall("editMessageText"); e.Body["text"] != "Sent." || e.Body["reply_markup"] != nil {
 		t.Fatalf("%v", e.Body)
 	}
@@ -132,7 +133,7 @@ func TestHeldCardTwoTapsSendOnce(t *testing.T) {
 	hc.Send = func(context.Context, cron.HeldSend) error { sends.Add(1); return nil }
 	var wg sync.WaitGroup
 	for range 4 {
-		wg.Go(func() { tap(ch, 5, "hs:h1:s") })
+		wg.Go(func() { pressUpdate(ch, 5, "hs:h1:s") })
 	}
 	wg.Wait()
 	if sends.Load() != 1 {
@@ -144,7 +145,7 @@ func TestHeldCardDropAndChecks(t *testing.T) {
 	ch, hc, st, api := heldCards(t)
 	hc.Send = func(context.Context, cron.HeldSend) error { t.Error("no send"); return nil }
 	// Not the chat of the card: the row stays.
-	tap(ch, 6, "hs:h1:d")
+	pressUpdate(ch, 6, "hs:h1:d")
 	if ok, _ := heldState(t, st); !ok || api.lastCall("answerCallbackQuery").Body["text"] != wrongChat {
 		t.Fatal("a tap in another chat changes nothing")
 	}
@@ -154,14 +155,14 @@ func TestHeldCardDropAndChecks(t *testing.T) {
 	if ok, _ := heldState(t, st); !ok || api.lastCall("answerCallbackQuery").Body["text"] != notAuthorized {
 		t.Fatal("a tap of a user who is not an owner changes nothing")
 	}
-	tap(ch, 5, "hs:h1:d")
+	pressUpdate(ch, 5, "hs:h1:d")
 	if e := api.lastCall("editMessageText"); e.Body["text"] != "Dropped." || e.Body["reply_markup"] != nil {
 		t.Fatalf("%v", e.Body)
 	}
 	if ok, del := heldState(t, st); ok || del != "dropped" {
 		t.Fatal(ok, del)
 	}
-	tap(ch, 5, "hs:h1:s")
+	pressUpdate(ch, 5, "hs:h1:s")
 	if got := api.lastCall("answerCallbackQuery").Body["text"]; got != resolvedText {
 		t.Fatalf("%q", got)
 	}
@@ -173,12 +174,12 @@ func TestHeldCardOnResolved(t *testing.T) {
 	hc.Send = func(context.Context, cron.HeldSend) error { return nil }
 	var ids []string
 	hc.OnResolved = func(id string) { ids = append(ids, id) }
-	tap(ch, 5, "hs:h1:s")
-	tap(ch, 5, "hs:h1:s")
+	pressUpdate(ch, 5, "hs:h1:s")
+	pressUpdate(ch, 5, "hs:h1:s")
 	if !reflect.DeepEqual(ids, []string{"h1"}) {
 		t.Fatal(ids)
 	}
 	ch2, hc2, _, _ := heldCards(t)
 	hc2.Send = func(context.Context, cron.HeldSend) error { return nil }
-	tap(ch2, 5, "hs:h1:d")
+	pressUpdate(ch2, 5, "hs:h1:d")
 }

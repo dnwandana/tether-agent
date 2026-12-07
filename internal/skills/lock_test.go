@@ -252,3 +252,12 @@ func TestShortCommit(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestLockHubKeepsText(t *testing.T) {
+	hub := filepath.Join(t.TempDir(), "missing")
+	_, err := lockHub(hub)
+	want := "cannot open the lockfile lock " + filepath.Join(hub, "lock.json.lock") + ": "
+	if err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Fatal(err)
+	}
+}

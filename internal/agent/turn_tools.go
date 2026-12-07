@@ -2,17 +2,53 @@ package agent
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/provider"
+	"github.com/dnwandana/tether-agent/internal/security"
+	"github.com/dnwandana/tether-agent/internal/sessions"
 	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
+// turnPolicy holds the yes or no choices that depend on the kind of the turn. turnPolicyOf
+// computes them once, so no phase repeats the kind checks.
+type turnPolicy struct {
+	// review is true for a review run.
+	review bool
+	// startReviews is true when the turn can start a background review. A review can write
+	// the owner memory and the skills, so a member turn and a read-only turn start none.
+	startReviews bool
+	// rememberShape is true when the turn saves its prompt and schemas for a later review.
+	rememberShape bool
+	// chatCard is true when the turn sends the change card of a chat turn.
+	chatCard bool
+	// rollbackNote is true when the turn reads the note of a /rollback restore.
+	rollbackNote bool
+	// compact is true when the turn can compact the history.
+	compact bool
+	// checkpoint is true when the turn takes file checkpoints.
+	checkpoint bool
+}
+
+// turnPolicyOf returns the policy of the turn t in the session sess.
+func turnPolicyOf(t *Turn, sess *sessions.Session) turnPolicy {
+	review := t.review != nil
+	return turnPolicy{
+		review:        review,
+		startReviews:  !review && !t.Member && t.Mode != security.ModeReadOnly && !noReviews(sess.Kind),
+		rememberShape: !review && !noReviews(sess.Kind),
+		chatCard:      !review && sess.Kind == "chat",
+		rollbackNote:  !review,
+		compact:       !review,
+		checkpoint:    !review,
+	}
+}
+
 // turnSetup sets the config values, the sink, and the env of the turn. It empties the outside
-// set and the edit list of the env.
+// set, the edit list, and the turn tools of the env.
 func (a *Agent) turnSetup(_ context.Context, run *turnRun) {
 	t := run.t
+	run.policy = turnPolicyOf(&t, t.Session)
 	run.cfg = a.config()
 	run.maxTurns = t.MaxTurns
 	if run.maxTurns <= 0 {
@@ -33,8 +69,7 @@ func (a *Agent) turnSetup(_ context.Context, run *turnRun) {
 	if ts, ok := t.Sink.(TailSink); ok {
 		env.Tail = sinkTail{ts}
 	}
-	tools.ResetOutside(env)
-	tools.ResetEdits(env)
+	tools.ResetTurn(env)
 	run.env = env
 }
 
@@ -42,16 +77,14 @@ func (a *Agent) turnSetup(_ context.Context, run *turnRun) {
 // prompt.
 func (a *Agent) turnTools(ctx context.Context, run *turnRun) {
 	t, env := run.t, run.env
-	run.prov = a.providerFor(t.Session)
+	run.prov = a.ProviderFor(t.Session)
 	visible, schemas := a.visible(t)
 	deny := ""
-	if t.review != nil {
-		visible, schemas, deny = t.review.allow, t.review.schemas, t.review.deny
-	}
+	visible, schemas, deny = t.review.tools(visible, schemas, deny)
 	// A member turn of a shared session keeps the channel schemas. The dispatch, the
 	// execute_code RPC, and the children see only the member tools.
 	turnSets, turnVisible := t.Toolsets, visible
-	if t.review == nil && t.Member && t.Shared {
+	if !run.policy.review && t.Member && t.Shared {
 		turnSets, turnVisible = t.MemberTools, map[string]bool{}
 		if a.Tools != nil {
 			turnVisible, _ = a.Tools.Visible(t.MemberTools, t.RemoveTools)
@@ -66,7 +99,7 @@ func (a *Agent) turnTools(ctx context.Context, run *turnRun) {
 		run.channel = t.Session.Source
 	}
 	run.system, run.frozenAt = a.turnSystem(ctx, t, run.channel)
-	if t.review == nil && !noReviews(t.Session.Kind) {
+	if run.policy.rememberShape {
 		a.Reviews.remember(t.Session.ID, run.system, schemas, env, t.Notify, t.Card, t.Mode)
 	}
 }
@@ -77,22 +110,10 @@ func (a *Agent) toolBatch(ctx context.Context, run *turnRun, round int, out prov
 	t, res, env, sink, ts := run.t, run.res, run.env, run.sink, run.ts
 	sink.Boundary()
 	before := tools.Outside(env).Sources
-	roundCtx := ctx
-	if rv := t.review; rv != nil && rv.skillLimit > 0 {
-		roundCtx = withCallGate(ctx, func(c provider.ToolCall) string {
-			if c.Name == "skill_manage" && int(rv.skillCalls.Add(1)) > rv.skillLimit {
-				return fmt.Sprintf(reviewSkillCap, rv.skillLimit)
-			}
-			return ""
-		})
-	}
+	roundCtx := t.review.gate(ctx)
 	results, durs := a.runRoundTimed(roundCtx, out.ToolCalls, env, run.turnVisible, sink, run.deny)
-	if t.review != nil && t.review.onResult != nil {
-		for i, c := range out.ToolCalls {
-			t.review.onResult(c, results[i])
-		}
-	}
-	if t.review == nil {
+	t.review.observe(out.ToolCalls, results)
+	if !run.policy.review {
 		for i, c := range out.ToolCalls {
 			if h, ok := heldOf(c, results[i]); ok {
 				run.heldCalls = append(run.heldCalls, h)

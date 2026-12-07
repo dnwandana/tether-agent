@@ -39,7 +39,7 @@ func TestCreateAppendReadBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := s.Append(ctx, sess.ID, provider.Message{Role: provider.RoleAssistant, ToolCalls: []provider.ToolCall{{ID: "c1", Name: "read_file", Args: `{"path":"a"}`}}},
-		MessageMeta{Usage: provider.Usage{InputTokens: 12, OutputTokens: 3, CacheReadTokens: 4, FirstTokenMS: 200, TotalMS: 900}, Model: "glm-4.7", Provider: "primary", CostUSD: 0.001, FinishReason: "tool_calls"}); err != nil {
+		MessageMeta{Usage: provider.Usage{InputTokens: 12, OutputTokens: 3, CacheReadTokens: 4, FirstTokenMS: 200, TotalMS: 900}, Model: "glm-4.7", Provider: "primary", CostUSD: new(0.001), FinishReason: "tool_calls"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Append(ctx, sess.ID, provider.Message{Role: provider.RoleTool, ToolCallID: "c1", ToolName: "read_file", Content: "data"}, MessageMeta{Observed: true}); err != nil {
@@ -50,7 +50,7 @@ func TestCreateAppendReadBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(got) != 3 || got[0].Msg.Content != "hi" || got[1].Msg.ToolCalls[0].Args != `{"path":"a"}` ||
-		got[1].Meta.Usage.CacheReadTokens != 4 || got[1].Meta.CostUSD != 0.001 {
+		got[1].Meta.Usage.CacheReadTokens != 4 || got[1].Meta.CostUSD == nil || *got[1].Meta.CostUSD != 0.001 {
 		t.Fatalf("%+v", got)
 	}
 	m := got[1].Meta
@@ -693,5 +693,21 @@ func TestAppendCacheWriteTokens(t *testing.T) {
 	}
 	if got, err = st.Messages(ctx, sess.ID); err != nil || len(got) != 2 || got[1].Meta.Usage.CacheWriteTokens != 0 {
 		t.Fatal(got, err)
+	}
+}
+
+func TestAppendAndDeleteKeepTexts(t *testing.T) {
+	st, sess := newStoreSession(t)
+	done, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := st.Append(done, sess.ID, provider.Message{Role: provider.RoleUser, Content: "x"}, MessageMeta{})
+	if err == nil || err.Error() != "sessions: append to "+sess.ID+": context canceled" {
+		t.Fatal(err)
+	}
+	if err := st.Delete(done, sess.ID); err == nil || err.Error() != "sessions: delete "+sess.ID+": context canceled" {
+		t.Fatal(err)
+	}
+	if err := st.Delete(context.Background(), "missing"); !errors.Is(err, ErrNotFound) || err.Error() != "no session missing" {
+		t.Fatal(err)
 	}
 }

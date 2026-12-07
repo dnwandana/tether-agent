@@ -135,8 +135,8 @@ func TestHumanOnlyScript(t *testing.T) {
 }
 
 func TestHumanOnlyRaiseList(t *testing.T) {
-	t.Cleanup(func() { SetHumanOnlyRules(nil) })
-	SetHumanOnlyRules([]string{"git_force_push", "mcp:a.b.c"})
+	t.Cleanup(ResetPolicy)
+	UpdatePolicy(func(p *Policy) { p.HumanOnly = []string{"git_force_push", "mcp:a.b.c"} })
 	if !IsHumanOnlyRaised("git_force_push") || IsHumanOnlyRaised("recursive_delete") || IsHumanOnlyRaised("mcp:a.b.c") {
 		t.Fatal("rule raise")
 	}
@@ -144,9 +144,9 @@ func TestHumanOnlyRaiseList(t *testing.T) {
 	if !IsHumanOnlyMCP("a.b", "c") || !IsHumanOnlyMCP("a", "b.c") || IsHumanOnlyMCP("a", "b") {
 		t.Fatal("MCP raise")
 	}
-	SetHumanOnlyRules(nil)
+	ResetPolicy()
 	if IsHumanOnlyRaised("git_force_push") || IsHumanOnlyMCP("a.b", "c") {
-		t.Fatal("SetHumanOnlyRules(nil) must clear the list")
+		t.Fatal("ResetPolicy() must clear the list")
 	}
 }
 
@@ -165,5 +165,16 @@ func TestCheckHumanOnly(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "recursive_delete_root_filesystem") ||
 		!strings.Contains(err.Error(), "hardline rules are already blocked") {
 		t.Fatal(err)
+	}
+}
+
+func TestCheckHumanOnlyForm(t *testing.T) {
+	if err := CheckHumanOnly([]string{"git_force_push", "mcp:stripe.create_refund", "mcp:my.server.tool-x"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"Git Force", "", "mcp:", "git-force-push", "rm -rf"} {
+		if err := CheckHumanOnly([]string{bad}); err == nil || !strings.Contains(err.Error(), "approvals.human_only") {
+			t.Fatalf("%q: got %v", bad, err)
+		}
 	}
 }

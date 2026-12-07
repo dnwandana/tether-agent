@@ -73,7 +73,7 @@ func mustJSON(v any) string {
 
 // visEnv returns an Env whose turn makes the names visible. Its gate lets each command run.
 func visEnv(names ...string) *Env {
-	env := &Env{SessionID: "s1", Values: map[string]any{}, Gate: allowAll{}}
+	env := &Env{SessionID: "s1", Gate: allowAll{}}
 	SetTurnTools(env, nil, vis(names...))
 	return env
 }
@@ -221,13 +221,13 @@ func TestScriptRunCommandUsesTheGate(t *testing.T) {
 	var seen []string
 	env := visEnv("terminal")
 	// The script itself passes the gate. Its terminal call is blocked.
-	env.Gate = gateFunc(func(cmd string) error {
+	env.Gate = gateFunc{f: func(cmd string) error {
 		seen = append(seen, cmd)
 		if strings.HasPrefix(cmd, "rm ") {
 			return fmt.Errorf("BLOCKED: recursive delete")
 		}
 		return nil
-	})
+	}}
 	src := `from tether_tools import terminal, ToolError
 try:
     terminal("rm -rf /tmp/nothing-here")
@@ -239,20 +239,28 @@ except ToolError as e:
 	}
 }
 
-// gateFunc is an Approver from a function.
-type gateFunc func(cmd string) error
+// gateFunc is a Gate from a function.
+type gateFunc struct {
+	NopGate
+	f func(cmd string) error
+}
 
-func (g gateFunc) CheckCommand(_ context.Context, _ *Env, c CommandCheck) error { return g(c.Command) }
+func (g gateFunc) CheckCommand(_ context.Context, _ *Env, c CommandCheck) error {
+	return g.f(c.Command)
+}
 
-func (g gateFunc) CheckScript(_ context.Context, _ *Env, code, _ string) error { return g(code) }
+func (g gateFunc) CheckScript(_ context.Context, _ *Env, code, _ string) error { return g.f(code) }
 
-// commandOnly is an Approver with no CheckScript.
-type commandOnly struct{}
+// commandOnly is a Gate with no CheckScript.
+type commandOnly struct{ NopGate }
 
 func (commandOnly) CheckCommand(context.Context, *Env, CommandCheck) error { return nil }
 
 // splitGate fails the test when execute_code uses CheckCommand for the script.
-type splitGate struct{ t *testing.T }
+type splitGate struct {
+	NopGate
+	t *testing.T
+}
 
 func (g splitGate) CheckCommand(context.Context, *Env, CommandCheck) error {
 	g.t.Error("execute_code checked the script with CheckCommand")
@@ -263,7 +271,7 @@ func (splitGate) CheckScript(context.Context, *Env, string, string) error {
 	return &security.BlockedError{Reason: "BLOCKED by the script gate"}
 }
 
-func TestExecuteCodeUsesScriptApprover(t *testing.T) {
+func TestExecuteCodeUsesScriptGate(t *testing.T) {
 	env := visEnv()
 	env.Gate = splitGate{t: t}
 	tool := ExecuteCodeTool{Python: py(t), ScratchRoot: t.TempDir()}
@@ -272,13 +280,13 @@ func TestExecuteCodeUsesScriptApprover(t *testing.T) {
 	}
 }
 
-func TestExecuteCodeNeedsScriptApprover(t *testing.T) {
+func TestExecuteCodeNeedsScriptGate(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "ran")
 	env := visEnv()
 	env.Gate = commandOnly{}
 	tool := ExecuteCodeTool{Python: py(t), ScratchRoot: t.TempDir()}
 	src := fmt.Sprintf("open(%q, 'w').write('x')", marker)
-	if out := runToolEnvErr(t, tool, code(src), env); !strings.Contains(out, "approval gate missing") {
+	if out := runToolEnvErr(t, tool, code(src), env); !strings.Contains(out, "no approval gate") {
 		t.Fatal(out)
 	}
 	if _, err := os.Stat(marker); err == nil {

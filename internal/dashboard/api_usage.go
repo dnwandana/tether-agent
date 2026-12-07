@@ -2,8 +2,8 @@ package dashboard
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -31,8 +31,10 @@ type UsageDeps struct {
 	// pricing.Service.ContextWindow. Nil keeps the context_window of the config.
 	ContextWindow func(name string, p config.Provider) int
 	Now           func() time.Time
-	// Redact masks the base URLs. Nil keeps them.
+	// Redact masks the base URLs and the error texts. Nil keeps them.
 	Redact func(string) string
+	// Log gets the errors of the routes. Nil logs nothing.
+	Log *slog.Logger
 }
 
 // UsageModelRow is one row of the usage table. In counts all prompt tokens, and Write counts the
@@ -180,19 +182,7 @@ func NewUsageAPI(d UsageDeps) *UsageAPI {
 // Register adds the routes to the mux.
 func (a *UsageAPI) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/usage", a.usage)
-	mux.HandleFunc("GET /api/usage/daily", a.daily)
-	mux.HandleFunc("GET /api/usage/cron", a.cron)
 	mux.HandleFunc("GET /api/models", a.models)
-}
-
-func usageJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-func usageErr(w http.ResponseWriter, status int, msg string) {
-	usageJSON(w, status, map[string]string{"error": msg})
 }
 
 // usageScopeOf resolves the range of the request. sessionID is set for "session" with an
@@ -206,7 +196,7 @@ func (a *UsageAPI) usageScopeOf(w http.ResponseWriter, r *http.Request) (name st
 	if name == "session" {
 		s, err := a.d.Sessions.Active(r.Context(), SessionKey)
 		if err != nil {
-			usageErr(w, http.StatusInternalServerError, err.Error())
+			fail(w, a.d.Log, a.d.Redact, err)
 			return name, since, "", false, false
 		}
 		if s == nil {
@@ -216,10 +206,18 @@ func (a *UsageAPI) usageScopeOf(w http.ResponseWriter, r *http.Request) (name st
 	}
 	since, found := obs.UsageSince(name, a.d.Now())
 	if !found {
-		usageErr(w, http.StatusBadRequest, fmt.Sprintf("unknown range %q; use today, 7d, 30d, all, or session", name))
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("unknown range %q; use today, 7d, 30d, all, or session", name))
 		return name, since, "", false, false
 	}
 	return name, since, "", false, true
+}
+
+// UsageAll is the Usage page for one range: the model rows, the daily cost series, and the
+// cron cost. For the range "session", Daily and Cron hold no rows.
+type UsageAll struct {
+	Usage UsageView     `json:"usage"`
+	Daily DailyView     `json:"daily"`
+	Cron  CronUsageView `json:"cron"`
 }
 
 func (a *UsageAPI) usage(w http.ResponseWriter, r *http.Request) {
@@ -227,70 +225,72 @@ func (a *UsageAPI) usage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	v := UsageView{Range: name, SessionID: sessionID, Rows: []UsageModelRow{}}
-	if !empty {
-		rows, compactions, err := obs.UsageReport(r.Context(), a.d.DB, since, sessionID)
-		if err != nil {
-			usageErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		v.Compactions = compactions
-		for _, u := range rows {
-			row := UsageModelRow{Model: u.Model, Provider: u.Provider, Calls: u.Calls, In: int64(u.InTok),
-				Cached: int64(u.CacheTok), Write: int64(u.WriteTok), Out: int64(u.OutTok), TokPerSec: u.TokPerSec, USD: u.CostUSD, Priced: u.CostKnown}
-			row.HitPct, row.HitKnown = obs.HitRate(u.CacheTok, u.InTok)
-			if u.CostKnown {
-				v.TotalUSD += u.CostUSD
-			} else {
-				v.Unpriced = true
-			}
-			v.Rows = append(v.Rows, row)
-		}
+	all := UsageAll{
+		Daily: DailyView{Range: name, Days: []DayRow{}},
+		Cron:  CronUsageView{Range: name, Jobs: []JobCostRow{}, Flagged: []FlaggedRow{}},
 	}
-	usageJSON(w, http.StatusOK, v)
-}
-
-func (a *UsageAPI) daily(w http.ResponseWriter, r *http.Request) {
-	name, since, _, empty, ok := a.usageScopeOf(w, r)
-	if !ok {
+	var err error
+	if all.Usage, err = a.usageView(r.Context(), name, since, sessionID, empty); err != nil {
+		fail(w, a.d.Log, a.d.Redact, err)
 		return
 	}
-	v := DailyView{Range: name, Days: []DayRow{}}
-	if !empty && name != "session" {
-		days, err := obs.DailyCost(r.Context(), a.d.DB, since)
-		if err != nil {
-			usageErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		for _, d := range days {
-			v.Days = append(v.Days, DayRow(d))
-		}
-		const dayKey = "2006-01-02"
-		v.To = a.d.Now().In(time.Local).Format(dayKey)
-		if name == "all" {
-			if len(days) > 0 {
-				v.From = days[0].Day
-			}
-		} else {
-			v.From = since.In(time.Local).Format(dayKey)
-		}
-	}
-	usageJSON(w, http.StatusOK, v)
-}
-
-func (a *UsageAPI) cron(w http.ResponseWriter, r *http.Request) {
-	name, since, _, _, ok := a.usageScopeOf(w, r)
-	if !ok {
-		return
-	}
-	v := CronUsageView{Range: name, Jobs: []JobCostRow{}, Flagged: []FlaggedRow{}}
 	if name != "session" {
-		if err := a.cronFill(r.Context(), &v, since); err != nil {
-			usageErr(w, http.StatusInternalServerError, err.Error())
+		if err = a.dailyFill(r.Context(), &all.Daily, name, since); err != nil {
+			fail(w, a.d.Log, a.d.Redact, err)
+			return
+		}
+		if err = a.cronFill(r.Context(), &all.Cron, since); err != nil {
+			fail(w, a.d.Log, a.d.Redact, err)
 			return
 		}
 	}
-	usageJSON(w, http.StatusOK, v)
+	respondJSON(w, http.StatusOK, all)
+}
+
+// usageView reads the model rows of the range.
+func (a *UsageAPI) usageView(ctx context.Context, name string, since time.Time, sessionID string, empty bool) (UsageView, error) {
+	v := UsageView{Range: name, SessionID: sessionID, Rows: []UsageModelRow{}}
+	if empty {
+		return v, nil
+	}
+	rows, compactions, err := obs.UsageReport(ctx, a.d.DB, since, sessionID)
+	if err != nil {
+		return v, err
+	}
+	v.Compactions = compactions
+	for _, u := range rows {
+		row := UsageModelRow{Model: u.Model, Provider: u.Provider, Calls: u.Calls, In: int64(u.InTok),
+			Cached: int64(u.CacheTok), Write: int64(u.WriteTok), Out: int64(u.OutTok), TokPerSec: u.TokPerSec, USD: u.CostUSD, Priced: u.CostKnown}
+		row.HitPct, row.HitKnown = obs.HitRate(u.CacheTok, u.InTok)
+		if u.CostKnown {
+			v.TotalUSD += u.CostUSD
+		} else {
+			v.Unpriced = true
+		}
+		v.Rows = append(v.Rows, row)
+	}
+	return v, nil
+}
+
+// dailyFill reads the daily cost series of the range.
+func (a *UsageAPI) dailyFill(ctx context.Context, v *DailyView, name string, since time.Time) error {
+	days, err := obs.DailyCost(ctx, a.d.DB, since)
+	if err != nil {
+		return err
+	}
+	for _, d := range days {
+		v.Days = append(v.Days, DayRow(d))
+	}
+	const dayKey = "2006-01-02"
+	v.To = a.d.Now().In(time.Local).Format(dayKey)
+	if name == "all" {
+		if len(days) > 0 {
+			v.From = days[0].Day
+		}
+	} else {
+		v.From = since.In(time.Local).Format(dayKey)
+	}
+	return nil
 }
 
 // cronFill reads the three cron queries one after the other.
@@ -418,10 +418,10 @@ func (a *UsageAPI) models(w http.ResponseWriter, r *http.Request) {
 		role("goal_judge", "goals.judge_provider", cfg.Goals.JudgeProvider),
 		role("outbound_guard", "outbound.guard_provider", cfg.Outbound.GuardProvider),
 	}
-	usageJSON(w, http.StatusOK, v)
+	respondJSON(w, http.StatusOK, v)
 }
 
 func init() {
-	registerAPI(UsageView{}, UsageModelRow{}, DailyView{}, DayRow{}, CronUsageView{}, JobCostRow{}, FlaggedRow{},
+	registerAPI(UsageAll{}, UsageView{}, UsageModelRow{}, DailyView{}, DayRow{}, CronUsageView{}, JobCostRow{}, FlaggedRow{},
 		ModelsView{}, ModelEntryRow{}, HealthView{}, FallbackView{}, ModelRoleRow{})
 }

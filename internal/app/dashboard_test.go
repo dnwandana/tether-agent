@@ -125,7 +125,7 @@ func TestDashboardStatus(t *testing.T) {
 	sess := dashSession(t, a)
 	asst := provider.Message{Role: provider.RoleAssistant, Content: "ok"}
 	for _, m := range []sessions.MessageMeta{
-		{Model: "m", Provider: "primary", CostUSD: 0.25},
+		{Model: "m", Provider: "primary", CostUSD: new(0.25)},
 		{Model: "m", Provider: "primary"}, // no price
 	} {
 		if _, err := a.Store.Append(ctx, sess.ID, asst, m); err != nil {
@@ -133,7 +133,7 @@ func TestDashboardStatus(t *testing.T) {
 		}
 	}
 	// A row of 25 h ago is out of the range.
-	old, err := a.Store.Append(ctx, sess.ID, asst, sessions.MessageMeta{Model: "m", Provider: "primary", CostUSD: 5})
+	old, err := a.Store.Append(ctx, sess.ID, asst, sessions.MessageMeta{Model: "m", Provider: "primary", CostUSD: new(5.0)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,6 +157,22 @@ func TestDashboardStatus(t *testing.T) {
 	}
 }
 
+// A fork copies the rows of its parent. The status bar counts each call one time.
+func TestStatusSpendSkipsForkCopies(t *testing.T) {
+	a := dashApp(t)
+	sess := dashSession(t, a)
+	asst := provider.Message{Role: provider.RoleAssistant, Content: "ok"}
+	if _, err := a.Store.Append(ctx, sess.ID, asst, sessions.MessageMeta{Model: "m", Provider: "primary", CostUSD: new(0.5)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Store.Fork(ctx, sess.ID, "fork"); err != nil {
+		t.Fatal(err)
+	}
+	if st := a.dashboardStatus(ctx); st.Spend24h != 0.5 || st.Unpriced {
+		t.Fatalf("spend %v, unpriced %v", st.Spend24h, st.Unpriced)
+	}
+}
+
 // With no active session, the header still shows the model and the entry.
 func TestDashboardSessionNoActive(t *testing.T) {
 	a := dashApp(t)
@@ -174,7 +190,7 @@ func TestDashboardTurnCost(t *testing.T) {
 	a := dashApp(t)
 	sess := dashSession(t, a)
 	early, err := a.Store.Append(ctx, sess.ID, provider.Message{Role: provider.RoleAssistant, Content: "before"},
-		sessions.MessageMeta{Model: "m", Provider: "primary", CostUSD: 9})
+		sessions.MessageMeta{Model: "m", Provider: "primary", CostUSD: new(9.0)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +206,7 @@ func TestDashboardTurnCost(t *testing.T) {
 		{provider.Message{Role: provider.RoleUser, Content: "hi"}, sessions.MessageMeta{}},
 		{provider.Message{Role: provider.RoleAssistant, Content: "a"}, sessions.MessageMeta{
 			Usage: provider.Usage{InputTokens: 1000, OutputTokens: 200, CacheReadTokens: 400, TotalMS: 1500},
-			Model: "m", Provider: "primary", CostUSD: 0.01}},
+			Model: "m", Provider: "primary", CostUSD: new(0.01)}},
 		{provider.Message{Role: provider.RoleAssistant, Content: "b"}, sessions.MessageMeta{
 			Usage: provider.Usage{InputTokens: 500, OutputTokens: 100, TotalMS: 500},
 			Model: "m2", Provider: "backup"}},
@@ -218,7 +234,7 @@ func TestDashboardTurnCostCountsCacheWrites(t *testing.T) {
 	since := time.Now()
 	if _, err := a.Store.Append(ctx, sess.ID, provider.Message{Role: provider.RoleAssistant, Content: "a"}, sessions.MessageMeta{
 		Usage: provider.Usage{InputTokens: 100, OutputTokens: 20, CacheReadTokens: 900, CacheWriteTokens: 1000, TotalMS: 1000},
-		Model: "claude-x", Provider: "primary", CostUSD: 0.01}); err != nil {
+		Model: "claude-x", Provider: "primary", CostUSD: new(0.01)}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := a.dashboardTurnCost(ctx, sess.ID, since)

@@ -15,6 +15,12 @@ func ScopeFor(source, chatID, threadID string) string {
 	return source + ":" + chatID + ":" + threadID
 }
 
+// ScopePrefix returns the start of each mode scope of a chat: source:chat:. The trailing colon
+// keeps chat -100 apart from chat -1001234.
+func ScopePrefix(source, chatID string) string {
+	return source + ":" + chatID + ":"
+}
+
 // ModeScope returns the scope of the chat or the topic of s. It reads Source, ChatID, and
 // ThreadID, never the session key. The dashboard gives "dashboard", because it has one key.
 // A nil session, a session with no chat, and a cron run give "".

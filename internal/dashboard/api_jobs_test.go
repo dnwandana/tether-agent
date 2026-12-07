@@ -42,7 +42,7 @@ func newJobsFixture(t *testing.T, telegramOn bool) *jobsFixture {
 	if err := ss.SetActive(ctx, SessionKey, active.ID); err != nil {
 		t.Fatal(err)
 	}
-	jobs := &cron.Store{DB: d, Loc: time.UTC, RunHistory: 10}
+	jobs := &cron.Store{DB: d, Loc: time.UTC, RunHistory: 10, IsPrivate: cron.NeverPrivate}
 	f := &jobsFixture{d: d, jobs: jobs, held: &cron.HeldStore{DB: d}, active: active}
 	tool := tools.CronJobTool{Store: jobs, Sessions: ss,
 		PrivateTarget: func(_ context.Context, _ *tools.Env, deliver string) bool { return deliver == "local" }}
@@ -161,7 +161,7 @@ func TestJobsListDetailAndRuns(t *testing.T) {
 		}
 	}
 	rows := jobsDecode[[]JobRow](t, f.do(t, "GET", "/api/jobs", ""), 200)
-	if len(rows) != 1 || rows[0].ID != j.ID || rows[0].Name != "nightly-backup" || rows[0].Icon != "⏳" || rows[0].State != JobStatePending ||
+	if len(rows) != 1 || rows[0].ID != j.ID || rows[0].Name != "nightly-backup" || rows[0].Icon != "⏳" || rows[0].State != cron.StatePending ||
 		rows[0].OK != 2 || rows[0].HistoryOff {
 		t.Fatalf("%+v", rows)
 	}
@@ -297,7 +297,8 @@ func TestJobsDetailEmptyListsLast7AndFailLimit(t *testing.T) {
 		t.Fatalf("%s", raw)
 	}
 	det := jobsDecode[JobDetail](t, f.do(t, "GET", "/api/jobs/"+j.ID, ""), 200)
-	want := []string{"ok", "ok", "ok", "ok", "ok", "ok", "error"}
+	ok := cron.StatusOK
+	want := []cron.RunStatus{ok, ok, ok, ok, ok, ok, cron.StatusError}
 	if det.FailLimit != 4 || !reflect.DeepEqual(det.Job.Last7, want) {
 		t.Fatalf("%d %v", det.FailLimit, det.Job.Last7)
 	}
@@ -397,13 +398,13 @@ func TestJobsStateAndWeekCost(t *testing.T) {
 		for _, r := range rows {
 			byName[r.Name] = r
 		}
-		if r := byName["priced"]; r.State != JobStatePending || r.Cost7dUSD != 0.75 || !r.Cost7dKnown || r.Cost7dUnpriced {
+		if r := byName["priced"]; r.State != cron.StatePending || r.Cost7dUSD != 0.75 || !r.Cost7dKnown || r.Cost7dUnpriced {
 			t.Errorf("priced: %+v", r)
 		}
 		if r := byName["unpriced"]; r.Cost7dUSD != 0 || !r.Cost7dKnown || !r.Cost7dUnpriced {
 			t.Errorf("unpriced: %+v", r)
 		}
-		if r := byName["idle"]; r.State != JobStatePaused || r.Cost7dKnown || r.Cost7dUSD != 0 {
+		if r := byName["idle"]; r.State != cron.StatePaused || r.Cost7dKnown || r.Cost7dUSD != 0 {
 			t.Errorf("idle: %+v", r)
 		}
 	}
@@ -445,6 +446,21 @@ func TestJobsNoOldCostFields(t *testing.T) {
 		}
 		if !strings.Contains(body, `"cost_7d_usd"`) {
 			t.Fatalf("%s: the key \"cost_7d_usd\" is not in the answer: %s", p, body)
+		}
+	}
+}
+
+// A bad limit or offset gives 400 for a job that exists.
+func TestJobsRunsBadQueryInt(t *testing.T) {
+	f := newJobsFixture(t, false)
+	j, err := f.jobs.Create(context.Background(), cron.Job{Name: "nightly-backup", Schedule: "0 3 * * *", Prompt: "Back up the notes.", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, name := range map[string]string{"?limit=x": "limit", "?offset=-1": "offset"} {
+		e := jobsDecode[jobsErrBody](t, f.do(t, "GET", "/api/jobs/"+j.ID+"/runs"+path, ""), http.StatusBadRequest)
+		if want := `the value of "` + name + `" is not a valid number`; e.Error != want {
+			t.Errorf("%s: %q, want %q", path, e.Error, want)
 		}
 	}
 }

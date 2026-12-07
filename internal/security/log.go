@@ -303,18 +303,16 @@ func (g *Gate) RecordGateAdd(ctx context.Context, scope, command, decision strin
 			source = s
 		}
 	}
-	p := ReadCommand(command)
-	pats := MatchAllDangerousParsed(command, p)
-	if fr, _, err := g.floorMatch(req, g.SudoPasswordSet); err != nil {
-		blockSource(fr, sourceHardline)
-	} else if pat, ok := MatchHumanOnlyParsed(command, p); ok {
-		blockSource(pat.ID, sourceHumanOnly)
-	} else if raised, ok := firstRaised(pats); ok {
-		blockSource(raised.ID, sourceHumanOnly)
-	} else if !p.Read {
+	c := Classify(command, ClassifyOpts{InGateway: g.InGateway, SudoSet: g.SudoPasswordSet})
+	switch c.Stage {
+	case StageFloor:
+		blockSource(c.Patterns[0].ID, sourceHardline)
+	case StageHumanOnly:
+		blockSource(c.Patterns[0].ID, sourceHumanOnly)
+	case StageUnread:
 		blockSource(CouldNotReadPatternID, sourceCouldNotRead)
-	} else if len(pats) > 0 {
-		rule = pats[0].ID
+	case StageDangerous:
+		rule = c.Patterns[0].ID
 	}
 	req.PatternID = rule
 	g.record(ctx, req, decision, source, "")

@@ -60,8 +60,8 @@ func TestHumanOnlyBlocksWithNoOwner(t *testing.T) {
 }
 
 func TestRaisedRuleIsHumanOnly(t *testing.T) {
-	t.Cleanup(func() { SetHumanOnlyRules(nil) })
-	SetHumanOnlyRules([]string{"git_force_push"})
+	t.Cleanup(ResetPolicy)
+	UpdatePolicy(func(p *Policy) { p.HumanOnly = []string{"git_force_push"} })
 	g := newGate(t, "off", "approve")
 	p := &countingPrompter{answer: ScopeOnce}
 	cmd := "git push --force origin main"
@@ -72,7 +72,7 @@ func TestRaisedRuleIsHumanOnly(t *testing.T) {
 	if reason := blockedReason(t, g.Check(ctx, ApprovalRequest{SessionID: "c", Kind: "cron", Command: cmd}, p)); !strings.HasPrefix(reason, "BLOCKED (human-only): ") {
 		t.Fatal(reason)
 	}
-	SetHumanOnlyRules(nil)
+	ResetPolicy()
 	if err := g.Check(ctx, ApprovalRequest{SessionID: "s", Command: cmd}, p); err != nil || p.n != 1 {
 		t.Fatal("mode off runs the rule again after the raise is gone", err, p.n)
 	}

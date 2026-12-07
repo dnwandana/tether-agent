@@ -27,9 +27,7 @@ func RuleText(id string) (string, bool) {
 			}
 		}
 	}
-	protectedMu.RLock()
-	defer protectedMu.RUnlock()
-	for _, p := range protectedPatterns {
+	for _, p := range currentPolicy().protected {
 		if p.ID == id && p.Description != "" {
 			return p.Description, true
 		}

@@ -1,7 +1,6 @@
 package dashboard
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -77,16 +76,6 @@ type GoalDetail struct {
 
 func init() { registerAPI(GoalRowView{}, GoalGateView{}, GoalDetail{}) }
 
-func goalsJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-func goalsErr(w http.ResponseWriter, status int, msg string) {
-	goalsJSON(w, status, map[string]string{"error": msg})
-}
-
 // goalsTime turns Unix seconds into a time. 0 gives the zero time.
 func goalsTime(secs float64) time.Time {
 	if secs == 0 {
@@ -153,7 +142,7 @@ func (a *GoalsAPI) list(w http.ResponseWriter, r *http.Request) {
 	activeID := a.goalsActiveID(r)
 	all, err := a.goals.ListAll(r.Context(), a.now().Add(-30*24*time.Hour))
 	if err != nil {
-		goalsErr(w, http.StatusInternalServerError, a.redact(err.Error()))
+		fail(w, nil, a.redact, err)
 		return
 	}
 	out := []GoalRowView{}
@@ -164,7 +153,7 @@ func (a *GoalsAPI) list(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, a.goalsRow(g.SessionID, g.Title, g.Source, g.State, g.UpdatedAt, activeID))
 	}
-	goalsJSON(w, http.StatusOK, out)
+	respondJSON(w, http.StatusOK, out)
 }
 
 func (a *GoalsAPI) detail(w http.ResponseWriter, r *http.Request) {
@@ -172,11 +161,11 @@ func (a *GoalsAPI) detail(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("session")
 	st, rev, err := a.goals.Get(ctx, id)
 	if err != nil {
-		goalsErr(w, http.StatusInternalServerError, a.redact(err.Error()))
+		fail(w, nil, a.redact, err)
 		return
 	}
 	if rev == 0 {
-		goalsErr(w, http.StatusNotFound, "No goal for this session.")
+		writeErr(w, http.StatusNotFound, "No goal for this session.")
 		return
 	}
 	var title, source string
@@ -185,12 +174,12 @@ func (a *GoalsAPI) detail(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 		title, source = sess.Title, sess.Source
 	case !errors.Is(err, sessions.ErrNotFound):
-		goalsErr(w, http.StatusInternalServerError, a.redact(err.Error()))
+		fail(w, nil, a.redact, err)
 		return
 	}
 	upd, err := a.goals.UpdatedAt(ctx, id)
 	if err != nil {
-		goalsErr(w, http.StatusInternalServerError, a.redact(err.Error()))
+		fail(w, nil, a.redact, err)
 		return
 	}
 	now := a.now()
@@ -235,5 +224,5 @@ func (a *GoalsAPI) detail(w http.ResponseWriter, r *http.Request) {
 			LastOutputTail: a.redact(g.LastOutputTail),
 		})
 	}
-	goalsJSON(w, http.StatusOK, d)
+	respondJSON(w, http.StatusOK, d)
 }

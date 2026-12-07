@@ -11,6 +11,8 @@ import (
 	"testing"
 )
 
+func allPrivate(context.Context, Target) bool { return true }
+
 func noHome(context.Context, bool) (Target, bool) { return Target{}, false }
 
 // homeAt returns a home function. For cron it returns the cron thread; for other uses it
@@ -33,6 +35,7 @@ type sent struct {
 func recorder(home func(context.Context, bool) (Target, bool)) (*Deliverer, *[]sent) {
 	var calls []sent
 	return &Deliverer{
+		IsPrivate: allPrivate,
 		Send: func(_ context.Context, to Target, text string, _ []string, noSound bool) error {
 			calls = append(calls, sent{to, text, noSound})
 			return nil
@@ -131,7 +134,7 @@ func TestDeliverSendsText(t *testing.T) {
 
 func TestSendErrorReturnedNotPanic(t *testing.T) {
 	j := Job{ID: "j2", Name: "n", Origin: Origin{Source: "telegram", ChatID: "1"}}
-	d := &Deliverer{Send: func(context.Context, Target, string, []string, bool) error { return errors.New("flood wait") }}
+	d := &Deliverer{IsPrivate: allPrivate, Send: func(context.Context, Target, string, []string, bool) error { return errors.New("flood wait") }}
 	if got, err := d.Deliver(ctx, j, RunOutcome{Text: "x", Send: true}); err == nil || got != DeliveryFailed || !strings.Contains(err.Error(), "flood wait") {
 		t.Fatal(got, err)
 	}
@@ -159,13 +162,13 @@ func TestDeliverReturnsDelivery(t *testing.T) {
 		want    string
 		wantErr bool
 	}{
-		{"sent", &Deliverer{Send: okSend}, chat, RunOutcome{Text: "x", Send: true, Status: "ok"}, DeliverySent, false},
-		{"silent", &Deliverer{Send: okSend}, chat, RunOutcome{Text: "[SILENT]", Status: "ok", Silent: true}, DeliverySilent, false},
-		{"silent before send", &Deliverer{Send: okSend}, chat, RunOutcome{Text: "[SILENT]", Send: true, Status: "ok", Silent: true}, DeliverySilent, false},
-		{"none", &Deliverer{Send: okSend}, chat, RunOutcome{Status: "ok"}, DeliveryNone, false},
-		{"local", &Deliverer{Send: okSend, Home: homeAt("-100", "")}, local, RunOutcome{Text: "x", Send: true, Status: "ok"}, DeliveryLocal, false},
-		{"failed send", &Deliverer{Send: fail}, chat, RunOutcome{Text: "x", Send: true, Status: "error"}, DeliveryFailed, true},
-		{"failed no target", &Deliverer{Send: okSend, Home: noHome}, Job{ID: "j5", Origin: Origin{Source: "cli"}}, RunOutcome{Text: "x", Send: true}, DeliveryFailed, true},
+		{"sent", &Deliverer{IsPrivate: allPrivate, Send: okSend}, chat, RunOutcome{Text: "x", Send: true, Status: "ok"}, DeliverySent, false},
+		{"silent", &Deliverer{IsPrivate: allPrivate, Send: okSend}, chat, RunOutcome{Text: "[SILENT]", Status: "ok", Silent: true}, DeliverySilent, false},
+		{"silent before send", &Deliverer{IsPrivate: allPrivate, Send: okSend}, chat, RunOutcome{Text: "[SILENT]", Send: true, Status: "ok", Silent: true}, DeliverySilent, false},
+		{"none", &Deliverer{IsPrivate: allPrivate, Send: okSend}, chat, RunOutcome{Status: "ok"}, DeliveryNone, false},
+		{"local", &Deliverer{IsPrivate: allPrivate, Send: okSend, Home: homeAt("-100", "")}, local, RunOutcome{Text: "x", Send: true, Status: "ok"}, DeliveryLocal, false},
+		{"failed send", &Deliverer{IsPrivate: allPrivate, Send: fail}, chat, RunOutcome{Text: "x", Send: true, Status: "error"}, DeliveryFailed, true},
+		{"failed no target", &Deliverer{IsPrivate: allPrivate, Send: okSend, Home: noHome}, Job{ID: "j5", Origin: Origin{Source: "cli"}}, RunOutcome{Text: "x", Send: true}, DeliveryFailed, true},
 	} {
 		got, err := c.d.Deliver(ctx, c.j, c.o)
 		if got != c.want || (err != nil) != c.wantErr {
@@ -420,5 +423,51 @@ func TestDeliverHoldSendsRecoveredLine(t *testing.T) {
 	got, err := r.d.Deliver(ctx, groupJob, o)
 	if err != nil || got != DeliveryHeld || len(r.holds) != 1 || !reflect.DeepEqual(r.sent, []string{recLine}) {
 		t.Fatal(got, err, r.holds, r.sent)
+	}
+}
+
+func TestNewDelivererRequiresIsPrivate(t *testing.T) {
+	okSend := func(context.Context, Target, string, []string, bool) error { return nil }
+	if _, err := NewDeliverer(DeliverDeps{Send: okSend}); !errors.Is(err, ErrIsPrivateRequired) || err.Error() != "cron: IsPrivate is required" {
+		t.Fatal(err)
+	}
+	d, err := NewDeliverer(DeliverDeps{Send: okSend, Home: noHome, IsPrivate: NeverPrivate})
+	if err != nil || d.Send == nil || d.Home == nil || d.IsPrivate == nil {
+		t.Fatalf("%+v %v", d, err)
+	}
+	if NeverPrivate(context.Background(), Target{Source: "local"}) {
+		t.Fatal("NeverPrivate returns false")
+	}
+}
+
+func TestParseDeliver(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		want Target
+		ok   bool
+	}{
+		{"telegram:-1001", Target{Source: "telegram", ChatID: "-1001"}, true},
+		{"telegram:-1001:42", Target{Source: "telegram", ChatID: "-1001", ThreadID: "42"}, true},
+		{"telegram:@chan", Target{Source: "telegram", ChatID: "@chan"}, true},
+		{"telegram:", Target{}, false},
+		{"telegram::42", Target{}, false},
+		{"telegram:-1001:", Target{}, false},
+		{"origin", Target{}, false},
+		{"local", Target{}, false},
+		{"", Target{}, false},
+	} {
+		got, ok := ParseDeliver(c.in)
+		if got != c.want || ok != c.ok {
+			t.Errorf("%q: got %+v %v", c.in, got, ok)
+		}
+	}
+}
+
+func TestTargetString(t *testing.T) {
+	if s := (Target{Source: "telegram", ChatID: "-1001"}).String(); s != "telegram:-1001" {
+		t.Fatal(s)
+	}
+	if s := (Target{Source: "telegram", ChatID: "-1001", ThreadID: "42"}).String(); s != "telegram:-1001:42" {
+		t.Fatal(s)
 	}
 }

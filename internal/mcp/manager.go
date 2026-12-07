@@ -5,24 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/config"
-	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/tools"
-	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // The reconnect limits: maxDialTries is the number of dial tries of a cold call when
@@ -288,7 +282,7 @@ func finalClass(server string, d ToolDef, override map[string]string) (c Class, 
 // ToolName returns the registry name of an MCP tool: mcp_<server>_<tool>. A character
 // that a provider does not accept in a tool name becomes "_" (see config.MCPSafeName).
 func ToolName(server, tool string) string {
-	return "mcp_" + config.MCPSafeName(server) + "_" + config.MCPSafeName(tool)
+	return tools.MCPPrefix + config.MCPSafeName(server) + "_" + config.MCPSafeName(tool)
 }
 
 // mayHaveRunText is the error text for a call that may have reached the server.
@@ -334,97 +328,6 @@ func (m *Manager) call(ctx context.Context, server, tool string, class Class, ar
 	}
 }
 
-// acquire returns a live connection of st and counts one call in flight. It dials when
-// the server is cold, with backoff, as many times as the tries of the server entry.
-func (m *Manager) acquire(ctx context.Context, st *serverState) (conn, error) {
-	if c, err := m.take(st); c != nil || err != nil {
-		return c, err
-	}
-	st.dialMu.Lock()
-	defer st.dialMu.Unlock()
-	if c, err := m.take(st); c != nil || err != nil {
-		return c, err
-	}
-	var last error
-	tries := st.dialTries()
-	for try := 1; try <= tries; try++ {
-		if try > 1 {
-			if err := m.wait(ctx, backoffBase<<(try-2)); err != nil {
-				return nil, err
-			}
-		}
-		c, err := m.dialer()(ctx, st.name, st.config())
-		if err == nil {
-			m.refreshList(ctx, st, c)
-			st.mu.Lock()
-			st.conn, st.lastUsed = c, m.now()
-			st.use(c)
-			st.mu.Unlock()
-			m.logger().Info("mcp: server started", "server", st.name, "tries", try)
-			return c, nil
-		}
-		last = err
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		m.logger().Warn("mcp: cannot start the server", "server", st.name, "try", try, "err", err.Error())
-	}
-	err := fmt.Errorf("%w: MCP server %s is not reachable after %d tries: %v", tools.ErrToolError, st.name, tries, last)
-	st.noteErr(err, m.now())
-	return nil, err
-}
-
-// take returns the live connection of st and counts one call in flight, or nil.
-func (m *Manager) take(st *serverState) (conn, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if st.disabled {
-		return nil, fmt.Errorf("%w: MCP server %s is disabled", tools.ErrToolError, st.name)
-	}
-	if st.conn == nil {
-		return nil, nil
-	}
-	st.use(st.conn)
-	st.lastUsed = m.now()
-	return st.conn, nil
-}
-
-// use counts one call in flight on c. The caller holds st.mu.
-func (st *serverState) use(c conn) {
-	if st.inflight == nil {
-		st.inflight = map[conn]int{}
-	}
-	st.inflight[c]++
-}
-
-// release ends one call in flight on c. When dead is true, c is no longer the live
-// connection of st, so the next call dials again. Other calls can still use c, so a dead
-// connection closes only when its last call ends.
-func (m *Manager) release(st *serverState, c conn, dead bool) {
-	st.mu.Lock()
-	st.lastUsed = m.now()
-	if dead {
-		if st.conn == c {
-			st.conn = nil
-		}
-		if st.dead == nil {
-			st.dead = map[conn]bool{}
-		}
-		st.dead[c] = true
-	}
-	st.inflight[c]--
-	last := st.inflight[c] <= 0
-	closeNow := last && st.dead[c]
-	if last {
-		delete(st.inflight, c)
-		delete(st.dead, c)
-	}
-	st.mu.Unlock()
-	if closeNow {
-		m.closeLater(c)
-	}
-}
-
 // refreshList lists the tools on a new connection. When the list changed, it updates the
 // cache. The registry keeps the old list until the next /reload-mcp or start, so
 // the tool list does not change in the middle of a conversation.
@@ -451,28 +354,6 @@ func (m *Manager) refreshList(ctx context.Context, st *serverState, c conn) {
 	}
 }
 
-// ReapIdle stops each server that is not always_on and had no call for its
-// idle_stop_minutes (default 10). The app calls it each minute.
-func (m *Manager) ReapIdle() {
-	now := m.now()
-	for _, st := range m.states() {
-		st.mu.Lock()
-		idle := time.Duration(st.cfg.IdleStopMinutes) * time.Minute
-		if idle <= 0 {
-			idle = defaultIdleStop
-		}
-		var c conn
-		if st.conn != nil && !st.cfg.AlwaysOn && st.inflight[st.conn] == 0 && now.Sub(st.lastUsed) >= idle {
-			c, st.conn = st.conn, nil
-		}
-		st.mu.Unlock()
-		if c != nil {
-			m.logger().Info("mcp: idle server stopped", "server", st.name)
-			m.closeLater(c)
-		}
-	}
-}
-
 // ReloadResult is the result of ReloadReport.
 type ReloadResult struct {
 	// Reloaded holds the servers that were enabled before and after the reload. Added holds
@@ -490,12 +371,6 @@ type ReloadResult struct {
 	// Warnings holds the filter entries that match no tool and the ignored class overrides.
 	// Each warning starts with "<server>: ".
 	Warnings []string
-}
-
-// Reload is ReloadReport without the result.
-func (m *Manager) Reload(ctx context.Context, reg *tools.Registry) error {
-	_, err := m.ReloadReport(ctx, reg)
-	return err
 }
 
 // ReloadReport reads the server entries again (LoadServers), stops all servers, and lists
@@ -677,18 +552,6 @@ func (m *Manager) stopAll() {
 	}
 }
 
-// closeLater closes c in its own goroutine, because a stdio server can take some seconds
-// to stop. Close waits for it.
-func (m *Manager) closeLater(c conn) {
-	m.closing.Add(1)
-	go func() {
-		defer m.closing.Done()
-		if err := c.Close(); err != nil {
-			m.logger().Warn("mcp: close", "err", err.Error())
-		}
-	}()
-}
-
 // connected reports whether the server has a live connection.
 func (m *Manager) connected(server string) bool {
 	st := m.state(server)
@@ -781,229 +644,6 @@ func (m *Manager) logger() *slog.Logger {
 		return m.Log
 	}
 	return slog.Default()
-}
-
-// fault is the class of a failed call.
-type fault int
-
-const (
-	faultNone    fault = iota
-	faultNotRun        // the call did not reach the server; a new connection can help
-	faultBroken        // the connection broke after the write; the call may have run
-	faultTimeout       // the call timed out; the call may have run
-	faultOther         // a JSON-RPC error or a tool error; the model gets the text
-)
-
-// codeRejected is the JSON-RPC code of the "rejected by transport" error. The streamable
-// HTTP client wraps each failed HTTP request in it, so the cause below it decides the fault.
-const codeRejected = -32005
-
-// callFault classifies a call error. It checks the error chain first. The text decides
-// only for an error with no known cause in the chain, and only for the request prefix
-// "mcp <server>: call <tool>". An error result of the tool has no "call", so a tool error
-// never starts a second call.
-//
-// Only a closed connection or a broken pipe proves that the request was not written. A lost
-// session or a refused reconnect can also end a call that the server already got, because
-// the streamable HTTP client ends each pending call with the error of the connection. Thus
-// such an error is faultNotRun only for a read call. For other classes, it is faultBroken.
-func callFault(server, tool string, class Class, err error) fault {
-	lost := faultNotRun
-	if class != ClassRead {
-		lost = faultBroken
-	}
-	var rpc *jsonrpc.Error
-	switch {
-	case errors.Is(err, sdk.ErrConnectionClosed), errors.Is(err, syscall.EPIPE):
-		return faultNotRun
-	case errors.Is(err, sdk.ErrSessionMissing), errors.Is(err, syscall.ECONNREFUSED):
-		return lost
-	case errors.As(err, &rpc) && rpc.Code != codeRejected:
-		if rpc.Code == -32003 || rpc.Code == -32004 {
-			return faultNotRun
-		}
-		return faultOther
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, syscall.ECONNRESET):
-		return faultBroken
-	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
-		return faultTimeout
-	}
-	prefix := "mcp " + server + ": call " + tool
-	msg, ok := strings.CutPrefix(err.Error(), prefix)
-	if !ok {
-		return faultOther
-	}
-	msg = strings.ToLower(msg)
-	has := func(list ...string) bool {
-		for _, s := range list {
-			if strings.Contains(msg, s) {
-				return true
-			}
-		}
-		return false
-	}
-	switch {
-	case has("connection closed", "client is closing", "server is closing", "broken pipe"):
-		return faultNotRun
-	case has("session not found", "connection refused"):
-		return lost
-	case has("connection reset", "eof"):
-		return faultBroken
-	case has("timed out"):
-		return faultTimeout
-	}
-	return faultOther
-}
-
-// cacheFile is the JSON shape of a tool cache file.
-type cacheFile struct {
-	Server string       `json:"server"`
-	Tools  []cachedTool `json:"tools"`
-}
-
-type cachedTool struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	InputSchema json.RawMessage `json:"input_schema,omitempty"`
-	ReadOnly    bool            `json:"read_only,omitempty"`
-	Destructive *bool           `json:"destructive,omitempty"`
-}
-
-func (m *Manager) cachePath(server string) string {
-	return filepath.Join(m.CacheDir, config.MCPSafeName(server)+".json")
-}
-
-// readCache returns the cached tool list of the server. A missing file returns an error
-// that wraps os.ErrNotExist. A file of a different server also returns such an error, because
-// two server names can have the same file name.
-func (m *Manager) readCache(server string) ([]ToolDef, error) {
-	b, err := os.ReadFile(m.cachePath(server))
-	if err != nil {
-		return nil, err
-	}
-	var f cacheFile
-	if err := json.Unmarshal(b, &f); err != nil {
-		return nil, fmt.Errorf("%s: %w", m.cachePath(server), err)
-	}
-	if f.Server != server {
-		return nil, fmt.Errorf("%s holds the tools of the server %q: %w", m.cachePath(server), f.Server, os.ErrNotExist)
-	}
-	defs := make([]ToolDef, 0, len(f.Tools))
-	for _, t := range f.Tools {
-		defs = append(defs, ToolDef(t))
-	}
-	return defs, nil
-}
-
-// writeCache writes the tool list of the server atomically, with mode 0600.
-func (m *Manager) writeCache(server string, defs []ToolDef) error {
-	f := cacheFile{Server: server, Tools: make([]cachedTool, 0, len(defs))}
-	for _, d := range defs {
-		f.Tools = append(f.Tools, cachedTool(d))
-	}
-	b, err := json.MarshalIndent(f, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(m.CacheDir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(m.CacheDir, ".mcp-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(append(b, '\n')); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), m.cachePath(server))
-}
-
-// sameDefs reports whether two tool lists are equal.
-func sameDefs(a, b []ToolDef) bool {
-	return slices.EqualFunc(a, b, func(x, y ToolDef) bool {
-		return x.Name == y.Name && x.Description == y.Description && string(x.InputSchema) == string(y.InputSchema) &&
-			x.ReadOnly == y.ReadOnly && sameHint(x.Destructive, y.Destructive)
-	})
-}
-
-// sameHint reports whether two optional hints are equal. It compares the values.
-func sameHint(a, b *bool) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	return *a == *b
-}
-
-// mcpTool is one tool of an MCP server in the registry. A read call runs with no gate.
-// Each other call goes through the approval gate. An owner answer can replace the arguments with a
-// redacted copy. apply sets class
-// (the final class) and hash (the ConfigHash of the server entry).
-type mcpTool struct {
-	m                  *Manager
-	server, tool, name string
-	def                ToolDef
-	parallel           bool
-	class              Class
-	hash               string
-}
-
-func (t *mcpTool) Name() string       { return t.name }
-func (t *mcpTool) Toolset() string    { return tools.SetMCP + "_" + t.server }
-func (t *mcpTool) ParallelSafe() bool { return t.parallel && t.class == ClassRead }
-
-// MCPClass returns the final class of the tool.
-func (t *mcpTool) MCPClass() string { return string(t.class) }
-
-// firstSentence returns the first line of s, cut after the first ". ".
-func firstSentence(s string) string {
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = s[:i]
-	}
-	if i := strings.Index(s, ". "); i >= 0 {
-		s = s[:i+1]
-	}
-	return strings.TrimSpace(s)
-}
-
-func (t *mcpTool) Schema() provider.ToolSchema {
-	params := t.def.InputSchema
-	if len(params) == 0 || string(params) == "null" || string(params) == "{}" {
-		params = json.RawMessage(`{"type":"object"}`)
-	}
-	return provider.ToolSchema{Name: t.name, Description: t.def.Description, Parameters: params}
-}
-
-func (t *mcpTool) Run(ctx context.Context, args json.RawMessage, env *tools.Env) (string, error) {
-	if t.class != ClassRead {
-		var ap tools.MCPApprover
-		if env != nil && env.Gate != nil {
-			ap, _ = env.Gate.(tools.MCPApprover)
-		}
-		if ap == nil {
-			return "", fmt.Errorf("%w: approval gate missing: the MCP call %s cannot run without a gate", tools.ErrToolError, t.name)
-		}
-		call := security.MCPCall{Server: t.server, Tool: t.tool, Class: string(t.class), ConfigHash: t.hash,
-			Summary: firstSentence(t.def.Description), Args: args}
-		sendArgs, err := ap.CheckMCP(ctx, env, call)
-		if err != nil {
-			return "", fmt.Errorf("%w: %s", tools.ErrToolError, err.Error())
-		}
-		if sendArgs != nil {
-			args = sendArgs
-		}
-	}
-	out, err := t.m.call(ctx, t.server, t.tool, t.class, args)
-	var remote *tools.RemoteError
-	if err != nil && !errors.Is(err, tools.ErrToolError) && !errors.As(err, &remote) {
-		// The client error text is for the model, and it has no credentials.
-		err = fmt.Errorf("%w: %s", tools.ErrToolError, err.Error())
-	}
-	return out, err
 }
 
 // dotEnv returns the .env values for a dial: the store after a refresh, else DotEnv.

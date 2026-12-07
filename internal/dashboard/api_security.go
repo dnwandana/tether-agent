@@ -3,12 +3,11 @@ package dashboard
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -127,8 +126,10 @@ type SecurityAPI struct {
 	// ChatTitle reads the title cache of the Telegram chats. It never calls Telegram. Nil gives
 	// the raw scope keys.
 	ChatTitle func(chatID, threadID string) (chat, topic string, ok bool)
-	// Redact masks a cached chat or topic name, as on the Sessions page. Nil keeps the name.
+	// Redact masks a cached chat or topic name and the error texts. Nil keeps them.
 	Redact func(string) string
+	// Log gets the errors of the routes. Nil logs nothing.
+	Log *slog.Logger
 }
 
 // telegramLabel returns "Telegram › <chat> › <topic>" for a Telegram chat. With no cached
@@ -201,7 +202,7 @@ func (a *SecurityAPI) view(w http.ResponseWriter, r *http.Request) {
 	}
 	modes, err := a.gate.ScopeModes(ctx)
 	if err != nil {
-		securityErr(w, http.StatusInternalServerError, err.Error())
+		fail(w, a.Log, a.Redact, err)
 		return
 	}
 	for _, m := range modes {
@@ -209,7 +210,7 @@ func (a *SecurityAPI) view(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := a.gate.ListAlways(ctx)
 	if err != nil {
-		securityErr(w, http.StatusInternalServerError, err.Error())
+		fail(w, a.Log, a.Redact, err)
 		return
 	}
 	ids := make([]string, len(rows))
@@ -234,13 +235,13 @@ func (a *SecurityAPI) view(w http.ResponseWriter, r *http.Request) {
 	v.GrantsOff, v.GrantsOffCause = a.gate.GrantsOff()
 	secrets, err := a.secretViews(ctx)
 	if err != nil {
-		securityErr(w, http.StatusInternalServerError, err.Error())
+		fail(w, a.Log, a.Redact, err)
 		return
 	}
 	v.Secrets = secrets
 	scopes, err := a.gate.LogScopes(ctx)
 	if err != nil {
-		securityErr(w, http.StatusInternalServerError, err.Error())
+		fail(w, a.Log, a.Redact, err)
 		return
 	}
 	v.LogScopes = append([]string{}, scopes...)
@@ -248,7 +249,7 @@ func (a *SecurityAPI) view(w http.ResponseWriter, r *http.Request) {
 	for _, scope := range scopes {
 		v.LogScopeLabels[scope] = a.scopeLabel(scope)
 	}
-	securityJSON(w, http.StatusOK, v)
+	respondJSON(w, http.StatusOK, v)
 }
 
 // secretViews builds the secret rows. It never reads a secret value.
@@ -303,35 +304,30 @@ func (a *SecurityAPI) secretViews(ctx context.Context) ([]SecretView, error) {
 // log serves GET /api/security/log.
 func (a *SecurityAPI) log(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	offset, limit := 0, 50
-	var err1, err2 error
-	if s := q.Get("offset"); s != "" {
-		offset, err1 = strconv.Atoi(s)
-	}
-	if s := q.Get("limit"); s != "" {
-		limit, err2 = strconv.Atoi(s)
-	}
-	if err1 != nil || err2 != nil || offset < 0 || limit < 0 {
-		securityErr(w, http.StatusBadRequest, "offset and limit must be whole numbers.")
+	offset64, err1 := queryInt(r, "offset", 0)
+	limit64, err2 := queryInt(r, "limit", 50)
+	if err1 != nil || err2 != nil {
+		writeErr(w, http.StatusBadRequest, "offset and limit must be whole numbers.")
 		return
 	}
+	offset, limit := int(offset64), int(limit64)
 	if limit > 200 {
 		limit = 200
 	}
 	decision, source := q.Get("decision"), q.Get("source")
 	if !slices.Contains([]string{"", "allowed", "denied", "blocked"}, decision) {
-		securityErr(w, http.StatusBadRequest, "decision must be allowed, denied, or blocked.")
+		writeErr(w, http.StatusBadRequest, "decision must be allowed, denied, or blocked.")
 		return
 	}
 	if source != "" && source != "timeout" {
-		securityErr(w, http.StatusBadRequest, "source must be timeout.")
+		writeErr(w, http.StatusBadRequest, "source must be timeout.")
 		return
 	}
 	rows, total, err := a.gate.ListLogPage(r.Context(), security.LogFilter{
 		Scope: q.Get("scope"), Decision: decision, Source: source, Query: q.Get("q"),
 	}, offset, limit)
 	if err != nil {
-		securityErr(w, http.StatusInternalServerError, err.Error())
+		fail(w, a.Log, a.Redact, err)
 		return
 	}
 	page := LogPage{Rows: make([]LogEntry, 0, len(rows)), Total: total, Offset: offset, Limit: limit}
@@ -347,7 +343,7 @@ func (a *SecurityAPI) log(w http.ResponseWriter, r *http.Request) {
 			Source: row.Source, Answer: row.Answer, Preview: row.Preview,
 		})
 	}
-	securityJSON(w, http.StatusOK, page)
+	respondJSON(w, http.StatusOK, page)
 }
 
 // liveDevices returns the devices that are not revoked and not expired.
@@ -372,7 +368,7 @@ func (a *SecurityAPI) liveDevices(ctx context.Context) ([]Device, error) {
 func (a *SecurityAPI) deviceList(w http.ResponseWriter, r *http.Request, status int) {
 	devs, err := a.liveDevices(r.Context())
 	if err != nil {
-		securityErr(w, http.StatusInternalServerError, err.Error())
+		fail(w, a.Log, a.Redact, err)
 		return
 	}
 	self, _ := DeviceFrom(r.Context())
@@ -383,22 +379,22 @@ func (a *SecurityAPI) deviceList(w http.ResponseWriter, r *http.Request, status 
 			LastSeen: d.LastSeen, Expires: d.Expires, ThisDevice: self.ID != "" && d.ID == self.ID,
 		})
 	}
-	securityJSON(w, status, out)
+	respondJSON(w, status, out)
 }
 
 func (a *SecurityAPI) revoke(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	devs, err := a.liveDevices(r.Context())
 	if err != nil {
-		securityErr(w, http.StatusInternalServerError, err.Error())
+		fail(w, a.Log, a.Redact, err)
 		return
 	}
 	if !slices.ContainsFunc(devs, func(d Device) bool { return d.ID == id }) {
-		securityErr(w, http.StatusNotFound, "No signed-in device has this id.")
+		writeErr(w, http.StatusNotFound, "No signed-in device has this id.")
 		return
 	}
 	if err := a.devices.Revoke(r.Context(), id); err != nil {
-		securityErr(w, http.StatusInternalServerError, err.Error())
+		fail(w, a.Log, a.Redact, err)
 		return
 	}
 	a.deviceList(w, r, http.StatusOK)
@@ -407,26 +403,16 @@ func (a *SecurityAPI) revoke(w http.ResponseWriter, r *http.Request) {
 func (a *SecurityAPI) revokeOthers(w http.ResponseWriter, r *http.Request) {
 	self, ok := DeviceFrom(r.Context())
 	if !ok {
-		securityErr(w, http.StatusUnauthorized, "Your session ended. Request access again.")
+		writeErr(w, http.StatusUnauthorized, "Your session ended. Request access again.")
 		return
 	}
 	if a.devices != nil {
 		if _, err := a.devices.RevokeOthers(r.Context(), self.ID, a.now()); err != nil {
-			securityErr(w, http.StatusInternalServerError, err.Error())
+			fail(w, a.Log, a.Redact, err)
 			return
 		}
 	}
 	a.deviceList(w, r, http.StatusOK)
-}
-
-func securityJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-func securityErr(w http.ResponseWriter, status int, msg string) {
-	securityJSON(w, status, map[string]string{"error": msg})
 }
 
 // grantCode returns the first 8 hex characters of the SHA-256 hash of s.

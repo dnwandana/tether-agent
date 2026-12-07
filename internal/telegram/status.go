@@ -1,9 +1,7 @@
 package telegram
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dnwandana/tether-agent/internal/obs"
 	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
@@ -44,34 +41,6 @@ const (
 	tailSep = " · "
 )
 
-// ToolLine returns ToolLineWithin with the default preview limit.
-func ToolLine(mode, tool, preview, argsJSON string) string {
-	return ToolLineWithin(mode, tool, preview, argsJSON, 0)
-}
-
-// ToolLineWithin returns the status line for one tool call.
-//
-//   - "all" and "new" give `{emoji} {tool}: "{preview}"`, with the preview
-//     cut to limit characters, or `{emoji} {tool}...` with no preview.
-//     A limit of 0 or less uses 40.
-//   - "verbose" gives `{emoji} {tool}({keys})` and the JSON arguments on the
-//     next line. Empty arguments give the short form with the full preview.
-func ToolLineWithin(mode, tool, preview, argsJSON string, limit int) string {
-	preview = oneLine(preview)
-	emoji := tools.Emoji(tool)
-	if mode == "verbose" {
-		if keys, compact, ok := argKeys(argsJSON); ok {
-			return fmt.Sprintf("%s %s(%s)\n%s", emoji, tool, strings.Join(keys, ", "), compact)
-		}
-	} else {
-		preview = cutPreview(preview, limit)
-	}
-	if preview == "" {
-		return emoji + " " + tool + "..."
-	}
-	return fmt.Sprintf("%s %s: \"%s\"", emoji, tool, preview)
-}
-
 // oneLine replaces each run of white space in s with one space.
 func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
@@ -91,33 +60,6 @@ func cutPreview(s string, limit int) string {
 		return string(r[:limit])
 	}
 	return string(r[:limit-3]) + "..."
-}
-
-// argKeys returns the top-level keys of a JSON object in their order, and
-// the compact JSON. ok is false for an empty object or a value that is not an
-// object.
-func argKeys(argsJSON string) (keys []string, compact string, ok bool) {
-	var buf bytes.Buffer
-	if err := json.Compact(&buf, []byte(argsJSON)); err != nil {
-		return nil, "", false
-	}
-	dec := json.NewDecoder(strings.NewReader(argsJSON))
-	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
-		return nil, "", false
-	}
-	for dec.More() {
-		t, err := dec.Token()
-		if err != nil {
-			return nil, "", false
-		}
-		k, _ := t.(string)
-		keys = append(keys, k)
-		var skip json.RawMessage
-		if err := dec.Decode(&skip); err != nil {
-			return nil, "", false
-		}
-	}
-	return keys, buf.String(), len(keys) > 0
 }
 
 // Source is the origin of a tool call. The zero value is the main agent of
@@ -227,7 +169,7 @@ type Status struct {
 }
 
 // Add adds the line for one tool call from src. The main agent gets the
-// ToolLine form. A delegate_task child gets `🔀 [i/n] tool "preview"` in all
+// tools.ToolLine form. A delegate_task child gets `🔀 [i/n] tool "preview"` in all
 // modes, with the preview cut to 40 characters and no arguments. In "all"
 // mode, each source and tool has one line in the open bubble. A new call
 // replaces that line with its own preview and the count "(×N)". "new" mode
@@ -257,7 +199,7 @@ func (s *Status) Add(ctx context.Context, src Source, tool, preview, args string
 	if src.Child != "" {
 		line = tools.ChildProgressLine(src.Child, tool, cutPreview(oneLine(preview), s.PreviewChars))
 	} else {
-		line = ToolLineWithin(mode, tool, preview, args, s.PreviewChars)
+		line = tools.ToolLine(mode, tool, preview, args, s.PreviewChars)
 	}
 	line = cutUTF16(line, statusTextLimit)
 
@@ -403,22 +345,6 @@ func (s *Status) compose(lines []string) (text string, ok bool) {
 	return text, UTF16Len(text) <= statusTextLimit
 }
 
-// tailDecor returns the shown tail of each line index of the open bubble. s.mu is held.
-func (s *Status) tailDecor() map[int]*tailEntry {
-	var out map[int]*tailEntry
-	for _, e := range s.tails {
-		i, ok := s.lineIdx[e.src]
-		if !ok || e.elapsed == "" {
-			continue
-		}
-		if out == nil {
-			out = map[int]*tailEntry{}
-		}
-		out[i] = e
-	}
-	return out
-}
-
 // planMarker returns the marker of an item line for status.
 func planMarker(status string) string {
 	switch status {
@@ -453,31 +379,6 @@ func (s *Status) split(ctx context.Context) bool {
 	s.openBubble()
 	s.reattach(moved)
 	return s.noEdit
-}
-
-// detachTails returns the plain line of each source with a running tail in the open
-// bubble, in line order, and removes the line indexes. The closed bubble then keeps the
-// plain lines. s.mu is held.
-func (s *Status) detachTails() []movedLine {
-	var out []movedLine
-	for _, e := range s.tails {
-		if i, ok := s.lineIdx[e.src]; ok && i < len(s.lines) {
-			out = append(out, movedLine{src: e.src, idx: i, line: s.lines[i]})
-		}
-	}
-	slices.SortFunc(out, func(a, b movedLine) int { return a.idx - b.idx })
-	out = slices.CompactFunc(out, func(a, b movedLine) bool { return a.src == b.src })
-	s.lineIdx = nil
-	return out
-}
-
-// reattach adds the moved lines to the open bubble, so each tail shows under its line
-// again. s.mu is held.
-func (s *Status) reattach(moved []movedLine) {
-	for _, m := range moved {
-		s.lines = append(s.lines, m.line)
-		s.setLineIdx(m.src, len(s.lines)-1)
-	}
 }
 
 // Reset closes the open bubble, so the next tool line starts a new message
@@ -983,126 +884,6 @@ func (s *Status) stopTimer() {
 	}
 }
 
-// StartTail shows the elapsed time of a running terminal call of src after 10 s, and the
-// last output lines from read under the newest line of src. A nil read shows the time
-// only. The time and the lines update each TailEvery through the flush, so the edit pacing
-// and the pace holds stay the same. stop removes both, and the line is the same as before.
-// "off" mode and a message that cannot be edited show nothing.
-func (s *Status) StartTail(ctx context.Context, src Source, read func() ([]byte, bool)) (stop func()) {
-	if s.mode() == "off" {
-		return func() {}
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.noEdit {
-		return func() {}
-	}
-	if s.flushCtx == nil {
-		s.flushCtx = context.WithoutCancel(ctx)
-	}
-	now := s.now()
-	e := &tailEntry{src: src, read: read, start: now, due: now.Add(tailFirst)}
-	s.tails = append(s.tails, e)
-	s.armTail()
-	var once sync.Once
-	return func() { once.Do(func() { s.endTail(e) }) }
-}
-
-// endTail removes e. When e showed a time, a flush shows the plain line again.
-func (s *Status) endTail(e *tailEntry) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	i := slices.Index(s.tails, e)
-	if i < 0 {
-		return
-	}
-	s.tails = slices.Delete(s.tails, i, i+1)
-	s.armTail()
-	if e.elapsed == "" || s.closed || s.noEdit || s.flushCtx == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(s.flushCtx, flushTimeout)
-	defer cancel()
-	s.flush(ctx, false)
-}
-
-// armTail starts the tail timer for the next due tail. With no tail, it only stops the
-// timer. s.mu is held.
-func (s *Status) armTail() {
-	s.stopTail()
-	if len(s.tails) == 0 || s.closed {
-		return
-	}
-	next := s.tails[0].due
-	for _, e := range s.tails[1:] {
-		if e.due.Before(next) {
-			next = e.due
-		}
-	}
-	s.tailGen++
-	gen := s.tailGen
-	f := func() { s.onTail(gen) }
-	d := max(next.Sub(s.now()), 0)
-	if s.tailAfter != nil {
-		s.tailTimer = s.tailAfter(d, f)
-		return
-	}
-	s.tailTimer = time.AfterFunc(d, f).Stop
-}
-
-// stopTail stops the tail timer. It changes the generation, so a callback that fired
-// already does nothing. s.mu is held.
-func (s *Status) stopTail() {
-	if s.tailTimer != nil {
-		s.tailTimer()
-		s.tailTimer = nil
-		s.tailGen++
-	}
-}
-
-// onTail updates the time and the lines of each due tail, and flushes one time. A text
-// that does not fit closes the bubble, and the lines of the tails move into the new one.
-func (s *Status) onTail(gen uint64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if gen != s.tailGen {
-		return
-	}
-	s.tailTimer = nil
-	if s.closed || s.noEdit || s.flushCtx == nil {
-		return
-	}
-	now := s.now()
-	for _, e := range s.tails {
-		if now.Before(e.due) {
-			continue
-		}
-		e.elapsed = obs.FormatElapsed(now.Sub(e.start))
-		if e.read != nil && s.TailLines != nil {
-			raw, mid := e.read()
-			e.block = s.TailLines(raw, mid)
-		}
-		e.due = now.Add(s.tailEvery())
-	}
-	ctx, cancel := context.WithTimeout(s.flushCtx, flushTimeout)
-	defer cancel()
-	if len(s.lines) > 0 && !s.fits(s.lines) {
-		s.split(ctx)
-	}
-	if !s.noEdit {
-		s.flush(ctx, false)
-	}
-	s.armTail()
-}
-
-// tailEvery returns TailEvery, or 10 s for 0.
-func (s *Status) tailEvery() time.Duration {
-	if s.TailEvery <= 0 {
-		return defaultTailEvery
-	}
-	return s.TailEvery
-}
-
 // mode returns Mode, with "all" for an empty value.
 func (s *Status) mode() string {
 	if s.Mode == "" {
@@ -1130,58 +911,4 @@ func (s *Status) logger() *slog.Logger {
 		return slog.New(slog.DiscardHandler)
 	}
 	return s.Log
-}
-
-// floodError is a rate-limit reply with a wait that is too long to do inline.
-type floodError struct{ RetryAfter time.Duration }
-
-func (e *floodError) Error() string {
-	return fmt.Sprintf("telegram flood control: retry after %s", e.RetryAfter)
-}
-
-// noWaitClient returns a copy of c for status and stream calls. On a
-// rate-limit reply it waits once inline when the wait is 5 s or less. Else
-// the call fails at once with a *floodError, so the caller can back off
-// without a block (Hermes edit_message).
-func noWaitClient(c *Client) *Client {
-	cc := *c
-	cc.inlineWaited = new(bool)
-	return &cc
-}
-
-// floodWait reports whether err is a rate-limit error, and the wait.
-func floodWait(err error) (time.Duration, bool) {
-	var fe *floodError
-	if errors.As(err, &fe) {
-		return fe.RetryAfter, true
-	}
-	var ae *APIError
-	if errors.As(err, &ae) && ae.Code == 429 {
-		return time.Duration(ae.RetryAfter) * time.Second, true
-	}
-	return 0, false
-}
-
-// isNotModified reports whether err says that the new text equals the old
-// text. That is not a failure.
-func isNotModified(err error) bool {
-	var ae *APIError
-	return errors.As(err, &ae) && strings.Contains(strings.ToLower(ae.Description), "not modified")
-}
-
-// isTransient reports whether err is a network error and not a reply from
-// Telegram. The next call can work.
-func isTransient(err error) bool {
-	var ae *APIError
-	var fe *floodError
-	var ph *paceHold
-	return !errors.As(err, &ae) && !errors.As(err, &fe) && !errors.As(err, &ph)
-}
-
-// cutUTF16 cuts s to at most limit UTF-16 code units, at a rune border.
-func cutUTF16(s string, limit int) string {
-	if UTF16Len(s) <= limit {
-		return s
-	}
-	return SplitUTF16(s, limit)[0]
 }

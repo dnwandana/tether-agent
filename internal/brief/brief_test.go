@@ -24,7 +24,7 @@ func testDeps(t *testing.T) Deps {
 	t.Helper()
 	d := dbtest.Open(t)
 	return Deps{
-		Jobs:     &cron.Store{DB: d, Loc: time.UTC, Now: func() time.Time { return now }, RunHistory: 50},
+		Jobs:     &cron.Store{DB: d, Loc: time.UTC, Now: func() time.Time { return now }, RunHistory: 50, IsPrivate: cron.NeverPrivate},
 		Held:     &cron.HeldStore{DB: d},
 		Goals:    &goals.Store{DB: d},
 		Sessions: sessions.New(d),
@@ -191,6 +191,19 @@ func TestBuildFailingDetailOneLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(st.Lines) != 1 || st.Lines[0].Detail != "connection refused" {
+		t.Fatalf("%+v", st.Lines)
+	}
+}
+
+func TestBuildCutsLongDetail(t *testing.T) {
+	d := testDeps(t)
+	addJob(t, d, "rss", jobState{enabled: true, streak: 2, lastRun: time.Hour,
+		lastErr: "⚠ Cron job rss failed: " + strings.Repeat("x", 100)})
+	st, err := Build(ctx, d, false, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Lines) != 1 || st.Lines[0].Detail != strings.Repeat("x", 80)+"…" {
 		t.Fatalf("%+v", st.Lines)
 	}
 }

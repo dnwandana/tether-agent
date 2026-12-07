@@ -21,7 +21,7 @@ func jobsStore(t *testing.T) *cron.Store {
 	t.Helper()
 	setNow(t, jobsNow)
 	tick := jobsNow
-	return &cron.Store{DB: openTestDB(t), Loc: time.UTC, RunHistory: 50,
+	return &cron.Store{DB: openTestDB(t), Loc: time.UTC, RunHistory: 50, IsPrivate: cron.NeverPrivate,
 		Now: func() time.Time { tick = tick.Add(time.Second); return tick }}
 }
 

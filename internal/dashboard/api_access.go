@@ -2,7 +2,7 @@ package dashboard
 
 import (
 	"context"
-	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -24,11 +24,21 @@ type AccessView struct {
 type AccessAPI struct {
 	pairing PairingFuncs
 	setup   func(ctx context.Context) []SetupStep
+	redact  func(string) string
+	log     *slog.Logger
 }
 
 // NewAccessAPI returns the routes of the Access page and the Getting started page.
-func NewAccessAPI(p PairingFuncs, setup func(ctx context.Context) []SetupStep) *AccessAPI {
-	return &AccessAPI{pairing: p, setup: setup}
+func NewAccessAPI(p PairingFuncs, setup func(ctx context.Context) []SetupStep, redact func(string) string, log *slog.Logger) *AccessAPI {
+	return &AccessAPI{pairing: p, setup: setup, redact: redact, log: log}
+}
+
+// fail logs err and sends it to the page with the status, masked.
+func (a *AccessAPI) fail(w http.ResponseWriter, r *http.Request, status int, err error) {
+	if a.log != nil {
+		a.log.Warn("dashboard: "+r.URL.Path+" failed", "err", err.Error())
+	}
+	writeErr(w, status, maskErr(a.redact, err))
 }
 
 // Register adds the pairing and setup routes to mux.
@@ -43,16 +53,6 @@ func (a *AccessAPI) Register(mux *http.ServeMux) {
 const accessBodyMax = 1 << 10
 
 const accessOffText = "Pairing needs Telegram. Set telegram.enabled: true and restart the gateway."
-
-func accessJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-func accessErr(w http.ResponseWriter, status int, msg string) {
-	accessJSON(w, status, map[string]string{"error": msg})
-}
 
 // view reads the pairing rows and splits them by status.
 func (a *AccessAPI) view(ctx context.Context) (AccessView, error) {
@@ -102,33 +102,32 @@ func (a *AccessAPI) view(ctx context.Context) (AccessView, error) {
 func (a *AccessAPI) sendView(w http.ResponseWriter, r *http.Request) {
 	v, err := a.view(r.Context())
 	if err != nil {
-		accessErr(w, http.StatusInternalServerError, err.Error())
+		fail(w, a.log, a.redact, err)
 		return
 	}
-	accessJSON(w, http.StatusOK, v)
+	respondJSON(w, http.StatusOK, v)
 }
 
 func (a *AccessAPI) list(w http.ResponseWriter, r *http.Request) { a.sendView(w, r) }
 
 func (a *AccessAPI) approve(w http.ResponseWriter, r *http.Request) {
 	if a.pairing.Approve == nil {
-		accessErr(w, http.StatusConflict, accessOffText)
+		writeErr(w, http.StatusConflict, accessOffText)
 		return
 	}
 	var body struct {
 		Code string `json:"code"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, accessBodyMax)).Decode(&body); err != nil {
-		accessErr(w, http.StatusBadRequest, "The request body is not valid JSON.")
+	if !decodeBody(w, r, accessBodyMax, &body, decodeOptions{BadText: "The request body is not valid JSON."}) {
 		return
 	}
 	code := strings.TrimSpace(body.Code)
 	if code == "" {
-		accessErr(w, http.StatusBadRequest, "Type the pairing code.")
+		writeErr(w, http.StatusBadRequest, "Type the pairing code.")
 		return
 	}
 	if err := a.pairing.Approve(r.Context(), code); err != nil {
-		accessErr(w, http.StatusBadRequest, err.Error())
+		a.fail(w, r, http.StatusBadRequest, err)
 		return
 	}
 	a.sendView(w, r)
@@ -136,24 +135,23 @@ func (a *AccessAPI) approve(w http.ResponseWriter, r *http.Request) {
 
 func (a *AccessAPI) revoke(w http.ResponseWriter, r *http.Request) {
 	if a.pairing.Revoke == nil {
-		accessErr(w, http.StatusConflict, accessOffText)
+		writeErr(w, http.StatusConflict, accessOffText)
 		return
 	}
 	var body struct {
 		Platform string `json:"platform"`
 		UserID   string `json:"user_id"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, accessBodyMax)).Decode(&body); err != nil {
-		accessErr(w, http.StatusBadRequest, "The request body is not valid JSON.")
+	if !decodeBody(w, r, accessBodyMax, &body, decodeOptions{BadText: "The request body is not valid JSON."}) {
 		return
 	}
 	platform, userID := strings.TrimSpace(body.Platform), strings.TrimSpace(body.UserID)
 	if platform == "" || userID == "" {
-		accessErr(w, http.StatusBadRequest, "Give the platform and the user id.")
+		writeErr(w, http.StatusBadRequest, "Give the platform and the user id.")
 		return
 	}
 	if err := a.pairing.Revoke(r.Context(), platform, userID); err != nil {
-		accessErr(w, http.StatusBadRequest, err.Error())
+		a.fail(w, r, http.StatusBadRequest, err)
 		return
 	}
 	a.sendView(w, r)
@@ -166,7 +164,7 @@ func (a *AccessAPI) setupSteps(w http.ResponseWriter, r *http.Request) {
 			steps = got
 		}
 	}
-	accessJSON(w, http.StatusOK, steps)
+	respondJSON(w, http.StatusOK, steps)
 }
 
 // SetupStep is registered in deps.go, so only AccessView is registered here.

@@ -29,7 +29,7 @@ var auxOut = provider.Result{Text: "a summary", FinishReason: "stop",
 
 func pricedMeta(p provider.Provider, out provider.Result) sessions.MessageMeta {
 	return sessions.MessageMeta{Usage: out.Usage, Model: p.Model(), Provider: p.Name(),
-		FinishReason: out.FinishReason, CostUSD: 0.003}
+		FinishReason: out.FinishReason, CostUSD: new(0.003)}
 }
 
 // openAux opens a new state.db in a temporary folder and returns it with a store over it.
@@ -121,7 +121,7 @@ func TestAuxLogRecordCreatesOnceAndReuses(t *testing.T) {
 		}
 		if m.Meta.Model != "glm-5.3" || m.Meta.Provider != "primary" ||
 			m.Meta.Usage.InputTokens != 100 || m.Meta.Usage.CacheReadTokens != 900 ||
-			m.Meta.Usage.OutputTokens != 20 || m.Meta.CostUSD != 0.003 {
+			m.Meta.Usage.OutputTokens != 20 || m.Meta.CostUSD == nil || *m.Meta.CostUSD != 0.003 {
 			t.Errorf("message %d meta = %+v", i, m.Meta)
 		}
 	}
@@ -298,7 +298,7 @@ func TestAuxLogNilMetaUsesResultStamp(t *testing.T) {
 	if len(ms) != 2 {
 		t.Fatalf("messages = %d, want 2", len(ms))
 	}
-	if m := ms[0].Meta; m.Provider != "vision" || m.Model != "qwen-vl" || m.Usage.OutputTokens != 3 || m.CostUSD != 0 {
+	if m := ms[0].Meta; m.Provider != "vision" || m.Model != "qwen-vl" || m.Usage.OutputTokens != 3 || m.CostUSD != nil {
 		t.Errorf("vision meta = %+v", m)
 	}
 	if m := ms[1].Meta; m.Provider != "primary" || m.Model != "glm-5.3" || m.FinishReason != "stop" || m.Usage.OutputTokens != 4 {

@@ -129,7 +129,7 @@ func TestMarkerEnqueueFollowsTheQueue(t *testing.T) {
 	f := &recFactory{}
 	g.Submit(ctx, inb("k", "hi"), f.new, nil)
 	waitFor(t, func() bool { _, ok := g.Running("k"); return ok })
-	if err := g.Enqueue(ctx, "k", "follow-up"); err != nil {
+	if err := g.EnqueueAs(ctx, "k", "follow-up", true); err != nil {
 		t.Fatal(err)
 	}
 	flushMarkers(t, g)

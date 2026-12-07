@@ -24,7 +24,13 @@ func TestEmoji(t *testing.T) {
 			t.Errorf("Emoji(%q) = %q, want %q", name, got, want)
 		}
 	}
-	if len(toolEmoji) != 26 {
-		t.Fatalf("the table has %d entries, want the 26 entries of the Telegram table", len(toolEmoji))
+	n := 0
+	for _, sp := range builtinSpecs {
+		if sp.Emoji != "" {
+			n++
+		}
+	}
+	if n != 26 {
+		t.Fatalf("the spec rows have %d emoji, want the 26 entries of the Telegram table", n)
 	}
 }

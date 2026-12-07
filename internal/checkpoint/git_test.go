@@ -106,8 +106,8 @@ func TestGitEnviron(t *testing.T) {
 // TestGitEnvironDropsBoundSecret checks the default base environment: a bound secret of
 // exec_secrets does not reach git.
 func TestGitEnvironDropsBoundSecret(t *testing.T) {
-	security.SetBoundSecretNames([]string{"DEPLOY_TOKEN"})
-	t.Cleanup(func() { security.SetBoundSecretNames(nil) })
+	security.UpdatePolicy(func(p *security.Policy) { p.BoundSecrets = []string{"DEPLOY_TOKEN"} })
+	t.Cleanup(security.ResetPolicy)
 	t.Setenv("DEPLOY_TOKEN", "s3cret")
 	g := gitRunner{Bin: "git", StoreDir: "/d/checkpoints/store"}
 	for _, kv := range g.environ("", "/i") {

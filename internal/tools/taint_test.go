@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/dnwandana/tether-agent/internal/provider"
@@ -34,7 +36,7 @@ func TestDispatchMarksOutside(t *testing.T) {
 	}
 	vis := map[string]bool{"web_fetch": true, "web_search": true, "mcp_gmail_search": true, "terminal": true,
 		"read_file": true, "browser_click": true}
-	env := &Env{Values: map[string]any{}}
+	env := &Env{}
 	for _, c := range []struct{ name, args string }{
 		{"web_fetch", `{"url":"https://Pastebin.com/raw/x"}`},
 		{"web_search", `{"query":"x"}`},
@@ -56,7 +58,7 @@ func TestDispatchMarksOutside(t *testing.T) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
 	}
 	// A terminal call that fails does not mark the run.
-	env2 := &Env{Values: map[string]any{}}
+	env2 := &Env{}
 	reg.Unregister("terminal")
 	reg.Register(taintTool{name: "terminal", set: SetTerminal, err: errors.New("BLOCKED")})
 	reg.Dispatch(ctx, "terminal", json.RawMessage(`{"command":"curl https://x.io"}`), env2, vis)
@@ -65,8 +67,39 @@ func TestDispatchMarksOutside(t *testing.T) {
 	}
 }
 
+func TestOutsideOfAScriptCall(t *testing.T) {
+	flag := new(atomic.Bool)
+	env := &Env{ScriptCall: true, ScriptOutside: flag}
+	res := dispatch(t, fakeTool{name: "web_fetch", out: "page"}, `{}`, env)
+	if f := Outside(env); !reflect.DeepEqual(f.Sources, []string{"web_fetch"}) || !flag.Load() || res.Outside {
+		t.Fatalf("%+v %v %+v", f, flag.Load(), res)
+	}
+}
+
+func TestOutsideOfAWebFetchError(t *testing.T) {
+	env := &Env{}
+	res := dispatch(t, fakeTool{name: "web_fetch", err: errors.New("plain")}, `{}`, env)
+	if f := Outside(env); !reflect.DeepEqual(f.Sources, []string{"web_fetch"}) || res.Outside {
+		t.Fatalf("%+v %+v", f, res)
+	}
+}
+
+func TestOutsideSpillOfAnMCPTool(t *testing.T) {
+	env := &Env{DataDir: t.TempDir()}
+	spill := func(name string) string {
+		return filepath.Join(env.DataDir, "cache", "spill", name+"-20260101-120000abcdef.txt")
+	}
+	if got := outsideSpillSource(env, spill("mcp_gh_search")); got != "mcp_gh_search" {
+		t.Fatalf("%q", got)
+	}
+	if got := outsideSpillSource(env, spill("read_file")); got != "" {
+		t.Fatalf("%q", got)
+	}
+}
+
 func TestOutsideSetRules(t *testing.T) {
-	if IsOutsideTool("read_file") || !IsOutsideTool("browser_navigate") || !IsOutsideTool("mcp_gh_search") || !IsOutsideTool("web_search") {
+	if IsOutsideTool("read_file") || !IsOutsideTool("browser_navigate") || !IsOutsideTool("mcp_gh_search") || !IsOutsideTool("web_search") ||
+		!IsOutsideTool("browser_cookies") || IsOutsideTool("browser_xyz") {
 		t.Fatal("IsOutsideTool")
 	}
 	env := &Env{}
@@ -88,7 +121,7 @@ func TestOutsideSetRules(t *testing.T) {
 	if f := Outside(env); f.ToolCounts["web_fetch"] != 3 || len(f.Sources) != 2 {
 		t.Fatalf("%+v", f)
 	}
-	ResetOutside(env)
+	ResetTurn(env)
 	if f := Outside(env); f.Sources != nil || f.Hosts != nil || f.ToolCounts != nil {
 		t.Fatalf("%+v", f)
 	}
@@ -98,7 +131,7 @@ func TestOutsideSetRules(t *testing.T) {
 }
 
 func TestMarkOutsideParallel(t *testing.T) {
-	env := &Env{Values: map[string]any{}}
+	env := &Env{}
 	var wg sync.WaitGroup
 	for i := range 50 {
 		wg.Go(func() {
@@ -106,9 +139,29 @@ func TestMarkOutsideParallel(t *testing.T) {
 			AddOutside(env, OutsideFacts{ToolCounts: map[string]int{"web_fetch": 1}})
 			_ = Outside(env)
 			if i%10 == 0 {
-				ResetOutside(env)
+				ResetTurn(env)
 			}
 		})
 	}
 	wg.Wait()
+}
+
+func TestTurnStateHoldsEditsAndOutside(t *testing.T) {
+	e := &Env{}
+	AddEdit(e, "memory", 7)
+	MarkOutside(e, "web_fetch", "a.io")
+	ts := e.turn()
+	if len(ts.Edits) != 1 || !ts.Outside.sources["web_fetch"] {
+		t.Fatalf("%+v", ts)
+	}
+	ResetTurn(e)
+	if Edits(e) != nil {
+		t.Fatal("edits must be empty")
+	}
+	if f := Outside(e); f.Sources != nil || f.Hosts != nil || f.ToolCounts != nil {
+		t.Fatalf("%+v", f)
+	}
+	if e.turn() != ts {
+		t.Fatal("ResetTurn must keep the TurnState pointer")
+	}
 }

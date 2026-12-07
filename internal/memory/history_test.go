@@ -72,7 +72,7 @@ func (f *fakeHistory) Blocked(_ context.Context, norm string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, b := range f.blocks {
-		if blockMatch(b.Norm, norm) {
+		if BlockMatch(b.Norm, norm) {
 			return true, nil
 		}
 	}

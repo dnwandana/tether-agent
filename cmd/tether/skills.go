@@ -236,41 +236,29 @@ func skillsUndoError(stderr io.Writer, id int64, err error) int {
 
 // newCurator returns the skill curator of the data folder dir over d.
 func newCurator(dir string, d *db.DB, cfg config.Config) *skills.Curator {
-	return &skills.Curator{
-		Dir:      filepath.Join(dir, "skills"),
-		External: cfg.Skills.ExternalDirs,
-		Store:    learn.NewSkillLog(d),
-		CronUsers: func(ctx context.Context, names []string) (map[string][]string, error) {
-			return cron.SkillUsers(ctx, &cron.Store{DB: d, Loc: time.Local}, names)
-		},
-		Cfg: cfg.Skills.Curator,
-		Now: time.Now,
-	}
+	return learn.NewCurator(cfg.Skills, filepath.Join(dir, "skills"), learn.NewSkillLog(d), time.Now,
+		func(ctx context.Context, names []string) (map[string][]string, error) {
+			st, err := cron.NewStore(cron.StoreDeps{DB: d, Loc: time.Local, IsPrivate: cron.NeverPrivate})
+			if err != nil {
+				return nil, err
+			}
+			return cron.SkillUsers(ctx, st, names)
+		})
 }
 
 // curatorText returns the text of a curator run for the terminal, with no Markdown escapes.
-func curatorText(rep skills.CuratorReport, cfg config.CuratorConfig) string {
-	stale, archive := cfg.StaleAfterDays, cfg.ArchiveAfterDays
-	if stale <= 0 {
-		stale = 14
-	}
-	if archive <= 0 {
-		archive = 30
-	}
-	if archive < stale {
-		archive = stale
-	}
+func curatorText(rep skills.CuratorReport) string {
 	var b strings.Builder
 	b.WriteString("🗂 Skill curator\n")
 	if len(rep.Archived) == 0 {
 		b.WriteString("Archived: none.\n")
 	} else {
-		fmt.Fprintf(&b, "Archived (no read in %d days):\n", archive)
+		fmt.Fprintf(&b, "Archived (no read in %d days):\n", rep.ArchiveAfterDays)
 		for _, f := range rep.Archived {
 			fmt.Fprintf(&b, "• %s\n", skills.Sanitize(f.Name))
 		}
 	}
-	fmt.Fprintf(&b, "Stale (no read in %d days): %d skills. tether skills stale\n", stale, len(rep.Stale))
+	fmt.Fprintf(&b, "Stale (no read in %d days): %d skills. tether skills stale\n", rep.StaleAfterDays, len(rep.Stale))
 	fmt.Fprintf(&b, "Kept: %d · Skipped: %d bundled, %d from the hub\n", rep.Kept, rep.SkippedBundled, rep.SkippedHub)
 	return b.String()
 }
@@ -405,9 +393,7 @@ func runSkillsCurator(rest []string, dir string, stdout, stderr io.Writer) int {
 			}
 			stamp = c.Stamp
 		}
-		m := &skills.Manager{Dir: filepath.Join(dir, "skills"), Guard: cfg.Skills.Guard,
-			SkillMDMaxChars: cfg.Skills.SkillMDMaxChars, SupportFileMaxBytes: cfg.Skills.SupportFileMaxBytes,
-			Copies: log, HistoryKeep: cfg.Skills.HistoryKeep}
+		m := learn.NewSkillManager(cfg.Skills, filepath.Join(dir, "skills"), d)
 		c, err := m.UndoCopy(skills.Origin{Source: "owner"}, id, stamp)
 		if err != nil {
 			return skillsUndoError(stderr, id, err)
@@ -418,7 +404,7 @@ func runSkillsCurator(rest []string, dir string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return skillsError(stderr, cmd, err)
 		}
-		fmt.Fprint(stdout, curatorText(rep, cfg.Skills.Curator))
+		fmt.Fprint(stdout, curatorText(rep))
 		for _, f := range rep.Archived {
 			fmt.Fprintf(stdout, "Restore: tether skills restore %s\n", skills.Sanitize(f.Name))
 		}
@@ -439,7 +425,11 @@ func cronUsers(dir string) func(ctx context.Context) (map[string][]string, error
 			return nil, nil
 		}
 		defer d.Close()
-		users, err := cron.SkillUsers(ctx, &cron.Store{DB: d}, nil)
+		st, err := cron.NewStore(cron.StoreDeps{DB: d, IsPrivate: cron.NeverPrivate})
+		if err != nil {
+			return nil, nil
+		}
+		users, err := cron.SkillUsers(ctx, st, nil)
 		if err != nil {
 			return nil, nil
 		}

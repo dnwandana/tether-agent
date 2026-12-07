@@ -76,7 +76,7 @@ type Scheduler struct {
 	BriefAt int
 	// RunEnd runs after the record of each run, on each exit path, with the recorded status.
 	// The app sets it to send the dashboard event. Nil does nothing.
-	RunEnd func(jobID, status string)
+	RunEnd func(jobID string, status RunStatus)
 
 	initOnce sync.Once
 	sem      chan struct{}
@@ -149,9 +149,6 @@ func (s *Scheduler) sendBrief(ctx context.Context) {
 	to, ok := s.Deliver.OwnerHome(ctx)
 	if !ok || to.ChatID == "" {
 		return
-	}
-	if to.Source == "" {
-		to.Source = "telegram"
 	}
 	text, empty, err := s.Brief(ctx)
 	if err != nil {
@@ -416,7 +413,7 @@ func (s *Scheduler) runJob(ctx context.Context, j Job) {
 	delete(s.manual, j.ID)
 	s.mu.Unlock()
 	o := s.run(ctx, j, manual)
-	status := ""
+	var status RunStatus
 	defer func() {
 		if s.RunEnd != nil {
 			s.RunEnd(j.ID, status)
@@ -434,8 +431,7 @@ func (s *Scheduler) runJob(ctx context.Context, j Job) {
 		o.Text = fmt.Sprintf("⚠ Cron job %s stopped: the gateway shut down before the run ended.", j.Name)
 		s.log().Warn("cron job stopped by shutdown", "job", j.ID, "name", j.Name)
 		status = StatusStopped
-		s.noteMark(j.ID, s.Store.MarkStopped(wctx, j.ID, RunRecord{Status: StatusStopped, LastStatus: StatusStopped,
-			Delivery: DeliveryNone, Output: o.Text, SessionID: o.SessionID, RanAt: ranAt, FinishedAt: finishedAt}))
+		s.noteMark(j.ID, s.Store.MarkStopped(wctx, j.ID, stoppedRecord(o, j, ranAt, finishedAt)))
 		return
 	}
 	if o.Skipped {
@@ -445,16 +441,13 @@ func (s *Scheduler) runJob(ctx context.Context, j Job) {
 		if status == StatusStopped {
 			status = o.Status
 		}
-		s.noteMark(j.ID, s.Store.MarkRun(wctx, j.ID, RunRecord{Skipped: true, Status: o.Status,
-			LastStatus: o.Status, Delivery: DeliveryNone, Output: o.Text, SessionID: o.SessionID,
-			RanAt: ranAt, FinishedAt: finishedAt, Manual: manual, WatchHash: o.WatchHash,
-			WatchOutput: o.WatchOutput, RunScript: j.Script, RunWorkdir: j.Workdir}))
+		s.noteMark(j.ID, s.Store.MarkRun(wctx, j.ID, skippedRecord(o, j, ranAt, finishedAt, manual)))
 		return
 	}
 	// The pause is decided before the delivery, so the alert can tell the owner.
 	n := j.FailStreak + 1
 	pausing := s.willPause(j, o)
-	if o.Status == "error" && !pausing {
+	if o.Status == StatusError && !pausing {
 		switch {
 		case j.LastErrorKey != "" && o.ErrKey == j.LastErrorKey:
 			o.Repeat = true
@@ -467,7 +460,7 @@ func (s *Scheduler) runJob(ctx context.Context, j Job) {
 		o.Pause = true
 		o.Text += "\n\n" + pauseLine(j, n)
 	}
-	if o.Status == "ok" && j.FailStreak > 0 {
+	if o.Status == StatusOK && j.FailStreak > 0 {
 		o.RecoveredLine = fmt.Sprintf("✅ Cron job %s works again after %d failed runs.", j.Name, j.FailStreak)
 	}
 	o.NoSound = s.Quiet != nil && s.Quiet(finishedAt)
@@ -484,18 +477,17 @@ func (s *Scheduler) runJob(ctx context.Context, j Job) {
 	if s.Deliver != nil {
 		var err error
 		if delivery, err = s.Deliver.Deliver(ctx, j, o); err != nil {
-			lastStatus, deliveryErr = "delivery_failed", err.Error()
+			lastStatus, deliveryErr = StatusDeliveryFailed, err.Error()
 		}
 	}
 	status = lastStatus
 	// A pause alert that did not go out does not pause the job. The streak goes on, and the
 	// next failed run sends the alert and pauses again.
 	pause := o.Pause && delivery != DeliveryFailed
-	rec := RunRecord{Status: o.Status, LastStatus: lastStatus, Delivery: delivery, DeliveryErr: deliveryErr,
-		Output: o.Text, SessionID: o.SessionID, RanAt: ranAt, FinishedAt: finishedAt, Pause: pause,
-		ErrKey: o.ErrKey, AlertSent: delivery == DeliverySent || delivery == DeliveryLocal,
-		Manual: manual, WatchHash: o.WatchHash, WatchOutput: o.WatchOutput, RunScript: j.Script,
-		RunWorkdir: j.Workdir, CostUSD: o.CostUSD, CostMedian: costMedian, CostFlag: costFlag}
+	rec := o.record(j, ranAt, finishedAt)
+	rec.LastStatus, rec.Delivery, rec.DeliveryErr, rec.Pause = lastStatus, delivery, deliveryErr, pause
+	rec.ErrKey, rec.AlertSent, rec.Manual = o.ErrKey, delivery == DeliverySent || delivery == DeliveryLocal, manual
+	rec.CostMedian, rec.CostFlag = costMedian, costFlag
 	if o.Pause && !pause {
 		rec.Output = runText
 	}
@@ -504,6 +496,22 @@ func (s *Scheduler) runJob(ctx context.Context, j Job) {
 		s.log().Warn("cron job paused after failed runs in a row", "job", j.ID, "name", j.Name, "failures", n)
 	}
 	s.noteMark(j.ID, s.Store.MarkRun(wctx, j.ID, rec))
+}
+
+// stoppedRecord returns the record of a run that the shutdown stopped. It has no watch and no cost.
+func stoppedRecord(o RunOutcome, j Job, ranAt, finishedAt time.Time) RunRecord {
+	rec := o.record(j, ranAt, finishedAt)
+	rec.Status, rec.LastStatus, rec.Delivery = StatusStopped, StatusStopped, DeliveryNone
+	rec.WatchHash, rec.WatchOutput, rec.RunScript, rec.RunWorkdir, rec.CostUSD = "", "", "", "", nil
+	return rec
+}
+
+// skippedRecord returns the record of a run that did not wake the model.
+func skippedRecord(o RunOutcome, j Job, ranAt, finishedAt time.Time, manual bool) RunRecord {
+	rec := o.record(j, ranAt, finishedAt)
+	rec.Skipped, rec.Delivery, rec.Manual = true, DeliveryNone, manual
+	rec.CostUSD = nil
+	return rec
 }
 
 // costMedian returns the median cost of the last 10 priced runs of the job. ok is false
@@ -535,7 +543,7 @@ const firstAlertLine = "I send no new alert while the job fails with the same er
 // it does not pause. A job on its last repeat does not pause, unless it is a watch job,
 // because a failed watch run does not use a repeat.
 func (s *Scheduler) willPause(j Job, o RunOutcome) bool {
-	if o.Status != "error" || s.Store.FailStreakLimit <= 0 || j.FailStreak+1 < s.Store.FailStreakLimit || (j.RepeatLeft == 1 && !j.Watch) {
+	if o.Status != StatusError || s.Store.FailStreakLimit <= 0 || j.FailStreak+1 < s.Store.FailStreakLimit || (j.RepeatLeft == 1 && !j.Watch) {
 		return false
 	}
 	sch, err := parse(j.Schedule, s.Store.loc())
@@ -588,12 +596,12 @@ func (s *Scheduler) run(ctx context.Context, j Job, manual bool) (o RunOutcome) 
 	defer func() {
 		if r := recover(); r != nil {
 			s.log().Error("cron job panic", "job", j.ID, "panic", fmt.Sprint(r))
-			o = RunOutcome{Text: fmt.Sprintf("⚠ Cron job %s failed: internal error", j.Name), Send: true, Status: "error",
+			o = RunOutcome{Text: fmt.Sprintf("⚠ Cron job %s failed: internal error", j.Name), Send: true, Status: StatusError,
 				ErrKey: "internal error", Manual: manual}
 		}
 	}()
 	if s.Runner == nil {
-		return RunOutcome{Text: fmt.Sprintf("⚠ Cron job %s failed: no runner is set", j.Name), Send: true, Status: "error",
+		return RunOutcome{Text: fmt.Sprintf("⚠ Cron job %s failed: no runner is set", j.Name), Send: true, Status: StatusError,
 			ErrKey: "no runner", Manual: manual}
 	}
 	return s.Runner.Run(ctx, j, manual)

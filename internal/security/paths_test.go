@@ -159,8 +159,8 @@ func TestProtectedHomeIsLink(t *testing.T) {
 }
 
 func TestShellWriteToProtectedIsDangerous(t *testing.T) {
-	t.Cleanup(func() { AddProtectedPathPatterns(nil) })
-	AddProtectedPathPatterns(ProtectedPaths("/home/d/.tether", "/home/d"))
+	t.Cleanup(ResetPolicy)
+	UpdatePolicy(func(p *Policy) { p.ProtectedPaths = ProtectedPaths("/home/d/.tether", "/home/d") })
 	for _, c := range []string{
 		"echo x >> /home/d/.ssh/authorized_keys",
 		"tee /home/d/.tether/config.yaml < x",

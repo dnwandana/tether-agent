@@ -242,42 +242,43 @@ func TestChildEnvAndProvider(t *testing.T) {
 	cheap := &fakeProv{name: "cheap", model: "cheap-m", script: []step{toolCalls(tc("c1", "rec", `{}`)), text("ok")}}
 	rec := newNamed("rec", tools.SetFile)
 	a, parent := newAgent(t, prim, rec)
-	a.Providers["cheap"] = cheap
+	useProviders(t, a, map[string]provider.Provider{"primary": prim, "cheap": cheap})
 	a.Cfg.Agent.DelegationProvider = "cheap"
-	parentEnv := &tools.Env{DataDir: "/data", WorkDir: "/work", Values: map[string]any{"x": 1}}
+	parentEnv := &tools.Env{DataDir: "/data", WorkDir: "/work", Session: tools.NewSessionState(tools.TodoLimits{})}
 	r := a.RunChild(ctx, ChildSpec{Goal: "x", ParentSession: parent, ParentToolsets: all(), Name: "2/3", Depth: 0, ParentEnv: parentEnv})
 	if r.Status != "ok" || len(prim.requests) != 0 || len(cheap.requests) != 2 {
 		t.Fatalf("the delegation provider runs the child: %+v", r)
 	}
 	seen := rec.seen
-	if seen.Values[ChildNameKey] != "2/3" || seen.Values[ChildDepthKey] != 1 || seen.DataDir != "/data" || seen.WorkDir != "/work" {
+	if seen.ChildName != "2/3" || seen.Depth != 1 || seen.DataDir != "/data" || seen.WorkDir != "/work" {
 		t.Fatalf("%+v", seen)
 	}
-	if seen.Kind != "subagent" || seen.SessionID == parent.ID || seen.Values["x"] != nil {
-		t.Fatalf("the child has its own session and values: %+v", seen)
+	if seen.Kind != "subagent" || seen.SessionID == parent.ID || seen.Session == parentEnv.Session {
+		t.Fatalf("the child has its own session and state: %+v", seen)
 	}
 }
 
 func TestChildEnvKeepsRootKind(t *testing.T) {
 	cronEnv := &tools.Env{Kind: "cron"}
-	child := childEnv(cronEnv, &sessions.Session{ID: "c1", Kind: KindSubagent})
+	child := childEnv(cronEnv, &sessions.Session{ID: "c1", Kind: KindSubagent}, tools.TodoLimits{})
 	if child.Kind != KindSubagent || child.RootKind != "cron" {
 		t.Fatalf("%+v", child)
 	}
-	grand := childEnv(child, &sessions.Session{ID: "c2", Kind: KindSubagent})
+	grand := childEnv(child, &sessions.Session{ID: "c2", Kind: KindSubagent}, tools.TodoLimits{})
 	if grand.RootKind != "cron" {
 		t.Fatalf("a grandchild keeps the root kind: %+v", grand)
 	}
-	if top := childEnv(&tools.Env{Kind: "chat"}, &sessions.Session{ID: "c3", Kind: KindSubagent}); top.RootKind != "chat" {
+	if top := childEnv(&tools.Env{Kind: "chat"}, &sessions.Session{ID: "c3", Kind: KindSubagent}, tools.TodoLimits{}); top.RootKind != "chat" {
 		t.Fatalf("%+v", top)
 	}
-	if none := childEnv(nil, &sessions.Session{ID: "c4", Kind: KindSubagent}); none.RootKind != "" {
+	if none := childEnv(nil, &sessions.Session{ID: "c4", Kind: KindSubagent}, tools.TodoLimits{}); none.RootKind != "" {
 		t.Fatalf("%+v", none)
 	}
 }
 
-// resetGate is a tools.Approver that records the ResetSession calls.
+// resetGate is a tools.Gate that records the ResetSession calls.
 type resetGate struct {
+	tools.NopGate
 	mu    sync.Mutex
 	reset []string
 }
@@ -375,7 +376,7 @@ func TestChildOfMemberTurnIgnoresAlwaysRow(t *testing.T) {
 	gate := tools.GateApprover{Gate: g, Prompter: p}
 	child := &sessions.Session{ID: "c", Kind: "child"}
 
-	member := childEnv(&tools.Env{SessionID: "p", Gate: gate, Member: true}, child)
+	member := childEnv(&tools.Env{SessionID: "p", Gate: gate, Member: true}, child, tools.TodoLimits{})
 	if err := gate.CheckCommand(ctx, member, c); err == nil {
 		t.Fatal("the denied member child command ran")
 	}
@@ -383,14 +384,15 @@ func TestChildOfMemberTurnIgnoresAlwaysRow(t *testing.T) {
 		t.Fatalf("%+v", p.reqs)
 	}
 	// An owner parent: the row covers the child, and the prompter is not called.
-	owner := childEnv(&tools.Env{SessionID: "p", Gate: gate}, child)
+	owner := childEnv(&tools.Env{SessionID: "p", Gate: gate}, child, tools.TodoLimits{})
 	if err := gate.CheckCommand(ctx, owner, c); err != nil || len(p.reqs) != 1 {
 		t.Fatal(err, len(p.reqs))
 	}
 }
 
-// modeGate is a tools.Approver with a fixed /mode value. It records the scopes that it reads.
+// modeGate is a tools.Gate with a fixed /mode value. It records the scopes that it reads.
 type modeGate struct {
+	tools.NopGate
 	mode   string
 	mu     sync.Mutex
 	scopes []string
@@ -454,12 +456,34 @@ func TestChildWithNoScopeReadsNoMode(t *testing.T) {
 
 func TestChildEnvCopiesTheScopes(t *testing.T) {
 	parent := &tools.Env{ModeScope: "telegram:-100:7", LogScope: "telegram:-100:1"}
-	child := childEnv(parent, &sessions.Session{ID: "c1", Kind: KindSubagent})
+	child := childEnv(parent, &sessions.Session{ID: "c1", Kind: KindSubagent}, tools.TodoLimits{})
 	if child.ModeScope != "telegram:-100:7" || child.LogScope != "telegram:-100:1" {
 		t.Fatalf("%+v", child)
 	}
-	grand := childEnv(child, &sessions.Session{ID: "c2", Kind: KindSubagent})
+	grand := childEnv(child, &sessions.Session{ID: "c2", Kind: KindSubagent}, tools.TodoLimits{})
 	if grand.ModeScope != "telegram:-100:7" || grand.LogScope != "telegram:-100:1" {
 		t.Fatalf("a grandchild keeps the scopes: %+v", grand)
+	}
+}
+
+func TestReleaseApprovalsWithNoEnv(t *testing.T) {
+	releaseApprovals(nil)
+}
+
+func TestChildModeWithNoGateIsReadOnly(t *testing.T) {
+	got := (&Agent{}).childMode(context.Background(), &tools.Env{ModeScope: "telegram:1:"})
+	if got != security.ModeReadOnly {
+		t.Fatalf("childMode = %q, want %q", got, security.ModeReadOnly)
+	}
+}
+
+func TestChildEnvGetsItsOwnState(t *testing.T) {
+	parent := &tools.Env{Session: tools.NewSessionState(tools.TodoLimits{})}
+	env := childEnv(parent, &sessions.Session{ID: "c", Kind: KindSubagent}, tools.TodoLimits{MaxItems: 4})
+	if env.Session == nil || env.Session == parent.Session {
+		t.Fatal("the child needs its own session state")
+	}
+	if env.Depth != 0 {
+		t.Fatalf("Depth stays empty: %+v", env)
 	}
 }

@@ -50,8 +50,8 @@ func TestCheckGateCommand(t *testing.T) {
 }
 
 func TestGateCommandGlobOfStateDB(t *testing.T) {
-	t.Cleanup(func() { security.AddProtectedPathPatterns(nil) })
-	security.AddProtectedPathPatterns(security.ProtectedPaths("/home/d/.tether", "/home/d"))
+	t.Cleanup(security.ResetPolicy)
+	security.UpdatePolicy(func(p *security.Policy) { p.ProtectedPaths = security.ProtectedPaths("/home/d/.tether", "/home/d") })
 	want := GateCheck{Dangerous: true, Description: "use of the Tether Agent database",
 		Reason: "⚠️ This gate matches a dangerous pattern: use of the Tether Agent database. " +
 			"The gate runs before each judge call, with no approval prompt. Add it?"}
@@ -128,15 +128,23 @@ func TestAddGateWithWritesTheValues(t *testing.T) {
 }
 
 func TestGateCommandRaisedRuleIsRefused(t *testing.T) {
-	t.Cleanup(func() { security.SetHumanOnlyRules(nil) })
-	security.SetHumanOnlyRules([]string{"git_force_push"})
+	t.Cleanup(security.ResetPolicy)
+	security.UpdatePolicy(func(p *security.Policy) { p.HumanOnly = []string{"git_force_push"} })
 	want := GateCheck{Refused: true, Description: "git force push (rewrites remote history)",
 		Reason: "BLOCKED (human-only): git force push (rewrites remote history). This command cannot be a gate."}
 	if got := CheckGateCommand("git push --force origin main", true, false); got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
-	security.SetHumanOnlyRules(nil)
+	security.ResetPolicy()
 	if got := CheckGateCommand("git push --force origin main", true, false); !got.Dangerous || got.Refused {
 		t.Fatalf("without the raise, the rule needs only a confirm: %+v", got)
+	}
+}
+
+func TestCheckGateCommandFloorOrder(t *testing.T) {
+	got := CheckGateCommand("echo pw | sudo -S systemctl restart tether", true, false)
+	want := GateCheck{Refused: true, Reason: "sudo with a password on stdin cannot be a gate."}
+	if got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }

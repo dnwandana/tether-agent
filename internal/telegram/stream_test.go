@@ -1920,3 +1920,41 @@ func TestStaleFlushTimerCallbackKeepsTheNewTimer(t *testing.T) {
 		t.Fatal("stopTimer did not stop T2: pending", n)
 	}
 }
+
+func TestStripTryLogsStripCursor(t *testing.T) {
+	api := newFakeBot(t)
+	api.setReply(rejectMarkdown)
+	log, buf := captureLog(t)
+	err := stripTry(ctx, api.client(), 42, previewClean{msgID: 101, plain: "Hello", mdv2: "*Hello*"}, log)
+	if err != nil || api.edits() != 2 {
+		t.Fatal(err, api.methods())
+	}
+	var edits []apiCall
+	for _, c := range api.all() {
+		if c.Method == "editMessageText" {
+			edits = append(edits, c)
+		}
+	}
+	if edits[0].Body["text"] != "*Hello*" || edits[1].Body["text"] != "Hello" || edits[1].Body["parse_mode"] != nil {
+		t.Fatal(edits[0].Body, edits[1].Body)
+	}
+	lines := warnLines(buf)
+	if len(lines) != 1 {
+		t.Fatalf("want one Warn line, got %q", logLines(buf))
+	}
+	mustContain(t, lines[0], "op=strip_cursor", "chat=42")
+	if strings.Contains(lines[0], "thread=") {
+		t.Fatalf("want no thread field: %q", lines[0])
+	}
+}
+
+func TestStripTryNotModifiedOnMarkdown(t *testing.T) {
+	api := newFakeBot(t)
+	api.setReply(func(method string, body map[string]any) *APIError {
+		return &APIError{Code: 400, Description: "Bad Request: message is not modified"}
+	})
+	err := stripTry(ctx, api.client(), 42, previewClean{msgID: 101, plain: "Hello", mdv2: "*Hello*"}, nil)
+	if err != nil || api.edits() != 1 {
+		t.Fatal(err, api.methods())
+	}
+}

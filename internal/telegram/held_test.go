@@ -63,7 +63,14 @@ func heldChannel(t *testing.T) (*Channel, *fakeBot) {
 	api := newFakeBot(t)
 	ch := &Channel{C: api.client(), Cfg: config.TelegramConfig{AllowedUsers: []string{"5"}}, Held: &HeldOriginals{},
 		Out: &Sender{C: api.client()}}
+	linkTapHooks(ch)
 	return ch, api
+}
+
+// linkTapHooks links the button checks of a channel that a test builds without NewChannel,
+// as NewChannel does. handleUpdate reads the checks from UI.
+func linkTapHooks(ch *Channel) {
+	ch.UI = &Interactions{C: ch.C, Authorized: ch.callbackAuthorized, Owner: ch.callbackOwner}
 }
 
 func TestNoteMaskedAndPostTap(t *testing.T) {
@@ -104,22 +111,23 @@ func TestNoteMaskedAndPostTap(t *testing.T) {
 	}
 }
 
-// Run gives the channel a store for the originals, so a masked answer gets the owner note.
-func TestRunSetsHeldOriginals(t *testing.T) {
+// NewChannel gives the channel a store for the originals, so a masked answer gets the owner note.
+// Run keeps the store.
+func TestNewChannelSetsHeldOriginals(t *testing.T) {
 	api := newFakeBot(t)
-	ch := &Channel{C: api.client(), DB: openTestDB(t), Log: slog.New(slog.DiscardHandler)}
+	d := openTestDB(t)
+	ch := newTestChannel(t, ChannelDeps{C: api.client(), DB: d, Pair: &Pairing{DB: d},
+		UI: &Interactions{C: api.client()}, Log: slog.New(slog.DiscardHandler)})
+	if ch.Held == nil {
+		t.Fatal("NewChannel must set Held")
+	}
+	keep := ch.Held
 	c, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := ch.Run(c, nil); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	if ch.Held == nil {
-		t.Fatal("Run must set Held")
-	}
-	keep := &HeldOriginals{}
-	ch.Held = keep
-	_ = ch.Run(c, nil)
 	if ch.Held != keep {
-		t.Fatal("Run must keep a Held that is set")
+		t.Fatal("Run must keep Held")
 	}
 }

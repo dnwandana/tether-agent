@@ -51,7 +51,9 @@ func agentWith(t *testing.T, ts ...tools.Tool) *Agent {
 	return &Agent{Tools: reg, Cfg: &cfg, SpillDir: t.TempDir()}
 }
 
-func env() *tools.Env { return &tools.Env{Values: map[string]any{}} }
+func env() *tools.Env {
+	return &tools.Env{Session: tools.NewSessionState(tools.TodoLimits{})}
+}
 
 func vis(names ...string) map[string]bool {
 	out := map[string]bool{}
@@ -101,7 +103,7 @@ func (f todoFake) Run(_ context.Context, _ json.RawMessage, env *tools.Env) (str
 		return `{"todos":[]}`, nil
 	}
 	raw := []json.RawMessage{json.RawMessage(`{"id":"1","content":"Find the flaky test","status":"in_progress"}`)}
-	return `{"todos":[]}`, tools.TodoStoreFor(env.Values).Write(raw, false)
+	return `{"todos":[]}`, env.Session.Todo.Write(raw, false)
 }
 
 // todoRestoreFake restores a list from history inside the call and then writes, like the
@@ -109,7 +111,7 @@ func (f todoFake) Run(_ context.Context, _ json.RawMessage, env *tools.Env) (str
 type todoRestoreFake struct{ todoFake }
 
 func (todoRestoreFake) Run(_ context.Context, _ json.RawMessage, env *tools.Env) (string, error) {
-	store := tools.TodoStoreFor(env.Values)
+	store := env.Session.Todo
 	store.Restore([]tools.TodoItem{{ID: "1", Content: "Find the flaky test", Status: "pending"}}, 3)
 	raw := []json.RawMessage{json.RawMessage(`{"id":"1","content":"Find the flaky test","status":"in_progress"}`)}
 	return `{"todos":[]}`, store.Write(raw, false)

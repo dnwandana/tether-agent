@@ -31,14 +31,12 @@ type Deps struct {
 	// calls the provider each time.
 	Models *provider.ModelCache
 	Log    *slog.Logger
-	// NewEnv returns the tool context of a session on a channel. Its Values map must be the
+	// NewEnv returns the tool context of a session on a channel. Its Session state must be the
 	// same for a session across turns. Nil gives a context with the session ids only.
 	NewEnv func(sess *sessions.Session, channel string) *tools.Env
 	// NewTurnEnv is NewEnv with the user of the turn, so a prompt of the turn binds to that
 	// user. Nil uses NewEnv.
 	NewTurnEnv func(sess *sessions.Session, channel, userID string) *tools.Env
-	// ToolLine returns the progress line of a tool call. Nil uses defaultToolLine.
-	ToolLine func(tool, preview string) string
 	// BeforeNew runs before /new replaces the session of a key. It can be nil.
 	BeforeNew func(ctx context.Context, old *sessions.Session)
 	// AfterDelete runs after /delete removes a session, for example to free the state of
@@ -69,13 +67,16 @@ type Deps struct {
 	// OwnerOf gives the owner flag and the shared flag of a turn that has no sender, for
 	// example a resumed turn. The channel sets it. Nil gives owner, not shared.
 	OwnerOf func(sess *sessions.Session) (owner, shared bool)
+	// SecurityGate is the approval gate of the process. The goal gate commands log through it.
+	// Nil logs nothing.
+	SecurityGate *security.Gate
 	// ModeOf returns the /mode value of a scope. The app sets it to Gate.ModeOf. Nil gives
 	// guarded.
 	ModeOf func(ctx context.Context, scope string) string
 	// Doctor runs the shared in-process doctor at most once a minute. It returns the checks,
 	// the time of the run, and cached true when the result is the one of an earlier run.
-	// cmd/tether sets it in the gateway role. Nil makes /doctor reply that doctor is not
-	// available.
+	// The app sets it only in the gateway role. Nil makes /doctor reply at once that doctor
+	// is not available. A hook that returns no checks and a zero time gives the same reply.
 	Doctor func(ctx context.Context) (checks []DoctorCheck, at time.Time, cached bool)
 	// TurnAnswered runs after each turn that ends with a reply, after the reply goes out. The
 	// app sets it to end the probation of an update. Nil does nothing.
@@ -193,7 +194,7 @@ func (d *Deps) Turn(ctx context.Context, sess *sessions.Session, in TurnInput) (
 		t.Mode = d.ModeOf(ctx, scope)
 	}
 	if t.Mode == security.ModeReadOnly {
-		t.RemoveTools = append(t.RemoveTools, d.readOnlyHidden()...)
+		t.RemoveTools = append(t.RemoveTools, d.Agent.Tools.ReadOnlyHidden()...)
 	}
 	t.UserText = d.userText(ctx, sess, in)
 	// The progress lines of the delegate_task children go through the CLI sink. Its lock
@@ -222,18 +223,6 @@ func (d *Deps) Turn(ctx context.Context, sess *sessions.Session, in TurnInput) (
 		}
 	}
 	return res, err
-}
-
-// readOnlyHidden returns the tools that a read-only turn hides: the denied tools and each
-// MCP tool with a class other than read.
-func (d *Deps) readOnlyHidden() []string {
-	out := tools.ReadOnlyDenied()
-	for _, t := range d.Agent.Tools.All() {
-		if mc, ok := t.(tools.MCPClassed); ok && mc.MCPClass() != "read" {
-			out = append(out, t.Name())
-		}
-	}
-	return out
 }
 
 // userText returns the user text of the turn. A marked slash text that names a skill of
@@ -316,11 +305,14 @@ func (d *Deps) ownerOf(sess *sessions.Session) (owner, shared bool) {
 	return d.OwnerOf(sess)
 }
 
+// toolLine returns the progress line of a tool call. A nil Deps or a nil Cfg uses the
+// default preview limit.
 func (d *Deps) toolLine(tool, preview string) string {
-	if d != nil && d.ToolLine != nil {
-		return d.ToolLine(tool, preview)
+	limit := 0
+	if d != nil && d.Cfg != nil {
+		limit = d.Cfg.Agent.ToolPreviewChars
 	}
-	return defaultToolLine(tool, preview)
+	return tools.ToolLine("all", tool, preview, "", limit)
 }
 
 func (d *Deps) logger() *slog.Logger {
@@ -328,12 +320,4 @@ func (d *Deps) logger() *slog.Logger {
 		return d.Log
 	}
 	return slog.Default()
-}
-
-// defaultToolLine returns `🔧 tool: "preview"`, or `🔧 tool...` with no preview.
-func defaultToolLine(tool, preview string) string {
-	if preview == "" {
-		return "🔧 " + tool + "..."
-	}
-	return "🔧 " + tool + `: "` + preview + `"`
 }

@@ -188,10 +188,12 @@ func TestMatchReturnsHermesFirstRule(t *testing.T) {
 }
 
 func TestProtectedPathPatterns(t *testing.T) {
-	t.Cleanup(func() { AddProtectedPathPatterns(nil) })
+	t.Cleanup(ResetPolicy)
 	home := "/home/d"
 	data := filepath.Join(home, ".tether")
-	AddProtectedPathPatterns([]string{home + "/.ssh/", data + "/.env", data + "/state.db", data + "/skills/"})
+	UpdatePolicy(func(p *Policy) {
+		p.ProtectedPaths = []string{home + "/.ssh/", data + "/.env", data + "/state.db", data + "/skills/"}
+	})
 	for _, c := range []string{
 		"echo x >> /home/d/.ssh/authorized_keys",
 		"echo x > /home/d/.ssh",
@@ -225,7 +227,7 @@ func TestProtectedPathPatterns(t *testing.T) {
 		}
 	}
 	// A second call replaces the rules. It does not add to them.
-	AddProtectedPathPatterns([]string{"/srv/x/"})
+	UpdatePolicy(func(p *Policy) { p.ProtectedPaths = []string{"/srv/x/"} })
 	if _, ok := MatchDangerous("echo x >> /home/d/.ssh/authorized_keys"); ok {
 		t.Fatal("old rules must go")
 	}
@@ -237,8 +239,8 @@ func TestProtectedPathPatterns(t *testing.T) {
 func TestNewHomePathShellWritesAsk(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Cleanup(func() { AddProtectedPathPatterns(nil) })
-	AddProtectedPathPatterns(ProtectedPaths(filepath.Join(home, ".tether"), home))
+	t.Cleanup(ResetPolicy)
+	UpdatePolicy(func(p *Policy) { p.ProtectedPaths = ProtectedPaths(filepath.Join(home, ".tether"), home) })
 	for _, c := range []string{
 		"echo x >> ~/.bash_aliases",
 		"cp key ~/.aws/credentials",
@@ -636,9 +638,9 @@ func TestGatewaySelfPatterns(t *testing.T) {
 func TestStateDBRules(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Cleanup(func() { AddProtectedPathPatterns(nil) })
+	t.Cleanup(ResetPolicy)
 	data := filepath.Join(home, ".tether")
-	AddProtectedPathPatterns(ProtectedPaths(data, home))
+	UpdatePolicy(func(p *Policy) { p.ProtectedPaths = ProtectedPaths(data, home) })
 	db := filepath.Join(data, "state.db")
 	slug := strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(db), "_"), "_")
 	useID := "protected_path_use_" + slug
@@ -678,9 +680,9 @@ func TestStateDBRules(t *testing.T) {
 func TestProtectedQuoteAndGlobForms(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Cleanup(func() { AddProtectedPathPatterns(nil) })
+	t.Cleanup(ResetPolicy)
 	data := filepath.Join(home, ".tether")
-	AddProtectedPathPatterns(ProtectedPaths(data, home))
+	UpdatePolicy(func(p *Policy) { p.ProtectedPaths = ProtectedPaths(data, home) })
 	slug := strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(filepath.Join(data, "state.db")), "_"), "_")
 	useID := "protected_path_use_" + slug
 	for c, want := range map[string]string{
@@ -714,8 +716,8 @@ func TestProtectedQuoteAndGlobForms(t *testing.T) {
 }
 
 func TestProtectedPathMoreWriters(t *testing.T) {
-	t.Cleanup(func() { AddProtectedPathPatterns(nil) })
-	AddProtectedPathPatterns([]string{"/home/d/.tether/.env", "/home/d/.tether/config.yaml"})
+	t.Cleanup(ResetPolicy)
+	UpdatePolicy(func(p *Policy) { p.ProtectedPaths = []string{"/home/d/.tether/.env", "/home/d/.tether/config.yaml"} })
 	for _, path := range []string{"/home/d/.tether/.env", "/home/d/.tether/config.yaml"} {
 		for _, c := range []string{
 			"sqlite3 " + path + " .dump",
@@ -782,9 +784,9 @@ func TestProtectedPathMoreWriters(t *testing.T) {
 func TestProtectedInterpreterArmSkipsScriptFiles(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Cleanup(func() { AddProtectedPathPatterns(nil) })
+	t.Cleanup(ResetPolicy)
 	data := filepath.Join(home, ".tether")
-	AddProtectedPathPatterns(ProtectedPaths(data, home))
+	UpdatePolicy(func(p *Policy) { p.ProtectedPaths = ProtectedPaths(data, home) })
 	for _, c := range []string{
 		"python3 -c print(1)",
 		"python3 " + filepath.Join(data, "skills", "x", "scripts", "a.py"),
@@ -802,8 +804,8 @@ func TestProtectedInterpreterArmSkipsScriptFiles(t *testing.T) {
 }
 
 func TestProtectedRulesComeFirst(t *testing.T) {
-	t.Cleanup(func() { AddProtectedPathPatterns(nil) })
-	AddProtectedPathPatterns([]string{"/home/d/.tether/.env"})
+	t.Cleanup(ResetPolicy)
+	UpdatePolicy(func(p *Policy) { p.ProtectedPaths = []string{"/home/d/.tether/.env"} })
 	if p, ok := MatchDangerous("rm -rf build; cp evil /home/d/.tether/.env"); !ok || p.ID != "protected_path_write_home_d_tether_env" {
 		t.Fatal(p.ID, ok)
 	}
@@ -814,8 +816,8 @@ func TestProtectedRulesComeFirst(t *testing.T) {
 }
 
 func TestMatchAllDangerous(t *testing.T) {
-	t.Cleanup(func() { AddProtectedPathPatterns(nil) })
-	AddProtectedPathPatterns([]string{"/home/d/.ssh/", "/home/d/.tether/state.db"})
+	t.Cleanup(ResetPolicy)
+	UpdatePolicy(func(p *Policy) { p.ProtectedPaths = []string{"/home/d/.ssh/", "/home/d/.tether/state.db"} })
 	cmd := "rm -rf build; cp k /home/d/.ssh/id; sqlite3 /home/d/.tether/state.db x; cd /x && sqlite3 state.db .tables"
 	// The state.db rules come first, then the other protected rules, then
 	// TetherDangerousPatterns, then DangerousPatterns. The SQLite client rule

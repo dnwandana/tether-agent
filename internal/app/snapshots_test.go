@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,13 @@ import (
 )
 
 func noTurn() bool { return false }
+
+// failedAt returns the time of the last failed weekly copy of a.
+func (a *App) failedAt() time.Time {
+	a.snap.mu.Lock()
+	defer a.snap.mu.Unlock()
+	return a.snap.failedAt
+}
 
 // weeklyNames returns the names of the weekly copies of a.
 func weeklyNames(t *testing.T, a *App) []string {
@@ -81,8 +89,9 @@ func TestWeeklySnapshotWaitsForTurns(t *testing.T) {
 // A second copy does not start while one runs.
 func TestWeeklySnapshotOneAtATime(t *testing.T) {
 	a := gatewayApp(t, "", "")
-	snapshotBusy.Store(a.DataDir, struct{}{})
-	t.Cleanup(func() { snapshotBusy.Delete(a.DataDir) })
+	a.snap.mu.Lock()
+	a.snap.busy = true
+	a.snap.mu.Unlock()
 	if done := a.startWeeklySnapshot(ctx, time.Now(), noTurn); done != nil {
 		t.Fatal("a second copy must not start")
 	}
@@ -100,7 +109,10 @@ func TestSweepHeldStartsWeeklySnapshot(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	for {
-		if _, running := snapshotBusy.Load(a.DataDir); !running {
+		a.snap.mu.Lock()
+		running := a.snap.busy
+		a.snap.mu.Unlock()
+		if !running {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -113,7 +125,6 @@ func TestSweepHeldStartsWeeklySnapshot(t *testing.T) {
 // A failed copy starts no new try for 24 hours. A good copy after the wait clears the record.
 func TestWeeklySnapshotWaitsAfterAFailure(t *testing.T) {
 	a := gatewayApp(t, "", "")
-	t.Cleanup(func() { snapshotFailedAt.Delete(a.DataDir) })
 	now := time.Now()
 	// A folder at the name of the copy makes the copy fail.
 	blocked := filepath.Join(db.SnapshotsDir(a.DataDir), "weekly-"+now.Format("20060102")+".db")
@@ -121,7 +132,7 @@ func TestWeeklySnapshotWaitsAfterAFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitDone(t, a.startWeeklySnapshot(ctx, now, noTurn))
-	if _, failed := snapshotFailedAt.Load(a.DataDir); !failed {
+	if a.failedAt().IsZero() {
 		t.Fatal("the failure must be recorded")
 	}
 	for _, later := range []time.Duration{30 * time.Second, 23 * time.Hour} {
@@ -135,7 +146,30 @@ func TestWeeklySnapshotWaitsAfterAFailure(t *testing.T) {
 	if got := weeklyNames(t, a); !slices.Equal(got, []string{"weekly-" + day2.Format("20060102") + ".db"}) {
 		t.Fatal(got)
 	}
-	if _, failed := snapshotFailedAt.Load(a.DataDir); failed {
+	if !a.failedAt().IsZero() {
 		t.Fatal("a good copy must clear the failure")
+	}
+}
+
+// The gate refuses while a copy runs, after a failure for 24 hours, and while a turn runs. A
+// refused start changes no state.
+func TestWeeklyGate(t *testing.T) {
+	a := gatewayApp(t, "", "")
+	now := time.Now()
+	if !a.weeklyGate(now, func() bool { return false }) {
+		t.Fatal("no weekly copy exists, so the gate opens")
+	}
+	if a.weeklyGate(now, func() bool { return false }) {
+		t.Fatal("the gate is closed while a copy runs")
+	}
+	a.weeklyDone(now, errors.New("disk full"), false)
+	if a.weeklyGate(now.Add(23*time.Hour), func() bool { return false }) {
+		t.Fatal("no new copy for 24 hours after a failure")
+	}
+	if a.weeklyGate(now.Add(25*time.Hour), func() bool { return true }) {
+		t.Fatal("no copy while a turn runs")
+	}
+	if !a.weeklyGate(now.Add(25*time.Hour), func() bool { return false }) {
+		t.Fatal("the busy skip changed no state, so the next tick opens the gate")
 	}
 }

@@ -141,28 +141,30 @@ func maskDB(ctx context.Context, d *db.DB, known map[string]string) (cells int, 
 	}
 	r := namedRedactor(kept)
 
-	tx, err := d.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, fmt.Errorf("mask the DB copy: %w", err)
-	}
-	defer tx.Rollback()
-
 	tables := make([]string, 0, len(freeTextColumns))
 	for tbl := range freeTextColumns {
 		tables = append(tables, tbl)
 	}
 	slices.Sort(tables)
-	for _, tbl := range tables {
-		for _, col := range freeTextColumns[tbl] {
-			changed, err := maskColumn(ctx, tx, r, tbl, col, args)
-			if err != nil {
-				return 0, fmt.Errorf("mask %s.%s in the DB copy: %w", tbl, col, err)
+	var workErr error
+	txErr := d.InTx(ctx, func(tx *sql.Tx) error {
+		for _, tbl := range tables {
+			for _, col := range freeTextColumns[tbl] {
+				changed, err := maskColumn(ctx, tx, r, tbl, col, args)
+				if err != nil {
+					workErr = fmt.Errorf("mask %s.%s in the DB copy: %w", tbl, col, err)
+					return workErr
+				}
+				cells += changed
 			}
-			cells += changed
 		}
+		return nil
+	})
+	if workErr != nil {
+		return 0, workErr
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("mask the DB copy: %w", err)
+	if txErr != nil {
+		return 0, fmt.Errorf("mask the DB copy: %w", txErr)
 	}
 	if cells == 0 {
 		return 0, nil

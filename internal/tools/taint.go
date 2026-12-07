@@ -10,9 +10,6 @@ import (
 	"github.com/dnwandana/tether-agent/internal/security"
 )
 
-// outsideKey is the Env.Values key of the outside set of the run.
-const outsideKey = "outside"
-
 // maxOutsideHosts is the number of hosts that the set keeps.
 const maxOutsideHosts = 20
 
@@ -23,29 +20,21 @@ type OutsideFacts struct {
 	ToolCounts     map[string]int
 }
 
-// outsideSet is the set in Env.Values. valuesMu guards it.
+// outsideSet is the Outside field of TurnState. TurnState.mu guards it. The maps are made on
+// the first write.
 type outsideSet struct {
 	sources, hosts map[string]bool
 	counts         map[string]int
 }
 
-// setLocked returns the set of env. When create is true, it makes the set and the map.
-// The caller holds valuesMu.
-func setLocked(env *Env, create bool) *outsideSet {
-	if env == nil {
-		return nil
+// outsideInit makes the maps of the set when they do not exist. The caller holds t.mu.
+func (t *TurnState) outsideInit() *outsideSet {
+	s := &t.Outside
+	if s.sources == nil {
+		s.sources = map[string]bool{}
+		s.hosts = map[string]bool{}
+		s.counts = map[string]int{}
 	}
-	if s, ok := env.Values[outsideKey].(*outsideSet); ok {
-		return s
-	}
-	if !create {
-		return nil
-	}
-	if env.Values == nil {
-		env.Values = map[string]any{}
-	}
-	s := &outsideSet{sources: map[string]bool{}, hosts: map[string]bool{}, counts: map[string]int{}}
-	env.Values[outsideKey] = s
 	return s
 }
 
@@ -82,21 +71,23 @@ func MarkOutside(env *Env, source, host string) {
 	if env.ScriptOutside != nil {
 		env.ScriptOutside.Store(true)
 	}
-	valuesMu.Lock()
-	defer valuesMu.Unlock()
-	s := setLocked(env, true)
+	t := env.turn()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s := t.outsideInit()
 	s.sources[source] = true
 	s.addHost(host)
 }
 
 // Outside returns a copy of the outside facts of the run. A nil env gives the zero value.
 func Outside(env *Env) OutsideFacts {
-	valuesMu.Lock()
-	defer valuesMu.Unlock()
-	s := setLocked(env, false)
-	if s == nil {
+	if env == nil {
 		return OutsideFacts{}
 	}
+	t := env.turn()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s := &t.Outside
 	var f OutsideFacts
 	for k := range s.sources {
 		f.Sources = append(f.Sources, k)
@@ -113,24 +104,15 @@ func Outside(env *Env) OutsideFacts {
 	return f
 }
 
-// ResetOutside empties the outside set of the run.
-func ResetOutside(env *Env) {
-	if env == nil {
-		return
-	}
-	valuesMu.Lock()
-	defer valuesMu.Unlock()
-	delete(env.Values, outsideKey)
-}
-
 // AddOutside adds each source, host, and count of f to the outside set of the run.
 func AddOutside(env *Env, f OutsideFacts) {
 	if env == nil || (len(f.Sources) == 0 && len(f.Hosts) == 0 && len(f.ToolCounts) == 0) {
 		return
 	}
-	valuesMu.Lock()
-	defer valuesMu.Unlock()
-	s := setLocked(env, true)
+	t := env.turn()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s := t.outsideInit()
 	for _, k := range f.Sources {
 		if k != "" {
 			s.sources[k] = true
@@ -144,17 +126,21 @@ func AddOutside(env *Env, f OutsideFacts) {
 	}
 }
 
-// IsOutsideTool reports whether the tool returns text from outside the machine.
+// IsOutsideTool reports whether the tool returns text from outside the machine. The built-in
+// tools take the answer from the Outside field of their row. Each MCP tool is outside.
 func IsOutsideTool(name string) bool {
-	return name == "web_fetch" || name == "web_search" ||
-		strings.HasPrefix(name, "browser_") || strings.HasPrefix(name, "mcp_")
+	return builtinSpecs[name].Outside || strings.HasPrefix(name, MCPPrefix)
 }
 
 // countTool adds one to the call count of the tool.
 func countTool(env *Env, name string) {
-	valuesMu.Lock()
-	defer valuesMu.Unlock()
-	setLocked(env, true).counts[name]++
+	if env == nil {
+		return
+	}
+	t := env.turn()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.outsideInit().counts[name]++
 }
 
 // noteOutside marks the run after a call of an outside tool. A terminal call marks the run
@@ -187,8 +173,8 @@ func noteOutside(name string, t Tool, args json.RawMessage, env *Env, runErr err
 			}
 		}
 		MarkOutside(env, name, host)
-	case strings.HasPrefix(name, "mcp_"):
-		MarkOutside(env, name, strings.TrimPrefix(t.Toolset(), "mcp_"))
+	case strings.HasPrefix(name, MCPPrefix):
+		MarkOutside(env, name, strings.TrimPrefix(t.Toolset(), MCPPrefix))
 	case IsOutsideTool(name):
 		MarkOutside(env, name, "")
 	}

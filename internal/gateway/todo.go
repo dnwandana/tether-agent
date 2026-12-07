@@ -23,24 +23,22 @@ func cmdTodo(ctx context.Context, c *CommandCtx, _ string) error {
 	if err != nil {
 		return err
 	}
-	// A new map makes LoadTodos read the list from history only.
-	var values map[string]any
-	var lim tools.TodoLimits
+	// With no state from NewEnv, a new store makes LoadTodos read the list from
+	// history only.
+	var ts *tools.TodoStore
 	if c.Deps.NewEnv != nil {
-		if env := c.Deps.NewEnv(s, ""); env != nil {
-			values, lim = env.Values, env.Todo
+		if env := c.Deps.NewEnv(s, ""); env != nil && env.Session != nil {
+			ts = env.Session.Todo
 		}
 	}
-	if values == nil {
-		values = map[string]any{}
+	if ts == nil {
+		ts = tools.NewSessionState(tools.TodoLimits{}).Todo
 	}
-	// The restore uses the configured limits, not the defaults.
-	tools.TodoStoreWith(values, lim)
-	if _, err := tools.LoadTodos(ctx, c.store(), values, s.ID); err != nil {
+	if _, err := tools.LoadTodos(ctx, c.store(), ts, s.ID); err != nil {
 		return err
 	}
 	// One Items call gives the list and the revision of the same write.
-	items, revision, _ := tools.TodoStoreFor(values).Items()
+	items, revision, _ := ts.Items()
 	c.send(Reply{Text: todoReply(items, revision)})
 	return nil
 }

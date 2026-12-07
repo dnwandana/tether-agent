@@ -360,3 +360,26 @@ func TestMaskDBTwoValuesOneName(t *testing.T) {
 		t.Fatalf("%q", content)
 	}
 }
+
+func TestMaskDBKeepsTextsAndRollsBack(t *testing.T) {
+	d := maskOpenDB(t)
+	known := map[string]string{maskSecret: "OPENAI_API_KEY"}
+	done, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := maskDB(done, d, known); err == nil || err.Error() != "mask the DB copy: context canceled" {
+		t.Fatal(err)
+	}
+	maskInsertSession(t, d, "s1", "123456789")
+	maskInsertMessage(t, d, "s1", "key "+maskSecret, "")
+	maskExec(t, d, "INSERT INTO compactions(session_id, summary) VALUES('s1', ?)", "summary "+maskSecret)
+	maskExec(t, d, "CREATE TEMP TRIGGER stop_mask BEFORE UPDATE ON messages BEGIN SELECT RAISE(ABORT, 'stop'); END")
+	_, err := maskDB(context.Background(), d, known)
+	if err == nil || !strings.HasPrefix(err.Error(), "mask messages.") {
+		t.Fatal(err)
+	}
+	var summary string
+	d.QueryRow("SELECT summary FROM compactions").Scan(&summary)
+	if !strings.Contains(summary, maskSecret) {
+		t.Fatal("the mask of compactions must roll back:", summary)
+	}
+}

@@ -162,3 +162,13 @@ func TestDoctorCommandRefusesMember(t *testing.T) {
 		t.Fatalf("%+v ran=%v", r.replies, ran)
 	}
 }
+
+// A doctor hook that reports off gives the text "unavailable", as a nil hook does.
+func TestDoctorOffReplies(t *testing.T) {
+	c, got := doctorCtx(t, "telegram:dm:1", false, time.Now())
+	c.Deps.Doctor = func(context.Context) ([]DoctorCheck, time.Time, bool) { return nil, time.Time{}, false }
+	run(t, c, "/doctor")
+	if r := nextReply(t, got); r.Text != doctorUnavailable {
+		t.Fatalf("%q", r.Text)
+	}
+}

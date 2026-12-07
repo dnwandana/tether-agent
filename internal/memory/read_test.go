@@ -373,3 +373,11 @@ func TestLimit(t *testing.T) {
 		t.Fatal(s.Limit(TargetMemory), s.Limit(TargetUser), s.Limit("other"))
 	}
 }
+
+func TestReadCutsAtMaxChars(t *testing.T) {
+	s := open(t)
+	writeReadFile(t, s, "rpc.md", readFront+"QuickNode free plan\n§\nHelius RPC")
+	if got := mustRead(t, s, "rpc", 1, 10); got != "note rpc (" {
+		t.Fatalf("%q", got)
+	}
+}

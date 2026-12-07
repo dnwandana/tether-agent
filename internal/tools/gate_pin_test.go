@@ -9,13 +9,13 @@ import (
 	"github.com/dnwandana/tether-agent/internal/security"
 )
 
-var _ SecretPinner = GateApprover{}
+var _ Gate = GateApprover{}
 
 func TestGateApproverAskPinBuildsRequest(t *testing.T) {
 	p := &recPrompter{scope: security.ScopeOnce}
 	g := GateApprover{Gate: &security.Gate{Mode: "manual"}, Prompter: p}
 	env := &Env{SessionID: "s1", SessionKey: "telegram:42", Kind: "subagent", RootKind: "chat",
-		ModeScope: "telegram:42:0", Values: map[string]any{"child_name": "2/5"}}
+		ModeScope: "telegram:42:0", ChildName: "2/5"}
 	r := PinRequest{Name: "PYPI_TOKEN", Path: "/home/user/.local/bin/twine", SHA256: "3f2a91c0",
 		Command: "twine upload dist/*", Handles: []string{"TMP_SECRET_1"}, Sources: []string{"web_fetch"}}
 	ok, err := g.AskPin(context.Background(), env, r)

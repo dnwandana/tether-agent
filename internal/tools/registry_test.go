@@ -51,7 +51,7 @@ func (f fakeTool) Run(_ context.Context, _ json.RawMessage, _ *Env) (string, err
 // newEnv returns an Env for one test session.
 func newEnv(t *testing.T) *Env {
 	t.Helper()
-	return &Env{WorkDir: t.TempDir(), Log: slog.Default(), Values: map[string]any{}}
+	return &Env{WorkDir: t.TempDir(), Log: slog.Default()}
 }
 
 // dispatch registers tool in a new registry and calls it through Dispatch.
@@ -204,7 +204,7 @@ type fakeCheckpointer struct {
 	panics bool
 }
 
-func (f *fakeCheckpointer) Before(_ context.Context, env *Env, tool string, args json.RawMessage) {
+func (f *fakeCheckpointer) Before(_ context.Context, env *Env, tool string, args json.RawMessage, _ []string) {
 	f.mu.Lock()
 	f.calls = append(f.calls, env.CheckpointTurn+" "+tool+" "+string(args))
 	f.mu.Unlock()
@@ -546,7 +546,7 @@ func TestDispatchMarksOutsideResults(t *testing.T) {
 		{"tool error", fakeTool{name: "web_fetch", err: toolErr("not a valid http or https URL")}, nil, false, true},
 		{"blocked", fakeTool{name: "mcp_gh_send", err: &security.BlockedError{Reason: "BLOCKED by user"}}, nil, false, true},
 		{"terminal", fakeTool{name: "terminal", out: long}, nil, false, false},
-		{"script call", fakeTool{name: "web_fetch", out: long}, &Env{ScriptCall: true, Values: map[string]any{}}, false, false},
+		{"script call", fakeTool{name: "web_fetch", out: long}, &Env{ScriptCall: true}, false, false},
 	} {
 		env := tc.env
 		if env == nil {

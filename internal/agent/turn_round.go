@@ -63,7 +63,7 @@ func (a *Agent) roundRequest(ctx context.Context, run *turnRun, round int, summa
 	if did && t.System == "" {
 		// The compaction count is part of the prompt key, so the prompt is rebuilt.
 		run.system, _ = a.turnSystem(ctx, t, run.channel)
-		if t.review == nil && !noReviews(t.Session.Kind) {
+		if run.policy.rememberShape {
 			a.Reviews.remember(t.Session.ID, run.system, run.schemas, run.env, t.Notify, t.Card, t.Mode)
 		}
 	}
@@ -98,7 +98,7 @@ func (a *Agent) summaryPass(ctx context.Context, run *turnRun, req provider.Requ
 	out, usage, cerr := a.callSummary(ctx, run.prov, req, run.sink, run.live)
 	addUsage(&res.Usage, usage, false)
 	out.Usage = usage
-	meta := a.meta(run.prov, out)
+	meta := a.Meta(run.prov, out)
 	// Each row of the summary pass ends a turn that used all its tool rounds.
 	meta.FinishReason = sessions.FinishRoundLimit
 	switch {
@@ -144,7 +144,7 @@ func (a *Agent) modelRound(ctx context.Context, run *turnRun, round int, req pro
 	res, ts, dbCtx := run.res, run.ts, run.dbCtx
 	out, cerr := a.callModel(ctx, run.prov, req, run.sink, run.live)
 	addUsage(&res.Usage, out.Usage, round == 1)
-	meta := a.meta(run.prov, out)
+	meta := a.Meta(run.prov, out)
 	if cerr != nil {
 		// A tool call of a failed stream has no result, so only the text is saved.
 		if out.Text != "" {

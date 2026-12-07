@@ -147,19 +147,16 @@ func (ch *Channel) ownerPrivateChats(ctx context.Context) []int64 {
 }
 
 // signInCallback handles an "si:" tap. It returns false for other data.
-func (ch *Channel) signInCallback(ctx context.Context, cq CallbackQuery) bool {
+func (ch *Channel) signInCallback(ctx context.Context, t *tap) bool {
+	cq := t.cq
 	kind, id, arg, ok := parseCallback(cq.Data)
 	if !ok || kind != signInPrefix {
 		return false
 	}
-	answerCB := func(text string) {
-		if err := ch.C.AnswerCallbackQuery(ctx, cq.ID, text, false); err != nil {
-			ch.logger().Debug("telegram: cannot answer the button press", "err", err.Error())
-		}
-	}
-	// Only the owner in the own private chat can answer.
+	answerCB := t.answer
+	// Only the owner in the own private chat can answer. allow_all_users and "*" do not count.
 	if cq.Message == nil || cq.Message.Chat.ID != cq.From.ID || !ch.IsOwnerPrivateChat(ctx, cq.Message.Chat.ID) {
-		ch.logger().Warn("telegram: a sign-in card tap from outside a private owner chat was refused", "user", cq.From.ID)
+		t.log.Warn("telegram: a sign-in card tap from outside a private owner chat was refused", "user", cq.From.ID)
 		answerCB(notAuthorized)
 		return true
 	}

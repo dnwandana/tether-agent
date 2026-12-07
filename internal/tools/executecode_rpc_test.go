@@ -279,11 +279,11 @@ var codeTier0 = []string{"memory", "todo_list", "skill_manage", "clarify", "requ
 
 func TestCallableTierLists(t *testing.T) {
 	wantCore := []string{"web_search", "web_fetch", "read_file", "write_file", "patch", "terminal", "session_search", "skills_list", "skill_view"}
-	if !slices.Equal(CoreCallableTools, wantCore) {
-		t.Fatal(CoreCallableTools)
+	if !slices.Equal(coreCallableOrder, wantCore) {
+		t.Fatal(coreCallableOrder)
 	}
-	if !slices.Equal(AllCallableTools, []string{"view_image"}) {
-		t.Fatal(AllCallableTools)
+	if !slices.Equal(allCallableOrder, []string{"view_image"}) {
+		t.Fatal(allCallableOrder)
 	}
 	if CallableCore != "core" || CallableAll != "all" {
 		t.Fatal(CallableCore, CallableAll)
@@ -293,14 +293,14 @@ func TestCallableTierLists(t *testing.T) {
 func TestCodeCallablePolicy(t *testing.T) {
 	keys := func(m map[string]bool) []string { return slices.Sorted(maps.Keys(m)) }
 	sorted := func(s ...string) []string { return slices.Sorted(slices.Values(s)) }
-	every := vis(slices.Concat(CoreCallableTools, codeTier0, []string{"view_image", "mcp_gh_issues", "mcp_dex-screener_pairs"})...)
+	every := vis(slices.Concat(coreCallableOrder, codeTier0, []string{"view_image", "mcp_gh_issues", "mcp_dex-screener_pairs"})...)
 
 	for _, mode := range []string{CallableCore, "", "unknown"} {
-		if got := keys(CodeCallable(mode, every)); !slices.Equal(got, sorted(CoreCallableTools...)) {
+		if got := keys(CodeCallable(mode, every)); !slices.Equal(got, sorted(coreCallableOrder...)) {
 			t.Fatalf("%q: %v", mode, got)
 		}
 	}
-	wantAll := sorted(slices.Concat(CoreCallableTools, []string{"view_image", "mcp_gh_issues", "mcp_dex-screener_pairs"})...)
+	wantAll := sorted(slices.Concat(coreCallableOrder, []string{"view_image", "mcp_gh_issues", "mcp_dex-screener_pairs"})...)
 	if got := keys(CodeCallable(CallableAll, every)); !slices.Equal(got, wantAll) {
 		t.Fatal(got)
 	}
@@ -454,7 +454,7 @@ func TestRPCParallelSafeCallsUseTheSlots(t *testing.T) {
 			var active, peak atomic.Int32
 			entered, hold := make(chan struct{}, 8), make(chan struct{})
 			tool := peakTool{name: "web_fetch", safe: true, active: &active, peak: &peak, entered: entered, hold: hold}
-			s := &RPCServer{Reg: regWith(tool), Env: &Env{Values: map[string]any{}}, Visible: vis("web_fetch"),
+			s := &RPCServer{Reg: regWith(tool), Env: &Env{}, Visible: vis("web_fetch"),
 				MaxCalls: 50, Concurrency: int(c.conc)}
 			sock := listenRPC(t, s)
 			var out []<-chan rpcResp
@@ -479,7 +479,7 @@ func TestRPCUnsafeCallRunsAlone(t *testing.T) {
 	var active, safePeak, unsafePeak atomic.Int32
 	safe := peakTool{name: "web_fetch", safe: true, active: &active, peak: &safePeak}
 	unsafe := peakTool{name: "write_file", active: &active, peak: &unsafePeak}
-	s := &RPCServer{Reg: regWith(safe, unsafe), Env: &Env{Values: map[string]any{}},
+	s := &RPCServer{Reg: regWith(safe, unsafe), Env: &Env{},
 		Visible: vis("web_fetch", "write_file"), MaxCalls: 50, Concurrency: 4}
 	sock := listenRPC(t, s)
 	var out []<-chan rpcResp
@@ -498,7 +498,7 @@ func TestRPCUnsafeCallRunsAlone(t *testing.T) {
 }
 
 func TestRPCLimitWith200Threads(t *testing.T) {
-	s := &RPCServer{Reg: regWith(echoAs("web_fetch")), Env: &Env{Values: map[string]any{}}, Visible: vis("web_fetch"), MaxCalls: 50}
+	s := &RPCServer{Reg: regWith(echoAs("web_fetch")), Env: &Env{}, Visible: vis("web_fetch"), MaxCalls: 50}
 	sock := listenRPC(t, s)
 	var out []<-chan rpcResp
 	for range 200 {
@@ -521,7 +521,7 @@ func TestRPCLimitWith200Threads(t *testing.T) {
 }
 
 func TestRPCRefusedNameDoesNotCount(t *testing.T) {
-	s := &RPCServer{Reg: regWith(echoAs("web_fetch"), echoAs("memory")), Env: &Env{Values: map[string]any{}},
+	s := &RPCServer{Reg: regWith(echoAs("web_fetch"), echoAs("memory")), Env: &Env{},
 		Visible: vis("web_fetch", "memory"), MaxCalls: 2}
 	sock := listenRPC(t, s)
 	c, r := rpcConn(t, sock)
@@ -549,7 +549,7 @@ func TestRPCStopWhileWriterWaitsForTheLock(t *testing.T) {
 	writer := peakTool{name: "write_file", active: &active, peak: &peak, ran: &wrote, path: path}
 	cctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	s := &RPCServer{Reg: regWith(reader, writer), Env: &Env{Values: map[string]any{}},
+	s := &RPCServer{Reg: regWith(reader, writer), Env: &Env{},
 		Visible: vis("web_fetch", "write_file"), MaxCalls: 50, Concurrency: 4, Ctx: cctx}
 	sock := listenRPC(t, s)
 	first := rpcGo(t, sock, `{"id":1,"tool":"web_fetch","args":{}}`)
@@ -581,7 +581,7 @@ func TestRPCStopWhileWriterWaitsForTheLock(t *testing.T) {
 
 func TestRPCCutsALargeResponse(t *testing.T) {
 	big := strings.Repeat("a", rpcMaxLine+10)
-	s := &RPCServer{Reg: regWith(fakeTool{name: "web_fetch", out: big}), Env: &Env{Values: map[string]any{}},
+	s := &RPCServer{Reg: regWith(fakeTool{name: "web_fetch", out: big}), Env: &Env{},
 		Visible: vis("web_fetch"), MaxCalls: 50}
 	resp := rpc(t, listenRPC(t, s), `{"id":1,"tool":"web_fetch","args":{}}`)
 	note := "\n[the tool result was cut at 4194304 bytes]"

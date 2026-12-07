@@ -71,7 +71,7 @@ type HeldCardInfo struct {
 type RunOutcome struct {
 	Text      string
 	Send      bool
-	Status    string // "ok" | "error" (Runner); "stopped" (scheduler)
+	Status    RunStatus // StatusOK | StatusError (Runner); StatusStopped (scheduler)
 	SessionID string
 	// Silent is true when the agent answered with a silence marker. Send is then false.
 	Silent bool
@@ -114,14 +114,15 @@ type Deliverer struct {
 	// disable_notification).
 	Send func(ctx context.Context, to Target, text string, files []string, noSound bool) error
 	// Home returns the Telegram home channel. With forCron, the thread is cron_thread when
-	// it is set. The bool is false when no home channel is set.
+	// it is set. The bool is false when no home channel is set. It returns a Target with
+	// Source set.
 	Home func(ctx context.Context, forCron bool) (Target, bool)
 	// Redact removes secrets from the text before it goes out. Nil sends the text as it is.
 	Redact func(string) string
 	// Log gets the delivery failures. Nil means slog.Default().
 	Log *slog.Logger
-	// IsPrivate tells whether t is a private chat of the owner. Nil means that every target is
-	// private, so only Redact runs.
+	// IsPrivate tells whether t is a private chat of the owner. Required. NewDeliverer refuses
+	// a nil value.
 	IsPrivate func(ctx context.Context, t Target) bool
 	// Scan finds sensitive data in the raw text of a delivery to a target that is not private.
 	// It returns the masked text and the findings. The handle values are in handles. Nil finds nothing.
@@ -139,8 +140,43 @@ type Deliverer struct {
 	// Held keeps the held texts and the originals. Nil means that a hold is a block.
 	Held *HeldStore
 	// OwnerHome returns the owner's private chat. The alerts of a draft-only job go there. Nil
-	// means no owner chat.
+	// means no owner chat. It returns a Target with Source set.
 	OwnerHome func(ctx context.Context) (Target, bool)
+}
+
+// ErrIsPrivateRequired is the error of NewStore and NewDeliverer when IsPrivate is nil.
+var ErrIsPrivateRequired = errors.New("cron: IsPrivate is required")
+
+// NeverPrivate is the IsPrivate of a store or a deliverer that sends nothing, for example the
+// skills commands of the CLI.
+func NeverPrivate(ctx context.Context, t Target) bool { return false }
+
+// DeliverDeps holds the fields of a Deliverer. The fields have the meaning that they have in
+// Deliverer. IsPrivate is required.
+type DeliverDeps struct {
+	Send        func(ctx context.Context, to Target, text string, files []string, noSound bool) error
+	Home        func(ctx context.Context, forCron bool) (Target, bool)
+	Redact      func(string) string
+	Log         *slog.Logger
+	IsPrivate   func(ctx context.Context, t Target) bool
+	Scan        func(text string, handles []string) (masked string, findings []security.Finding)
+	Guard       security.SendGuarder
+	Hold        func(ctx context.Context, h HeldSend, card HeldCardInfo) error
+	Note        func(ctx context.Context, n Note) error
+	TargetInfo  func(ctx context.Context, t Target) TargetInfo
+	LogDecision func(ctx context.Context, j Job, decision, reason string)
+	Held        *HeldStore
+	OwnerHome   func(ctx context.Context) (Target, bool)
+}
+
+// NewDeliverer builds a Deliverer from d. It returns ErrIsPrivateRequired when d.IsPrivate is nil.
+func NewDeliverer(d DeliverDeps) (*Deliverer, error) {
+	if d.IsPrivate == nil {
+		return nil, ErrIsPrivateRequired
+	}
+	return &Deliverer{Send: d.Send, Home: d.Home, Redact: d.Redact, Log: d.Log, IsPrivate: d.IsPrivate,
+		Scan: d.Scan, Guard: d.Guard, Hold: d.Hold, Note: d.Note, TargetInfo: d.TargetInfo,
+		LogDecision: d.LogDecision, Held: d.Held, OwnerHome: d.OwnerHome}, nil
 }
 
 // resolveTarget returns the target for the job j. An empty deliver value or
@@ -157,9 +193,6 @@ func resolveTarget(ctx context.Context, j Job, home func(context.Context, bool) 
 		}
 		if home != nil {
 			if t, ok := home(ctx, true); ok && t.ChatID != "" {
-				if t.Source == "" {
-					t.Source = "telegram"
-				}
 				return t, false, nil
 			}
 		}
@@ -168,9 +201,8 @@ func resolveTarget(ctx context.Context, j Job, home func(context.Context, bool) 
 		if err := validateDeliver(d); err != nil {
 			return Target{}, false, err
 		}
-		rest := strings.TrimPrefix(d, "telegram:")
-		chat, thread, _ := strings.Cut(rest, ":")
-		return Target{Source: "telegram", ChatID: chat, ThreadID: thread}, false, nil
+		t, _ := ParseDeliver(d)
+		return t, false, nil
 	}
 }
 
@@ -227,15 +259,12 @@ func (d *Deliverer) Deliver(ctx context.Context, j Job, o RunOutcome) (delivery 
 			}
 			return DeliveryLocal, nil
 		}
-		if h.Source == "" {
-			h.Source = "telegram"
-		}
 		t = h
 	}
 	if d.Send == nil {
 		return DeliveryFailed, fmt.Errorf("cron: deliver job %s: no send function is set", j.ID)
 	}
-	if d.IsPrivate == nil || d.IsPrivate(ctx, t) {
+	if d.IsPrivate(ctx, t) {
 		return d.send(ctx, j, t, d.redact(withLines(o.Text, o.RecoveredLine, o.CostLine)), o.NoSound)
 	}
 	// Scan reads the raw text. Redact first would leave 10 characters of a token, and the scan would miss it.
@@ -269,10 +298,10 @@ func (d *Deliverer) Deliver(ctx context.Context, j Job, o RunOutcome) (delivery 
 // deliverDraftOnly applies the delivery rule of a draft-only job. done is false when the
 // target is private and the normal flow goes on.
 func (d *Deliverer) deliverDraftOnly(ctx context.Context, j Job, o RunOutcome, t Target, local bool) (delivery string, done bool, err error) {
-	if !local && d.IsPrivate != nil && d.IsPrivate(ctx, t) {
+	if !local && d.IsPrivate(ctx, t) {
 		return "", false, nil
 	}
-	if o.Status == "error" || o.Pause {
+	if o.Status == StatusError || o.Pause {
 		// An alert goes to the private chat of the owner, never to a group.
 		if local && !o.Pause {
 			return DeliveryLocal, true, nil
@@ -287,9 +316,6 @@ func (d *Deliverer) deliverDraftOnly(ctx context.Context, j Job, o RunOutcome, t
 				return DeliveryLocal, true, nil
 			}
 			return DeliveryFailed, true, fmt.Errorf("cron: deliver job %s: no private chat of the owner for the alert of a draft-only job", j.ID)
-		}
-		if home.Source == "" {
-			home.Source = "telegram"
 		}
 		delivery, err = d.send(ctx, j, home, d.redact(o.Text), o.NoSound)
 		return delivery, true, err
@@ -306,7 +332,7 @@ func (d *Deliverer) deliverDraftOnly(ctx context.Context, j Job, o RunOutcome, t
 // guarded tells whether the guard checks o. A failure alert and a pause alert are fixed texts.
 func (d *Deliverer) guarded(o RunOutcome) bool {
 	return d.Guard != nil && len(o.Sources) > 0 && !o.Pause &&
-		(o.Status == "ok" || strings.Contains(o.Text, partialAnswerMark))
+		(o.Status == StatusOK || strings.Contains(o.Text, partialAnswerMark))
 }
 
 func (d *Deliverer) redact(s string) string {
@@ -336,8 +362,22 @@ func (d *Deliverer) logDecision(ctx context.Context, j Job, decision, reason str
 	}
 }
 
-// targetKey returns "source:chat[:thread]" for t.
-func targetKey(t Target) string {
+// ParseDeliver returns the Telegram target of a deliver value. ok is false for origin, local,
+// an empty value, and a value that is not telegram:<chat>[:<thread>].
+func ParseDeliver(d string) (Target, bool) {
+	rest, ok := strings.CutPrefix(d, "telegram:")
+	if !ok {
+		return Target{}, false
+	}
+	chat, thread, hasThread := strings.Cut(rest, ":")
+	if chat == "" || (hasThread && thread == "") {
+		return Target{}, false
+	}
+	return Target{Source: "telegram", ChatID: chat, ThreadID: thread}, true
+}
+
+// String returns source:chat[:thread]. A held_sends row stores it.
+func (t Target) String() string {
 	k := t.Source + ":" + t.ChatID
 	if t.ThreadID != "" {
 		k += ":" + t.ThreadID
@@ -355,7 +395,7 @@ func (d *Deliverer) hold(ctx context.Context, j Job, o RunOutcome, t Target, inf
 	if err != nil {
 		return DeliveryFailed, fmt.Errorf("cron: deliver job %s: model_guard held the delivery, and the owner card failed: %w", j.ID, err)
 	}
-	h := HeldSend{ID: id, Kind: "hold", JobID: j.ID, RunID: o.RunID, Target: targetKey(t), TargetTitle: info.Title,
+	h := HeldSend{ID: id, Kind: "hold", JobID: j.ID, RunID: o.RunID, Target: t.String(), TargetTitle: info.Title,
 		Text: d.redact(o.Text), Reason: reason, Sources: o.Sources, CreatedAt: time.Now()}
 	if err := d.Held.Insert(ctx, h); err != nil {
 		return DeliveryFailed, fmt.Errorf("cron: deliver job %s: model_guard held the delivery, and the owner card failed: %w", j.ID, err)
@@ -380,7 +420,7 @@ func (d *Deliverer) noteOriginal(ctx context.Context, j Job, o RunOutcome, t Tar
 	if d.Held != nil {
 		id, err := newHeldID()
 		if err == nil {
-			err = d.Held.Insert(ctx, HeldSend{ID: id, Kind: "original", JobID: j.ID, RunID: o.RunID, Target: targetKey(t),
+			err = d.Held.Insert(ctx, HeldSend{ID: id, Kind: "original", JobID: j.ID, RunID: o.RunID, Target: t.String(),
 				TargetTitle: info.Title, Text: original, Sources: o.Sources, CreatedAt: time.Now()})
 		}
 		if err != nil {
@@ -443,9 +483,6 @@ func (d *Deliverer) sendLine(ctx context.Context, j Job, o RunOutcome) {
 	if !ok || t.ChatID == "" {
 		d.log().Warn("cron recovered line has no target", "job", j.ID, "name", j.Name)
 		return
-	}
-	if t.Source == "" {
-		t.Source = "telegram"
 	}
 	if err := d.Send(ctx, t, o.RecoveredLine, nil, o.NoSound); err != nil {
 		d.log().Error("cron recovered line failed", "job", j.ID, "name", j.Name, "err", err)

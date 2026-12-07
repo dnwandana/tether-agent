@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 // apiCall is one request that fakeBot received.
@@ -338,7 +340,7 @@ func fillBubble(t *testing.T, s *Status) {
 			sep = 1
 		}
 		// base is the line length with no preview characters.
-		base := UTF16Len(ToolLine("all", tool, "x", "{}")) - 1
+		base := UTF16Len(tools.ToolLine("all", tool, "x", "{}", 0)) - 1
 		k := target - total - sep - base
 		if k < 1 {
 			break
@@ -364,7 +366,7 @@ func TestGroupUpdateSplitsBubble(t *testing.T) {
 	if api.count("sendMessage") != 2 {
 		t.Fatal(api.methods())
 	}
-	t0 := ToolLine("all", "t0", full, "{}")
+	t0 := tools.ToolLine("all", "t0", full, "{}", 0)
 	edits := api.textsOf("editMessageText")
 	if len(edits) == 0 {
 		t.Fatal("the first bubble must get its pending lines:", api.methods())
@@ -644,31 +646,11 @@ func TestNotModifiedIsSuccess(t *testing.T) {
 }
 
 func TestPreviewCut40(t *testing.T) {
-	line := ToolLine("all", "terminal", strings.Repeat("é", 100), "{}")
+	line := tools.ToolLine("all", "terminal", strings.Repeat("é", 100), "{}", 0)
 	start := strings.Index(line, `"`)
 	preview := strings.Trim(line[start:], `"`)
 	if utf8.RuneCountInString(preview) != 40 || !strings.HasSuffix(preview, "...") {
 		t.Fatal(line)
-	}
-	if got := ToolLine("all", "terminal", "ls -la", "{}"); got != `💻 terminal: "ls -la"` {
-		t.Fatal(got)
-	}
-	if got := ToolLine("all", "unknown_tool", "", "{}"); got != "🔧 unknown_tool..." {
-		t.Fatal(got)
-	}
-	if got := ToolLine("all", "terminal", "a\nb", "{}"); strings.Contains(got, "\n") {
-		t.Fatal("preview must be one line:", got)
-	}
-}
-
-func TestToolLineVerbose(t *testing.T) {
-	got := ToolLine("verbose", "read_file", "a.txt", `{"path":"a.txt","limit":5}`)
-	if got != "📖 read_file(path, limit)\n{\"path\":\"a.txt\",\"limit\":5}" {
-		t.Fatal(got)
-	}
-	// Empty arguments fall back to the short form, like Hermes.
-	if got := ToolLine("verbose", "read_file", "a.txt", "{}"); got != `📖 read_file: "a.txt"` {
-		t.Fatal(got)
 	}
 }
 
@@ -806,7 +788,7 @@ func TestNoEditSplitSendsCallLine(t *testing.T) {
 	full := strings.Repeat("p", previewMax)
 	s.Add(ctx, Source{}, "t0", full, "{}")
 	sends := api.textsOf("sendMessage")
-	if t0 := ToolLine("all", "t0", full, "{}"); len(sends) != 2 || sends[1] != t0 {
+	if t0 := tools.ToolLine("all", "t0", full, "{}", 0); len(sends) != 2 || sends[1] != t0 {
 		t.Fatalf("the line of the call must go out alone, once: %q", sends[1:])
 	}
 }
@@ -973,7 +955,7 @@ func TestSplitFloodEditRetries(t *testing.T) {
 		t.Fatal("the closed bubble must get all its lines:", api.methods())
 	}
 	if sends := api.textsOf("sendMessage"); len(sends) != 2 ||
-		sends[1] != ToolLine("all", "t0", strings.Repeat("p", previewMax), "{}") {
+		sends[1] != tools.ToolLine("all", "t0", strings.Repeat("p", previewMax), "{}", 0) {
 		t.Fatal("the new bubble must go out after the flood wait:", sends)
 	}
 }
@@ -1097,24 +1079,6 @@ func TestCleanupSendsNoEditToTheDeletedBubble(t *testing.T) {
 func fireTimerAfter(s *Status, clk *fakeClock) bool {
 	clk.Advance(2 * time.Second)
 	return fireTimer(s)
-}
-
-func TestToolLineWithinLimit(t *testing.T) {
-	line := ToolLineWithin("all", "terminal", strings.Repeat("é", 100), "{}", 10)
-	start := strings.Index(line, `"`)
-	preview := strings.Trim(line[start:], `"`)
-	if utf8.RuneCountInString(preview) != 10 || !strings.HasSuffix(preview, "...") {
-		t.Fatal(line)
-	}
-	for _, limit := range []int{0, -1} {
-		if ToolLineWithin("all", "terminal", strings.Repeat("é", 100), "{}", limit) != ToolLine("all", "terminal", strings.Repeat("é", 100), "{}") {
-			t.Fatal("a limit of 0 or less keeps 40 characters")
-		}
-	}
-	// The verbose form shows the full arguments, so the limit does not apply.
-	if got := ToolLineWithin("verbose", "read_file", "a.txt", `{"path":"a.txt"}`, 4); got != "📖 read_file(path)\n{\"path\":\"a.txt\"}" {
-		t.Fatal(got)
-	}
 }
 
 func TestStatusPreviewChars(t *testing.T) {

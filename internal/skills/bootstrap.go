@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/dnwandana/tether-agent/internal/fsutil"
 )
 
 // bootstrapFS holds the bootstrap skills, one folder per skill.
@@ -64,6 +66,11 @@ func Reset(dir, name string) error {
 		return fmt.Errorf("%q is not a bootstrap skill; the bootstrap skills are %s",
 			name, strings.Join(BootstrapNames(), ", "))
 	}
+	unlock, err := LockSkills(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return writeBootstrap(dir, name, true)
 }
 
@@ -112,27 +119,7 @@ func writeBootstrap(dir, name string, overwrite bool) error {
 // writeFileAtomic writes data to a temp file in the same folder and renames
 // it, so a reader never sees a half-written skill.
 func writeFileAtomic(dst string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".tmp-"+filepath.Base(dst)+"-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		os.Remove(name)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(name)
-		return err
-	}
-	if err := os.Chmod(name, 0o600); err != nil {
-		os.Remove(name)
-		return err
-	}
-	if err := os.Rename(name, dst); err != nil {
-		os.Remove(name)
-		return err
-	}
-	return nil
+	return fsutil.WriteAtomic(dst, data, fsutil.WriteOptions{
+		Mode: 0o600, TempPattern: ".tmp-" + filepath.Base(dst) + "-*",
+	})
 }

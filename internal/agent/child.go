@@ -19,15 +19,6 @@ import (
 // plus cronjob, acp_delegate, and request_secret.
 var ChildBlockedTools = []string{"delegate_task", "clarify", "memory", "execute_code", "cronjob", "acp_delegate", "request_secret"}
 
-// The Env.Values keys of a child run.
-const (
-	// ChildNameKey holds the name of the child, for example "1/3". The approval prompt
-	// shows it.
-	ChildNameKey = "child_name"
-	// ChildDepthKey holds the depth of the child run: 1 for a child of a top-level run.
-	ChildDepthKey = "delegate_depth"
-)
-
 // The values of ChildResult.Status.
 const (
 	ChildOK        = "ok"
@@ -61,7 +52,7 @@ type ChildSpec struct {
 	Name string
 	Sink Sink
 	// ParentEnv gives the work dir, the data dir, the approval gate, and the logger of the
-	// parent. It can be nil. The child gets its own Values map.
+	// parent. It can be nil. The child gets its own session state.
 	ParentEnv *tools.Env
 }
 
@@ -122,14 +113,14 @@ func (a *Agent) RunChild(ctx context.Context, spec ChildSpec) (res ChildResult) 
 	// spec.Toolsets can only narrow the parent sets. An empty spec.Toolsets keeps them all.
 	sets := tools.Resolve(parentSets, spec.Toolsets, nil)
 
-	env := childEnv(spec.ParentEnv, sess)
+	env := childEnv(spec.ParentEnv, sess, tools.TodoLimits{MaxItems: a.config().Todo.MaxItems, MaxChars: a.config().Todo.MaxItemChars})
 	defer releaseApprovals(env)
 	mode := a.childMode(ctx, env)
 	if mode == security.ModeReadOnly {
-		remove = append(slices.Clone(remove), a.readOnlyHidden()...)
+		remove = append(slices.Clone(remove), a.Tools.ReadOnlyHidden()...)
 	}
-	env.Values[ChildNameKey] = spec.Name
-	env.Values[ChildDepthKey] = spec.Depth + 1
+	env.ChildName = spec.Name
+	env.Depth = spec.Depth + 1
 
 	visible := map[string]bool{}
 	if a.Tools != nil {
@@ -223,11 +214,11 @@ func (a *Agent) forkSession(ctx context.Context, parent *sessions.Session, kind,
 }
 
 // childEnv returns the tool context of a forked run. It copies the shared fields of the
-// parent context, but not Ask (no user questions) and not Values. RootKind keeps the kind
+// parent context, but not Ask (no user questions). The child does not share the todo list or the read tracker of its parent. RootKind keeps the kind
 // of the top-level run, so the gate applies approvals.cron_mode to a child of a cron run.
 // It copies ChildTime but not Tail. It copies the checkpoint turn too.
-func childEnv(parent *tools.Env, sess *sessions.Session) *tools.Env {
-	env := &tools.Env{SessionID: sess.ID, SessionKey: sess.Key, Kind: sess.Kind, Channel: sess.Source, Values: map[string]any{}}
+func childEnv(parent *tools.Env, sess *sessions.Session, lim tools.TodoLimits) *tools.Env {
+	env := &tools.Env{SessionID: sess.ID, SessionKey: sess.Key, Kind: sess.Kind, Channel: sess.Source, Session: tools.NewSessionState(lim)}
 	if parent != nil {
 		env.WorkDir, env.DataDir, env.Gate, env.Log, env.Progress = parent.WorkDir, parent.DataDir, parent.Gate, parent.Log, parent.Progress
 		// A child shows the elapsed time of its terminal calls, but never their output.
@@ -247,43 +238,27 @@ func childEnv(parent *tools.Env, sess *sessions.Session) *tools.Env {
 }
 
 // childMode returns the /mode value of the parent scope of a child. It returns "" when the
-// scope is empty or the gate cannot read modes. A read error gives read-only, so the child
-// hides the denied tools, like Dispatch does.
+// scope is empty. A gate that cannot give the mode, or a read error, gives read-only, so the
+// child hides the denied tools, like Dispatch does.
 func (a *Agent) childMode(ctx context.Context, env *tools.Env) string {
 	if env.ModeScope == "" {
 		return ""
 	}
-	r, ok := env.Gate.(tools.ModeReader)
-	if !ok {
-		return ""
-	}
-	mode, err := r.ModeCheck(ctx, env.ModeScope)
+	mode, err := tools.GateOf(env).ModeCheck(ctx, env.ModeScope)
 	if err != nil {
 		return security.ModeReadOnly
 	}
 	return mode
 }
 
-// readOnlyHidden returns the tool names that a read-only child does not see.
-func (a *Agent) readOnlyHidden() []string {
-	names := tools.ReadOnlyDenied()
-	if a.Tools == nil {
-		return names
-	}
-	for _, t := range a.Tools.All() {
-		if c, ok := t.(tools.MCPClassed); ok && c.MCPClass() != "read" {
-			names = append(names, t.Name())
-		}
-	}
-	return names
-}
-
 // releaseApprovals removes the "This session" answers of the forked run of env from the
-// approval gate. The forked session ends with the run, so the gate must not keep them.
+// approval gate. The forked session ends with the run, so the gate must not keep them. A nil
+// env does nothing.
 func releaseApprovals(env *tools.Env) {
-	if r, ok := env.Gate.(tools.SessionResetter); ok {
-		r.ResetSession(env.SessionID)
+	if env == nil {
+		return
 	}
+	tools.GateOf(env).ResetSession(env.SessionID)
 }
 
 // childActivity returns the last answer text, the number of tool calls, and the name of

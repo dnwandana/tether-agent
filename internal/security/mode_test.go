@@ -148,3 +148,33 @@ func TestScopeModes(t *testing.T) {
 		t.Fatal(rows, err)
 	}
 }
+
+// A chat id that is a prefix of another chat id keeps the mode of the other chat.
+func TestMoveModeScopes(t *testing.T) {
+	g := newGate(t, "manual", "deny")
+	for scope, mode := range map[string]string{
+		"telegram:-100:0":     ModeReadOnly,
+		"telegram:-100:7":     ModeFull,
+		"telegram:-1001234:0": ModeFull,
+		"telegram:-200:7":     ModeReadOnly, // newer row of the new chat, same thread
+	} {
+		if err := g.SetMode(ctx, scope, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := g.MoveModeScopes(ctx, "telegram:-100:", "telegram:-200:")
+	if err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	for scope, want := range map[string]string{
+		"telegram:-200:0":     ModeReadOnly,
+		"telegram:-200:7":     ModeReadOnly,
+		"telegram:-1001234:0": ModeFull,
+		"telegram:-100:0":     "",
+		"telegram:-100:7":     "",
+	} {
+		if got := g.ModeOf(ctx, scope); got != want {
+			t.Errorf("%s: got %q, want %q", scope, got, want)
+		}
+	}
+}

@@ -28,7 +28,7 @@ func TestGateApproverFields(t *testing.T) {
 		e := &Env{SessionID: "s1", SessionKey: "telegram:5:7", Kind: "subagent", RootKind: "chat",
 			Member: true, ModeScope: "telegram:5:7", LogScope: "telegram:5:0",
 			JobName: "prices", JobPurpose: "Check the prices.",
-			Values: map[string]any{"child_name": "2/3"}}
+			ChildName: "2/3"}
 		MarkOutside(e, "web_fetch", "pastebin.com")
 		return e
 	}

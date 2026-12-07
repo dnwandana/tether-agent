@@ -50,22 +50,24 @@ func TestDestructivePatterns(t *testing.T) {
 func TestTargetsFileTools(t *testing.T) {
 	t.Setenv("HOME", "/h")
 	for _, c := range []struct {
-		tool, args, workDir string
-		want                []string
+		tool, args, workDir, path string
+		want                      []string
 	}{
-		{"write_file", `{"path":"/p/src/a.go","content":"x"}`, "/w", []string{"/p/src"}},
-		{"write_file", `{"path":"src/a.go","content":"x"}`, "/w", []string{"/w/src"}},
-		{"patch", `{"path":"~/proj/x.go","old_string":"a","new_string":"b"}`, "/w", []string{"/h/proj"}},
-		{"patch", `{"path":"/p/../q/x.go"}`, "/w", []string{"/q"}},
-		{"write_file", `{"path":""}`, "/w", nil},
-		{"write_file", `{"path":"a.go"}`, "", nil},
-		{"write_file", `{bad`, "/w", nil},
-		{"read_file", `{"path":"/p/a.go"}`, "/w", nil},
-		{"acp_delegate", `{"task":"x"}`, "/w", nil},
+		{"write_file", `{"path":"x"}`, "/w", "/w/sub/f.txt", []string{"/w/sub"}},
+		{"write_file", `{"path":"/p/src/a.go"}`, "/w", "/p/src/a.go", []string{"/p/src"}},
+		{"patch", `{"path":"x"}`, "", "/proc-cwd/f.go", []string{"/proc-cwd"}},
+		{"patch", `{"path":"x"}`, "/w", "/p/../q/x.go", []string{"/q"}},
+		{"write_file", `{"path":"x"}`, "/w", "", nil},
+		{"read_file", `{"path":"/p/a.go"}`, "/w", "/p/a.go", nil},
+		{"acp_delegate", `{"task":"x"}`, "/w", "", nil},
 	} {
-		got := Targets(c.tool, json.RawMessage(c.args), c.workDir)
+		var paths []string
+		if c.path != "" {
+			paths = []string{c.path}
+		}
+		got := Targets(c.tool, json.RawMessage(c.args), c.workDir, paths)
 		if !reflect.DeepEqual(got, c.want) {
-			t.Errorf("Targets(%s, %s, %q) = %v, want %v", c.tool, c.args, c.workDir, got, c.want)
+			t.Errorf("Targets(%s, %s, %q, %v) = %v, want %v", c.tool, c.args, c.workDir, paths, got, c.want)
 		}
 	}
 }
@@ -91,15 +93,57 @@ func TestTargetsTerminal(t *testing.T) {
 		{`{"command":"cd /p/app && rm a.txt > /dev/null 2>&1"}`, "/h", []string{"/p/app"}},
 		{`{"command":"cd /p/app && echo x > /p/app/b/c.txt"}`, "/h", []string{"/p/app", "/p/app/b"}},
 		{`{"command":"cd $PROJ && rm x"}`, "/h", nil},
-		{`{"command":"cd /p || exit; rm x"}`, "/h", nil},
-		{`{"command":"cd /p && make && cd /q && rm x"}`, "/h", nil},
+		{`{"command":"cd /p || exit; rm x"}`, "/h", []string{"/p"}},
+		{`{"command":"cd /p && make && cd /q && rm x"}`, "/h", []string{"/p", "/q"}},
+		{`{"command":"cd /p && cd sub && rm x"}`, "/h", []string{"/p/sub"}},
+		{`{"command":"cd x | true && rm a"}`, "/h", []string{"/h"}},
+		{`{"command":"ls | xargs rm -f"}`, "/h", []string{"/h"}},
+		{`{"command":"find . -exec rm {} \\;"}`, "/h", []string{"/h"}},
+		{`{"command":"sudo rm /etc/x.conf"}`, "/h", []string{"/h", "/etc"}},
+		{`{"command":"timeout 10 mv a b"}`, "/h", []string{"/h"}},
+		{`{"command":"env X=1 rm a"}`, "/h", []string{"/h"}},
 		{`{"command":"cd && rm x"}`, "/h", nil},
+		// The parser cannot read these commands. They still take a checkpoint, and a leading
+		// cd still moves the base folder.
+		{`{"command":"$RM /tmp/x; rm a"}`, "/h", []string{"/h", "/tmp"}},
+		{`{"command":"$RM /tmp/x; rm /q/b >/r/c.txt"}`, "/h", []string{"/h", "/tmp", "/q", "/r"}},
+		{`{"command":"cd /p && $RM x; rm y"}`, "/h", []string{"/p"}},
+		{`{"command":"cd /p; $RM x; rm /q/y"}`, "/h", []string{"/p", "/q"}},
+		// A popd with an empty stack keeps the folder. A popd goes back to the folder of
+		// its pushd. A popd with an argument makes the folder unknown.
+		{`{"command":"rm a && popd"}`, "/h", []string{"/h"}},
+		{`{"command":"rm a; popd; rm /q/b"}`, "/h", []string{"/h", "/q"}},
+		{`{"command":"pushd /p; rm a; popd; rm b"}`, "/h", []string{"/p", "/h"}},
+		{`{"command":"pushd /p; popd +1; rm b /q/c"}`, "/h", []string{"/q"}},
+		{`{"command":"pushd /p && rm a && popd"}`, "/h", []string{"/p"}},
+		{`{"command":"popd; rm a"}`, "/h", []string{"/h"}},
+		{`{"command":"cd /p && popd && rm a"}`, "/h", []string{"/p"}},
 		{`{"command":"echo hi 2>&1 >/dev/null"}`, "/h", nil},
 		{`{bad`, "/h", nil},
 	} {
-		got := Targets("terminal", json.RawMessage(c.args), c.workDir)
+		got := Targets("terminal", json.RawMessage(c.args), c.workDir, nil)
 		if !reflect.DeepEqual(got, c.want) {
 			t.Errorf("Targets(terminal, %s, %q) = %v, want %v", c.args, c.workDir, got, c.want)
 		}
+	}
+}
+
+func TestAbsFromHome(t *testing.T) {
+	t.Setenv("HOME", "/h")
+	for _, c := range []struct{ base, p, want string }{
+		{"/w", "~", "/h"},
+		{"/w", "~/a", "/h/a"},
+		{"/w", "~x", "/w/~x"},
+		{"/w", "a", "/w/a"},
+		{"", "a", ""},
+		{"/w", "/abs/../x", "/x"},
+	} {
+		if got := absFrom(c.base, c.p); got != c.want {
+			t.Errorf("absFrom(%q, %q) = %q, want %q", c.base, c.p, got, c.want)
+		}
+	}
+	t.Setenv("HOME", "")
+	if got := absFrom("/w", "~/a"); got != "" {
+		t.Errorf("absFrom with no HOME = %q, want \"\"", got)
 	}
 }

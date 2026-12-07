@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/cron"
+	"github.com/dnwandana/tether-agent/internal/textutil"
 )
 
 // The limits of the /jobs views. They keep a message under the Telegram limit of 4096 characters.
@@ -74,7 +75,8 @@ func findJob(jobs []cron.Job, arg string) (j cron.Job, n int) {
 }
 
 // jobGlyph maps each job state of cron.StateOf to its icon.
-var jobGlyph = map[string]string{"done": "✔", "paused": "⏸", "failing": "⚠", "watch": "👁", "ok": "✅", "pending": "⏳"}
+var jobGlyph = map[cron.JobState]string{cron.StateDone: "✔", cron.StatePaused: "⏸", cron.StateFailing: "⚠",
+	cron.StateWatch: "👁", cron.StateOK: "✅", cron.StatePending: "⏳"}
 
 // jobIcon returns the state icon of the job j.
 func jobIcon(j cron.Job) string {
@@ -113,7 +115,7 @@ func jobsList(ctx context.Context, c *CommandCtx, store *cron.Store, note string
 	group := groupChat(c)
 	var rows [][]Button
 	for _, j := range shown {
-		name := cron.TruncateRunes(j.Name, jobsNameRunes)
+		name := textutil.TruncateMark(j.Name, jobsNameRunes)
 		line := fmt.Sprintf("\n%s %s · %s", jobIcon(j), EscapeMarkdown(name), EscapeMarkdown(j.Schedule))
 		// With no run history, a job with no next run shows only "no run history".
 		if nx := jobsNext(j); store.RunHistory > 0 || nx != "no next run" {
@@ -238,7 +240,7 @@ func jobsDetail(ctx context.Context, c *CommandCtx, store *cron.Store, j cron.Jo
 		lines = append(lines, "no run history")
 	}
 	if j.LastError != "" && !group {
-		lines = append(lines, "Last error: "+EscapeMarkdown(cron.TruncateRunes(oneLine(cron.ErrorSummary(j.Name, j.LastError)), jobsErrorRunes)))
+		lines = append(lines, "Last error: "+EscapeMarkdown(textutil.TruncateMark(oneLine(cron.ErrorSummary(j.Name, j.LastError)), jobsErrorRunes)))
 	}
 	if j.Watch {
 		n, err := store.ModelRunsSince(ctx, j.ID, now.Add(-24*time.Hour))
@@ -339,7 +341,7 @@ func jobsAction(ctx context.Context, c *CommandCtx, store *cron.Store,
 
 // jobsRuns sends the last 7 runs of the job j, newest first.
 func jobsRuns(ctx context.Context, c *CommandCtx, store *cron.Store, j cron.Job) error {
-	lines := []string{"📜 **Runs of " + EscapeMarkdown(cron.TruncateRunes(j.Name, jobsNameRunes)) + "**"}
+	lines := []string{"📜 **Runs of " + EscapeMarkdown(textutil.TruncateMark(j.Name, jobsNameRunes)) + "**"}
 	if store.RunHistory == 0 {
 		lines = append(lines, "no run history")
 	} else {

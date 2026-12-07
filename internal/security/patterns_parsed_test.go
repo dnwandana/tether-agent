@@ -89,8 +89,8 @@ func TestMatchHardlineParsed(t *testing.T) {
 
 // A protected rule reads the raw text, also when the view drops the text.
 func TestParsedProtectedReadsRaw(t *testing.T) {
-	t.Cleanup(func() { AddProtectedPathPatterns(nil) })
-	AddProtectedPathPatterns([]string{"/home/d/.ssh/"})
+	t.Cleanup(ResetPolicy)
+	UpdatePolicy(func(p *Policy) { p.ProtectedPaths = []string{"/home/d/.ssh/"} })
 	for _, cmd := range []string{
 		"printf 'cp k /home/d/.ssh/id\\n'",
 		"echo x >> /home/d/.ssh/authorized_keys",

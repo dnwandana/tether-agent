@@ -50,7 +50,7 @@ func ToolsDocRegistry(ctx context.Context) (r *tools.Registry, done func(), err 
 		os.RemoveAll(dir)
 		return nil, nil, fmt.Errorf("gen-tools-doc: cannot write the config: %w", err)
 	}
-	a, err := app.New(ctx, app.Options{DataDir: dir, LogStderr: true, LogWriter: io.Discard, Gateway: true})
+	a, err := app.New(ctx, app.Options{DataDir: dir, LogStderr: true, LogWriter: io.Discard, Role: app.RoleGateway})
 	if err != nil {
 		os.RemoveAll(dir)
 		return nil, nil, fmt.Errorf("gen-tools-doc: %w", err)

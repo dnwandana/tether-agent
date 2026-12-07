@@ -157,3 +157,12 @@ func TestGoalsDetail(t *testing.T) {
 		t.Fatalf("%q", e.Error)
 	}
 }
+
+func TestGoalsNoGoalText(t *testing.T) {
+	f := newGoalsFixture(t)
+	rec := httptest.NewRecorder()
+	f.mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/goals/no-such-session", nil))
+	if rec.Code != http.StatusNotFound || strings.TrimSpace(rec.Body.String()) != `{"error":"No goal for this session."}` {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}

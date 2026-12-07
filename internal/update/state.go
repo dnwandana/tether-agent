@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+
+	"github.com/dnwandana/tether-agent/internal/fsutil"
 )
 
 // The files in <data>/update/ connect tether update, the systemd guard of the unit, and the
@@ -53,28 +55,7 @@ func writeState(dataDir, name string, data []byte) error {
 		return fmt.Errorf("update: chmod %s: %w", dir, err)
 	}
 	path := filepath.Join(dir, name)
-	tmp, err := os.CreateTemp(dir, name+".*.tmp")
-	if err != nil {
-		return fmt.Errorf("update: write %s: %w", path, err)
-	}
-	tmpName := tmp.Name()
-	fail := func(err error) error {
-		tmp.Close()
-		os.Remove(tmpName)
-		return fmt.Errorf("update: write %s: %w", path, err)
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		return fail(err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		return fail(err)
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpName)
-		return fmt.Errorf("update: write %s: %w", path, err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		os.Remove(tmpName)
+	if err := fsutil.WriteAtomic(path, data, fsutil.WriteOptions{Mode: 0o600, TempPattern: name + ".*.tmp"}); err != nil {
 		return fmt.Errorf("update: write %s: %w", path, err)
 	}
 	return nil

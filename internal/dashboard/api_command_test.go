@@ -69,9 +69,10 @@ func newCmdHarness(t *testing.T, prov provider.Provider) *cmdHarness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ag := &agent.Agent{Prov: prov, Providers: map[string]provider.Provider{"primary": prov},
+	raw := map[string]provider.Provider{"primary": prov}
+	ag := &agent.Agent{Chains: provider.NewSet(&cfg, raw),
 		Tools: tools.NewRegistry(), Store: st, Cfg: &cfg, SpillDir: t.TempDir()}
-	gw := &gateway.Gateway{Deps: &gateway.Deps{Cfg: &cfg, Store: st, Agent: ag, Providers: ag.Providers, Log: log},
+	gw := &gateway.Gateway{Deps: &gateway.Deps{Cfg: &cfg, Store: st, Agent: ag, Providers: raw, Log: log},
 		Channels: map[string]gateway.Channel{ChannelName: ch}, Log: log}
 	workCtx, stopWork := context.WithCancel(context.Background())
 	recvCtx, stopRecv := context.WithCancel(workCtx)
@@ -331,5 +332,42 @@ func TestCardsRoute(t *testing.T) {
 	if len(v.Answered) != 1 || v.Answered[0].ID != a || v.Answered[0].Header != "❌ Approval denied" ||
 		v.Answered[0].Preview != "rm -rf a" || v.Answered[0].Kind != "approval" {
 		t.Fatalf("answered: %+v", v.Answered)
+	}
+}
+
+func TestCardAnswerErrorIsMasked(t *testing.T) {
+	h := newCmdHarness(t, &cmdProv{})
+	id, res := cmdCard(t, h, "rm -rf build")
+	mux := http.NewServeMux()
+	NewCommandAPI(h.ch, func(s string) string { return strings.ReplaceAll(s, "card", "[MASKED]") }).Register(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	resp, err := http.Post(srv.URL+"/api/cards/"+id, "application/json", strings.NewReader(`{"answer": "bogus"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	text, _ := out["error"].(string)
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(text, "[MASKED]") || strings.Contains(text, "card") {
+		t.Fatal(resp.StatusCode, out)
+	}
+	if code, got := h.post(t, "/api/cards/"+id, `{"answer": "deny"}`); code != http.StatusOK {
+		t.Fatal(code, got)
+	}
+	<-res
+}
+
+// An empty body passes the decode. The empty text is not a built-in command, so the route
+// refuses it with the command text, not with the body text. A body that is not valid gives 400.
+func TestCommandBodyRules(t *testing.T) {
+	h := newCmdHarness(t, &cmdProv{})
+	if code, out := h.post(t, "/api/command", ""); code != http.StatusBadRequest || out["error"] != textNotBuiltIn {
+		t.Fatalf("empty body: %d %v", code, out)
+	}
+	code, out := h.post(t, "/api/command", "{")
+	if code != http.StatusBadRequest || out["error"] != "The request body is not valid." {
+		t.Fatalf("%d %v", code, out)
 	}
 }

@@ -3,8 +3,8 @@ package security
 import "testing"
 
 func TestRuleText(t *testing.T) {
-	t.Cleanup(func() { AddProtectedPathPatterns(nil) })
-	AddProtectedPathPatterns([]string{"/srv/x/.env"})
+	t.Cleanup(ResetPolicy)
+	UpdatePolicy(func(p *Policy) { p.ProtectedPaths = []string{"/srv/x/.env"} })
 	for _, c := range []struct {
 		id, want string
 		ok       bool

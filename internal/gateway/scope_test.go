@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/dnwandana/tether-agent/internal/sessions"
@@ -41,5 +42,14 @@ func TestModeScope(t *testing.T) {
 		if got := ModeScope(c.s); got != c.want {
 			t.Errorf("ModeScope(%+v) = %q, want %q", c.s, got, c.want)
 		}
+	}
+}
+
+func TestScopePrefix(t *testing.T) {
+	if got := ScopePrefix("telegram", "-100"); got != "telegram:-100:" {
+		t.Fatal(got)
+	}
+	if strings.HasPrefix(ScopeFor("telegram", "-1001234", "0"), ScopePrefix("telegram", "-100")) {
+		t.Fatal("the prefix of chat -100 must not match chat -1001234")
 	}
 }

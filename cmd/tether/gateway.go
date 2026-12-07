@@ -92,7 +92,7 @@ func runGateway(args []string, stdout, stderr io.Writer) int {
 	ring := obs.NewRing(2000)
 	// Only the gateway role builds the cron scheduler and polls Telegram.
 	a, err := app.New(ctx, app.Options{DataDir: dir, LogStderr: *logStderr, LogLevel: *logLevel, LogWriter: stderr,
-		LogRing: ring, Gateway: true, TelegramBaseURL: telegramBaseURL, Version: version})
+		LogRing: ring, Role: app.RoleGateway, TelegramBaseURL: telegramBaseURL, Version: version})
 	if err != nil {
 		fmt.Fprintf(stderr, "gateway: %v\n", err)
 		return 1
@@ -100,7 +100,7 @@ func runGateway(args []string, stdout, stderr io.Writer) int {
 	defer a.Close()
 	log := a.Log
 	// One doctor serves the dashboard and /doctor, so the limit of one run a minute covers
-	// both. Set it before AddTelegram, because the first call of a.Gateway copies a.Doctor.
+	// both.
 	doc := gatewayDoctor(a, dir)
 	a.Doctor = chatDoctor(doc)
 	if a.Cfg.Telegram.Enabled {
@@ -223,7 +223,9 @@ func runGateway(args []string, stdout, stderr io.Writer) int {
 		grace: shutdownGrace,
 		begin: func() {
 			gw.StopStarted()
-			a.WriteAliveAt(base)
+			if err := app.WriteAliveAt(base, a.DB); err != nil {
+				a.Log.Warn("gateway: cannot save the heartbeat", "err", err.Error())
+			}
 		},
 		stopReceive: stopRecv,
 		notify: func() {

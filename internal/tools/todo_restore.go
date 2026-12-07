@@ -64,10 +64,10 @@ func DecodeTodoResult(content string) (items []TodoItem, revision int64, ok bool
 // LoadTodos returns the task list of the session. The gateway makes a new
 // process after a restart, so the list of a session comes back from its newest
 // valid todo_list result. A loaded store keeps its list, so a parallel
-// todo_list write wins over the restore. On a query error, LoadTodos returns
-// the live items and the error.
-func LoadTodos(ctx context.Context, store *sessions.Store, values map[string]any, sessionID string) ([]TodoItem, error) {
-	ts := TodoStoreFor(values)
+// todo_list write wins over the restore. A nil store or an empty session id
+// gives the live items. On a query error, LoadTodos returns the live items and
+// the error. ts is the TodoStore of the session.
+func LoadTodos(ctx context.Context, store *sessions.Store, ts *TodoStore, sessionID string) ([]TodoItem, error) {
 	items, _, loaded := ts.Items()
 	if loaded || store == nil || sessionID == "" {
 		return items, nil

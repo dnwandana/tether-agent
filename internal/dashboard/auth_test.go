@@ -224,7 +224,7 @@ func TestSetSessionCookie(t *testing.T) {
 }
 
 // fail records n failed tries of peer at now.
-func fail(t *testing.T, l *Limiter, peer string, now time.Time, n int) {
+func failTries(t *testing.T, l *Limiter, peer string, now time.Time, n int) {
 	t.Helper()
 	for range n {
 		release, err := l.Try(peer, now)
@@ -247,12 +247,12 @@ func TestLimiter(t *testing.T) {
 	l := NewLimiter(5, 10*time.Minute, 10*time.Minute, 30, time.Hour)
 	now := authNow
 	for i := range 4 {
-		fail(t, l, "a", now.Add(time.Duration(i)*time.Second), 1)
+		failTries(t, l, "a", now.Add(time.Duration(i)*time.Second), 1)
 	}
 	if allowed(l, "a", now.Add(5*time.Second)) != nil {
 		t.Fatal("4 failures must not lock the peer")
 	}
-	fail(t, l, "a", now.Add(5*time.Second), 1)
+	failTries(t, l, "a", now.Add(5*time.Second), 1)
 	if !errors.Is(allowed(l, "a", now.Add(6*time.Second)), errPeerLocked) || allowed(l, "b", now.Add(6*time.Second)) != nil {
 		t.Fatal("5 failures lock that peer and not another peer")
 	}
@@ -262,15 +262,15 @@ func TestLimiter(t *testing.T) {
 	// Old failures leave the window.
 	g := NewLimiter(5, 10*time.Minute, 10*time.Minute, 30, time.Hour)
 	for i := range 4 {
-		fail(t, g, "c", now.Add(time.Duration(i)*time.Minute), 1)
+		failTries(t, g, "c", now.Add(time.Duration(i)*time.Minute), 1)
 	}
-	fail(t, g, "c", now.Add(11*time.Minute), 1)
+	failTries(t, g, "c", now.Add(11*time.Minute), 1)
 	if allowed(g, "c", now.Add(11*time.Minute)) != nil {
 		t.Fatal("only the failures of the last 10 minutes count")
 	}
 	// The global limit counts every peer: 5 failures of c and 25 of other peers make 30.
 	for i := range 25 {
-		fail(t, g, string(rune('A'+i%26))+string(rune('a'+i/26)), now.Add(20*time.Minute), 1)
+		failTries(t, g, string(rune('A'+i%26))+string(rune('a'+i/26)), now.Add(20*time.Minute), 1)
 	}
 	if !errors.Is(allowed(g, "new", now.Add(21*time.Minute)), errGlobalLocked) {
 		t.Fatal("30 failures in an hour must stop every peer")
@@ -281,7 +281,7 @@ func TestLimiter(t *testing.T) {
 			t.Fatal("the global limit must not stop a loopback peer:", lo, err)
 		}
 	}
-	fail(t, g, "::1", now.Add(21*time.Minute), 5)
+	failTries(t, g, "::1", now.Add(21*time.Minute), 5)
 	if !errors.Is(allowed(g, "::1", now.Add(21*time.Minute)), errPeerLocked) {
 		t.Fatal("a loopback peer keeps its own limit")
 	}
@@ -332,7 +332,7 @@ func TestLimiterPurgesOldPeers(t *testing.T) {
 		if i%2 == 0 {
 			n = 5 // a locked peer
 		}
-		fail(t, l, peer, authNow, n)
+		failTries(t, l, peer, authNow, n)
 	}
 	if len(l.fails) != 50 || len(l.locked) != 50 {
 		t.Fatal(len(l.fails), len(l.locked))

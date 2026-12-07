@@ -10,11 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"syscall"
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/fsutil"
 	"github.com/dnwandana/tether-agent/internal/memory"
 	"github.com/dnwandana/tether-agent/internal/security"
 )
@@ -332,21 +331,22 @@ func environLookup(environ []string) func(string) (string, bool) {
 // lockBackups takes an exclusive flock on the folder dir without a wait. The kernel releases
 // it when the process exits, so a crashed backup leaves no stale lock.
 func lockBackups(dir string) (release func(), err error) {
-	f, err := os.Open(dir)
+	h, err := fsutil.TryLock(dir, fsutil.LockOptions{ReadOnly: true})
 	if err != nil {
-		return nil, fmt.Errorf("open the folder %s: %w", dir, err)
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
+		var pe *os.PathError
+		switch {
+		case errors.Is(err, fsutil.ErrLocked):
 			return nil, fmt.Errorf("another backup is running in %s. Wait for it to end, then try again", dir)
+		case errors.As(err, &pe) && pe.Op == "open":
+			return nil, fmt.Errorf("open the folder %s: %w", dir, err)
+		}
+		// Give only the cause of a flock error. The PathError adds "flock <path>:" to the text.
+		if errors.As(err, &pe) && pe.Op == "flock" {
+			err = pe.Err
 		}
 		return nil, fmt.Errorf("lock the folder %s: %w", dir, err)
 	}
-	return func() {
-		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		f.Close()
-	}, nil
+	return func() { h.Release() }, nil
 }
 
 // memoryLockPoll is the time between two tries of lockMemory.
@@ -393,46 +393,28 @@ func lockMemory(ctx context.Context, dataDir string) (release func(), err error)
 		return none, nil
 	}
 	path := filepath.Join(dir, memory.LockFileName)
-	f, err := os.OpenFile(path, os.O_RDONLY, 0)
-	if errors.Is(err, fs.ErrNotExist) {
+	h, err := fsutil.Lock(ctx, path, fsutil.LockOptions{
+		Shared: true, ReadOnly: true, MissingOK: true,
+		Wait: fsutil.WaitForever, PollEvery: memoryLockPoll,
+	})
+	if err != nil {
+		var pe *os.PathError
+		switch {
+		case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+			return nil, fmt.Errorf("wait for the memory lock: %w", err)
+		case errors.As(err, &pe) && pe.Op == "open":
+			return nil, fmt.Errorf("open the memory lock file %s: %w", path, err)
+		}
+		// Give only the cause of a flock error. The PathError adds "flock <path>:" to the text.
+		if errors.As(err, &pe) && pe.Op == "flock" {
+			err = pe.Err
+		}
+		return nil, fmt.Errorf("lock the memory files: %w", err)
+	}
+	if h == nil {
 		return none, nil
 	}
-	if err != nil {
-		return nil, fmt.Errorf("open the memory lock file %s: %w", path, err)
-	}
-	if err := flockShared(ctx, f); err != nil {
-		f.Close()
-		return nil, err
-	}
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-			f.Close()
-		})
-	}, nil
-}
-
-// flockShared takes a shared flock on f. A blocked flock does not see ctx, so it tries
-// without a wait and sleeps between the tries.
-func flockShared(ctx context.Context, f *os.File) error {
-	t := time.NewTimer(0)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("wait for the memory lock: %w", ctx.Err())
-		case <-t.C:
-		}
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
-			return fmt.Errorf("lock the memory files: %w", err)
-		}
-		t.Reset(memoryLockPoll)
-	}
+	return func() { h.Release() }, nil
 }
 
 // checkManifestSize returns an error when the manifest of m is larger than a restore reads.

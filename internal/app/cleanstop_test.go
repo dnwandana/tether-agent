@@ -49,7 +49,7 @@ func TestCleanStopKeys(t *testing.T) {
 func TestCleanStopThenStart(t *testing.T) {
 	a := gatewayApp(t, "", "")
 	logs := logTo(a)
-	a.WriteAliveAt(ctx)
+	WriteAliveAt(ctx, a.DB)
 	a.WriteCleanStop(ctx)
 	if _, ok := kvHas(t, a, CleanStopKey); !ok {
 		t.Fatal("a clean stop must write the key")
@@ -90,7 +90,7 @@ func TestUncleanStopWarns(t *testing.T) {
 func TestUncleanStopSkippedAfterOlderBinary(t *testing.T) {
 	a := gatewayApp(t, "", "")
 	logs := logTo(a)
-	a.WriteAliveAt(ctx)
+	WriteAliveAt(ctx, a.DB)
 	a.CheckUncleanStop(ctx)
 	if _, ok := kvHas(t, a, UncleanAtKey); ok || strings.Contains(logs.String(), "did not stop cleanly") {
 		t.Fatal("no warning after an older binary:", logs.String())
@@ -121,7 +121,7 @@ func TestUncleanStopSkippedAfterDowngrade(t *testing.T) {
 	if err := a.DB.KVSet(ctx, LastVersionKey, "1.4.0"); err != nil {
 		t.Fatal(err)
 	}
-	a.WriteAliveAt(ctx)
+	WriteAliveAt(ctx, a.DB)
 	a.CheckUncleanStop(ctx)
 	if _, ok := kvHas(t, a, UncleanAtKey); ok || strings.Contains(logs.String(), "did not stop cleanly") {
 		t.Fatal("no warning after a downgrade:", logs.String())
@@ -133,7 +133,7 @@ func TestUncleanStopSkippedAfterDowngrade(t *testing.T) {
 	if err := a.DB.KVSet(ctx, LastVersionKey, "1.5.0"); err != nil {
 		t.Fatal(err)
 	}
-	a.WriteAliveAt(ctx)
+	WriteAliveAt(ctx, a.DB)
 	a.CheckUncleanStop(ctx)
 	if _, ok := kvHas(t, a, UncleanAtKey); !ok || !strings.Contains(logs.String(), "did not stop cleanly") {
 		t.Fatal("the start after the downgrade must check:", logs.String())

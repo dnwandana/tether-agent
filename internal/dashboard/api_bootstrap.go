@@ -66,7 +66,7 @@ func bootRows(f func() []CommandRow) []CommandRow {
 
 func (b *bootstrapAPI) get(w http.ResponseWriter, _ *http.Request) {
 	name, off := time.Now().Zone()
-	writeJSON(w, BootstrapView{
+	respondJSON(w, http.StatusOK, BootstrapView{
 		Commands:    bootRows(b.d.Commands),
 		Skills:      bootRows(b.d.Skills),
 		Version:     b.d.Version,

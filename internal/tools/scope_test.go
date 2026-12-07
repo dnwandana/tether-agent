@@ -25,7 +25,7 @@ func newScopeFixture(t *testing.T) scopeFixture {
 	t.Helper()
 	d := dbtest.Open(t)
 	f := scopeFixture{store: sessions.New(d), jobs: &cron.Store{DB: d, Loc: time.UTC,
-		ValidToolset: func(s string) bool { return ValidToolset(s, nil) }}}
+		ValidToolset: func(s string) bool { return ValidToolset(s, nil) }, IsPrivate: cron.NeverPrivate}}
 	ctx := context.Background()
 	mk := func(key, src, chat, text string) *sessions.Session {
 		s, err := f.store.Create(ctx, sessions.Session{Key: key, Source: src, ChatID: chat, Title: text})

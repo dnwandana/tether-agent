@@ -1,6 +1,7 @@
 package skills
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCopyMissingOnce(t *testing.T) {
@@ -212,5 +214,43 @@ func TestTetherSelfNamesRulesAndCurator(t *testing.T) {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("tether-self does not name %q", want)
 		}
+	}
+}
+
+func TestResetWaitsForSkillsLock(t *testing.T) {
+	d := t.TempDir()
+	release, err := LockSkills(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- Reset(d, "tether-self") }()
+	select {
+	case err := <-done:
+		t.Fatalf("Reset did not wait for LockSkills: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	release()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(d, "tether-self", "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWriteFileAtomicKeepsRules(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "SKILL.md")
+	if err := writeFileAtomic(p, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := os.Stat(p)
+	left, _ := filepath.Glob(filepath.Join(dir, ".tmp-SKILL.md-*"))
+	if st.Mode().Perm() != 0o600 || len(left) != 0 {
+		t.Fatal(st.Mode(), left)
+	}
+	if err := writeFileAtomic(filepath.Join(dir, "missing", "SKILL.md"), nil); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("no folder is made:", err)
 	}
 }

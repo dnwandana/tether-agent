@@ -67,8 +67,8 @@ type History interface {
 	DeleteBlockOf(ctx context.Context, editID int64) error
 }
 
-// newStamp returns 4 lower-case hex characters from the random source.
-func newStamp() string {
+// NewStamp returns 4 lower-case hex characters from the random source.
+func NewStamp() string {
 	var b [2]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		// crypto/rand does not fail on a supported system. A stamp of zeros still works.
@@ -88,7 +88,7 @@ func (s *Store) record(ctx context.Context, e Edit) int64 {
 	if s.History == nil {
 		return 0
 	}
-	e.Stamp = newStamp()
+	e.Stamp = NewStamp()
 	e.At = s.now()
 	id, err := s.History.Record(context.WithoutCancel(ctx), e)
 	if err != nil {

@@ -247,38 +247,25 @@ func (c *Compactor) compactedNow(sessionID string, force bool) {
 
 // Maybe compacts the session when its model view is above the compaction trigger, or when
 // force is true. The trigger comes from TriggerFor: Cfg.CompactThreshold of window, or
-// Cfg.CompactAtTokens when that value is lower. It uses prov for the summary. compacted is true when a compaction
-// ran. A failed summary call returns false and a nil error, and the next call tries again.
+// Cfg.CompactAtTokens when that value is lower. It uses prov for the summary. stored is the
+// stored messages of the session that the caller read. A compaction does not change the
+// stored messages, so the caller can use stored again after the compaction. fixed is the
+// token estimate of the system prompt and the tool schemas of the next request
+// (EstimateFixed). The check uses it when no provider count is available, for example after
+// a compaction or with a provider that gives no usage.
+//
+// It returns the result of the compaction and the compactions that the check read with
+// LatestCompaction. A compaction ran when res.Replaced is more than 0. Else res is the zero
+// value. comps is nil when the read failed. comps is also nil when a compaction ran, because
+// the new compaction row makes the read old.
+//
+// A failed summary call returns a zero res and a nil error, and the next call tries again.
 // At the failure number context.compact_max_failures in a row (3 when the key is 0), the
 // error wraps ErrCompactionFailed, so the caller can tell the user. In the automatic check
-// that stops automatic compaction, the error wraps ErrCompactionStopped. When the cap was the
-// lower trigger, the stop error also wraps ErrCompactionCapStopped.
-func (c *Compactor) Maybe(ctx context.Context, s *sessions.Session, prov provider.Provider, window int, force bool) (compacted bool, err error) {
-	stored, err := c.Store.Messages(ctx, s.ID)
-	if err != nil {
-		return false, fmt.Errorf("compaction: %w", err)
-	}
-	return c.MaybeStored(ctx, s, prov, window, force, stored, 0)
-}
-
-// MaybeStored is Maybe with the stored messages of the session that the caller read. A
-// compaction does not change the stored messages, so the caller can use stored again
-// after the compaction. fixed is the token estimate of the system prompt and the tool
-// schemas of the next request (EstimateFixed). The check uses it when no provider count
-// is available, for example after a compaction or with a provider that gives no usage.
-// MaybeStored passes up the error of MaybeStoredView.
-func (c *Compactor) MaybeStored(ctx context.Context, s *sessions.Session, prov provider.Provider, window int, force bool, stored []sessions.StoredMessage, fixed int) (compacted bool, err error) {
-	res, _, err := c.MaybeStoredView(ctx, s, prov, window, force, stored, fixed)
-	return res.Replaced > 0, err
-}
-
-// MaybeStoredView is MaybeStored, and it also returns the result of the compaction and the
-// compactions that the check read with LatestCompaction. A compaction ran when
-// res.Replaced is more than 0. Else res is the zero value. comps is nil when the read
-// failed. comps is also nil when a compaction ran, because the new compaction row makes
-// the read old. In the check that stops automatic compaction, the error wraps
-// ErrCompactionStopped, res is the zero value, and comps is the valid read.
-func (c *Compactor) MaybeStoredView(ctx context.Context, s *sessions.Session, prov provider.Provider, window int, force bool, stored []sessions.StoredMessage, fixed int) (res Result, comps []Compaction, err error) {
+// that stops automatic compaction, the error wraps ErrCompactionStopped, res is the zero
+// value, and comps is the valid read. When the cap was the lower trigger, the stop error
+// also wraps ErrCompactionCapStopped.
+func (c *Compactor) Maybe(ctx context.Context, s *sessions.Session, prov provider.Provider, window int, force bool, stored []sessions.StoredMessage, fixed int) (res Result, comps []Compaction, err error) {
 	comps, err = LatestCompaction(ctx, c.DB, s.ID)
 	if err != nil {
 		return Result{}, nil, err
@@ -394,20 +381,6 @@ func OutsideIn(stored []sessions.StoredMessage, from, upto int64) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-// View returns the model view of the session: the stored messages with the latest
-// compaction applied.
-func (c *Compactor) View(ctx context.Context, sessionID string) ([]StoredView, error) {
-	stored, err := c.Store.Messages(ctx, sessionID)
-	if err != nil {
-		return nil, fmt.Errorf("compaction: %w", err)
-	}
-	comps, err := LatestCompaction(ctx, c.DB, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	return BuildStoredView(stored, comps), nil
 }
 
 // summarize sends msgs to prov and returns the summary text. sessionID is the session
@@ -565,7 +538,7 @@ func loadCompactions(ctx context.Context, d *db.DB, sessionID, query string) ([]
 }
 
 // StoredSize returns the size in tokens of the model view of stored with the compaction
-// comps. It is the size that MaybeStoredView compares with the compaction trigger. fixed is the
+// comps. It is the size that Maybe compares with the compaction trigger. fixed is the
 // estimate of the system prompt and the tool schemas (EstimateFixed), or 0.
 func StoredSize(stored []sessions.StoredMessage, comps []Compaction, fixed int) int {
 	view := BuildStoredView(stored, comps)

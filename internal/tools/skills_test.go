@@ -106,7 +106,7 @@ func TestSkillViewEnvStatusLine(t *testing.T) {
 		asked = names
 		return []string{"not passed: add it to terminal.env_passthrough in config.yaml", "passed"}
 	}}
-	env := &Env{Values: map[string]any{}}
+	env := &Env{}
 	out := runToolEnv(t, tool, `{"name":"helius"}`, env)
 	if !slices.Equal(asked, []string{"HELIUS_API_KEY", "HELIUS_REGION"}) {
 		t.Fatalf("EnvStatus got %q", asked)
@@ -114,10 +114,6 @@ func TestSkillViewEnvStatusLine(t *testing.T) {
 	want := "\nRequired environment variables: HELIUS_API_KEY (not passed: add it to terminal.env_passthrough in config.yaml), HELIUS_REGION (passed).\n"
 	if !strings.Contains(out, want) || strings.Contains(out, "gets them in this session") {
 		t.Fatal(out)
-	}
-	// skill_view does not register the names in the session.
-	if _, ok := env.Values["env_passthrough"]; ok {
-		t.Fatal("skill_view must not register env names")
 	}
 	// A nil EnvStatus gives "not set" for each name.
 	out = runToolEnv(t, SkillViewTool{Catalog: cat}, `{"name":"helius"}`, env)
@@ -309,7 +305,7 @@ func TestSkillViewReplacesTemplateTokens(t *testing.T) {
 		t.Fatal(all, err)
 	}
 	dir := all[0].Dir
-	env := &Env{SessionID: "sess-42", Values: map[string]any{}}
+	env := &Env{SessionID: "sess-42"}
 	out := runToolEnv(t, SkillViewTool{Catalog: cat}, `{"name":"deploy"}`, env)
 	if !strings.Contains(out, "Run "+dir+"/scripts/run.sh for sess-42.") {
 		t.Fatal(out)
@@ -402,7 +398,7 @@ func TestSkillManageDeleteAddsRef(t *testing.T) {
 	env := newEnv(t)
 	md := `---\nname: deploy\ndescription: Deploy. Use when deploying.\n---\n# Steps\n1. build\n`
 	runToolEnv(t, tool, `{"action":"create","name":"deploy","content":"`+md+`"}`, env)
-	ResetEdits(env)
+	ResetTurn(env)
 	runToolEnv(t, tool, `{"action":"delete","name":"deploy"}`, env)
 	if got := Edits(env); len(got) != 1 || got[0] != (EditRef{Kind: "skill", ID: 2}) {
 		t.Fatalf("edits %+v", got)

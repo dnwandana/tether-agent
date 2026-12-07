@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // installPDF installs a local safe skill "pdf" with Yes and returns the
@@ -296,5 +297,29 @@ func TestUninstallCronUsersError(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "Cron job") || !strings.Contains(out.String(), "Removed pdf.") {
 		t.Fatalf("output:\n%s", out)
+	}
+}
+
+func TestUninstallWaitsForSkillsLock(t *testing.T) {
+	in, out := installPDF(t, &fakePrompt{})
+	release, err := LockSkills(in.SkillsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- in.Uninstall(context.Background(), UninstallRequest{Name: "pdf", Yes: true})
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("Uninstall did not wait for LockSkills: %v\n%s", err, out)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if !installed(t, in.SkillsDir, "pdf") {
+		t.Fatal("Uninstall removed skills/pdf under a held LockSkills")
+	}
+	release()
+	if err := <-done; err != nil || installed(t, in.SkillsDir, "pdf") {
+		t.Fatalf("Uninstall after the release: %v\n%s", err, out)
 	}
 }

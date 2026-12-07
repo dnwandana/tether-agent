@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/dnwandana/tether-agent/internal/db"
 )
 
 // The kinds of the sessions that the program makes as children of another session.
@@ -74,7 +76,7 @@ func (s *Store) pruneOnce(ctx context.Context, cutoff time.Time) ([]string, erro
 		args = append(args, k)
 	}
 	args = append(args, cutoff.UnixMilli(), batchRunning, pruneBatch)
-	ids, err := queryStrings(ctx, tx, `SELECT id FROM sessions
+	ids, err := db.Column[string](ctx, tx, `SELECT id FROM sessions
 		WHERE kind IN (`+placeholders(len(AutomaticKinds))+`) AND last_active < ?
 		AND id NOT IN (SELECT parent_session_id FROM delegation_batches WHERE status = ?)
 		ORDER BY last_active, id LIMIT ?`, args...)
@@ -133,24 +135,6 @@ func deleteSessions(ctx context.Context, tx *sql.Tx, ids []string) error {
 // placeholders returns n question marks that commas separate.
 func placeholders(n int) string {
 	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
-}
-
-// queryStrings returns the string column of each row of the query.
-func queryStrings(ctx context.Context, q querier, query string, args ...any) ([]string, error) {
-	rows, err := q.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var v string
-		if err := rows.Scan(&v); err != nil {
-			return nil, err
-		}
-		out = append(out, v)
-	}
-	return out, rows.Err()
 }
 
 // clearParentsQuery returns the statement that clears parent_id of the children of n sessions.

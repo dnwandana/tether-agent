@@ -74,7 +74,7 @@ func TestMoveRefusals(t *testing.T) {
 		{Action: ActionMove, Target: TargetMemory, Topic: "x", To: "note"}:                                    "old_text is required for move",
 		{Action: ActionMove, Target: TargetMemory, OldText: "a1", To: "note"}:                                 "topic is required for move",
 		{Action: ActionMove, Target: TargetMemory, Topic: "x", OldText: "a1", To: "elsewhere"}:                `to must be "note" or "file" for move`,
-		{Action: ActionMove, Target: TargetMemory, Topic: "x", OldText: "a1", To: "note", Source: SourceCron}: "the move action is not open to cron runs",
+		{Action: ActionMove, Target: TargetMemory, Topic: "x", OldText: "a1", To: "note", Source: SourceCron}: "A cron run cannot move memory entries.",
 		{Action: ActionMove, Target: TargetMemory, Topic: "x", OldText: "zz", To: "note"}:                     `no entry matches "zz" in memory`,
 		{Action: "list", Target: TargetMemory}:                                                                `unknown action "list"; use add, replace, remove, or move`,
 	} {
@@ -84,11 +84,12 @@ func TestMoveRefusals(t *testing.T) {
 	}
 }
 
-// A tidy remove never drops text: it moves the entry to note archive-<target>.
+// A tidy remove never drops text: the memory tool sends it as an archive, and the archive moves
+// the entry to note archive-<target>.
 func TestTidyRemoveIsMove(t *testing.T) {
 	s, h := openHist(t, 2200, 1375, 1000)
 	apply(t, s, Op{Action: "add", Target: TargetUser, Content: "Terse communicator"})
-	res := apply(t, s, Op{Action: "remove", Target: TargetUser, OldText: "Terse", Source: SourceTidy})
+	res := apply(t, s, Op{Action: ActionArchive, Target: TargetUser, OldText: "Terse", Source: SourceTidy})
 	if len(s.Entries(TargetUser)) != 0 {
 		t.Fatal(s.Entries(TargetUser))
 	}
@@ -99,7 +100,7 @@ func TestTidyRemoveIsMove(t *testing.T) {
 		t.Fatalf("%+v", e)
 	}
 	want := "memory tidy removes only entries of memory, user, and rule; it moves each one to note archive-<target>"
-	if got := applyErr(t, s, Op{Action: "remove", Target: TargetUser, Topic: "archive-user", OldText: "Terse", Source: SourceTidy}); got != want {
+	if got := applyErr(t, s, Op{Action: ActionArchive, Target: TargetUser, Topic: "archive-user", OldText: "Terse", Source: SourceTidy}); got != want {
 		t.Fatal(got)
 	}
 }

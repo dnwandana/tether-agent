@@ -232,19 +232,25 @@ func newAgent(t *testing.T, fp *fakeProv, ts ...tools.Tool) (*Agent, *sessions.S
 	cfg := config.Default()
 	cfg.Providers = map[string]config.Provider{"primary": {Format: "openai", Model: "test-model"}}
 	a := &Agent{
-		Prov:      fp,
-		Providers: map[string]provider.Provider{"primary": fp},
-		Tools:     reg,
-		Store:     sessions.New(d),
-		DB:        d,
-		Cfg:       &cfg,
-		SpillDir:  t.TempDir(),
+		Tools:    reg,
+		Store:    sessions.New(d),
+		DB:       d,
+		Cfg:      &cfg,
+		SpillDir: t.TempDir(),
 	}
+	useProviders(t, a, map[string]provider.Provider{"primary": fp})
 	sess, err := a.Store.Create(ctx, sessions.Session{Key: "cli:test", Source: "cli"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return a, sess
+}
+
+// useProviders builds the provider set of a from the raw adapters. Call it after each change
+// of a.Cfg.Providers or of the raw map, because a set copies the config values at build.
+func useProviders(t *testing.T, a *Agent, raw map[string]provider.Provider) {
+	t.Helper()
+	a.Chains = provider.NewSet(a.Cfg, raw)
 }
 
 // all returns every toolset.
@@ -621,7 +627,7 @@ func TestModelOverridePicksNamedProvider(t *testing.T) {
 	prim := scripted(text("from primary"))
 	cheap := &fakeProv{name: "cheap", model: "cheap-default", script: []step{text("from cheap"), text("again")}}
 	a, sess := newAgent(t, prim)
-	a.Providers["cheap"] = cheap
+	useProviders(t, a, map[string]provider.Provider{"primary": prim, "cheap": cheap})
 	sess.ModelOverride = "cheap"
 	res, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "hi", Sink: &recSink{}})
 	if err != nil || res.Final != "from cheap" || len(prim.requests) != 0 || len(cheap.requests) != 1 {
@@ -647,8 +653,13 @@ func TestUnknownOverrideUsesDefault(t *testing.T) {
 	prim := scripted(text("from primary"))
 	a, sess := newAgent(t, prim)
 	sess.ModelOverride = "nope:x"
-	if p := a.providerFor(sess); p != provider.Provider(prim) {
-		t.Fatal(p)
+	// The default chain has the primary entry first, with no pin.
+	if p := a.ProviderFor(sess); p.Name() != "primary" || p.Model() != prim.Model() {
+		t.Fatal(p.Name(), p.Model())
+	}
+	res, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "hi", Sink: &recSink{}})
+	if err != nil || res.Final != "from primary" || len(prim.requests) != 1 || prim.requests[0].Model == "x" {
+		t.Fatal(res.Final, err)
 	}
 }
 
@@ -671,6 +682,7 @@ func TestImagesGoToTheTurnRequestOnly(t *testing.T) {
 	fp := scripted(toolCalls(tc("c1", "echo", `{"s":"x"}`)), text("done"), text("later"))
 	a, sess := newAgent(t, fp, echoTool{})
 	a.Cfg.Providers["primary"] = config.Provider{Format: "openai", Model: "test-model", Vision: true}
+	useProviders(t, a, map[string]provider.Provider{"primary": fp})
 	img := provider.Image{Path: "/tmp/a.png", MIME: "image/png", Data: []byte("png")}
 	if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "see", Images: []provider.Image{img}, Toolsets: all(), Sink: &recSink{}}); err != nil {
 		t.Fatal(err)
@@ -781,8 +793,7 @@ func TestCancelDuringStreamSavesPartial(t *testing.T) {
 
 func TestStreamStartErrorReturned(t *testing.T) {
 	a, sess := newAgent(t, scripted())
-	a.Prov = errProv{}
-	a.Providers["primary"] = errProv{}
+	useProviders(t, a, map[string]provider.Provider{"primary": errProv{}})
 	_, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "q", Sink: &recSink{}})
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatal(err)
@@ -822,7 +833,7 @@ func TestCostStampedOnAssistantMessage(t *testing.T) {
 	if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "q", Sink: &recSink{}}); err != nil {
 		t.Fatal(err)
 	}
-	got := messages(t, a, sess.ID)[1].Meta.CostUSD
+	got := costOf(messages(t, a, sess.ID)[1].Meta.CostUSD)
 	if want := 1000*2e-6 + 100*10e-6; got < want-1e-12 || got > want+1e-12 {
 		t.Fatal(got, want)
 	}
@@ -838,7 +849,7 @@ func TestCodingPlanStoresCost(t *testing.T) {
 	if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "q", Sink: &recSink{}}); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := messages(t, a, sess.ID)[1].Meta.CostUSD, 1000*2e-6; got < want-1e-12 || got > want+1e-12 {
+	if got, want := costOf(messages(t, a, sess.ID)[1].Meta.CostUSD), 1000*2e-6; got < want-1e-12 || got > want+1e-12 {
 		t.Fatal(got, want)
 	}
 }
@@ -847,13 +858,13 @@ func TestPinnedModelPricedByOverrideModel(t *testing.T) {
 	prim := scripted()
 	cheap := &fakeProv{name: "cheap", model: "cheap-default", script: []step{{text: "x", usage: provider.Usage{OutputTokens: 1000}}}}
 	a, sess := newAgent(t, prim)
-	a.Providers["cheap"] = cheap
+	useProviders(t, a, map[string]provider.Provider{"primary": prim, "cheap": cheap})
 	a.Cfg.Providers["cheap"] = config.Provider{Model: "cheap-default"}
 	a.Cfg.Pricing.Overrides = map[string]config.PriceOverride{"glm-4.7-flash": {Output: 1}, "cheap-default": {Output: 100}}
 	a.Prices = pricing.NewService(a.Cfg, t.TempDir(), nil, nil, nil)
 	sess.ModelOverride = "cheap:glm-4.7-flash"
 	a.RunTurn(ctx, Turn{Session: sess, UserText: "q", Sink: &recSink{}})
-	if got := messages(t, a, sess.ID)[1].Meta.CostUSD; got < 0.000999 || got > 0.001001 {
+	if got := costOf(messages(t, a, sess.ID)[1].Meta.CostUSD); got < 0.000999 || got > 0.001001 {
 		t.Fatal(got)
 	}
 }
@@ -873,10 +884,6 @@ func fallbackAgent(t *testing.T, edit func(*config.Config), s ...step) (*Agent, 
 	t.Helper()
 	sec := &fakeProv{name: "fallback", model: "deepseek/deepseek-v4.1-flash-1017", stamp: true, script: s}
 	a, sess := newAgent(t, scripted())
-	health := provider.NewHealth(nil)
-	health.Sleep = func(context.Context, time.Duration) error { return nil }
-	a.Prov = provider.NewChain([]provider.ChainEntry{{Name: "primary", P: deadPrimary{}}, {Name: "fallback", P: sec}}, health, slog.New(slog.DiscardHandler))
-	a.Providers = map[string]provider.Provider{"primary": a.Prov, "fallback": sec}
 	a.Cfg.Providers = map[string]config.Provider{
 		"primary":  {Model: "glm-5.3"},
 		"fallback": {Model: "deepseek/deepseek-v4.1-flash-1017"},
@@ -889,6 +896,8 @@ func fallbackAgent(t *testing.T, edit func(*config.Config), s ...step) (*Agent, 
 		edit(a.Cfg)
 	}
 	a.Prices = pricing.NewService(a.Cfg, t.TempDir(), nil, nil, nil)
+	useProviders(t, a, map[string]provider.Provider{"primary": deadPrimary{}, "fallback": sec})
+	a.Chains.Health.Sleep = func(context.Context, time.Duration) error { return nil }
 	return a, sess
 }
 
@@ -905,7 +914,7 @@ func TestFallbackRowNamesFallback(t *testing.T) {
 	if row.Provider != "fallback" || row.Model != "deepseek/deepseek-v4.1-flash-1017" {
 		t.Fatal(row)
 	}
-	if got := row.CostUSD; got < 0.052-1e-9 || got > 0.052+1e-9 {
+	if got := costOf(row.CostUSD); got < 0.052-1e-9 || got > 0.052+1e-9 {
 		t.Fatal(got)
 	}
 }
@@ -919,7 +928,7 @@ func TestFallbackRowPricedWhenPrimaryCodingPlan(t *testing.T) {
 	if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "q", Sink: &recSink{}}); err != nil {
 		t.Fatal(err)
 	}
-	if got := messages(t, a, sess.ID)[1].Meta.CostUSD; got < 0.052-1e-9 || got > 0.052+1e-9 {
+	if got := costOf(messages(t, a, sess.ID)[1].Meta.CostUSD); got < 0.052-1e-9 || got > 0.052+1e-9 {
 		t.Fatal(got)
 	}
 }
@@ -982,7 +991,7 @@ func TestInlineImagesOnlyForVisionProvider(t *testing.T) {
 		a.Cfg.Providers["primary"] = config.Provider{Format: "openai", Model: "test-model", Vision: vision}
 		// A vision provider exists in both cases, so view_image is available.
 		a.Cfg.Providers["eyes"] = config.Provider{Format: "openai", Model: "gpt-4o", Vision: true}
-		a.Providers["eyes"] = scripted()
+		useProviders(t, a, map[string]provider.Provider{"primary": fp, "eyes": scripted()})
 		a.Cfg.Agent.VisionProvider = "eyes"
 		// The channel gives the image as a marker and as an inline image, like Telegram.
 		inline := provider.Image{Path: p, MIME: "image/png", Data: []byte("bytes")}
@@ -1021,6 +1030,7 @@ func TestVisionMarkerOnlyFromInbox(t *testing.T) {
 	fp := scripted(text("ok"))
 	a, sess := newAgent(t, fp, echoTool{})
 	a.Cfg.Providers["primary"] = config.Provider{Format: "openai", Model: "test-model", Vision: true}
+	useProviders(t, a, map[string]provider.Provider{"primary": fp})
 	a.MediaInbox = inbox
 	msg := "see [image: " + in + "] [image: " + out + "] [image: " + link + "] [image: " + dotdot + "]"
 	if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: msg, Toolsets: all(), Sink: &recSink{}}); err != nil {
@@ -1040,6 +1050,7 @@ func TestVisionMarkerNoInbox(t *testing.T) {
 	fp := scripted(text("ok"))
 	a, sess := newAgent(t, fp, echoTool{})
 	a.Cfg.Providers["primary"] = config.Provider{Format: "openai", Model: "test-model", Vision: true}
+	useProviders(t, a, map[string]provider.Provider{"primary": fp})
 	if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "see [image: " + p + "]", Toolsets: all(), Sink: &recSink{}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1054,6 +1065,7 @@ func TestVisionLoadsMarkerFiles(t *testing.T) {
 	a, sess := newAgent(t, fp, echoTool{})
 	a.MediaInbox = filepath.Dir(p)
 	a.Cfg.Providers["primary"] = config.Provider{Format: "openai", Model: "test-model", Vision: true}
+	useProviders(t, a, map[string]provider.Provider{"primary": fp})
 	text := "compare [image: " + p + "] and [image: /no/such/file.png]"
 	if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: text, Toolsets: all(), Sink: &recSink{}}); err != nil {
 		t.Fatal(err)
@@ -1076,7 +1088,7 @@ func TestVisionUsesTheOverrideEntry(t *testing.T) {
 	a, sess := newAgent(t, prim, echoTool{})
 	a.MediaInbox = filepath.Dir(p)
 	a.Cfg.Providers["eyes"] = config.Provider{Format: "openai", Model: "gpt-4o", Vision: true}
-	a.Providers["eyes"] = eyes
+	useProviders(t, a, map[string]provider.Provider{"primary": prim, "eyes": eyes})
 	sess.ModelOverride = "eyes:gpt-4o-mini"
 	if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "[image: " + p + "]", Toolsets: all(), Sink: &recSink{}}); err != nil {
 		t.Fatal(err)
@@ -1103,21 +1115,6 @@ func TestNoVisionModelMarkerText(t *testing.T) {
 	}
 }
 
-func TestDefaultModel(t *testing.T) {
-	a, _ := newAgent(t, &fakeProv{name: "primary", model: "anthropic/claude-sonnet-5"})
-	pc := a.Cfg.Providers["primary"]
-	pc.ContextWindow = 200000
-	a.Cfg.Providers["primary"] = pc
-	if m, w := a.DefaultModel(); m != "anthropic/claude-sonnet-5" || w != 200000 {
-		t.Fatal(m, w)
-	}
-	// A provider with no model name gives the model of its config entry.
-	a.Prov = &fakeProv{name: "primary"}
-	if m, w := a.DefaultModel(); m != "test-model" || w != 200000 {
-		t.Fatal(m, w)
-	}
-}
-
 // statusProv is a fakeProv that reports a fallback state.
 type statusProv struct {
 	*fakeProv
@@ -1132,34 +1129,37 @@ var activeStatus = provider.FallbackStatus{
 	FallbackModel: "deepseek/deepseek-v4.1-flash-1017", Cause: "HTTP 503",
 }
 
+// failPrimary makes the first entry of the default chain fail before the first byte, so the
+// Health of the set holds a failure and the fallback entry serves. The raw primary must be
+// deadPrimary. A chain of the primary alone takes the failure, so the fallback runs no call.
+func failPrimary(t *testing.T, a *Agent) {
+	t.Helper()
+	a.Chains.Health.Sleep = func(context.Context, time.Duration) error { return nil }
+	c := provider.NewChain([]provider.ChainEntry{{Name: "primary", P: deadPrimary{}}}, a.Chains.Health, slog.New(slog.DiscardHandler))
+	if ch, err := c.Stream(ctx, provider.Request{}); err == nil {
+		for range ch {
+		}
+	}
+}
+
 func TestCurrentModelPrimary(t *testing.T) {
 	a, _ := newAgent(t, scripted())
-	a.Prov = statusProv{fakeProv: &fakeProv{name: "primary", model: "glm-5.3"}}
 	a.Cfg.Providers["primary"] = config.Provider{Model: "glm-5.3", ContextWindow: 200000}
+	useProviders(t, a, map[string]provider.Provider{"primary": &fakeProv{name: "primary", model: "glm-5.3"}})
 	got := a.CurrentModel(nil)
-	if got.Model != "glm-5.3" || got.ContextWindow != 200000 || got.Fallback.Active {
-		t.Fatal(got)
-	}
-	if m, w := a.DefaultModel(); got.Model != m || got.ContextWindow != w {
-		t.Fatal(got, m, w)
-	}
-	// A provider with no fallback state gives the default model.
-	a.Prov = &fakeProv{name: "primary", model: "glm-5.3"}
-	if got := a.CurrentModel(nil); got.Model != "glm-5.3" || got.ContextWindow != 200000 || got.Fallback.Active {
-		t.Fatal(got)
-	}
-	a.Prov = nil
-	if got := a.CurrentModel(nil); got != (ModelState{}) {
+	if got.Name != "primary" || got.Model != "glm-5.3" || got.ContextWindow != 200000 || got.Fallback.Active {
 		t.Fatal(got)
 	}
 }
 
 func TestCurrentModelFallback(t *testing.T) {
 	a, _ := newAgent(t, scripted())
-	a.Prov = statusProv{fakeProv: &fakeProv{name: "primary", model: "glm-5.3"}, status: activeStatus}
-	a.Providers["fallback"] = &fakeProv{name: "fallback", model: "deepseek/deepseek-v4.1-flash-1017"}
 	a.Cfg.Providers["primary"] = config.Provider{Model: "glm-5.3", ContextWindow: 200000}
 	a.Cfg.Providers["fallback"] = config.Provider{Model: "deepseek/deepseek-v4.1-flash-1017", ContextWindow: 64000}
+	sec := &fakeProv{name: "fallback", model: "deepseek/deepseek-v4.1-flash-1017", script: []step{text("x")}}
+	useProviders(t, a, map[string]provider.Provider{"primary": deadPrimary{}, "fallback": sec})
+	// failEntry records an HTTP status error, so the cause is "HTTP 503".
+	failEntry(t, a.Chains, "primary", "glm-5.3")
 	got := a.CurrentModel(nil)
 	if got.Model != "deepseek/deepseek-v4.1-flash-1017" || got.ContextWindow != 64000 ||
 		!got.Fallback.Active || got.Fallback.Cause != "HTTP 503" {
@@ -1169,8 +1169,10 @@ func TestCurrentModelFallback(t *testing.T) {
 
 func TestCurrentModelFallbackNoEntry(t *testing.T) {
 	a, _ := newAgent(t, scripted())
-	a.Prov = statusProv{fakeProv: &fakeProv{name: "primary", model: "glm-5.3"}, status: activeStatus}
 	a.Cfg.Providers["fallback"] = config.Provider{Model: "deepseek/deepseek-v4.1-flash-1017", ContextWindow: 64000}
+	sec := &fakeProv{name: "fallback", model: "deepseek/deepseek-v4.1-flash-1017", script: []step{text("x")}}
+	useProviders(t, a, map[string]provider.Provider{"primary": deadPrimary{}, "fallback": sec})
+	failPrimary(t, a)
 	if got := a.CurrentModel(nil); got.Model != "deepseek/deepseek-v4.1-flash-1017" || got.ContextWindow != 64000 {
 		t.Fatal(got)
 	}
@@ -1194,7 +1196,7 @@ func TestProviderForPinnedChain(t *testing.T) {
 	}
 	a.Cfg, a.Chains = &cfg, set
 	sess.ModelOverride = "deepseek:deepseek-reasoner"
-	p := a.providerFor(sess)
+	p := a.ProviderFor(sess)
 	if p.Name() != "deepseek" || p.Model() != "deepseek-reasoner" {
 		t.Fatal(p.Name(), p.Model())
 	}
@@ -1203,7 +1205,7 @@ func TestProviderForPinnedChain(t *testing.T) {
 	}
 	// No pin and an unknown pin use the default chain.
 	sess.ModelOverride = "nope"
-	if p := a.providerFor(sess); p.Name() != "primary" || p.Model() != "m1" {
+	if p := a.ProviderFor(sess); p.Name() != "primary" || p.Model() != "m1" {
 		t.Fatal(p.Name(), p.Model())
 	}
 	if ms := a.CurrentModel(nil); ms.Model != "m1" || ms.Fallback.FirstName != "primary" {
@@ -1227,7 +1229,7 @@ func TestProviderForSkipsUnusableOverride(t *testing.T) {
 	a.Cfg, a.Chains = &cfg, set
 	// The override stays, but the chain skips zai, so no call goes to it.
 	sess.ModelOverride = "zai:glm-4.7"
-	if p := a.providerFor(sess); p.Name() != "primary" || p.Model() != "m1" {
+	if p := a.ProviderFor(sess); p.Name() != "primary" || p.Model() != "m1" {
 		t.Fatal(p.Name(), p.Model())
 	}
 	ms := a.CurrentModel(sess)
@@ -1367,9 +1369,29 @@ func (e effortProv) Stream(_ context.Context, req provider.Request) (<-chan prov
 	return ch, nil
 }
 
+// visionInput finds the vision provider in Chains. With no vision entry, a marker becomes
+// NoVisionMarker.
+func TestVisionInputReadsChains(t *testing.T) {
+	fp := scripted(text("ok"))
+	a, sess := newAgent(t, fp)
+	a.Cfg.Providers["primary"] = config.Provider{Format: "openai", Model: "test-model"}
+	a.Cfg.Providers["eyes"] = config.Provider{Format: "openai", Model: "gpt-4o", Vision: true}
+	a.Cfg.Agent.VisionProvider = "eyes"
+	a.Chains = provider.NewSet(a.Cfg, map[string]provider.Provider{"primary": fp, "eyes": fp})
+	text, imgs := a.visionInput(sess, "look [image: /tmp/x.png]", nil)
+	if text != "look [image: /tmp/x.png]" || imgs != nil {
+		t.Fatalf("a vision entry keeps the marker for view_image: %q", text)
+	}
+	a.Cfg.Agent.VisionProvider = ""
+	a.Chains = provider.NewSet(a.Cfg, map[string]provider.Provider{"primary": fp})
+	if text, _ := a.visionInput(sess, "look [image: /tmp/x.png]", nil); !strings.Contains(text, tools.NoVisionMarker) {
+		t.Fatalf("no vision entry gives NoVisionMarker: %q", text)
+	}
+}
+
 func TestEffortState(t *testing.T) {
 	a, sess := newAgent(t, scripted())
-	// With no Chains, the state comes from the session and the config only.
+	// With one entry and no failure, the state comes from the session and the config only.
 	a.Cfg.Providers["primary"] = config.Provider{Format: "openai", Model: "test-model", Effort: "medium"}
 	if got := a.EffortState(sess); got != (EffortState{Level: "medium", Source: "from config", Entry: "primary", Model: "test-model"}) {
 		t.Fatalf("%+v", got)
@@ -1439,7 +1461,7 @@ func TestMaxTurnsSummaryUsageSum(t *testing.T) {
 	if u := row.Meta.Usage; u.InputTokens != 3000 || u.OutputTokens != 110 {
 		t.Fatalf("the summary row has U1 + U2: %+v", u)
 	}
-	if got, want := row.Meta.CostUSD, 3000*2e-6+110*10e-6; got < want-1e-12 || got > want+1e-12 {
+	if got, want := costOf(row.Meta.CostUSD), 3000*2e-6+110*10e-6; got < want-1e-12 || got > want+1e-12 {
 		t.Fatal("the cost is the cost of the sum:", got, want)
 	}
 }
@@ -1602,6 +1624,7 @@ func TestMarkerImageFollowsVisionMaxBytes(t *testing.T) {
 		fp := scripted(text("ok"))
 		a, sess := newAgent(t, fp, echoTool{})
 		a.Cfg.Providers["primary"] = config.Provider{Format: "openai", Model: "test-model", Vision: true}
+		useProviders(t, a, map[string]provider.Provider{"primary": fp})
 		a.MediaInbox = filepath.Dir(p)
 		a.Cfg.Media.VisionMaxBytes = limit
 		if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "see [image: " + p + "]", Toolsets: all(), Sink: &recSink{}}); err != nil {
@@ -1628,5 +1651,28 @@ func TestToolPreviewFollowsConfig(t *testing.T) {
 		if len(sink.starts) != 1 || sink.starts[0] != want {
 			t.Fatalf("limit %d: %q", limit, sink.starts)
 		}
+	}
+}
+
+// costOf returns the stored cost, or -1 when the row has no price.
+func costOf(p *float64) float64 {
+	if p == nil {
+		return -1
+	}
+	return *p
+}
+
+func TestDefaultTurnEnvHasSessionState(t *testing.T) {
+	a := &Agent{}
+	sess := &sessions.Session{ID: "s1", Key: "k1"}
+	env := a.turnEnv(Turn{Session: sess})
+	if env.Session == nil {
+		t.Fatal("the default env must have a Session")
+	}
+	own := tools.NewSessionState(tools.TodoLimits{})
+	e := &tools.Env{Session: own}
+	got := a.turnEnv(Turn{Session: sess, Env: e})
+	if got != e || got.Session != own {
+		t.Fatal("a caller env must keep its own Session")
 	}
 }

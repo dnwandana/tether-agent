@@ -244,7 +244,7 @@ func (a *Agent) SessionPrompt(_ context.Context, s *sessions.Session, key Prompt
 		}
 		var hidden []string
 		if key.Mode == security.ModeReadOnly {
-			hidden = tools.ReadOnlyDenied()
+			hidden = a.Tools.ReadOnlyHidden()
 		}
 		visible, _ = a.Tools.Visible(sets, hidden)
 		in.ToolNotes = DefaultToolNotes(visible)
@@ -318,7 +318,7 @@ func zoneName(now time.Time) string {
 // An explicit Turn.System wins. With no prompt cache, the prompt is empty.
 func (a *Agent) turnSystem(ctx context.Context, t Turn, channel string) (string, time.Time) {
 	// A review run sends the system prompt of the parent, also when it is empty.
-	if t.System != "" || a.Prompts == nil || t.review != nil {
+	if t.System != "" || a.Prompts == nil || turnPolicyOf(&t, t.Session).review {
 		return t.System, time.Time{}
 	}
 	return a.Prompts.Get(ctx, t.Session, a.promptKey(ctx, t.Session, t.Member && !t.Shared, t.Mode), channel)

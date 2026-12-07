@@ -2,7 +2,6 @@
 package gateway
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -10,10 +9,8 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"regexp"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/ergochat/readline"
@@ -22,22 +19,19 @@ import (
 	"github.com/dnwandana/tether-agent/internal/goals"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
-	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 // CLI is the interactive chat on the terminal.
 type CLI struct {
 	In  io.Reader
 	Out io.Writer
-	// Store holds the sessions. Nil uses Deps.Store.
-	Store *sessions.Store
 	// Key is the session key, cli:<os user name>.
 	Key string
 	Log *slog.Logger
 	// HistoryFile keeps the readline history. Empty means no saved history.
 	HistoryFile string
-	// Deps gives the agent turns and the slash commands their data. With Deps.Agent set,
-	// each line runs an agent turn with tools.
+	// Deps holds the dependencies of the chat. It is required. With Deps.Agent set, each
+	// line runs an agent turn with tools.
 	Deps *Deps
 	// Turn runs one user message, writes the answer to out, and returns the result of the
 	// turn. Nil uses AgentTurn, which needs Deps.Agent.
@@ -106,14 +100,14 @@ type cliTurnFunc = func(context.Context, *sessions.Session, string, io.Writer) (
 // goal. After each turn, the goal step runs, and a continuation runs at once. A turn error
 // prints one "error: ..." line, and the loop continues.
 func (c *CLI) Run(ctx context.Context) error {
-	store := c.store()
+	store := c.Deps.Store
 	sess, err := store.ActiveOrCreate(ctx, c.Key, sessions.Session{Source: "cli", Kind: "chat"})
 	if err != nil {
 		return err
 	}
 	// A crash or a SIGHUP can leave a goal of the CLI active. No turn runs it now.
 	if c.pauseChatEnded(ctx, sess) {
-		if st, ok, err := c.deps().Goals.Load(ctx, sess.ID); err == nil && ok {
+		if st, ok, err := c.Deps.Goals.Load(ctx, sess.ID); err == nil && ok {
 			fmt.Fprintln(c.Out, goals.StatusLine(st, time.Now()))
 		}
 	}
@@ -138,7 +132,7 @@ func (c *CLI) Run(ctx context.Context) error {
 	}
 	feed := newLineFeed(lr, c.interruptWake)
 	defer feed.close()
-	if ask := c.deps().CLIAsk; ask != nil {
+	if ask := c.Deps.CLIAsk; ask != nil {
 		defer ask.attach(c.Out, c.askReader(lr, feed), c.secretReader(lr, feed))()
 	}
 	turn := c.Turn
@@ -149,7 +143,7 @@ func (c *CLI) Run(ctx context.Context) error {
 	default:
 		return errors.New("cli: no agent is set: set Deps.Agent or Turn")
 	}
-	if c.deps().Goals != nil {
+	if c.Deps.Goals != nil {
 		defer c.GoalWaker().Stop()
 	}
 	wakes := c.wakeChan()
@@ -192,7 +186,7 @@ func (c *CLI) Run(ctx context.Context) error {
 func (c *CLI) GoalWaker() *GoalWaker {
 	c.wakeOnce.Do(func() {
 		c.wakes = make(chan goals.Continuation, 1)
-		c.waker = &GoalWaker{Goals: c.deps().Goals, Log: c.logger(), Fire: c.fireWake}
+		c.waker = &GoalWaker{Goals: c.Deps.Goals, Log: c.logger(), Fire: c.fireWake}
 	})
 	return c.waker
 }
@@ -210,7 +204,7 @@ func (c *CLI) fireWake(_ context.Context, _, _ string, gc goals.Continuation) er
 
 // wakeChan returns the channel of the goal wakes, or nil when the goals are off.
 func (c *CLI) wakeChan() <-chan goals.Continuation {
-	if c.deps().Goals == nil {
+	if c.Deps.Goals == nil {
 		return nil
 	}
 	c.GoalWaker()
@@ -221,7 +215,7 @@ func (c *CLI) wakeChan() <-chan goals.Continuation {
 // session or for an old epoch of the goal.
 func (c *CLI) runWake(ctx context.Context, turn cliTurnFunc, sess *sessions.Session, wake goals.Continuation,
 	ints <-chan os.Signal, lr lineReader, feed *lineFeed) {
-	if wake.SessionID != sess.ID || !c.deps().Goals.IsCurrent(wake.SessionID, wake.Epoch) {
+	if wake.SessionID != sess.ID || !c.Deps.Goals.IsCurrent(wake.SessionID, wake.Epoch) {
 		c.logger().Debug("goal wake dropped", "session", wake.SessionID, "epoch", wake.Epoch)
 		return
 	}
@@ -319,7 +313,7 @@ func (c *CLI) turnLoop(ctx context.Context, turn cliTurnFunc, sess *sessions.Ses
 			_, _ = io.WriteString(c.Out, ansiDim+termSafe(goalLine)+ansiReset+"\n")
 		}
 		res, stopped, err := c.runTurn(ctx, turn, sess, text, ints)
-		d := c.deps()
+		d := c.Deps
 		if d.Goals == nil || ctx.Err() != nil {
 			// At the end of ctx, the exit of Run pauses the goal.
 			return
@@ -355,30 +349,14 @@ func (c *CLI) turnLoop(ctx context.Context, turn cliTurnFunc, sess *sessions.Ses
 // afterStep handles the parts of a step result that wait: a parked goal and a retry.
 // The timers fire through the waker of the CLI.
 func (c *CLI) afterStep(ctx context.Context, sess *sessions.Session, res goals.StepResult) {
-	if !res.Parked && res.RetryAfter <= 0 {
-		return
-	}
-	st, ok, err := c.deps().Goals.Load(ctx, sess.ID)
-	if err != nil {
-		c.logger().Error("cannot load the goal to arm the wake", "session", sess.ID, "err", err.Error())
-		return
-	}
-	if !ok {
-		return
-	}
-	if res.Parked {
-		c.GoalWaker().Arm(c.Key, sess.ID, st)
-	}
-	if res.RetryAfter > 0 {
-		c.GoalWaker().ArmRetry(c.Key, sess.ID, st.Epoch, res.RetryAfter)
-	}
+	armAfterStep(ctx, *c.Deps, c.GoalWaker(), c.Key, sess.ID, res, c.logger())
 }
 
 // pauseInterrupted pauses an active goal of sess after Ctrl-C stopped a turn or a step,
 // and prints the Hermes line. The context of the step can be cancelled, so the pause does
 // not use its cancel.
 func (c *CLI) pauseInterrupted(ctx context.Context, sess *sessions.Session) {
-	paused, err := pauseGoal(context.WithoutCancel(ctx), c.deps(), sess.ID, cliInterruptReason)
+	paused, err := pauseGoal(context.WithoutCancel(ctx), c.Deps, sess.ID, cliInterruptReason)
 	if err != nil {
 		c.logger().Error("cannot pause the goal after Ctrl-C", "session", sess.ID, "err", err.Error())
 		return
@@ -391,17 +369,13 @@ func (c *CLI) pauseInterrupted(ctx context.Context, sess *sessions.Session) {
 // pauseStopped pauses an active goal of sess for /stop and /stop keep. It returns true when
 // it paused a goal. A failure is logged, and the command goes on.
 func (c *CLI) pauseStopped(ctx context.Context, sess *sessions.Session) bool {
-	paused, err := pauseGoal(ctx, c.deps(), sess.ID, ReasonStopped)
-	if err != nil {
-		c.logger().Error("cannot pause the goal for /stop", "session", sess.ID, "err", err.Error())
-	}
-	return paused
+	return pauseForStop(ctx, *c.Deps, sess.ID, c.logger())
 }
 
 // pauseChatEnded pauses an active goal of sess, because no chat runs its turns. It
 // returns true when it paused a goal.
 func (c *CLI) pauseChatEnded(ctx context.Context, sess *sessions.Session) bool {
-	d := c.deps()
+	d := c.Deps
 	if d.Goals == nil || sess == nil {
 		return false
 	}
@@ -515,16 +489,13 @@ func (c *CLI) command(ctx context.Context, sess *sessions.Session, name, args, t
 	}
 	// A goal turn that the command starts runs after the reply of the command.
 	var kick *goals.Continuation
-	// Only the StopKeep hook sets goalPaused, so the replies of the other commands do not
-	// change.
-	goalPaused := false
 	cc := &CommandCtx{
-		Deps:    c.deps(),
+		Deps:    c.Deps,
 		Key:     c.Key,
 		Source:  "cli",
 		Owner:   true,
 		Session: sess,
-		Reply:   func(text string) { fmt.Fprintln(c.Out, StripMarkdown(stopGoalText(text, goalPaused))) },
+		Reply:   func(text string) { fmt.Fprintln(c.Out, StripMarkdown(text)) },
 		Confirm: func(prompt string) bool {
 			fmt.Fprintf(c.Out, "%s [y/N] ", prompt)
 			line, _, err := feed.next(ctx, ints, nil)
@@ -543,10 +514,7 @@ func (c *CLI) command(ctx context.Context, sess *sessions.Session, name, args, t
 			Stop: func() {
 				fmt.Fprintln(c.Out, StripMarkdown(stopGoalText(NoTaskReply, c.pauseStopped(ctx, sess))))
 			},
-			StopKeep: func() (bool, int) {
-				goalPaused = c.pauseStopped(ctx, sess)
-				return false, 0
-			},
+			StopKeep:      func() (bool, int, bool) { return false, 0, c.pauseStopped(ctx, sess) },
 			Steer:         func(text string) { c.turnLoop(ctx, turn, sess, text, "", ints) },
 			StartGoalTurn: func(gc goals.Continuation) { kick = &gc },
 			DropGoalTurns: func() {},
@@ -558,19 +526,19 @@ func (c *CLI) command(ctx context.Context, sess *sessions.Session, name, args, t
 		fmt.Fprintf(c.Out, "error: %v\n", err)
 	}
 	// A command can point the key at another session, or delete the current one.
-	next, err := c.store().ActiveOrCreate(ctx, c.Key, sessions.Session{Source: "cli", Kind: "chat"})
+	next, err := c.Deps.Store.ActiveOrCreate(ctx, c.Key, sessions.Session{Source: "cli", Kind: "chat"})
 	if err != nil || kick == nil || kick.SessionID != next.ID {
 		return next, err
 	}
 	c.turnLoop(ctx, turn, next, kick.Text, cliGoalLine(*kick), ints)
-	return c.store().ActiveOrCreate(ctx, c.Key, sessions.Session{Source: "cli", Kind: "chat"})
+	return c.Deps.Store.ActiveOrCreate(ctx, c.Key, sessions.Session{Source: "cli", Kind: "chat"})
 }
 
 // skillCommand runs text as a skill turn when name is a skill command of the CLI. Else it
 // prints the Unknown command line. It returns the session of the key.
 func (c *CLI) skillCommand(ctx context.Context, sess *sessions.Session, name, text string,
 	ints <-chan os.Signal, turn cliTurnFunc) *sessions.Session {
-	sc, ok := ResolveSkill(c.deps().SkillCommandsFor("cli"), name)
+	sc, ok := ResolveSkill(c.Deps.SkillCommandsFor("cli"), name)
 	if !ok {
 		fmt.Fprintf(c.Out, "Unknown command /%s. Send /help to see the commands.\n", name)
 		return sess
@@ -588,7 +556,7 @@ func (c *CLI) skillCommand(ctx context.Context, sess *sessions.Session, name, te
 // progress lines to out. The fixed text of a turn with no summary does not stream, so
 // AgentTurn prints it.
 func (c *CLI) AgentTurn(ctx context.Context, sess *sessions.Session, text string, out io.Writer) (agent.TurnResult, error) {
-	d := c.deps()
+	d := c.Deps
 	sink := &CLISink{W: out, Line: d.toolLine}
 	// A review notice, for example "💾 Memory updated", shows after the answer. A summary
 	// with several lines prints one dim line for each line.
@@ -614,202 +582,11 @@ func (c *CLI) AgentTurn(ctx context.Context, sess *sessions.Session, text string
 // notices row gets the command lines of its buttons. A line, another card, or a failed read
 // gives the text of n.
 func (c *CLI) cardText(ctx context.Context, n agent.Notice) string {
-	l := c.deps().Learn
-	if n.ID == 0 || l == nil || l.Notices == nil {
-		return n.Text
+	if rep, ok := cardFor(ctx, *c.Deps, n, false); ok {
+		return rep.Text
 	}
-	row, err := l.Notices.Get(ctx, n.ID)
-	if err != nil {
-		return n.Text
-	}
-	return CardReply(row, false).Text
+	return n.Text
 }
-
-// deps returns c.Deps, or a Deps with the store and the log only.
-func (c *CLI) deps() *Deps {
-	if c.Deps != nil {
-		return c.Deps
-	}
-	return &Deps{Store: c.Store, Log: c.Log}
-}
-
-// store returns c.Store, else Deps.Store.
-func (c *CLI) store() *sessions.Store {
-	if c.Store == nil && c.Deps != nil {
-		return c.Deps.Store
-	}
-	return c.Store
-}
-
-// lineFeed reads lines in a goroutine, one line for each request, so that a read can stop
-// on Ctrl-C or at the end of the context. It reads only when the loop or a CLIAsk question
-// asks for a line, so the prompt does not show during a turn. mu lets one caller read at a
-// time, so the REPL and a question never get the same line.
-type lineFeed struct {
-	mu      sync.Mutex
-	lr      lineReader
-	req     chan feedReq
-	res     chan lineResult
-	pending bool
-	// pendingSecret is true when pending is a masked read that the end of its context
-	// left open. The next read drops its result.
-	pendingSecret bool
-	// interrupt stops the running turn and returns false when no turn runs. Nil stops
-	// nothing.
-	interrupt func() bool
-	// inTurn is true while a turn runs during a read, for example a wake turn.
-	inTurn atomic.Bool
-}
-
-// feedReq is one read request of the feed. A secret read uses the masked read of the reader
-// and writes no history line.
-type feedReq struct {
-	prompt string
-	secret bool
-}
-
-// errFeedBusy is the result of a masked read while a plain read waits.
-var errFeedBusy = errors.New("cli: a plain read waits")
-
-// errNoMaskedRead is the result of a masked read on a reader that cannot mask, for example a pipe.
-var errNoMaskedRead = errors.New("cli: the input has no masked read")
-
-type lineResult struct {
-	line string
-	err  error
-}
-
-// newLineFeed starts the reads of lr. interrupt gets each readline Ctrl-C that comes while
-// inTurn is true.
-func newLineFeed(lr lineReader, interrupt func() bool) *lineFeed {
-	f := &lineFeed{lr: lr, req: make(chan feedReq), res: make(chan lineResult, 1), interrupt: interrupt}
-	go func() {
-		for rq := range f.req {
-			if rq.secret {
-				// A masked read does not loop on Ctrl-C. The caller decides.
-				line, err := lr.(secretReader).ReadSecret(rq.prompt)
-				f.res <- lineResult{line, err}
-				continue
-			}
-			prompt := rq.prompt
-			line, err := readPrompt(lr, prompt)
-			// A wake turn runs while readline reads, and readline turns off the signals of
-			// the terminal. So Ctrl-C comes here as ErrInterrupt and not as SIGINT. It stops
-			// the turn, or the loop when it comes between two turns. It must not end the
-			// chat, so the read starts again, and a line typed later still goes to the next
-			// caller.
-			for errors.Is(err, readline.ErrInterrupt) && f.inTurn.Load() && f.interrupt != nil && f.interrupt() {
-				line, err = readPrompt(lr, "")
-			}
-			f.res <- lineResult{line, err}
-		}
-	}()
-	return f
-}
-
-// readPrompt reads one line from lr with prompt. An empty prompt keeps the REPL prompt.
-func readPrompt(lr lineReader, prompt string) (string, error) {
-	sp, ok := lr.(promptSetter)
-	if ok && prompt != "" {
-		sp.SetPrompt(prompt)
-	}
-	line, err := lr.ReadLine()
-	if ok && prompt != "" {
-		sp.SetPrompt(replPrompt)
-	}
-	return line, err
-}
-
-// next returns the next line, or a goal wake from wakes. It returns errInterrupted on
-// Ctrl-C and ctx.Err() at the end of ctx. A read that did not finish gives its line to the
-// next call, also after a wake. A nil wakes gets no wake.
-func (f *lineFeed) next(ctx context.Context, ints <-chan os.Signal, wakes <-chan goals.Continuation) (line string, wake *goals.Continuation, err error) {
-	return f.read(ctx, ints, wakes, "")
-}
-
-// nextPrompt is next with a readline prompt for this line and no wake. A CLIAsk question
-// uses it, so a wake waits for the end of the question. An empty prompt keeps the REPL
-// prompt. A nil ints ignores Ctrl-C.
-func (f *lineFeed) nextPrompt(ctx context.Context, ints <-chan os.Signal, prompt string) (string, error) {
-	line, _, err := f.read(ctx, ints, nil, prompt)
-	return line, err
-}
-
-// read asks for one line with prompt and waits for the line, a Ctrl-C, a wake, or the end
-// of ctx.
-func (f *lineFeed) read(ctx context.Context, ints <-chan os.Signal, wakes <-chan goals.Continuation,
-	prompt string) (string, *goals.Continuation, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.pendingSecret {
-		// A masked read that ctx ended is still open. Drop its result, so a late secret
-		// never becomes a chat line.
-		select {
-		case <-f.res:
-			f.pending, f.pendingSecret = false, false
-		case <-ctx.Done():
-			return "", nil, ctx.Err()
-		}
-	}
-	if !f.pending {
-		f.req <- feedReq{prompt: prompt}
-		f.pending = true
-	} else if prompt != "" {
-		// The pending read shows the REPL prompt, for example during a wake turn. A question
-		// must show its own prompt, so the reader shows the question until the answer.
-		f.showPrompt(prompt)
-		defer f.showPrompt(replPrompt)
-	}
-	select {
-	case r := <-f.res:
-		f.pending = false
-		return r.line, nil, r.err
-	case w := <-wakes:
-		return "", &w, nil
-	case <-ints:
-		return "", nil, errInterrupted
-	case <-ctx.Done():
-		return "", nil, ctx.Err()
-	}
-}
-
-// secret reads one masked line with prompt. It never writes a history line. It refuses
-// while a plain read waits, because that read cannot stop.
-func (f *lineFeed) secret(ctx context.Context, prompt string) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if _, ok := f.lr.(secretReader); !ok {
-		return "", errNoMaskedRead
-	}
-	if f.pending {
-		return "", errFeedBusy
-	}
-	f.req <- feedReq{prompt: prompt, secret: true}
-	f.pending = true
-	select {
-	case r := <-f.res:
-		f.pending = false
-		return r.line, r.err
-	case <-ctx.Done():
-		f.pendingSecret = true
-		return "", ctx.Err()
-	}
-}
-
-// showPrompt shows prompt on a reader that reads now. A reader with no prompt shows
-// nothing.
-func (f *lineFeed) showPrompt(prompt string) {
-	sp, ok := f.lr.(promptSetter)
-	if !ok {
-		return
-	}
-	sp.SetPrompt(prompt)
-	if r, ok := f.lr.(refresher); ok {
-		r.Refresh()
-	}
-}
-
-func (f *lineFeed) close() { close(f.req) }
 
 func (c *CLI) logger() *slog.Logger {
 	if c.Log != nil {
@@ -818,222 +595,9 @@ func (c *CLI) logger() *slog.Logger {
 	return slog.Default()
 }
 
-// maskedReadline is a readline instance with a masked read.
-type maskedReadline struct{ *readline.Instance }
-
-// ReadSecret reads one line with no echo and no history line.
-func (m maskedReadline) ReadSecret(prompt string) (string, error) {
-	b, err := m.Instance.ReadPassword(prompt)
-	return string(b), err
-}
-
-// newLineReader returns a readline prompt when In is a terminal, and a plain line scanner
-// for other input, for example a pipe or a test.
-func (c *CLI) newLineReader() (lineReader, error) {
-	// A test gives its own line reader as In.
-	if lr, ok := c.In.(lineReader); ok {
-		return lr, nil
-	}
-	if f, ok := c.In.(*os.File); ok && isTerminal(f) {
-		if c.HistoryFile != "" {
-			// readline makes the file with mode 0666. The history can hold secrets, so make
-			// the file first with mode 0600.
-			h, err := os.OpenFile(c.HistoryFile, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-			if err != nil {
-				return nil, fmt.Errorf("cli: cannot open the history file: %w", err)
-			}
-			h.Close()
-		}
-		rl, err := readline.NewFromConfig(&readline.Config{
-			Prompt:            replPrompt,
-			HistoryFile:       c.HistoryFile,
-			HistorySearchFold: true,
-			Stdin:             f,
-			Stdout:            c.Out,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("cli: cannot start the prompt: %w", err)
-		}
-		return maskedReadline{rl}, nil
-	}
-	sc := bufio.NewScanner(c.In)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	return &scanReader{sc: sc}, nil
-}
-
-// isTerminal reports whether f is a character device, for example a terminal.
-func isTerminal(f *os.File) bool {
-	info, err := f.Stat()
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
-}
-
-// scanReader reads lines with a bufio.Scanner.
-type scanReader struct{ sc *bufio.Scanner }
-
-func (r *scanReader) ReadLine() (string, error) {
-	if r.sc.Scan() {
-		return r.sc.Text(), nil
-	}
-	if err := r.sc.Err(); err != nil {
-		return "", err
-	}
-	return "", io.EOF
-}
-
-func (r *scanReader) Close() error { return nil }
-
-// The ANSI codes of a dim line.
-const (
-	ansiDim   = "\x1b[2m"
-	ansiReset = "\x1b[0m"
-)
-
-// CLISink writes the live output of a turn to the terminal. The answer text goes to W as
-// it streams. Each tool call and each notice is one dim line. It is safe for concurrent
-// use. Call Finish after the turn.
-type CLISink struct {
-	W io.Writer
-	// Line returns the progress line of a tool call. Nil uses `🔧 tool: "preview"`.
-	Line func(tool, preview string) string
-
-	mu sync.Mutex
-	// midLine is true when the last text that W got does not end with a newline.
-	midLine bool
-	// lastTodo is the preview of the last todo_list call. Plan reads the kind of the
-	// call from it, because the two lists do not tell the kind of the call.
-	lastTodo string
-}
-
-// Delta writes a part of the answer, without the control characters.
-func (s *CLISink) Delta(text string) {
-	text = termSafe(text)
-	if text == "" {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, _ = io.WriteString(s.W, text)
-	s.midLine = !strings.HasSuffix(text, "\n")
-}
-
-// ToolStart writes the dim progress line of a tool call.
-func (s *CLISink) ToolStart(name, preview string) {
-	line := defaultToolLine(name, preview)
-	if s.Line != nil {
-		line = s.Line(name, preview)
-	}
-	if name == "todo_list" {
-		s.mu.Lock()
-		s.lastTodo = preview
-		s.mu.Unlock()
-	}
-	s.dimLine(line)
-}
-
-// Plan prints the Hermes plan row, so the terminal shows the progress of the task list.
-func (s *CLISink) Plan(_, items []tools.TodoItem) {
-	s.mu.Lock()
-	kind := s.lastTodo
-	s.mu.Unlock()
-	done, total := tools.TodoSummary(items)
-	n := len(items)
-	var detail string
-	switch {
-	case strings.HasPrefix(kind, "reading"):
-		detail = "reading tasks"
-	case strings.HasPrefix(kind, "updating") && done > 0:
-		detail = fmt.Sprintf("update %d/%d ✓", done, total)
-	case strings.HasPrefix(kind, "updating"):
-		detail = fmt.Sprintf("update %d task(s)", n)
-	case done > 0:
-		detail = fmt.Sprintf("%d/%d task(s)", done, total)
-	default:
-		detail = fmt.Sprintf("%d task(s)", n)
-	}
-	s.dimLine(fmt.Sprintf("┊ 📋 %-9s %s", "plan", detail))
-}
-
-// ToolEnd writes nothing. The progress line is enough.
-func (s *CLISink) ToolEnd(string, bool) {}
-
-// Boundary ends the line of the streamed text before the tool lines.
-func (s *CLISink) Boundary() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.endLine()
-}
-
-// Notice writes a status text as a dim line.
-func (s *CLISink) Notice(text string) { s.dimLine(text) }
-
-// Notices prints each line of text as a dim line, in one write. A review summary uses it,
-// so its lines stay together.
-func (s *CLISink) Notices(text string) {
-	var b strings.Builder
-	for line := range strings.SplitSeq(text, "\n") {
-		b.WriteString(ansiDim)
-		b.WriteString(termSafe(line))
-		b.WriteString(ansiReset)
-		b.WriteString("\n")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.endLine()
-	_, _ = io.WriteString(s.W, b.String())
-}
-
-// Finish ends the last line of the answer.
-func (s *CLISink) Finish() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.endLine()
-}
-
-func (s *CLISink) dimLine(text string) {
-	text = strings.ReplaceAll(termSafe(text), "\n", " ")
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.endLine()
-	_, _ = io.WriteString(s.W, ansiDim+text+ansiReset+"\n")
-}
-
-// reEscape matches an ANSI escape sequence: CSI (ESC [ ... final byte), OSC (ESC ] ... BEL
-// or ESC \), or ESC and one character.
-var reEscape = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])`)
-
-// termSafe removes the escape sequences and the control characters from text that the model
-// or a tool wrote, except "\n" and "\t". Such text must not move the cursor, clear the
-// screen, or change the terminal title. A sequence that a stream splits loses its ESC, so
-// the rest shows as plain text.
-func termSafe(text string) string {
-	if !strings.ContainsFunc(text, isTermControl) {
-		return text
-	}
-	text = reEscape.ReplaceAllString(text, "")
-	return strings.Map(func(r rune) rune {
-		if isTermControl(r) {
-			return -1
-		}
-		return r
-	}, text)
-}
-
-// isTermControl reports whether r is a C0 control (not "\n" or "\t"), DEL, or a C1 control.
-func isTermControl(r rune) bool {
-	return (r < 0x20 && r != '\n' && r != '\t') || (r >= 0x7f && r <= 0x9f)
-}
-
-// endLine writes a newline when the cursor is not at the start of a line. The caller holds mu.
-func (s *CLISink) endLine() {
-	if s.midLine {
-		_, _ = io.WriteString(s.W, "\n")
-		s.midLine = false
-	}
-}
-
 // printModeLine prints one line at the start when the mode of the CLI is not guarded.
 func (c *CLI) printModeLine(ctx context.Context, sess *sessions.Session) {
-	d := c.deps()
+	d := c.Deps
 	if d.ModeOf == nil {
 		return
 	}

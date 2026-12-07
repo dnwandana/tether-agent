@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strconv"
+	"sync"
 
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/sessions"
@@ -61,21 +62,17 @@ func authorized(cfg config.TelegramConfig, n Normalized, isPairApproved func(str
 			return true
 		}
 	}
-	return ownerByUser(cfg, n, isPairApproved)
+	return IsOwner(cfg, n, isPairApproved)
 }
 
 // IsOwner reports whether the sender of n is an owner. An owner is a sender that the
 // allowlists admit by user ID: allow_all_users, pairing, allowed_users, and
 // group_allowed_users in a group. A sender that only group_allowed_chats admits is a
 // member. A message with no user ID is never from an owner. isPairApproved can be nil.
+//
+// Authorize and the owner check use it, so the two stay the same. It checks the lists before
+// the pairing query, because the query reads state.db.
 func IsOwner(cfg config.TelegramConfig, n Normalized, isPairApproved func(userID string) bool) bool {
-	return ownerByUser(cfg, n, isPairApproved)
-}
-
-// ownerByUser applies the allowlist rules that match a user ID. Both authorized and
-// IsOwner call it, so the two stay the same. It checks the lists before the pairing query,
-// because the query reads state.db.
-func ownerByUser(cfg config.TelegramConfig, n Normalized, isPairApproved func(string) bool) bool {
 	if n.UserID == "" {
 		return false
 	}
@@ -178,10 +175,56 @@ func OwnerOf(cfg config.TelegramConfig, isPairApproved func(userID string) bool)
 			!IsSharedKey("group", sess.ThreadID, sess.UserID, cfg.GroupSessionsPerUser, cfg.ThreadSessionsPerUser) &&
 			sess.Key == SessionKey("group", sess.ChatID, sess.ThreadID, sess.UserID, cfg.GroupSessionsPerUser, cfg.ThreadSessionsPerUser) {
 			n := Normalized{Kind: KindGroup, ChatID: sess.ChatID, UserID: sess.UserID}
-			return ownerByUser(cfg, n, isPairApproved), false
+			return IsOwner(cfg, n, isPairApproved), false
 		}
 		return false, true
 	}
+}
+
+// sender holds the checks of the sender of one update. Each check runs at most one time, and
+// only when a caller asks for it, because the pairing query reads state.db. The mutex is
+// necessary because an album flush runs in another goroutine.
+type sender struct {
+	cfg     config.TelegramConfig
+	n       Normalized
+	pair    func(userID string) bool
+	ownerFn func() bool // replaces the owner check when set, for example from a tap
+
+	mu                  sync.Mutex
+	authDone, ownerDone bool
+	authVal             AuthAction
+	ownerVal            bool
+}
+
+// newSender builds the sender of n. No check runs until the first call.
+func (ch *Channel) newSender(ctx context.Context, n Normalized) *sender {
+	return &sender{cfg: ch.Cfg, n: n, pair: ch.pairApproved(ctx)}
+}
+
+// auth returns the result of Authorize for the sender. It runs the check one time.
+func (s *sender) auth() AuthAction {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.authDone {
+		s.authDone = true
+		s.authVal = Authorize(s.cfg, s.n, s.pair)
+	}
+	return s.authVal
+}
+
+// owner reports whether the sender is an owner. It runs the check one time.
+func (s *sender) owner() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.ownerDone {
+		s.ownerDone = true
+		if s.ownerFn != nil {
+			s.ownerVal = s.ownerFn()
+		} else {
+			s.ownerVal = IsOwner(s.cfg, s.n, s.pair)
+		}
+	}
+	return s.ownerVal
 }
 
 // anyAllowlist reports whether the config restricts access with a list.

@@ -147,15 +147,16 @@ func jsonString(s string) string {
 	return string(b)
 }
 
-// allowAll is an Approver that lets each command run.
-type allowAll struct{}
+// allowAll is a Gate that lets each command run.
+type allowAll struct{ NopGate }
 
 func (allowAll) CheckCommand(context.Context, *Env, CommandCheck) error { return nil }
 
 func (allowAll) CheckScript(context.Context, *Env, string, string) error { return nil }
 
-// denyAll is an Approver that blocks each command with reason and records the commands.
+// denyAll is a Gate that blocks each command with reason and records the commands.
 type denyAll struct {
+	NopGate
 	reason string
 	seen   *[]string
 }
@@ -245,7 +246,7 @@ func (p *recPrompter) PromptApproval(_ context.Context, req security.ApprovalReq
 func TestGateApproverBuildsRequest(t *testing.T) {
 	p := &recPrompter{scope: security.ScopeDeny}
 	g := GateApprover{Gate: &security.Gate{Mode: "manual"}, Prompter: p}
-	env := &Env{SessionID: "s1", SessionKey: "cli:ana", Kind: "subagent", Values: map[string]any{"child_name": "2/3"}}
+	env := &Env{SessionID: "s1", SessionKey: "cli:ana", Kind: "subagent", ChildName: "2/3"}
 	err := g.CheckCommand(ctx, env, CommandCheck{Command: "rm -rf /tmp/x", Summary: ""})
 	var be *security.BlockedError
 	if !errors.As(err, &be) || !strings.Contains(be.Reason, "BLOCKED by user") {
@@ -336,9 +337,7 @@ func TestGateApproverNilGateFailsClosed(t *testing.T) {
 	}
 }
 
-var _ PermissionAsker = GateApprover{}
-
-var _ ACPFloor = GateApprover{}
+var _ Gate = GateApprover{}
 
 func TestGateApproverACPFloor(t *testing.T) {
 	// The adapter has no SUDO_PASSWORD, so the ACP floor ignores SudoPasswordSet.
@@ -394,13 +393,10 @@ func acpRequest() security.ApprovalRequest {
 func TestGateApproverAskPermissionBuildsRequest(t *testing.T) {
 	p := &recPrompter{scope: security.ScopeOnce}
 	// Mode "off" must not skip the question: AskACP ignores approvals.mode.
-	var a Approver = GateApprover{Gate: &security.Gate{Mode: "off"}, Prompter: p}
-	pa, ok := a.(PermissionAsker)
-	if !ok {
-		t.Fatal("GateApprover must implement PermissionAsker")
-	}
+	var a Gate = GateApprover{Gate: &security.Gate{Mode: "off"}, Prompter: p}
+	pa := a
 	env := &Env{SessionID: "s1", SessionKey: "telegram:dm:5", Kind: "chat", RootKind: "",
-		Values: map[string]any{"child_name": "2/3"}}
+		ChildName: "2/3"}
 	scope, err := pa.AskPermission(ctx, env, acpRequest())
 	if err != nil || scope != security.ScopeOnce {
 		t.Fatal(scope, err)
@@ -481,7 +477,10 @@ func TestTerminalChildEnvInGateway(t *testing.T) {
 }
 
 // recApprover blocks each command and records the summary that it gets.
-type recApprover struct{ summaries *[]string }
+type recApprover struct {
+	NopGate
+	summaries *[]string
+}
 
 func (r recApprover) CheckCommand(_ context.Context, _ *Env, c CommandCheck) error {
 	*r.summaries = append(*r.summaries, c.Summary)
@@ -493,10 +492,9 @@ func (r recApprover) CheckScript(ctx context.Context, env *Env, code, summary st
 }
 
 func TestGateApproverCheckScriptBuildsRequest(t *testing.T) {
-	var _ ScriptApprover = GateApprover{}
 	p := &recPrompter{scope: security.ScopeDeny}
 	g := GateApprover{Gate: &security.Gate{Mode: "manual"}, Prompter: p}
-	env := &Env{SessionID: "s1", SessionKey: "cli:ana", Kind: "subagent", Values: map[string]any{"child_name": "2/3"}}
+	env := &Env{SessionID: "s1", SessionKey: "cli:ana", Kind: "subagent", ChildName: "2/3"}
 	err := g.CheckScript(ctx, env, "print(1)", "Print one.")
 	var be *security.BlockedError
 	if !errors.As(err, &be) || !strings.Contains(be.Reason, "BLOCKED by user") {
@@ -549,8 +547,11 @@ func TestGateApproverPassesMember(t *testing.T) {
 	}
 }
 
-// checkRec is an Approver that records each CommandCheck and blocks the command.
-type checkRec struct{ got *[]CommandCheck }
+// checkRec is a Gate that records each CommandCheck and blocks the command.
+type checkRec struct {
+	NopGate
+	got *[]CommandCheck
+}
 
 func (r checkRec) CheckCommand(_ context.Context, _ *Env, c CommandCheck) error {
 	*r.got = append(*r.got, c)
@@ -613,9 +614,8 @@ func TestGateApproverPassesScopeAndTool(t *testing.T) {
 func TestGateApproverCheckMCP(t *testing.T) {
 	p := &recPrompter{scope: security.ScopeDeny}
 	g := GateApprover{Gate: &security.Gate{Mode: "manual"}, Prompter: p}
-	var _ MCPApprover = g
 	env := &Env{SessionID: "s1", SessionKey: "cli:ana", Kind: "subagent", ModeScope: "cli", LogScope: "cli",
-		Values: map[string]any{"child_name": "2/3"}}
+		ChildName: "2/3"}
 	call := security.MCPCall{Server: "gh", Tool: "create_issue", Class: "write", ConfigHash: "0123456789abcdef",
 		Summary: "Create an \x1b[31missue.\n" + strings.Repeat("a", 300), Args: json.RawMessage(`{"title":"x"}`)}
 	_, err := g.CheckMCP(ctx, env, call)
@@ -642,7 +642,7 @@ func TestGateApproverAskPinUsesOwnerPrompter(t *testing.T) {
 	chat := &recPrompter{scope: security.ScopeOnce}
 	owner := &recPrompter{scope: security.ScopeDeny}
 	g := GateApprover{Gate: &security.Gate{Mode: "manual"}, Prompter: chat, OwnerPrompter: owner}
-	env := &Env{SessionID: "s1", SessionKey: "telegram:group:-100", Kind: "chat", UserID: "5", Values: map[string]any{}}
+	env := &Env{SessionID: "s1", SessionKey: "telegram:group:-100", Kind: "chat", UserID: "5"}
 	ok, err := g.AskPin(ctx, env, PinRequest{Name: "PYPI_TOKEN", Path: "/home/u/.local/bin/twine",
 		SHA256: "3f2a91c0", Command: "twine upload dist/*"})
 	if ok || err != nil || len(owner.reqs) != 1 || len(chat.reqs) != 0 || owner.reqs[0].PinName != "PYPI_TOKEN" {
@@ -659,7 +659,7 @@ func TestGateApproverCheckMCPRoutesFindings(t *testing.T) {
 	chat := &recPrompter{scope: security.ScopeOnce}
 	owner := &recPrompter{scope: security.ScopeOnce}
 	g := GateApprover{Gate: &security.Gate{Mode: "manual", Redactor: security.NewRedactor(nil)}, Prompter: chat, OwnerPrompter: owner}
-	env := &Env{SessionID: "s1", SessionKey: "telegram:group:-100", Kind: "chat", Values: map[string]any{}}
+	env := &Env{SessionID: "s1", SessionKey: "telegram:group:-100", Kind: "chat"}
 	send := security.MCPCall{Server: "gmail", Tool: "send_email", Class: "send", ConfigHash: "0123456789abcdef",
 		Args: json.RawMessage(`{"to":"vendor@acme.io","body":"Card 4111 1111 1111 1111"}`)}
 	if _, err := g.CheckMCP(ctx, env, send); err != nil {

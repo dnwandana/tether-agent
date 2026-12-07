@@ -11,8 +11,6 @@ import (
 
 	"github.com/dnwandana/tether-agent/internal/goals"
 	"github.com/dnwandana/tether-agent/internal/security"
-	"github.com/dnwandana/tether-agent/internal/sessions"
-	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 // resetGateConfirms empties the waiting gate confirms now and at the end of the test.
@@ -306,13 +304,21 @@ func TestGateValuesNilConfig(t *testing.T) {
 	}
 }
 
+func TestGateOfReadsDeps(t *testing.T) {
+	g := &security.Gate{DB: openTestDB(t)}
+	if got := gateOf(&CommandCtx{Deps: &Deps{SecurityGate: g}}); got != g {
+		t.Fatalf("got %p, want %p", got, g)
+	}
+	if got := gateOf(&CommandCtx{Deps: &Deps{}}); got != nil {
+		t.Fatalf("an empty Deps must give no gate: %p", got)
+	}
+}
+
 func TestGoalGateAddWritesLogRow(t *testing.T) {
 	resetGateConfirms(t)
 	c, rec := goalCtx(t, false)
 	gate := &security.Gate{DB: openTestDB(t)}
-	c.Deps.NewEnv = func(*sessions.Session, string) *tools.Env {
-		return &tools.Env{Gate: tools.GateApprover{Gate: gate}}
-	}
+	c.Deps.SecurityGate = gate
 	setGoal(t, c.Deps, c.Session.ID, "ship it")
 	run(t, c, "/goal gate add go test ./...")
 	run(t, c, "/goal gate add passwd")

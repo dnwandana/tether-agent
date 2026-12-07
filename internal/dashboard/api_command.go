@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -79,62 +78,45 @@ func (a *commandAPI) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/cards/{id}", a.card)
 }
 
-// cmdJSON writes v with the status code.
-func cmdJSON(w http.ResponseWriter, code int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-// cmdDecode decodes the JSON body into v. An empty body leaves v as it is.
-func cmdDecode(w http.ResponseWriter, r *http.Request, v any) bool {
-	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, cmdBodyMax)).Decode(v)
-	if err != nil && !errors.Is(err, io.EOF) {
-		authError(w, http.StatusBadRequest, textBadCmdBody)
-		return false
-	}
-	return true
-}
-
 // cards sends the open cards and the answered-card ring. Both lists are never nil.
 func (a *commandAPI) cards(w http.ResponseWriter, r *http.Request) {
 	answered := a.ch.hub.Answered()
 	if answered == nil {
 		answered = []AnsweredCard{}
 	}
-	cmdJSON(w, http.StatusOK, CardsView{Open: a.ch.Cards().Open(), Answered: answered})
+	respondJSON(w, http.StatusOK, CardsView{Open: a.ch.Cards().Open(), Answered: answered})
 }
 
 func (a *commandAPI) command(w http.ResponseWriter, r *http.Request) {
 	ch := a.ch
 	if ch.Stopping() {
-		authError(w, http.StatusServiceUnavailable, textStopping)
+		writeErr(w, http.StatusServiceUnavailable, textStopping)
 		return
 	}
 	var req CommandRequest
-	if !cmdDecode(w, r, &req) {
+	if !decodeBody(w, r, cmdBodyMax, &req, decodeOptions{AllowEmpty: true, BadText: textBadCmdBody}) {
 		return
 	}
 	text := strings.TrimSpace(req.Text)
 	id, err := randHex(8)
 	if err != nil {
-		authError(w, http.StatusInternalServerError, textBadCmdBody)
+		writeErr(w, http.StatusInternalServerError, textBadCmdBody)
 		return
 	}
 	tap := &replyTap{first: make(chan gateway.Reply, 1)}
 	if reply, ok := ch.Cards().Local(text); ok {
 		tap.wrap(ch.NewRenderer(id)).Ack(reply)
-		cmdJSON(w, http.StatusOK, ReplyView{RequestID: id, Text: a.redact(reply)})
+		respondJSON(w, http.StatusOK, ReplyView{RequestID: id, Text: a.redact(reply)})
 		return
 	}
 	name, _, ok := gateway.IsCommand(text)
 	if _, built := gateway.Commands()[name]; !ok || !built {
-		authError(w, http.StatusBadRequest, textNotBuiltIn)
+		writeErr(w, http.StatusBadRequest, textNotBuiltIn)
 		return
 	}
 	gw := ch.Gateway()
 	if gw == nil {
-		authError(w, http.StatusServiceUnavailable, textStopping)
+		writeErr(w, http.StatusServiceUnavailable, textStopping)
 		return
 	}
 	in := ch.Inbound(text)
@@ -158,55 +140,55 @@ func (a *commandAPI) command(w http.ResponseWriter, r *http.Request) {
 			}
 			buttons = append(buttons, out)
 		}
-		cmdJSON(w, http.StatusOK, ReplyView{RequestID: id, Text: a.redact(rep.Text), Buttons: buttons, Edit: rep.Edit})
+		respondJSON(w, http.StatusOK, ReplyView{RequestID: id, Text: a.redact(rep.Text), Buttons: buttons, Edit: rep.Edit})
 	case <-timer.C:
-		cmdJSON(w, http.StatusAccepted, Accepted{RequestID: id})
+		respondJSON(w, http.StatusAccepted, Accepted{RequestID: id})
 	case <-r.Context().Done():
-		cmdJSON(w, http.StatusAccepted, Accepted{RequestID: id})
+		respondJSON(w, http.StatusAccepted, Accepted{RequestID: id})
 	}
 }
 
 func (a *commandAPI) card(w http.ResponseWriter, r *http.Request) {
 	var ans CardAnswer
-	if !cmdDecode(w, r, &ans) {
+	if !decodeBody(w, r, cmdBodyMax, &ans, decodeOptions{AllowEmpty: true, BadText: textBadCmdBody}) {
 		return
 	}
 	work := a.ch.WorkCtx()
 	if work == nil || work.Err() != nil {
-		authError(w, http.StatusServiceUnavailable, textStopping)
+		writeErr(w, http.StatusServiceUnavailable, textStopping)
 		return
 	}
 	err := a.ch.Cards().Answer(work, r.PathValue("id"), ans)
 	switch {
 	case errors.Is(err, ErrCardClosed):
-		authError(w, http.StatusConflict, textCardClosed)
+		writeErr(w, http.StatusConflict, textCardClosed)
 	case err != nil:
-		authError(w, http.StatusBadRequest, err.Error())
+		writeErr(w, http.StatusBadRequest, a.fail(err, "dashboard: card answer failed"))
 	default:
-		cmdJSON(w, http.StatusOK, map[string]string{})
+		respondJSON(w, http.StatusOK, map[string]string{})
 	}
 }
 
 func (a *commandAPI) bulk(w http.ResponseWriter, r *http.Request) {
 	var req BulkRequest
-	if !cmdDecode(w, r, &req) {
+	if !decodeBody(w, r, cmdBodyMax, &req, decodeOptions{AllowEmpty: true, BadText: textBadCmdBody}) {
 		return
 	}
 	if req.Answer != "deny" && req.Answer != "once" {
-		authError(w, http.StatusBadRequest, textBulkAnswers)
+		writeErr(w, http.StatusBadRequest, textBulkAnswers)
 		return
 	}
 	work := a.ch.WorkCtx()
 	if work == nil || work.Err() != nil {
-		authError(w, http.StatusServiceUnavailable, textStopping)
+		writeErr(w, http.StatusServiceUnavailable, textStopping)
 		return
 	}
 	n, err := a.ch.Cards().Bulk(work, req.IDs, req.Answer)
 	if err != nil {
-		authError(w, http.StatusBadRequest, err.Error())
+		writeErr(w, http.StatusBadRequest, a.fail(err, "dashboard: card answer failed"))
 		return
 	}
-	cmdJSON(w, http.StatusOK, BulkResult{Answered: n})
+	respondJSON(w, http.StatusOK, BulkResult{Answered: n})
 }
 
 // replyTap gives the first command reply of one request to the HTTP handler.
@@ -222,8 +204,8 @@ func (t *replyTap) wrap(r gateway.Renderer) gateway.Renderer {
 	return &tapRenderer{Renderer: r, tap: t}
 }
 
-// tapRenderer forwards each optional renderer interface to the inner renderer, because the
-// gateway checks them by type.
+// tapRenderer forwards the capability interfaces that the gateway checks by type
+// (ReplyRenderer, agent.PlanSink, and agent.ToolDetailSink) to the inner renderer.
 type tapRenderer struct {
 	gateway.Renderer
 	tap *replyTap
@@ -245,38 +227,7 @@ func (r *tapRenderer) AckReply(rep gateway.Reply) {
 
 func (r *tapRenderer) AckReplyHandle(rep gateway.Reply) gateway.AckHandle {
 	r.tap.give(rep)
-	if in, ok := r.Renderer.(gateway.HandleRenderer); ok {
-		return in.AckReplyHandle(rep)
-	}
-	r.Renderer.Ack(rep.Text)
-	return nopAckHandle{}
-}
-
-type nopAckHandle struct{}
-
-func (nopAckHandle) MsgID() int { return 0 }
-func (nopAckHandle) Close(string) <-chan struct{} {
-	c := make(chan struct{})
-	close(c)
-	return c
-}
-
-func (r *tapRenderer) GoalLine(line string) {
-	if in, ok := r.Renderer.(gateway.GoalLineRenderer); ok {
-		in.GoalLine(line)
-	}
-}
-
-func (r *tapRenderer) TurnContext(ctx context.Context) {
-	if in, ok := r.Renderer.(gateway.TurnContextRenderer); ok {
-		in.TurnContext(ctx)
-	}
-}
-
-func (r *tapRenderer) SetSession(id string) {
-	if in, ok := r.Renderer.(gateway.SessionRenderer); ok {
-		in.SetSession(id)
-	}
+	return r.Renderer.AckReplyHandle(rep)
 }
 
 func (r *tapRenderer) Plan(before, after []tools.TodoItem) {
@@ -295,4 +246,12 @@ func (r *tapRenderer) ToolResult(callID, text string, isError bool, d time.Durat
 	if in, ok := r.Renderer.(agent.ToolDetailSink); ok {
 		in.ToolResult(callID, text, isError, d)
 	}
+}
+
+// fail logs err with msg and returns its masked text for the page.
+func (a *commandAPI) fail(err error, msg string) string {
+	if a.ch != nil && a.ch.log != nil {
+		a.ch.log.Warn(msg, "err", err.Error())
+	}
+	return maskErr(a.redact, err)
 }

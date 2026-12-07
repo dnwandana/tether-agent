@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -177,6 +178,7 @@ func managerWithCache(t *testing.T, defs []ToolDef) (*Manager, *fakeServer, *fak
 // fakeGate is the approval gate of the MCP tests. It allows each call unless err is set. It
 // records the MCP calls.
 type fakeGate struct {
+	tools.NopGate
 	mu    sync.Mutex
 	err   error
 	args  json.RawMessage
@@ -478,7 +480,7 @@ func TestReloadBumpsGeneration(t *testing.T) {
 	f.mu.Lock()
 	f.tools = []ToolDef{{Name: "search"}, {Name: "create"}}
 	f.mu.Unlock()
-	if err := m.Reload(ctx, reg); err != nil {
+	if _, err := m.ReloadReport(ctx, reg); err != nil {
 		t.Fatal(err)
 	}
 	if m.Generation() != 1 {
@@ -506,7 +508,7 @@ func TestReloadReadsServerList(t *testing.T) {
 		s.Enabled = false
 		return map[string]config.MCPServer{"gh": s}, nil
 	}
-	if err := m.Reload(ctx, reg); err != nil {
+	if _, err := m.ReloadReport(ctx, reg); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := reg.Get("mcp_gh_search"); ok || len(reg.All()) != 0 || f.dialCount() != 0 {
@@ -1128,8 +1130,8 @@ func managerWithCacheNoFilter(t *testing.T) (*Manager, *fakeServer) {
 }
 
 func TestFinalClass(t *testing.T) {
-	security.SetHumanOnlyRules([]string{"mcp:gh.search_issues"})
-	t.Cleanup(func() { security.SetHumanOnlyRules(nil) })
+	security.UpdatePolicy(func(p *security.Policy) { p.HumanOnly = []string{"mcp:gh.search_issues"} })
+	t.Cleanup(security.ResetPolicy)
 	defs := []ToolDef{
 		{Name: "search_issues"},
 		{Name: "create_refund"},
@@ -1296,8 +1298,22 @@ func TestServerStatusLastErrorFromReload(t *testing.T) {
 	f.mu.Lock()
 	f.failDials = 1
 	f.mu.Unlock()
-	_ = m.Reload(ctx, reg)
+	_, _ = m.ReloadReport(ctx, reg)
 	if s := m.ServerStatus()[0]; s.LastError != "mcp gh: connection refused" {
 		t.Fatalf("%+v", s)
+	}
+}
+
+func TestWriteCacheKeepsRules(t *testing.T) {
+	m := &Manager{CacheDir: filepath.Join(t.TempDir(), "mcp-tools")}
+	if err := m.writeCache("srv", []ToolDef{{Name: "t"}}); err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := os.Stat(m.CacheDir)
+	file, _ := os.Stat(m.cachePath("srv"))
+	b, _ := os.ReadFile(m.cachePath("srv"))
+	left, _ := filepath.Glob(filepath.Join(m.CacheDir, ".mcp-*.tmp"))
+	if dir.Mode().Perm() != 0o700 || file.Mode().Perm() != 0o600 || !bytes.HasSuffix(b, []byte("}\n")) || len(left) != 0 {
+		t.Fatal(dir.Mode(), file.Mode(), string(b), left)
 	}
 }

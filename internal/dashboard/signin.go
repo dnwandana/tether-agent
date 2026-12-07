@@ -4,9 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/dnwandana/tether-agent/internal/config"
+	"github.com/dnwandana/tether-agent/internal/textutil"
 )
 
 // The limits of the sign-in.
@@ -135,11 +134,6 @@ func (s *SignIn) AddNotifier(n SignInNotifier) {
 	s.mu.Unlock()
 }
 
-func writeJSON(w http.ResponseWriter, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(v)
-}
-
 // checkHost writes 403 and returns false when the host or the origin is not allowed.
 func (s *SignIn) checkHost(w http.ResponseWriter, r *http.Request) bool {
 	err := s.auth.CheckHostOrigin(r)
@@ -154,17 +148,6 @@ func (s *SignIn) checkHost(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
-// readBody decodes the JSON body. An empty body is an empty SignInBody.
-func readBody(w http.ResponseWriter, r *http.Request) (SignInBody, bool) {
-	var b SignInBody
-	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, bodyMaxBytes)).Decode(&b)
-	if err != nil && !errors.Is(err, io.EOF) {
-		authError(w, http.StatusBadRequest, textBadBody)
-		return b, false
-	}
-	return b, true
-}
-
 // cleanLabel trims the label, drops control characters, and cuts it at 64 runes.
 func cleanLabel(l string) string {
 	l = strings.TrimSpace(strings.Map(func(r rune) rune {
@@ -176,14 +159,12 @@ func cleanLabel(l string) string {
 	if l == "" {
 		return unknownDevice
 	}
-	return cutRunes(l, labelMaxRunes)
+	return textutil.CutRunes(l, labelMaxRunes)
 }
 
+// cutRunes returns the first n runes of v. cards.go also uses it.
 func cutRunes(v string, n int) string {
-	if r := []rune(v); len(r) > n {
-		return string(r[:n])
-	}
-	return v
+	return textutil.CutRunes(v, n)
 }
 
 func randHex(n int) (string, error) {
@@ -222,8 +203,8 @@ func (s *SignIn) handleRequest(w http.ResponseWriter, r *http.Request) {
 	if !s.checkHost(w, r) {
 		return
 	}
-	body, ok := readBody(w, r)
-	if !ok {
+	var body SignInBody
+	if !decodeBody(w, r, bodyMaxBytes, &body, decodeOptions{AllowEmpty: true, BadText: textBadBody}) {
 		return
 	}
 	peer := s.auth.PeerIP(r)
@@ -235,7 +216,7 @@ func (s *SignIn) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.now()
 	req := SignInRequest{ID: id, Code: code, Label: cleanLabel(body.Label),
-		UserAgent: cutRunes(r.UserAgent(), agentMaxRunes), IP: peer, Expires: now.Add(signInLife)}
+		UserAgent: textutil.CutRunes(r.UserAgent(), agentMaxRunes), IP: peer, Expires: now.Add(signInLife)}
 	ctx, cancel := context.WithDeadline(context.Background(), req.Expires)
 
 	s.mu.Lock()
@@ -299,7 +280,7 @@ func (s *SignIn) handleRequest(w http.ResponseWriter, r *http.Request) {
 	for _, n := range notifiers {
 		go n.NotifySignIn(ctx, req, answer)
 	}
-	writeJSON(w, SignInStart{ID: id, Code: code, Expires: req.Expires})
+	respondJSON(w, http.StatusOK, SignInStart{ID: id, Code: code, Expires: req.Expires})
 }
 
 func (s *SignIn) handlePoll(w http.ResponseWriter, r *http.Request) {
@@ -313,7 +294,7 @@ func (s *SignIn) handlePoll(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.requests[id]
 	if !ok {
 		s.mu.Unlock()
-		writeJSON(w, SignInPoll{State: "expired"})
+		respondJSON(w, http.StatusOK, SignInPoll{State: "expired"})
 		return
 	}
 	state, req := p.state, p.req
@@ -323,7 +304,7 @@ func (s *SignIn) handlePoll(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 	if state != "allowed" {
-		writeJSON(w, SignInPoll{State: state})
+		respondJSON(w, http.StatusOK, SignInPoll{State: state})
 		return
 	}
 	s.issue(w, r, req.Label, req.UserAgent, req.IP, now)
@@ -338,15 +319,15 @@ func (s *SignIn) issue(w http.ResponseWriter, r *http.Request, label, ua, ip str
 		return
 	}
 	s.auth.SetSession(w, cookie)
-	writeJSON(w, SignInPoll{State: "allowed", Session: header})
+	respondJSON(w, http.StatusOK, SignInPoll{State: "allowed", Session: header})
 }
 
 func (s *SignIn) handleCode(w http.ResponseWriter, r *http.Request) {
 	if !s.checkHost(w, r) {
 		return
 	}
-	body, ok := readBody(w, r)
-	if !ok {
+	var body SignInBody
+	if !decodeBody(w, r, bodyMaxBytes, &body, decodeOptions{AllowEmpty: true, BadText: textBadBody}) {
 		return
 	}
 	peer := s.auth.PeerIP(r)
@@ -371,7 +352,7 @@ func (s *SignIn) handleCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	release(false)
-	s.issue(w, r, cleanLabel(body.Label), cutRunes(r.UserAgent(), agentMaxRunes), peer, now)
+	s.issue(w, r, cleanLabel(body.Label), textutil.CutRunes(r.UserAgent(), agentMaxRunes), peer, now)
 }
 
 func (s *SignIn) handleSignOut(w http.ResponseWriter, r *http.Request) {
@@ -385,7 +366,7 @@ func (s *SignIn) handleSignOut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auth.SetSession(w, "")
-	writeJSON(w, map[string]string{})
+	respondJSON(w, http.StatusOK, map[string]string{})
 }
 
 func (s *SignIn) handleState(w http.ResponseWriter, r *http.Request) {
@@ -394,6 +375,6 @@ func (s *SignIn) handleState(w http.ResponseWriter, r *http.Request) {
 		authError(w, http.StatusUnauthorized, textSignIn)
 		return
 	}
-	writeJSON(w, SignInState{DeviceID: d.ID, Label: d.Label, Expires: d.Expires,
+	respondJSON(w, http.StatusOK, SignInState{DeviceID: d.ID, Label: d.Label, Expires: d.Expires,
 		TLS: s.cfg.TLS() || strings.HasPrefix(s.cfg.PublicURL, "https://")})
 }

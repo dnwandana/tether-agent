@@ -102,7 +102,7 @@ func (g *Gateway) ResumeInterrupted(ctx context.Context, cut time.Time, freshnes
 
 // resumeMarker enqueues the note turn and the queued texts of m. A key with a different
 // active session does not resume, because the user started a new session after the cut.
-// A key with no session goes to Enqueue, which fails, so the marker is deleted. A marker
+// A key with no session goes to EnqueueAs, which fails, so the marker is deleted. A marker
 // in the goal step gets no note, because the reply of its turn went out before the cut.
 func (g *Gateway) resumeMarker(ctx context.Context, m sessions.TurnMarker) ResumeOutcome {
 	log := g.logger()

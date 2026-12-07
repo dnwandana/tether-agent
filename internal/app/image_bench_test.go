@@ -210,11 +210,12 @@ func newImageHarness(tb testing.TB) *imageHarness {
 	cfg.Telegram.Enabled = true
 	cfg.Telegram.BotToken = "T"
 	cfg.Telegram.AllowedUsers = []string{"42"}
-	ag := &agent.Agent{Prov: prov, Providers: map[string]provider.Provider{"primary": prov},
+	raw := map[string]provider.Provider{"primary": prov}
+	ag := &agent.Agent{Chains: provider.NewSet(&cfg, raw),
 		Tools: tools.NewRegistry(), Store: store, DB: d, Cfg: &cfg,
 		SpillDir: tb.TempDir(), MediaInbox: tb.TempDir()}
 	log := slog.New(slog.DiscardHandler)
-	deps := &gateway.Deps{Cfg: &cfg, Store: store, Agent: ag, Providers: ag.Providers, Log: log}
+	deps := &gateway.Deps{Cfg: &cfg, Store: store, Agent: ag, Providers: raw, Log: log}
 	gw := &gateway.Gateway{Deps: deps, Channels: map[string]gateway.Channel{}, Log: log}
 	c := &telegram.Client{Token: "T", BaseURL: bot.URL(), Log: log, Pace: telegram.NewChatPace()}
 	ch := &telegram.Channel{

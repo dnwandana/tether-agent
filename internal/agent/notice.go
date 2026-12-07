@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/learn"
@@ -80,7 +82,7 @@ func QuotaFailText(err error, now time.Time) (string, bool) {
 // liveNotices reports whether the model calls of the turn send notices to the sink. A turn of
 // a member sends none, so a pending quota notice waits for a turn of the owner.
 func liveNotices(t Turn) bool {
-	return t.Sink != nil && t.review == nil && !t.Member && t.Session.Kind == "chat"
+	return t.Sink != nil && !t.Member && turnPolicyOf(&t, t.Session).chatCard
 }
 
 // withNotices returns ctx with a notify function that sends the chain notices to sink.
@@ -488,4 +490,158 @@ func (a *Agent) sendCard(ctx context.Context, sessionKey string, caller cardCall
 			send(heldCardText(held[i], facts), []learn.NoticeItem{{Kind: "held", ID: id}})
 		}
 	}
+}
+
+// reviewNotice returns the notice for one successful memory or skill write, or "". A memory
+// search, a memory read, and a memory write that changed nothing give "".
+func reviewNotice(c provider.ToolCall, res tools.Result) string {
+	if res.IsError {
+		return ""
+	}
+	var args struct {
+		Action  string `json:"action"`
+		Target  string `json:"target"`
+		Name    string `json:"name"`
+		Content string `json:"content"`
+		OldText string `json:"old_text"`
+	}
+	if json.Unmarshal([]byte(c.Args), &args) != nil {
+		return ""
+	}
+	switch c.Name {
+	case "memory":
+		// Check the action first: the first line of a read result also has "note <topic>".
+		if args.Action == "search" || args.Action == "read" {
+			return ""
+		}
+		first, _, _ := strings.Cut(res.Text, "\n")
+		if strings.HasPrefix(first, tools.HeldResultPrefix) || strings.HasPrefix(first, "The entry already exists") {
+			return ""
+		}
+		// The args do not show a spill, so the result text gives the note.
+		if topic := noteTopic(first); topic != "" {
+			return memoryNotePrefix + topic
+		}
+		// The notice shows the full text, because memory.md and user_profile.md go into
+		// the system prompt of later sessions. The user can see what the review saved.
+		detail := args.Content
+		if args.Action == "remove" {
+			detail = args.OldText
+		}
+		label := "💾 Memory updated"
+		if args.Target == "user" {
+			label = "💾 User profile updated"
+		}
+		if args.Action == "remove" {
+			return label + " (removed): " + noticeQuote(detail, 0)
+		}
+		return label + ": " + noticeQuote(detail, 0)
+	case "skill_manage":
+		name := strings.TrimSpace(args.Name)
+		switch args.Action {
+		case "create":
+			return skillCreatedPrefix + name
+		case "delete":
+			return skillDeletedPrefix + name
+		default:
+			return skillUpdatedPrefix + name
+		}
+	}
+	return ""
+}
+
+// noticeQuote returns the text of a memory write for its notice, in a code span, for
+// example "`VPS = ovh`". The text is one line. It is cut at max runes when max is above 0.
+// With max 0 it is not cut, because memory.md and user_profile.md go into the system
+// prompt of later sessions, and the user must see all of it. security.ShowHidden shows each
+// hidden rune as a mark. An empty text gives "".
+func noticeQuote(text string, max int) string {
+	text = cardSpan(text, max)
+	if text == "" {
+		return ""
+	}
+	return "`" + text + "`"
+}
+
+// memoryNotePrefix starts the notice of a memory write that changed a note.
+const memoryNotePrefix = "💾 Memory note updated: "
+
+// notePhrase finds the phrase "note <topic>" of a memory result that changed a note.
+var notePhrase = regexp.MustCompile(`(?:^|\s)note ([a-z0-9-]+)`)
+
+// noteTopic returns the topic of the phrase "note <topic>" in the first line of text, or "".
+// The lines after the first line can name a note that the call did not change.
+func noteTopic(text string) string {
+	first, _, _ := strings.Cut(text, "\n")
+	if m := notePhrase.FindStringSubmatch(first); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// The prefixes of the skill notices. CardText puts the skill names under them.
+const (
+	skillCreatedPrefix = "🧩 Skill created: "
+	skillUpdatedPrefix = "🧩 Skill updated: "
+	skillDeletedPrefix = "🧩 Skill deleted: "
+)
+
+// skillPrefixes pairs each singular skill prefix with its plural text.
+var skillPrefixes = [...]struct{ one, many string }{
+	{skillCreatedPrefix, "🧩 Skills created: "},
+	{skillUpdatedPrefix, "🧩 Skills updated: "},
+	{skillDeletedPrefix, "🧩 Skills deleted: "},
+}
+
+// HoldNotices holds the review change lines until the main answer is delivered. A
+// notice that arrives before release waits. release sends the held notices in order, and
+// later notices go out at once. The notices keep their order.
+func HoldNotices(send func(string)) (notify func(string), release func()) {
+	return holdQueue(send)
+}
+
+// HoldCards holds the change lines and the held cards like HoldNotices holds the notices.
+// Wrap the send function of the channel with it, and call release after the answer.
+func HoldCards(send func(Notice)) (card func(Notice), release func()) {
+	return holdQueue(send)
+}
+
+// holdQueue is the queue of HoldNotices and HoldCards.
+func holdQueue[T any](send func(T)) (add func(T), release func()) {
+	var (
+		mu       sync.Mutex
+		sendMu   sync.Mutex
+		released bool
+		held     []T
+	)
+	add = func(v T) {
+		mu.Lock()
+		if !released {
+			held = append(held, v)
+			mu.Unlock()
+			return
+		}
+		mu.Unlock()
+		sendMu.Lock()
+		defer sendMu.Unlock()
+		send(v)
+	}
+	release = func() {
+		// sendMu is taken first, so an item after the release waits for the held ones.
+		sendMu.Lock()
+		defer sendMu.Unlock()
+		mu.Lock()
+		if released {
+			mu.Unlock()
+			return
+		}
+		released = true
+		out := held
+		held = nil
+		mu.Unlock()
+		for _, v := range out {
+			send(v)
+		}
+	}
+	return add, release
 }

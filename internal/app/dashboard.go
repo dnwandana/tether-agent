@@ -10,6 +10,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/dashboard"
 	"github.com/dnwandana/tether-agent/internal/gateway"
 	"github.com/dnwandana/tether-agent/internal/goals"
+	"github.com/dnwandana/tether-agent/internal/obs"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 )
@@ -112,11 +113,6 @@ func (a *App) dashboardSession(ctx context.Context) dashboard.SessionView {
 	return v
 }
 
-// dashboardSpendQuery reads the spend of the last 24 hours. The term role='assistant' lets
-// SQLite use the partial index messages_assistant_at.
-const dashboardSpendQuery = "SELECT COUNT(*), COUNT(cost_usd), COALESCE(SUM(cost_usd), 0) " +
-	"FROM messages WHERE role='assistant' AND model != '' AND timestamp >= ?"
-
 // dashboardStatus returns the status bar of the dashboard.
 func (a *App) dashboardStatus(ctx context.Context) dashboard.Status {
 	sess, _ := a.Store.Active(ctx, dashboard.SessionKey)
@@ -148,16 +144,13 @@ func (a *App) dashboardStatus(ctx context.Context) dashboard.Status {
 	}
 	st.Running = st.RunningBatches + st.RunningACP + st.RunningShell
 	st.BrowserOn = a.Browser != nil && a.Browser.Running()
-	since := time.Now().Add(-24 * time.Hour).UnixMilli()
-	var calls, priced int
-	var usd float64
-	err := a.DB.QueryRowContext(ctx, dashboardSpendQuery, since).Scan(&calls, &priced, &usd)
+	usd, unpriced, err := obs.SpendSince(ctx, a.DB, time.Now().Add(-24*time.Hour))
 	if err != nil {
 		a.Log.Warn("dashboard: cannot read the spend of 24 hours", "err", err.Error())
 		return st
 	}
 	st.Spend24h = usd
-	st.Unpriced = calls > priced
+	st.Unpriced = unpriced
 	return st
 }
 

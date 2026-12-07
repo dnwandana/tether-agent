@@ -11,44 +11,8 @@ import (
 // previewMax is the default maximum number of characters (runes) in a tool preview.
 const previewMax = 40
 
-// PreviewKeys maps a tool name to the argument that ArgPreview shows for the tool. The keys
-// come from Hermes build_tool_preview where Hermes has the tool. These keys are different
-// from Hermes:
-//   - browser_fill shows the selector, not the text. The text can be a secret.
-//   - view_image and transcribe_audio show the path, not the question. The path tells which
-//     file the tool reads.
-//
-// delegate_task maps to goal, and ArgPreview adds a rule for its tasks list.
-// todo_list has its own rule in ArgPreview, like delegate_task.
-var PreviewKeys = map[string]string{
-	"terminal":         "command",
-	"web_search":       "query",
-	"web_fetch":        "urls",
-	"read_file":        "path",
-	"write_file":       "path",
-	"patch":            "path",
-	"browser_navigate": "url",
-	"browser_click":    "selector",
-	"browser_fill":     "selector",
-	"browser_run_js":   "code",
-	"execute_code":     "code",
-	"browser_cookies":  "action",
-	"cronjob":          "action",
-	"memory":           "action",
-	"generate_image":   "prompt",
-	"text_to_speech":   "text",
-	"transcribe_audio": "path",
-	"view_image":       "path",
-	"skill_view":       "name",
-	"skill_manage":     "name",
-	"clarify":          "question",
-	"session_search":   "query",
-	"delegate_task":    "goal",
-	"acp_delegate":     "task",
-}
-
 // previewFallbackKeys are the keys that ArgPreview tries, in this order, for a tool that is
-// not in PreviewKeys or a call that has no value for the key of its tool (Hermes).
+// without a Preview value in builtinSpecs or a call that has no value for the key of its tool (Hermes).
 var previewFallbackKeys = []string{"query", "text", "command", "path", "name", "prompt", "code", "goal"}
 
 // previewArg is one argument of a tool call, in JSON order.
@@ -58,7 +22,15 @@ type previewArg struct {
 }
 
 // ArgPreview returns the main argument of a call of tool, on one line and cut to limit
-// characters. A limit of 0 or less uses previewMax. It returns "" when args is not a JSON
+// characters. The argument is the Preview value of the row of the tool in builtinSpecs. The
+// keys come from Hermes build_tool_preview where Hermes has the tool. These keys are different
+// from Hermes:
+//   - browser_fill shows the selector, not the text. The text can be a secret.
+//   - view_image and transcribe_audio show the path, not the question. The path tells which
+//     file the tool reads.
+//
+// delegate_task has the key goal, and ArgPreview adds a rule for its tasks list. todo_list has
+// its own rule, like delegate_task. A limit of 0 or less uses previewMax. It returns "" when args is not a JSON
 // object or has no argument to show.
 func ArgPreview(tool, args string, limit int) string {
 	if limit <= 0 {
@@ -77,7 +49,7 @@ func ArgPreview(tool, args string, limit int) string {
 		// The rule never goes on to the generic keys, so no item of the list shows.
 		return todoPreview(list)
 	}
-	if key, ok := PreviewKeys[tool]; ok {
+	if key := builtinSpecs[tool].Preview; key != "" {
 		if p := valuePreview(argValue(list, key), limit); p != "" {
 			return p
 		}

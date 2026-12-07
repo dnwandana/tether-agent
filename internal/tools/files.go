@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dnwandana/tether-agent/internal/ctxmgr"
+	"github.com/dnwandana/tether-agent/internal/fsutil"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/security"
 )
@@ -29,13 +30,6 @@ const (
 	lineCutMarker  = " …[line truncated]"
 	binarySniffLen = 8192
 )
-
-// readTrackerKey is the Env.Values key of the per-session ReadTracker.
-const readTrackerKey = "read_tracker"
-
-// valuesMu guards the creation of the tracker in Env.Values, because
-// parallel-safe tools can run at the same time in one session.
-var valuesMu sync.Mutex
 
 // fileStamp is the state of a file at the time of a read or a write.
 type fileStamp struct {
@@ -50,20 +44,9 @@ type ReadTracker struct {
 	files map[string]fileStamp
 }
 
-// readState returns the ReadTracker of the session in env, and creates it
-// on the first call.
+// readState returns the ReadTracker of the session in env.
 func readState(env *Env) *ReadTracker {
-	valuesMu.Lock()
-	defer valuesMu.Unlock()
-	if env.Values == nil {
-		env.Values = map[string]any{}
-	}
-	if rt, ok := env.Values[readTrackerKey].(*ReadTracker); ok {
-		return rt
-	}
-	rt := &ReadTracker{files: map[string]fileStamp{}}
-	env.Values[readTrackerKey] = rt
-	return rt
+	return env.session().Read
 }
 
 // MarkRead records that the session saw path in the state of info.
@@ -454,55 +437,22 @@ func markWritten(rt *ReadTracker, path string) {
 // a rename. It creates the parent folders. It keeps the mode of an existing
 // file; a new file gets 0644.
 func atomicWrite(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return toolErr("cannot create the folder %s: %v", dir, err)
+	err := fsutil.WriteAtomic(path, data, fsutil.WriteOptions{
+		Mode: 0o644, KeepMode: true, MkdirMode: 0o755,
+		TempPattern: "." + filepath.Base(path) + ".tmp-*", Sync: true,
+	})
+	var pe *fs.PathError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &pe) && pe.Op == "mkdir":
+		return toolErr("cannot create the folder %s: %v", filepath.Dir(path), err)
 	}
-	mode := fs.FileMode(0o644)
-	if info, err := os.Stat(path); err == nil {
-		mode = info.Mode().Perm()
-	}
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return toolErr("cannot write %s: %v", path, err)
-	}
-	tmpName := tmp.Name()
-	fail := func(err error) error {
-		tmp.Close()
-		os.Remove(tmpName)
-		return toolErr("cannot write %s: %v", path, err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		return fail(err)
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		return fail(err)
-	}
-	if err := tmp.Sync(); err != nil {
-		return fail(err)
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpName)
-		return toolErr("cannot write %s: %v", path, err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		os.Remove(tmpName)
-		return toolErr("cannot write %s: %v", path, err)
-	}
-	return nil
+	return toolErr("cannot write %s: %v", path, err)
 }
 
-// expandHome replaces a leading "~" in path with the home folder.
-func expandHome(path string) string {
-	if path != "~" && !strings.HasPrefix(path, "~/") {
-		return path
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return path
-	}
-	return filepath.Join(home, strings.TrimPrefix(path, "~"))
-}
+// expandHome is fsutil.ExpandHome. The callers of this package use the short name.
+var expandHome = fsutil.ExpandHome
 
 // resolvePath returns path as a clean absolute path. A relative path starts
 // at env.WorkDir.

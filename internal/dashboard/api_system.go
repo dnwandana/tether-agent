@@ -139,26 +139,16 @@ func (a *SystemAPI) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/runtime", a.getRuntime)
 }
 
-func systemJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-func systemErr(w http.ResponseWriter, status int, msg string) {
-	systemJSON(w, status, map[string]string{"error": msg})
-}
-
 func (a *SystemAPI) getDoctor(w http.ResponseWriter, _ *http.Request) {
 	a.mu.Lock()
 	v := DoctorView{Checks: append([]DoctorCheck{}, a.last...), RanAt: a.lastAt, TaskID: a.taskID}
 	a.mu.Unlock()
-	systemJSON(w, http.StatusOK, v)
+	respondJSON(w, http.StatusOK, v)
 }
 
 func (a *SystemAPI) postDoctor(w http.ResponseWriter, _ *http.Request) {
 	if a.src.Doctor == nil {
-		systemErr(w, http.StatusServiceUnavailable, "The doctor is not available.")
+		writeErr(w, http.StatusServiceUnavailable, "The doctor is not available.")
 		return
 	}
 	// Hold the lock while the task starts, so the task cannot set its id before the
@@ -169,21 +159,21 @@ func (a *SystemAPI) postDoctor(w http.ResponseWriter, _ *http.Request) {
 	now := a.now()
 	if v, ok := a.tasks.Get(a.taskID); !ok || v.State != "running" {
 		if !a.lastStart.IsZero() && now.Sub(a.lastStart) < time.Minute {
-			systemErr(w, http.StatusTooManyRequests, "The doctor ran less than a minute ago. Wait one minute and try again.")
+			writeErr(w, http.StatusTooManyRequests, "The doctor ran less than a minute ago. Wait one minute and try again.")
 			return
 		}
 	}
 	id, err := a.tasks.Start("doctor", a.runDoctor)
 	if errors.Is(err, ErrTaskBusy) {
-		systemErr(w, http.StatusConflict, "The doctor runs already.")
+		writeErr(w, http.StatusConflict, "The doctor runs already.")
 		return
 	}
 	if err != nil {
-		systemErr(w, http.StatusInternalServerError, a.redact(err.Error()))
+		fail(w, nil, a.redact, err)
 		return
 	}
 	a.taskID, a.lastStart = id, now
-	systemJSON(w, http.StatusAccepted, map[string]string{"task_id": id})
+	respondJSON(w, http.StatusAccepted, map[string]string{"task_id": id})
 }
 
 func (a *SystemAPI) runDoctor(ctx context.Context, _ func(string)) (string, error) {
@@ -266,7 +256,7 @@ func (a *SystemAPI) getMCP(w http.ResponseWriter, _ *http.Request) {
 		rows = append(rows, r)
 	}
 	slices.SortFunc(rows, func(x, y McpRow) int { return strings.Compare(x.Name, y.Name) })
-	systemJSON(w, http.StatusOK, rows)
+	respondJSON(w, http.StatusOK, rows)
 }
 
 func (a *SystemAPI) getRuntime(w http.ResponseWriter, r *http.Request) {
@@ -274,7 +264,7 @@ func (a *SystemAPI) getRuntime(w http.ResponseWriter, r *http.Request) {
 	if a.src.Batches != nil {
 		list, err := a.src.Batches(r.Context(), 20)
 		if err != nil {
-			systemErr(w, http.StatusInternalServerError, a.redact(err.Error()))
+			fail(w, nil, a.redact, err)
 			return
 		}
 		for _, b := range list {
@@ -306,7 +296,7 @@ func (a *SystemAPI) getRuntime(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	v.Browser = a.src.Browser != nil && a.src.Browser()
-	systemJSON(w, http.StatusOK, v)
+	respondJSON(w, http.StatusOK, v)
 }
 
 func (a *SystemAPI) runtimeBatch(b agent.BatchInfo) RuntimeBatch {

@@ -112,7 +112,7 @@ func TestCompactionRecordsTheSummaryCall(t *testing.T) {
 	fp.usage = provider.Usage{InputTokens: 1200, CacheReadTokens: 300, OutputTokens: 40}
 	var got []usageCall
 	c.Record = recordTo(&got)
-	if did, err := c.Maybe(ctx, sess, fp, 2000, false); !did || err != nil {
+	if did, err := maybe(ctx, c, sess, fp, 2000, false); !did || err != nil {
 		t.Fatal(did, err)
 	}
 	if len(got) != 1 || got[0].sessionID != sess.ID || got[0].task != "compaction" || got[0].prov != fp ||
@@ -129,7 +129,7 @@ func TestCompactionRecordsAnEmptySummary(t *testing.T) {
 	fp.usage = provider.Usage{InputTokens: 1200, OutputTokens: 1}
 	var got []usageCall
 	c.Record = recordTo(&got)
-	if did, err := c.Maybe(ctx, sess, fp, 2000, false); did || err != nil {
+	if did, err := maybe(ctx, c, sess, fp, 2000, false); did || err != nil {
 		t.Fatal(did, err)
 	}
 	if comps, _ := LoadCompactions(ctx, c.DB, sess.ID); len(comps) != 0 {
@@ -151,7 +151,7 @@ func TestCompactionFailedCallRecordsNothing(t *testing.T) {
 			set(fp)
 			var got []usageCall
 			c.Record = recordTo(&got)
-			if did, err := c.Maybe(ctx, sess, fp, 2000, false); did || err != nil {
+			if did, err := maybe(ctx, c, sess, fp, 2000, false); did || err != nil {
 				t.Fatal(did, err)
 			}
 			if len(got) != 0 {
@@ -165,11 +165,11 @@ func TestCompactionFailedCallRecordsNothing(t *testing.T) {
 func TestCompactionNilRecord(t *testing.T) {
 	c, sess, fp := compactorWithSession(t, 80)
 	fp.reply = "  "
-	if did, err := c.Maybe(ctx, sess, fp, 2000, false); did || err != nil {
+	if did, err := maybe(ctx, c, sess, fp, 2000, false); did || err != nil {
 		t.Fatal(did, err)
 	}
 	fp.reply = "S"
-	if did, err := c.Maybe(ctx, sess, fp, 2000, false); !did || err != nil {
+	if did, err := maybe(ctx, c, sess, fp, 2000, false); !did || err != nil {
 		t.Fatal(did, err)
 	}
 }
@@ -177,7 +177,7 @@ func TestCompactionNilRecord(t *testing.T) {
 // viewOf returns the model view of the session.
 func viewOf(t *testing.T, c *Compactor, sess *sessions.Session) []provider.Message {
 	t.Helper()
-	v, err := c.View(ctx, sess.ID)
+	v, err := view(ctx, c, sess.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func summaries(view []provider.Message) int {
 
 func TestCompactsAbove50PercentKeepsHeadTail(t *testing.T) {
 	c, sess, fp := compactorWithSession(t, 80) // 80 messages, fake summarizer replies "S"
-	did, err := c.Maybe(ctx, sess, fp, 2000 /* small window */, false)
+	did, err := maybe(ctx, c, sess, fp, 2000 /* small window */, false)
 	if err != nil || !did {
 		t.Fatal(did, err)
 	}
@@ -233,7 +233,7 @@ func TestCompactsAbove50PercentKeepsHeadTail(t *testing.T) {
 
 func TestBelowThresholdNoop(t *testing.T) {
 	c, sess, fp := compactorWithSession(t, 80)
-	did, err := c.Maybe(ctx, sess, fp, 1_000_000, false)
+	did, err := maybe(ctx, c, sess, fp, 1_000_000, false)
 	if err != nil || did || fp.calls() != 0 {
 		t.Fatal(did, err, fp.calls())
 	}
@@ -241,7 +241,7 @@ func TestBelowThresholdNoop(t *testing.T) {
 
 func TestForceCompacts(t *testing.T) {
 	c, sess, fp := compactorWithSession(t, 80)
-	did, err := c.Maybe(ctx, sess, fp, 1_000_000, true)
+	did, err := maybe(ctx, c, sess, fp, 1_000_000, true)
 	if err != nil || !did || summaries(viewOf(t, c, sess)) != 1 {
 		t.Fatal(did, err)
 	}
@@ -249,7 +249,7 @@ func TestForceCompacts(t *testing.T) {
 
 func TestTooFewMessagesNoop(t *testing.T) {
 	c, sess, fp := compactorWithSession(t, 22)
-	did, err := c.Maybe(ctx, sess, fp, 100, true)
+	did, err := maybe(ctx, c, sess, fp, 100, true)
 	if err != nil || did || fp.calls() != 0 {
 		t.Fatal(did, err)
 	}
@@ -259,18 +259,18 @@ func TestFailureThreeTimesTellsUser(t *testing.T) {
 	c, sess, fp := compactorWithSession(t, 80)
 	fp.err = errors.New("summary down")
 	for i := 1; i <= 2; i++ {
-		did, err := c.Maybe(ctx, sess, fp, 2000, false)
+		did, err := maybe(ctx, c, sess, fp, 2000, false)
 		if did || err != nil {
 			t.Fatal(i, did, err)
 		}
 	}
-	did, err := c.Maybe(ctx, sess, fp, 2000, false)
+	did, err := maybe(ctx, c, sess, fp, 2000, false)
 	if did || err == nil || !strings.Contains(err.Error(), "compaction failed 3 times") || !errors.Is(err, ErrCompactionFailed) {
 		t.Fatal(did, err)
 	}
 	// A success resets the count.
 	fp.err = nil
-	if did, err := c.Maybe(ctx, sess, fp, 2000, false); !did || err != nil {
+	if did, err := maybe(ctx, c, sess, fp, 2000, false); !did || err != nil {
 		t.Fatal(did, err)
 	}
 	if summaries(viewOf(t, c, sess)) != 1 {
@@ -281,7 +281,7 @@ func TestFailureThreeTimesTellsUser(t *testing.T) {
 func TestEmptySummaryIsFailure(t *testing.T) {
 	c, sess, fp := compactorWithSession(t, 80)
 	fp.reply = "  "
-	if did, err := c.Maybe(ctx, sess, fp, 2000, false); did || err != nil {
+	if did, err := maybe(ctx, c, sess, fp, 2000, false); did || err != nil {
 		t.Fatal(did, err)
 	}
 	if comps, _ := LoadCompactions(ctx, c.DB, sess.ID); len(comps) != 0 {
@@ -299,7 +299,7 @@ func TestOnCompactHookCalledWithFullView(t *testing.T) {
 	c.OnCompact = func(_ context.Context, s *sessions.Session, view []provider.Message, start, end int, _ []string) {
 		got <- call{view, start, end}
 	}
-	if did, err := c.Maybe(ctx, sess, fp, 2000, false); !did || err != nil {
+	if did, err := maybe(ctx, c, sess, fp, 2000, false); !did || err != nil {
 		t.Fatal(did, err)
 	}
 	select {
@@ -340,7 +340,7 @@ func TestOnCompactGetsOutsideUnion(t *testing.T) {
 	c.OnCompact = func(_ context.Context, _ *sessions.Session, _ []provider.Message, _, _ int, outside []string) {
 		got = outside
 	}
-	if did, err := c.Maybe(ctx, sess, fp, 2000, false); !did || err != nil {
+	if did, err := maybe(ctx, c, sess, fp, 2000, false); !did || err != nil {
 		t.Fatal(did, err)
 	}
 	if !reflect.DeepEqual(got, []string{"web_fetch"}) {
@@ -358,7 +358,7 @@ func TestOnCompactRunsAfterTheSummaryIsSaved(t *testing.T) {
 		}
 		saved = len(comps)
 	}
-	if did, err := c.Maybe(ctx, sess, fp, 2000, false); !did || err != nil {
+	if did, err := maybe(ctx, c, sess, fp, 2000, false); !did || err != nil {
 		t.Fatal(did, err)
 	}
 	if saved != 1 {
@@ -392,14 +392,14 @@ func onCompactAfterFailures(t *testing.T, n int) {
 	}
 	fp.err = errors.New("summary down")
 	for i := 1; i <= n; i++ {
-		if did, _ := c.Maybe(ctx, sess, fp, 2000, false); did {
+		if did, _ := maybe(ctx, c, sess, fp, 2000, false); did {
 			t.Fatal(i, "a failed summary must not compact")
 		}
 	}
 	// The session grows before the next attempt, so the range moves.
 	appendPlain(t, c.Store, sess.ID, 80, 20)
 	fp.err = nil
-	if did, err := c.Maybe(ctx, sess, fp, 2000, false); !did || err != nil {
+	if did, err := maybe(ctx, c, sess, fp, 2000, false); !did || err != nil {
 		t.Fatal(did, err)
 	}
 	time.Sleep(20 * time.Millisecond)
@@ -426,13 +426,13 @@ func onCompactAfterFailures(t *testing.T, n int) {
 
 func TestSecondCompactionSummarizesPreviousSummary(t *testing.T) {
 	c, sess, fp := compactorWithSession(t, 80)
-	if did, _ := c.Maybe(ctx, sess, fp, 2000, false); !did {
+	if did, _ := maybe(ctx, c, sess, fp, 2000, false); !did {
 		t.Fatal("first")
 	}
 	first, _ := LoadCompactions(ctx, c.DB, sess.ID)
 	appendPlain(t, c.Store, sess.ID, 80, 40)
 	fp.reply = "S2"
-	if did, err := c.Maybe(ctx, sess, fp, 2000, false); !did || err != nil {
+	if did, err := maybe(ctx, c, sess, fp, 2000, false); !did || err != nil {
 		t.Fatal("second", err)
 	}
 	view := viewOf(t, c, sess)
@@ -453,12 +453,12 @@ func TestLatestCompactionGivesOnlyTheNewest(t *testing.T) {
 	if latest, err := LatestCompaction(ctx, c.DB, sess.ID); err != nil || len(latest) != 0 {
 		t.Fatal(latest, err)
 	}
-	if did, _ := c.Maybe(ctx, sess, fp, 2000, false); !did {
+	if did, _ := maybe(ctx, c, sess, fp, 2000, false); !did {
 		t.Fatal("first")
 	}
 	appendPlain(t, c.Store, sess.ID, 80, 40)
 	fp.reply = "S2"
-	if did, err := c.Maybe(ctx, sess, fp, 2000, false); !did || err != nil {
+	if did, err := maybe(ctx, c, sess, fp, 2000, false); !did || err != nil {
 		t.Fatal("second", err)
 	}
 	all, _ := LoadCompactions(ctx, c.DB, sess.ID)
@@ -475,32 +475,55 @@ func TestStaleProviderCountIgnoredAfterCompaction(t *testing.T) {
 		sessions.MessageMeta{Usage: provider.Usage{InputTokens: 1400, CacheReadTokens: 100}}); err != nil {
 		t.Fatal(err)
 	}
-	if did, _ := c.Maybe(ctx, sess, fp, 2000, false); !did {
+	if did, _ := maybe(ctx, c, sess, fp, 2000, false); !did {
 		t.Fatal("the provider count is over the threshold")
 	}
 	// The count is from before the compaction, so the next check estimates the view.
-	if did, err := c.Maybe(ctx, sess, fp, 2000, false); did || err != nil {
+	if did, err := maybe(ctx, c, sess, fp, 2000, false); did || err != nil {
 		t.Fatal("no loop of compactions", did, err)
 	}
 }
 
-func TestMaybeStoredCountsFixedPartsWithNoProviderCount(t *testing.T) {
+// maybe reads the stored rows and runs the one entry point, as the old Maybe did.
+func maybe(ctx context.Context, c *Compactor, s *sessions.Session, prov provider.Provider, window int, force bool) (bool, error) {
+	stored, err := c.Store.Messages(ctx, s.ID)
+	if err != nil {
+		return false, err
+	}
+	res, _, err := c.Maybe(ctx, s, prov, window, force, stored, 0)
+	return res.Replaced > 0, err
+}
+
+// view returns the stored view of the session with the latest compaction applied.
+func view(ctx context.Context, c *Compactor, id string) ([]StoredView, error) {
+	stored, err := c.Store.Messages(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	comps, err := LatestCompaction(ctx, c.DB, id)
+	if err != nil {
+		return nil, err
+	}
+	return BuildStoredView(stored, comps), nil
+}
+
+func TestMaybeCountsFixedPartsWithNoProviderCount(t *testing.T) {
 	c, sess, fp := compactorWithSession(t, 79)
 	stored, err := c.Store.Messages(ctx, sess.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The messages alone are about 1500 tokens, below the threshold of 2000.
-	if did, err := c.MaybeStored(ctx, sess, fp, 4000, false, stored, 0); did || err != nil {
-		t.Fatal("the messages alone must not compact", did, err)
+	if res, _, err := c.Maybe(ctx, sess, fp, 4000, false, stored, 0); res.Replaced > 0 || err != nil {
+		t.Fatal("the messages alone must not compact", res, err)
 	}
 	// A large system prompt and large tool schemas move the request over the threshold.
-	if did, err := c.MaybeStored(ctx, sess, fp, 4000, false, stored, 1000); !did || err != nil {
-		t.Fatal("the system prompt and the schemas count", did, err)
+	if res, _, err := c.Maybe(ctx, sess, fp, 4000, false, stored, 1000); res.Replaced == 0 || err != nil {
+		t.Fatal("the system prompt and the schemas count", res, err)
 	}
 }
 
-func TestMaybeStoredViewReturnsTheCompactionsThatItRead(t *testing.T) {
+func TestMaybeReturnsTheCompactionsThatItRead(t *testing.T) {
 	cases := []struct {
 		name        string
 		prior       bool  // compact one time before the check
@@ -528,7 +551,7 @@ func TestMaybeStoredViewReturnsTheCompactionsThatItRead(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c, sess, fp := compactorWithSession(t, 80)
 			if tt.prior {
-				if did, err := c.Maybe(ctx, sess, fp, 2000, false); !did || err != nil {
+				if did, err := maybe(ctx, c, sess, fp, 2000, false); !did || err != nil {
 					t.Fatal("the prior compaction:", did, err)
 				}
 				appendPlain(t, c.Store, sess.ID, 80, tt.more)
@@ -542,7 +565,7 @@ func TestMaybeStoredViewReturnsTheCompactionsThatItRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			for range tt.before {
-				if res, _, err := c.MaybeStoredView(ctx, sess, fp, tt.window, tt.force, stored, 0); res != (Result{}) || err != nil {
+				if res, _, err := c.Maybe(ctx, sess, fp, tt.window, tt.force, stored, 0); res != (Result{}) || err != nil {
 					t.Fatal("a failure before the limit:", res, err)
 				}
 			}
@@ -552,7 +575,7 @@ func TestMaybeStoredViewReturnsTheCompactionsThatItRead(t *testing.T) {
 				cctx, cancel = context.WithCancel(ctx)
 				cancel()
 			}
-			res, comps, err := c.MaybeStoredView(cctx, sess, fp, tt.window, tt.force, stored, 0)
+			res, comps, err := c.Maybe(cctx, sess, fp, tt.window, tt.force, stored, 0)
 			if did := res.Replaced > 0; did != tt.wantDid || (err != nil) != tt.wantErr {
 				t.Fatal(res, err)
 			}
@@ -581,7 +604,7 @@ func TestMaybeStoredViewReturnsTheCompactionsThatItRead(t *testing.T) {
 
 // The result of a compaction tells the replaced messages and the view size before and after.
 // TokensAfter is the size that the next automatic check measures for the new view.
-func TestMaybeStoredViewReturnsTheResult(t *testing.T) {
+func TestMaybeReturnsTheResult(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		prior  bool // compact one time before the check, so the old summary is in the range
@@ -596,7 +619,7 @@ func TestMaybeStoredViewReturnsTheResult(t *testing.T) {
 			c, sess, fp := compactorWithSession(t, 80)
 			c.Todo = func(context.Context, string) string { return testSnap }
 			if tt.prior {
-				if did, err := c.Maybe(ctx, sess, fp, 2000, false); !did || err != nil {
+				if did, err := maybe(ctx, c, sess, fp, 2000, false); !did || err != nil {
 					t.Fatal("the prior compaction:", did, err)
 				}
 				appendPlain(t, c.Store, sess.ID, 80, 40)
@@ -611,7 +634,7 @@ func TestMaybeStoredViewReturnsTheResult(t *testing.T) {
 				t.Fatal(err)
 			}
 			oldView := BuildStoredView(stored, oldComps)
-			res, comps, err := c.MaybeStoredView(ctx, sess, fp, tt.window, tt.force, stored, fixed)
+			res, comps, err := c.Maybe(ctx, sess, fp, tt.window, tt.force, stored, fixed)
 			if err != nil || comps != nil {
 				t.Fatal(res, comps, err)
 			}
@@ -632,7 +655,7 @@ func TestMaybeStoredViewReturnsTheResult(t *testing.T) {
 	}
 }
 
-func TestMaybeStoredViewEstimatesFixedFromTheProviderCount(t *testing.T) {
+func TestMaybeEstimatesFixedFromTheProviderCount(t *testing.T) {
 	c, sess, fp := compactorWithSession(t, 79)
 	stored, err := c.Store.Messages(ctx, sess.ID)
 	if err != nil {
@@ -654,7 +677,7 @@ func TestMaybeStoredViewEstimatesFixedFromTheProviderCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	// With no remembered prompt shape, /compact gives fixed 0.
-	res, _, err := c.MaybeStoredView(ctx, sess, fp, 1_000_000, true, stored, 0)
+	res, _, err := c.Maybe(ctx, sess, fp, 1_000_000, true, stored, 0)
 	if err != nil || res.Replaced == 0 {
 		t.Fatal(res, err)
 	}
@@ -667,14 +690,14 @@ func TestMaybeStoredViewEstimatesFixedFromTheProviderCount(t *testing.T) {
 	}
 }
 
-func TestBuildViewWithoutCompactionIsStored(t *testing.T) {
+func TestBuildStoredViewWithoutCompactionIsStored(t *testing.T) {
 	stored := []sessions.StoredMessage{{ID: 1, Msg: provider.Message{Content: "a"}}, {ID: 2, Msg: provider.Message{Content: "b"}}}
-	v := BuildView(stored, nil)
-	if len(v) != 2 || v[1].Content != "b" {
+	v := BuildStoredView(stored, nil)
+	if len(v) != 2 || v[1].Msg.Content != "b" {
 		t.Fatal(v)
 	}
-	v = BuildView(stored, []Compaction{{ID: 1, FromMessageID: 2, UptoMessageID: 2, Summary: "x"}})
-	if len(v) != 2 || v[1].Content != SummaryPrefix+"x" || v[1].Role != provider.RoleUser {
+	v = BuildStoredView(stored, []Compaction{{ID: 1, FromMessageID: 2, UptoMessageID: 2, Summary: "x"}})
+	if len(v) != 2 || v[1].Msg.Content != SummaryPrefix+"x" || v[1].Msg.Role != provider.RoleUser {
 		t.Fatal(v)
 	}
 }
@@ -685,7 +708,7 @@ func TestCompactionAddsOneTodoSnapshot(t *testing.T) {
 	c, sess, fp := compactorWithSession(t, 80)
 	var asked []string
 	c.Todo = func(_ context.Context, id string) string { asked = append(asked, id); return testSnap }
-	if did, err := c.Maybe(ctx, sess, fp, 1_000_000, true); !did || err != nil {
+	if did, err := maybe(ctx, c, sess, fp, 1_000_000, true); !did || err != nil {
 		t.Fatal(did, err)
 	}
 	comps, _ := LoadCompactions(ctx, c.DB, sess.ID)
@@ -697,7 +720,7 @@ func TestCompactionAddsOneTodoSnapshot(t *testing.T) {
 func TestCompactionWithNoOpenItemAddsNothing(t *testing.T) {
 	c, sess, fp := compactorWithSession(t, 80)
 	c.Todo = func(context.Context, string) string { return "" }
-	if did, _ := c.Maybe(ctx, sess, fp, 1_000_000, true); !did {
+	if did, _ := maybe(ctx, c, sess, fp, 1_000_000, true); !did {
 		t.Fatal("no compaction")
 	}
 	if comps, _ := LoadCompactions(ctx, c.DB, sess.ID); comps[0].Summary != "S" {
@@ -708,13 +731,13 @@ func TestCompactionWithNoOpenItemAddsNothing(t *testing.T) {
 func TestSecondCompactionStripsTheOldSnapshot(t *testing.T) {
 	c, sess, fp := compactorWithSession(t, 80)
 	c.Todo = func(context.Context, string) string { return testSnap }
-	if did, _ := c.Maybe(ctx, sess, fp, 2000, false); !did {
+	if did, _ := maybe(ctx, c, sess, fp, 2000, false); !did {
 		t.Fatal("first")
 	}
 	appendPlain(t, c.Store, sess.ID, 80, 40)
 	// The summary model copies the old snapshot into its reply.
 	fp.reply = "S2\n\n" + TodoSnapshotHeader + "\n- [ ] 1. old item (pending)"
-	if did, err := c.Maybe(ctx, sess, fp, 2000, false); !did || err != nil {
+	if did, err := maybe(ctx, c, sess, fp, 2000, false); !did || err != nil {
 		t.Fatal("second", err)
 	}
 	body := fp.requests[1].Messages[0].Content
@@ -763,7 +786,7 @@ func TestCompactionStopsAfterTwoIneffectiveCompactions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, comps, err := c.MaybeStoredView(ctx, sess, fp, 4000, force, stored, fixed)
+		res, comps, err := c.Maybe(ctx, sess, fp, 4000, force, stored, fixed)
 		if errors.Is(err, ErrCompactionStopped) {
 			want, lerr := LatestCompaction(ctx, c.DB, sess.ID)
 			if lerr != nil {
@@ -835,7 +858,7 @@ func TestCompactionSummaryTimeoutFromConfig(t *testing.T) {
 		c.Cfg.SummaryTimeoutS = tc.seconds
 		dp := &deadlineSummarizer{fakeSummarizer: fp}
 		start := time.Now()
-		if did, err := c.Maybe(ctx, sess, dp, 2000, false); !did || err != nil {
+		if did, err := maybe(ctx, c, sess, dp, 2000, false); !did || err != nil {
 			t.Fatal(did, err)
 		}
 		if got := dp.deadline.Sub(start); got < tc.want-time.Second || got > tc.want+time.Second {
@@ -853,7 +876,7 @@ func TestCompactionSummaryTokensFromConfig(t *testing.T) {
 	} {
 		c, sess, fp := compactorWithSession(t, 80)
 		c.Cfg.SummaryMinTokens, c.Cfg.SummaryMaxTokens = tc.min, tc.max
-		if did, err := c.Maybe(ctx, sess, fp, 2000, false); !did || err != nil {
+		if did, err := maybe(ctx, c, sess, fp, 2000, false); !did || err != nil {
 			t.Fatal(did, err)
 		}
 		req := fp.requests[0]
@@ -867,20 +890,20 @@ func TestCompactionMaxFailuresFromConfig(t *testing.T) {
 	c, sess, fp := compactorWithSession(t, 80)
 	fp.err = errors.New("summary down")
 	c.Cfg.CompactMaxFailures = 2
-	if did, err := c.Maybe(ctx, sess, fp, 2000, false); did || err != nil {
+	if did, err := maybe(ctx, c, sess, fp, 2000, false); did || err != nil {
 		t.Fatal(did, err)
 	}
-	did, err := c.Maybe(ctx, sess, fp, 2000, false)
+	did, err := maybe(ctx, c, sess, fp, 2000, false)
 	if did || !errors.Is(err, ErrCompactionFailed) || !strings.Contains(err.Error(), "compaction failed 2 times") {
 		t.Fatal(did, err)
 	}
 	c.Cfg.CompactMaxFailures = 0 // the const: 3
 	for i := 1; i <= 2; i++ {
-		if did, err := c.Maybe(ctx, sess, fp, 2000, false); did || err != nil {
+		if did, err := maybe(ctx, c, sess, fp, 2000, false); did || err != nil {
 			t.Fatal(i, did, err)
 		}
 	}
-	if _, err := c.Maybe(ctx, sess, fp, 2000, false); !strings.Contains(fmt.Sprint(err), "compaction failed 3 times") {
+	if _, err := maybe(ctx, c, sess, fp, 2000, false); !strings.Contains(fmt.Sprint(err), "compaction failed 3 times") {
 		t.Fatal(err)
 	}
 }
@@ -896,7 +919,8 @@ func TestCompactionMaxIneffectiveFromConfig(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		did, err := c.MaybeStored(ctx, sess, fp, 4000, false, stored, 3000)
+		res, _, err := c.Maybe(ctx, sess, fp, 4000, false, stored, 3000)
+		did := res.Replaced > 0
 		if err != nil && !errors.Is(err, ErrCompactionStopped) {
 			t.Fatal(err)
 		}
@@ -950,7 +974,7 @@ func checkAt(t *testing.T, c *Compactor, sess *sessions.Session, fp *fakeSummari
 	if fixed < 0 {
 		t.Fatalf("the messages alone are over %d tokens", size)
 	}
-	res, _, err := c.MaybeStoredView(ctx, sess, fp, 1_000_000, false, stored, fixed)
+	res, _, err := c.Maybe(ctx, sess, fp, 1_000_000, false, stored, fixed)
 	return res.Replaced > 0, err
 }
 
@@ -1055,7 +1079,7 @@ func TestCompactionCapStopFallsBackToTheRatio(t *testing.T) {
 
 func TestCompactionSummarySendsTheSessionHeader(t *testing.T) {
 	c, sess, fp := compactorWithSession(t, 80)
-	if did, err := c.Maybe(ctx, sess, fp, 2000, false); !did || err != nil {
+	if did, err := maybe(ctx, c, sess, fp, 2000, false); !did || err != nil {
 		t.Fatal(did, err)
 	}
 	req := fp.requests[0]

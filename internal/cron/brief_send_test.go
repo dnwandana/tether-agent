@@ -67,7 +67,7 @@ func briefSched(t *testing.T) (*schedFixture, *clock, *briefRec) {
 	b := &briefRec{text: "1 thing needs you\n⏸ old has a bad schedule"}
 	s.Brief, s.BriefAt = b.brief, 9*60
 	s.Deliver.Send = b.send
-	s.Deliver.OwnerHome = func(context.Context) (Target, bool) { return Target{ChatID: "42"}, true }
+	s.Deliver.OwnerHome = func(context.Context) (Target, bool) { return Target{Source: "telegram", ChatID: "42"}, true }
 	return s, c, b
 }
 

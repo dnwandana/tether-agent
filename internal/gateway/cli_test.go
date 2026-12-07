@@ -132,13 +132,14 @@ func TestCLIProviderErrorPrintsAndContinues(t *testing.T) {
 func providerDeps(t *testing.T, st *sessions.Store, p provider.Provider) *Deps {
 	t.Helper()
 	cfg := config.Default()
-	ag := &agent.Agent{Prov: p, Providers: map[string]provider.Provider{"primary": p}, Tools: tools.NewRegistry(), Store: st,
+	raw := map[string]provider.Provider{"primary": p}
+	ag := &agent.Agent{Chains: provider.NewSet(&cfg, raw), Tools: tools.NewRegistry(), Store: st,
 		Cfg: &cfg, SpillDir: t.TempDir()}
-	return &Deps{Cfg: &cfg, Store: st, Agent: ag, Providers: ag.Providers, Log: slog.New(slog.DiscardHandler)}
+	return &Deps{Cfg: &cfg, Store: st, Agent: ag, Providers: raw, Log: slog.New(slog.DiscardHandler)}
 }
 
 func TestCLIWithoutAgentFails(t *testing.T) {
-	c := &CLI{In: strings.NewReader("hi\n"), Out: io.Discard, Store: sessions.New(openTestDB(t)), Key: "cli:test"}
+	c := &CLI{In: strings.NewReader("hi\n"), Out: io.Discard, Deps: &Deps{Store: sessions.New(openTestDB(t))}, Key: "cli:test"}
 	if err := c.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "no agent") {
 		t.Fatal(err)
 	}
@@ -148,7 +149,7 @@ func TestCLITurnSeam(t *testing.T) {
 	st := sessions.New(openTestDB(t))
 	var out bytes.Buffer
 	var got []string
-	c := &CLI{In: strings.NewReader("a\nb\n"), Out: &out, Store: st, Key: "cli:test",
+	c := &CLI{In: strings.NewReader("a\nb\n"), Out: &out, Deps: &Deps{Store: st}, Key: "cli:test",
 		Turn: func(_ context.Context, sess *sessions.Session, text string, w io.Writer) (agent.TurnResult, error) {
 			got = append(got, sess.Key+"|"+text)
 			_, err := io.WriteString(w, "ok\n")
@@ -262,9 +263,10 @@ func testDeps(t *testing.T, fp *fakeProv) *Deps {
 	reg := tools.NewRegistry()
 	reg.Register(tools.ReadFileTool{})
 	cfg := config.Default()
-	ag := &agent.Agent{Prov: fp, Providers: map[string]provider.Provider{"primary": fp, "cheap": fp}, Tools: reg, Store: st,
+	raw := map[string]provider.Provider{"primary": fp, "cheap": fp}
+	ag := &agent.Agent{Chains: provider.NewSet(&cfg, raw), Tools: reg, Store: st,
 		Cfg: &cfg, SpillDir: t.TempDir()}
-	return &Deps{Cfg: &cfg, Store: st, Agent: ag, Providers: ag.Providers, Log: slog.New(slog.DiscardHandler)}
+	return &Deps{Cfg: &cfg, Store: st, Agent: ag, Providers: raw, Log: slog.New(slog.DiscardHandler)}
 }
 
 // runCLI runs the CLI with the input lines over the agent of d and returns the output.
@@ -293,7 +295,7 @@ func TestCLIRunsToolLoopAndShowsProgress(t *testing.T) {
 	if !strings.Contains(out, `read_file: "`) || !strings.Contains(out, "done") {
 		t.Fatal(out)
 	}
-	if !strings.Contains(out, "Let me look.\n\x1b[2m🔧 read_file: \"") || !strings.HasSuffix(out, "done\n") {
+	if !strings.Contains(out, "Let me look.\n\x1b[2m📖 read_file: \"") || !strings.HasSuffix(out, "done\n") {
 		t.Fatalf("%q", out)
 	}
 	sess, _ := d.Store.Active(context.Background(), "cli:test")
@@ -397,7 +399,7 @@ func TestCLISinkStripsControlCharacters(t *testing.T) {
 	s.Notice("note\x1b[1A")
 	s.Finish()
 	got := out.String()
-	want := "\x1b[2m🔧 terminal: \"ls -la\"\x1b[0m\nred text\tok1m[Kend\n\x1b[2mnote\x1b[0m\n"
+	want := "\x1b[2m💻 terminal: \"ls -la \"\x1b[0m\nred text\tok1m[Kend\n\x1b[2mnote\x1b[0m\n"
 	if got != want {
 		t.Fatalf("%q", got)
 	}
@@ -409,7 +411,7 @@ func TestCLICtrlCDuringTurnStopsTurnOnly(t *testing.T) {
 	started := make(chan struct{})
 	var got []string
 	var out bytes.Buffer
-	c := &CLI{In: strings.NewReader("slow\nnext\n"), Out: &out, Store: st, Key: "cli:test", Interrupts: ints,
+	c := &CLI{In: strings.NewReader("slow\nnext\n"), Out: &out, Deps: &Deps{Store: st}, Key: "cli:test", Interrupts: ints,
 		Turn: func(ctx context.Context, _ *sessions.Session, text string, _ io.Writer) (agent.TurnResult, error) {
 			got = append(got, text)
 			if text == "slow" {
@@ -437,7 +439,7 @@ func TestCLICtrlCAtPromptExits(t *testing.T) {
 	defer pw.Close()
 	ints := make(chan os.Signal, 1)
 	ints <- os.Interrupt
-	c := &CLI{In: pr, Out: io.Discard, Store: st, Key: "cli:test", Interrupts: ints,
+	c := &CLI{In: pr, Out: io.Discard, Deps: &Deps{Store: st}, Key: "cli:test", Interrupts: ints,
 		Turn: func(context.Context, *sessions.Session, string, io.Writer) (agent.TurnResult, error) {
 			t.Fatal("no turn")
 			return agent.TurnResult{}, nil
@@ -623,5 +625,14 @@ func TestCLIStartLineShowsMode(t *testing.T) {
 	}
 	if out := runCLI(t, testDeps(t, &fakeProv{}), ""); strings.Contains(out, "Mode:") {
 		t.Fatalf("a nil ModeOf prints no line: %q", out)
+	}
+}
+
+func TestCLISinkToolLineUsesToolIcon(t *testing.T) {
+	var out bytes.Buffer
+	s := &CLISink{W: &out}
+	s.ToolStart("terminal", "ls -la")
+	if got := out.String(); got != "\x1b[2m💻 terminal: \"ls -la\"\x1b[0m\n" {
+		t.Fatalf("%q", got)
 	}
 }

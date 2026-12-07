@@ -111,7 +111,7 @@ func heldKey(g *Gateway) (first *pendingTurn, rs *RunState) {
 // endHeld ends the turn first like /stop and gives the key to the next queued message.
 func endHeld(g *Gateway, first *pendingTurn) {
 	g.mu.Lock()
-	first.discard = true
+	first.setStop(stopDropped)
 	g.mu.Unlock()
 	g.run(context.Background(), first)
 }

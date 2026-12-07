@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -48,8 +49,9 @@ func (f *fakeDelegator) last(t *testing.T) acp.Delegation {
 	return f.calls[len(f.calls)-1]
 }
 
-// askGate is an Approver that also implements PermissionAsker.
+// askGate is a Gate that also implements AskPermission.
 type askGate struct {
+	NopGate
 	scope security.Scope
 	got   *security.ApprovalRequest
 }
@@ -61,8 +63,8 @@ func (g askGate) AskPermission(_ context.Context, _ *Env, req security.ApprovalR
 	return g.scope, nil
 }
 
-// plainGate is an Approver with no AskPermission.
-type plainGate struct{}
+// plainGate is a Gate that only refuses (NopGate).
+type plainGate struct{ NopGate }
 
 func (plainGate) CheckCommand(context.Context, *Env, CommandCheck) error { return nil }
 
@@ -313,7 +315,7 @@ func TestACPDelegateCallAndResult(t *testing.T) {
 
 func TestACPDelegateHookFallbacks(t *testing.T) {
 	allow := t.TempDir()
-	for _, gate := range []Approver{nil, plainGate{}} {
+	for _, gate := range []Gate{nil, plainGate{}} {
 		var scope security.Scope
 		var err error
 		var d acp.Delegation
@@ -325,8 +327,9 @@ func TestACPDelegateHookFallbacks(t *testing.T) {
 		env := acpEnv(t)
 		env.Gate = gate
 		runToolEnv(t, NewACPDelegateTool(acpConfig(allow), fd, time.Minute), acpArgs(allow, ""), env)
-		if scope != security.ScopeDeny || err != nil {
-			t.Fatalf("gate %T: Approve = %v, %v; want ScopeDeny, nil", gate, scope, err)
+		// A nil gate gives no error. A gate that embeds NopGate refuses with errNoGate.
+		if scope != security.ScopeDeny || (gate != nil) != errors.Is(err, errNoGate) {
+			t.Fatalf("gate %T: Approve = %v, %v; want ScopeDeny and errNoGate only for a non-nil gate", gate, scope, err)
 		}
 		if d.Hooks.Ask != nil || d.Hooks.Progress != nil {
 			t.Fatal("no env.Ask and no env.Progress must give nil hooks")
@@ -381,7 +384,7 @@ func TestACPDelegatePreviewAndNeeds(t *testing.T) {
 	if got := ArgPreview("acp_delegate", `{"agent":"claude-code","workdir":"/w","task":"Fix the login bug"}`, 0); got != "Fix the login bug" {
 		t.Fatalf("preview = %q", got)
 	}
-	if got := toolNeeds("acp_delegate"); got != "acp.enabled, an agent, and acp.workdir_allowlist." {
+	if got := builtinSpecs["acp_delegate"].Needs; got != "acp.enabled, an agent, and acp.workdir_allowlist." {
 		t.Fatalf("needs = %q", got)
 	}
 }
@@ -449,10 +452,10 @@ func TestACPDelegateHooksFloorAndPaths(t *testing.T) {
 			t.Errorf("Floor(%q) = %q, %v; want %q", cmd, label, err, want)
 		}
 	}
-	// A gate with no ACPFloor gives a nil Floor, so the bridge uses MatchHardline.
+	// A NopGate gives a Floor that refuses each command, so the bridge never runs one.
 	env.Gate, env.Member = plainGate{}, false
 	runToolEnv(t, NewACPDelegateTool(acpConfig(allow), fd, time.Minute), acpArgs(allow, ""), env)
-	if h := fd.last(t).Hooks; h.Floor != nil || h.Member {
+	if h := fd.last(t).Hooks; h.Floor == nil || h.Member {
 		t.Fatalf("%+v", h)
 	}
 }

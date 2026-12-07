@@ -103,7 +103,7 @@ func TestStaleGoalTurnIsDropped(t *testing.T) {
 				t.Fatal(err)
 			}
 			p := &pendingTurn{in: inb("k1", "CONTINUE"), newRenderer: (&recFactory{}).new,
-				goalTurn: true, goalSession: sess.ID, goalEpoch: st.Epoch}
+				kind: turnGoal, goalSession: sess.ID, goalEpoch: st.Epoch}
 			end := g.turn(ctx, p)
 			if got := fp.lastUserTexts(); end.ran != c.runs || (len(got) == 1) != c.runs {
 				t.Fatal(end.ran, got)
@@ -124,7 +124,7 @@ func TestGoalTurnOfAnotherSessionIsDropped(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := &pendingTurn{in: inb("k1", "CONTINUE"), newRenderer: (&recFactory{}).new,
-		goalTurn: true, goalSession: sess.ID, goalEpoch: st.Epoch}
+		kind: turnGoal, goalSession: sess.ID, goalEpoch: st.Epoch}
 	if end := g.turn(ctx, p); end.ran {
 		t.Fatal("the continuation of the old session must not run")
 	}
@@ -219,7 +219,7 @@ func TestQueuedTextsAndDropGoalTurns(t *testing.T) {
 	g.mu.Lock()
 	ks := g.key("k1")
 	ks.busy = true
-	ks.queue = []*pendingTurn{{in: inb("k1", "a")}, {in: inb("k1", "CONTINUE"), goalTurn: true, system: true}, {in: inb("k1", "b")}, {in: inb("k1", "CONTINUE"), goalTurn: true, system: true}}
+	ks.queue = []*pendingTurn{{in: inb("k1", "a")}, {in: inb("k1", "CONTINUE"), kind: turnGoal}, {in: inb("k1", "b")}, {in: inb("k1", "CONTINUE"), kind: turnGoal}}
 	texts := queuedTexts(ks.queue)
 	g.mu.Unlock()
 	if len(texts) != 2 || texts[0].Text != "a" || texts[1].Text != "b" {
@@ -244,7 +244,7 @@ func TestTurnReturnsTheResult(t *testing.T) {
 		t.Fatalf("%+v", end)
 	}
 	sess, st := activeGoal(t, g, "k2")
-	stale := &pendingTurn{in: inb("k2", "CONTINUE"), newRenderer: f.new, goalTurn: true, goalSession: sess.ID, goalEpoch: st.Epoch + 1}
+	stale := &pendingTurn{in: inb("k2", "CONTINUE"), newRenderer: f.new, kind: turnGoal, goalSession: sess.ID, goalEpoch: st.Epoch + 1}
 	if end := g.turn(ctx, stale); end.ran || end.r != nil {
 		t.Fatalf("a stale goal turn must not run: %+v", end)
 	}
@@ -299,5 +299,23 @@ func TestSendRendererLogsFailedNotice(t *testing.T) {
 	s.Notice("⚠️ notice")
 	if !strings.Contains(buf.String(), "gateway: cannot send the message") {
 		t.Fatal(buf.String())
+	}
+}
+
+func TestNewGoalTurnLocked(t *testing.T) {
+	g := &Gateway{Deps: testDeps(t, &fakeProv{})}
+	rend := &recRenderer{}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	ks := g.key("k")
+	ks.last = routeOf(inb("k", "x"))
+	ks.lastRenderer = func() Renderer { return rend }
+	p := g.newGoalTurnLocked(ks, "go on")
+	if !p.isGoal() || p.in.Text != "go on" || !p.in.Owner || p.in.Slash || p.newRenderer() != Renderer(rend) {
+		t.Fatalf("got %+v", p)
+	}
+	ks.lastRenderer = nil
+	if p := g.newGoalTurnLocked(ks, "go on"); p.newRenderer != nil {
+		t.Fatal("a key with no renderer gives a nil newRenderer")
 	}
 }

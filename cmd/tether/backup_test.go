@@ -169,7 +169,7 @@ func TestPrintBackupReportKeyNotePartialScan(t *testing.T) {
 }
 
 func TestBackupSetsBoundNames(t *testing.T) {
-	t.Cleanup(func() { security.SetBoundSecretNames(nil) })
+	t.Cleanup(security.ResetPolicy)
 	dir := dataDirWithDB(t)
 	cfg := "exec_secrets:\n  GITHUB_PAT:\n    commands: [\"gh release\"]\n"
 	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(cfg), 0o600); err != nil {
@@ -191,5 +191,31 @@ func TestCountItemsSkipsDotFolders(t *testing.T) {
 	})
 	if len(c.skillDirs) != 1 || !c.skillDirs["a"] || c.skillFiles != 4 {
 		t.Fatalf("dirs %v, files %d", c.skillDirs, c.skillFiles)
+	}
+}
+
+// The backup command changes only the bound names. It keeps the human-only list and the
+// protected paths.
+func TestBackupKeepsPolicy(t *testing.T) {
+	security.SetPolicy(security.Policy{HumanOnly: []string{"recursive_delete"}, ProtectedPaths: []string{"/srv/data/"}})
+	t.Cleanup(security.ResetPolicy)
+	dir := dataDirWithDB(t)
+	cfg := "exec_secrets:\n  DEPLOY_TOKEN:\n    commands: [\"deploy\"]\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"backup", "--data-dir", dir}, &out, &errb); code != 0 {
+		t.Fatal(code, errb.String())
+	}
+	if !security.IsSecretName("DEPLOY_TOKEN", nil) {
+		t.Fatal("the backup did not set the bound name")
+	}
+	if !security.IsHumanOnlyRaised("recursive_delete") {
+		t.Fatal("the backup cleared the human-only list")
+	}
+	cmd := "rm /srv/data/a"
+	if len(security.MatchAllDangerousParsed(cmd, security.ReadCommand(cmd))) == 0 {
+		t.Fatal("the backup cleared the protected paths")
 	}
 }

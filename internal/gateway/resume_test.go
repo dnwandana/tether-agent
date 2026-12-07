@@ -202,7 +202,7 @@ func TestResumeOffDeletesAll(t *testing.T) {
 func TestResumeEnqueueFailureDeletesTheMarker(t *testing.T) {
 	ctx := context.Background()
 	g, fp, _, logs, sess := resumeGateway(t, 0)
-	// Key "a" has no session, so its Enqueue fails. It comes before "k" in the key order.
+	// Key "a" has no session, so its EnqueueAs fails. It comes before "k" in the key order.
 	putMarker(t, g.Deps.Store, "a", sess.ID, []sessions.QueuedText{{Text: "x"}}, time.Now(), 0)
 	putMarker(t, g.Deps.Store, "k", sess.ID, nil, time.Now(), 0)
 	if _, err := g.ResumeInterrupted(ctx, time.Now(), time.Hour); err != nil {

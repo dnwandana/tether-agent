@@ -7,8 +7,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"reflect"
-	"strconv"
 	"strings"
 	"time"
 
@@ -45,54 +43,42 @@ type JobsDeps struct {
 // JobsAPI serves the Jobs page.
 type JobsAPI struct{ d JobsDeps }
 
-// JobState is the state of a job. cron.StateOf gives the value.
-type JobState string
-
-const (
-	JobStateDone    JobState = "done"
-	JobStatePaused  JobState = "paused"
-	JobStateFailing JobState = "failing"
-	JobStateWatch   JobState = "watch"
-	JobStateOK      JobState = "ok"
-	JobStatePending JobState = "pending"
-)
-
 type JobRow struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Icon        string    `json:"icon"`
-	State       JobState  `json:"state"`
-	Schedule    string    `json:"schedule"`
-	Enabled     bool      `json:"enabled"`
-	PauseReason string    `json:"pause_reason"`
-	NextRun     time.Time `json:"next_run"`
-	LastRun     time.Time `json:"last_run"`
-	LastStatus  string    `json:"last_status"`
-	FailStreak  int       `json:"fail_streak"`
-	Watch       bool      `json:"watch"`
-	DraftOnly   bool      `json:"draft_only"`
-	OK          int       `json:"ok"` // ok runs in the newest 7 runs
+	ID          string         `json:"id"`
+	Name        string         `json:"name"`
+	Icon        string         `json:"icon"`
+	State       cron.JobState  `json:"state"`
+	Schedule    string         `json:"schedule"`
+	Enabled     bool           `json:"enabled"`
+	PauseReason string         `json:"pause_reason"`
+	NextRun     time.Time      `json:"next_run"`
+	LastRun     time.Time      `json:"last_run"`
+	LastStatus  cron.RunStatus `json:"last_status"`
+	FailStreak  int            `json:"fail_streak"`
+	Watch       bool           `json:"watch"`
+	DraftOnly   bool           `json:"draft_only"`
+	OK          int            `json:"ok"` // ok runs in the newest 7 runs
 	// The cost of the cron sessions of the last 7 days. Known is false when the job has no such session.
-	Cost7dUSD      float64  `json:"cost_7d_usd"`
-	Cost7dKnown    bool     `json:"cost_7d_known"`
-	Cost7dUnpriced bool     `json:"cost_7d_unpriced"`
-	HistoryOff     bool     `json:"history_off"`
-	Last7          []string `json:"last7"` // run statuses of the newest 7 runs, oldest first
+	Cost7dUSD      float64          `json:"cost_7d_usd"`
+	Cost7dKnown    bool             `json:"cost_7d_known"`
+	Cost7dUnpriced bool             `json:"cost_7d_unpriced"`
+	HistoryOff     bool             `json:"history_off"`
+	Last7          []cron.RunStatus `json:"last7"` // run statuses of the newest 7 runs, oldest first
 }
 
 type RunRow struct {
-	ID          int64     `json:"id"`
-	StartedAt   time.Time `json:"started_at"`
-	FinishedAt  time.Time `json:"finished_at"`
-	DurationMS  int64     `json:"duration_ms"`
-	Status      string    `json:"status"`
-	Delivery    string    `json:"delivery"`
-	Output      string    `json:"output"`
-	DeliveryErr string    `json:"delivery_err"`
-	SessionID   string    `json:"session_id"`
-	CostUSD     float64   `json:"cost_usd"`
-	CostKnown   bool      `json:"cost_known"`
-	CostFlag    bool      `json:"cost_flag"`
+	ID          int64          `json:"id"`
+	StartedAt   time.Time      `json:"started_at"`
+	FinishedAt  time.Time      `json:"finished_at"`
+	DurationMS  int64          `json:"duration_ms"`
+	Status      cron.RunStatus `json:"status"`
+	Delivery    string         `json:"delivery"`
+	Output      string         `json:"output"`
+	DeliveryErr string         `json:"delivery_err"`
+	SessionID   string         `json:"session_id"`
+	CostUSD     float64        `json:"cost_usd"`
+	CostKnown   bool           `json:"cost_known"`
+	CostFlag    bool           `json:"cost_flag"`
 }
 
 type JobDetail struct {
@@ -163,8 +149,6 @@ type BriefView struct {
 
 func init() {
 	registerAPI(JobRow{}, RunRow{}, JobDetail{}, HeldView{}, BriefLineView{}, BriefView{})
-	registerEnum(reflect.TypeFor[JobState](), string(JobStateDone), string(JobStateFailing), string(JobStateOK),
-		string(JobStatePaused), string(JobStatePending), string(JobStateWatch))
 }
 
 const (
@@ -204,34 +188,19 @@ func (a *JobsAPI) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/held/{id}", a.heldResolve)
 }
 
-func jobsJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-func jobsErr(w http.ResponseWriter, status int, msg string) {
-	jobsJSON(w, status, map[string]string{"error": msg})
-}
-
-// jobsFail writes a failure with the redacted error text.
-func (a *JobsAPI) jobsFail(w http.ResponseWriter, status int, err error) {
-	jobsErr(w, status, a.d.Redact(err.Error()))
-}
-
 // jobsIcon returns the state icon of the job j. It follows jobIcon of the gateway.
-func jobsIcon(j cron.Job) string { return jobsGlyph[JobState(cron.StateOf(j))] }
+func jobsIcon(j cron.Job) string { return jobsGlyph[cron.StateOf(j)] }
 
-var jobsGlyph = map[JobState]string{JobStateDone: "✔", JobStatePaused: "⏸", JobStateFailing: "⚠",
-	JobStateWatch: "👁", JobStateOK: "✅", JobStatePending: "⏳"}
+var jobsGlyph = map[cron.JobState]string{cron.StateDone: "✔", cron.StatePaused: "⏸", cron.StateFailing: "⚠",
+	cron.StateWatch: "👁", cron.StateOK: "✅", cron.StatePending: "⏳"}
 
 func (a *JobsAPI) historyOff() bool { return a.d.Jobs.RunHistory == 0 }
 
 // jobsRow builds the row of the job j. It reads the newest runs first.
 func (a *JobsAPI) jobsRow(ctx context.Context, j cron.Job, costs map[string]cron.JobCost) (JobRow, error) {
-	row := JobRow{ID: j.ID, Name: j.Name, Icon: jobsIcon(j), State: JobState(cron.StateOf(j)), Schedule: j.Schedule, Enabled: j.Enabled,
+	row := JobRow{ID: j.ID, Name: j.Name, Icon: jobsIcon(j), State: cron.StateOf(j), Schedule: j.Schedule, Enabled: j.Enabled,
 		PauseReason: j.PauseReason, NextRun: j.NextRun, LastRun: j.LastRun, LastStatus: j.LastStatus,
-		FailStreak: j.FailStreak, Watch: j.Watch, DraftOnly: j.DraftOnly, HistoryOff: a.historyOff(), Last7: []string{}}
+		FailStreak: j.FailStreak, Watch: j.Watch, DraftOnly: j.DraftOnly, HistoryOff: a.historyOff(), Last7: []cron.RunStatus{}}
 	c, ok := costs[j.ID]
 	row.Cost7dUSD, row.Cost7dKnown, row.Cost7dUnpriced = c.USD, ok, c.Unpriced
 	if row.HistoryOff {
@@ -242,17 +211,17 @@ func (a *JobsAPI) jobsRow(ctx context.Context, j cron.Job, costs map[string]cron
 		return row, err
 	}
 	for _, r := range runs {
-		if r.Status == "ok" {
+		if cron.RunStatus(r.Status) == cron.StatusOK {
 			row.OK++
 		}
-		row.Last7 = append([]string{r.Status}, row.Last7...) // newest first in, oldest first out
+		row.Last7 = append([]cron.RunStatus{cron.RunStatus(r.Status)}, row.Last7...) // newest first in, oldest first out
 	}
 	return row, nil
 }
 
 func (a *JobsAPI) runView(r cron.Run) RunRow {
 	v := RunRow{ID: r.ID, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt,
-		DurationMS: r.FinishedAt.Sub(r.StartedAt).Milliseconds(), Status: r.Status, Delivery: r.Delivery,
+		DurationMS: r.FinishedAt.Sub(r.StartedAt).Milliseconds(), Status: cron.RunStatus(r.Status), Delivery: r.Delivery,
 		Output: a.d.Redact(r.Output), DeliveryErr: a.d.Redact(r.DeliveryErr), SessionID: r.SessionID,
 		CostFlag: r.CostFlag}
 	if r.CostUSD != nil {
@@ -281,7 +250,7 @@ func (a *JobsAPI) brief(w http.ResponseWriter, r *http.Request) {
 	st, err := brief.Build(r.Context(), brief.Deps{Jobs: a.d.Jobs, Held: a.d.Held, Goals: a.d.Goals,
 		Sessions: a.d.Sessions, DB: a.d.DB}, a.historyOff(), a.d.Now())
 	if err != nil {
-		a.jobsFail(w, http.StatusInternalServerError, err)
+		fail(w, a.d.Log, a.d.Redact, err)
 		return
 	}
 	v := BriefView{Lines: []BriefLineView{}, RunsOK: st.RunsOK, RunsTotal: st.RunsTotal, HistoryOff: st.HistoryOff,
@@ -294,52 +263,52 @@ func (a *JobsAPI) brief(w http.ResponseWriter, r *http.Request) {
 			Count: l.Count, AgeSeconds: int64(l.Age.Seconds()), CostUSD: l.CostUSD, Ratio: l.Ratio,
 			JobID: l.JobID, SessionID: l.SessionID})
 	}
-	jobsJSON(w, http.StatusOK, v)
+	respondJSON(w, http.StatusOK, v)
 }
 
 func (a *JobsAPI) list(w http.ResponseWriter, r *http.Request) {
 	jobs, err := a.d.Jobs.List(r.Context())
 	if err != nil {
-		a.jobsFail(w, http.StatusInternalServerError, err)
+		fail(w, a.d.Log, a.d.Redact, err)
 		return
 	}
 	costs, err := cron.CostByJob(r.Context(), a.d.DB, a.d.Now().Add(-jobsWeek))
 	if err != nil {
-		a.jobsFail(w, http.StatusInternalServerError, err)
+		fail(w, a.d.Log, a.d.Redact, err)
 		return
 	}
 	rows := make([]JobRow, 0, len(jobs))
 	for _, j := range jobs {
 		row, err := a.jobsRow(r.Context(), j, costs)
 		if err != nil {
-			a.jobsFail(w, http.StatusInternalServerError, err)
+			fail(w, a.d.Log, a.d.Redact, err)
 			return
 		}
 		rows = append(rows, row)
 	}
-	jobsJSON(w, http.StatusOK, rows)
+	respondJSON(w, http.StatusOK, rows)
 }
 
 func (a *JobsAPI) detail(w http.ResponseWriter, r *http.Request) {
 	ctx, id := r.Context(), r.PathValue("id")
 	j, err := a.d.Jobs.Get(ctx, id)
 	if errors.Is(err, cron.ErrNotFound) {
-		jobsErr(w, http.StatusNotFound, jobsTextNoJob)
+		writeErr(w, http.StatusNotFound, jobsTextNoJob)
 		return
 	}
 	if err != nil {
-		a.jobsFail(w, http.StatusInternalServerError, err)
+		fail(w, a.d.Log, a.d.Redact, err)
 		return
 	}
 	since := a.d.Now().Add(-jobsWeek)
 	costs, err := cron.CostByJob(ctx, a.d.DB, since)
 	if err != nil {
-		a.jobsFail(w, http.StatusInternalServerError, err)
+		fail(w, a.d.Log, a.d.Redact, err)
 		return
 	}
 	row, err := a.jobsRow(ctx, j, costs)
 	if err != nil {
-		a.jobsFail(w, http.StatusInternalServerError, err)
+		fail(w, a.d.Log, a.d.Redact, err)
 		return
 	}
 	model := ""
@@ -354,30 +323,30 @@ func (a *JobsAPI) detail(w http.ResponseWriter, r *http.Request) {
 	if !row.HistoryOff {
 		runs, err := a.d.Jobs.Runs(ctx, id, jobsLastRuns, 0)
 		if err != nil {
-			a.jobsFail(w, http.StatusInternalServerError, err)
+			fail(w, a.d.Log, a.d.Redact, err)
 			return
 		}
 		for _, run := range runs {
 			v.Last7 = append(v.Last7, a.runView(run))
 		}
 		if v.WeekOK, v.WeekTotal, err = a.d.Jobs.RunsOK(ctx, id, since); err != nil {
-			a.jobsFail(w, http.StatusInternalServerError, err)
+			fail(w, a.d.Log, a.d.Redact, err)
 			return
 		}
 		if v.RunsTotal, err = a.d.Jobs.RunsTotal(ctx, id); err != nil {
-			a.jobsFail(w, http.StatusInternalServerError, err)
+			fail(w, a.d.Log, a.d.Redact, err)
 			return
 		}
 	}
 	if j.Watch {
 		n, err := a.d.Jobs.ModelRunsSince(ctx, id, a.d.Now().Add(-24*time.Hour))
 		if err != nil {
-			a.jobsFail(w, http.StatusInternalServerError, err)
+			fail(w, a.d.Log, a.d.Redact, err)
 			return
 		}
 		v.WatchLimitHit = n >= cron.WatchModelRunsPerDay
 	}
-	jobsJSON(w, http.StatusOK, v)
+	respondJSON(w, http.StatusOK, v)
 }
 
 // deliverLabel returns the cached title of the Telegram chat of a deliver target.
@@ -399,66 +368,67 @@ func (a *JobsAPI) deliverLabel(deliver string) string {
 	return label
 }
 
-// jobsInt reads a non-negative integer query value. It returns def when the value is absent or bad.
-func jobsInt(r *http.Request, key string, def int) int {
-	n, err := strconv.Atoi(r.URL.Query().Get(key))
-	if err != nil || n < 0 {
-		return def
-	}
-	return n
-}
-
 func (a *JobsAPI) runs(w http.ResponseWriter, r *http.Request) {
 	ctx, id := r.Context(), r.PathValue("id")
 	if _, err := a.d.Jobs.Get(ctx, id); errors.Is(err, cron.ErrNotFound) {
-		jobsErr(w, http.StatusNotFound, jobsTextNoJob)
+		writeErr(w, http.StatusNotFound, jobsTextNoJob)
 		return
 	} else if err != nil {
-		a.jobsFail(w, http.StatusInternalServerError, err)
+		fail(w, a.d.Log, a.d.Redact, err)
 		return
 	}
-	limit := jobsInt(r, "limit", jobsRunsLimit)
+	limit64, err := queryInt(r, "limit", jobsRunsLimit)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	offset, err := queryInt(r, "offset", 0)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	limit := int(limit64)
 	if limit == 0 {
 		limit = jobsRunsLimit
 	}
 	if limit > jobsRunsMax {
 		limit = jobsRunsMax
 	}
-	runs, err := a.d.Jobs.Runs(ctx, id, limit, jobsInt(r, "offset", 0))
+	runs, err := a.d.Jobs.Runs(ctx, id, limit, int(offset))
 	if err != nil {
-		a.jobsFail(w, http.StatusInternalServerError, err)
+		fail(w, a.d.Log, a.d.Redact, err)
 		return
 	}
 	out := make([]RunRow, 0, len(runs))
 	for _, run := range runs {
 		out = append(out, a.runView(run))
 	}
-	jobsJSON(w, http.StatusOK, out)
+	respondJSON(w, http.StatusOK, out)
 }
 
 // form runs the cronjob tool for the job form. Only create and update pass.
 func (a *JobsAPI) form(w http.ResponseWriter, r *http.Request) {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, jobsFormMax))
 	if err != nil {
-		jobsErr(w, http.StatusBadRequest, "The request body is not valid.")
+		writeErr(w, http.StatusBadRequest, "The request body is not valid.")
 		return
 	}
 	var head struct {
 		Action string `json:"action"`
 	}
 	if err := json.Unmarshal(raw, &head); err != nil {
-		jobsErr(w, http.StatusBadRequest, "The request body is not valid JSON.")
+		writeErr(w, http.StatusBadRequest, "The request body is not valid JSON.")
 		return
 	}
 	if head.Action != "create" && head.Action != "update" {
-		jobsErr(w, http.StatusBadRequest, jobsTextForm)
+		writeErr(w, http.StatusBadRequest, jobsTextForm)
 		return
 	}
 	ctx := context.WithoutCancel(r.Context())
 	env := &tools.Env{SessionKey: SessionKey, Channel: ChannelName}
 	s, err := a.d.Sessions.Active(ctx, SessionKey)
 	if err != nil {
-		a.jobsFail(w, http.StatusInternalServerError, err)
+		fail(w, a.d.Log, a.d.Redact, err)
 		return
 	}
 	if s != nil {
@@ -466,10 +436,10 @@ func (a *JobsAPI) form(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := a.d.Tool(ctx, json.RawMessage(raw), env)
 	if err != nil {
-		a.jobsFail(w, http.StatusBadRequest, err)
+		writeErr(w, http.StatusBadRequest, maskErr(a.d.Redact, err))
 		return
 	}
-	jobsJSON(w, http.StatusOK, ReplyView{Text: a.d.Redact(out)})
+	respondJSON(w, http.StatusOK, ReplyView{Text: a.d.Redact(out)})
 }
 
 // jobsActions returns the buttons of a held send. They follow its kind.
@@ -487,7 +457,7 @@ func jobsActions(h cron.HeldRow) []Button {
 func (a *JobsAPI) heldList(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.d.Jobs.HeldList(r.Context(), a.d.Now())
 	if err != nil {
-		a.jobsFail(w, http.StatusInternalServerError, err)
+		fail(w, a.d.Log, a.d.Redact, err)
 		return
 	}
 	out := make([]HeldView, 0, len(rows))
@@ -496,13 +466,13 @@ func (a *JobsAPI) heldList(w http.ResponseWriter, r *http.Request) {
 			TargetTitle: h.TargetTitle, Text: a.d.Redact(h.Text), Reason: h.Reason, Sources: h.Sources,
 			Created: h.Created, Actions: jobsActions(h), CanPost: a.d.TelegramOn})
 	}
-	jobsJSON(w, http.StatusOK, out)
+	respondJSON(w, http.StatusOK, out)
 }
 
 func (a *JobsAPI) heldResolve(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if id == "" {
-		jobsErr(w, http.StatusBadRequest, "Bad held send id.")
+		writeErr(w, http.StatusBadRequest, "Bad held send id.")
 		return
 	}
 	var body struct {
@@ -510,11 +480,11 @@ func (a *JobsAPI) heldResolve(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, jobsFormMax)).Decode(&body); err != nil ||
 		(body.Action != "post" && body.Action != "drop") {
-		jobsErr(w, http.StatusBadRequest, jobsTextAction)
+		writeErr(w, http.StatusBadRequest, jobsTextAction)
 		return
 	}
 	if body.Action == "post" && !a.d.TelegramOn {
-		jobsErr(w, http.StatusConflict, jobsTextNoTG)
+		writeErr(w, http.StatusConflict, jobsTextNoTG)
 		return
 	}
 	ctx := context.WithoutCancel(r.Context())
@@ -522,7 +492,7 @@ func (a *JobsAPI) heldResolve(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// A run-mark error can follow a send or a drop that worked. The result text shows that.
 		if res == "" || errors.Is(err, cron.ErrHeldNotSent) {
-			a.jobsFail(w, http.StatusConflict, err)
+			writeErr(w, http.StatusConflict, maskErr(a.d.Redact, err))
 			return
 		}
 		if a.d.Log != nil {
@@ -530,7 +500,7 @@ func (a *JobsAPI) heldResolve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	a.d.Publish(Event{Name: "held", Data: map[string]any{"id": id}})
-	jobsJSON(w, http.StatusOK, ReplyView{Text: a.d.Redact(res)})
+	respondJSON(w, http.StatusOK, ReplyView{Text: a.d.Redact(res)})
 }
 
 // nonNil returns s, or an empty list when s is nil, so the JSON has [] and not null.

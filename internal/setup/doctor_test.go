@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	mrand "math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1225,8 +1227,8 @@ func TestDoctorMinFreeBytesFromConfig(t *testing.T) {
 	if c := find(t, d.Run(ctx), "disk"); c.Status != StatusOK {
 		t.Fatal(c)
 	}
-	if c := d.checkDisk(0); c.Status != StatusWarn {
-		t.Fatal("a zero limit must keep 1 GiB:", c)
+	if c := d.checkDisk(1 << 30); c.Status != StatusWarn {
+		t.Fatal("the default limit of 1 GiB must warn:", c)
 	}
 }
 
@@ -1470,6 +1472,24 @@ func TestDoctorConfigChecksHumanOnly(t *testing.T) {
 	}
 }
 
+func TestDoctorConfigChecksToolsets(t *testing.T) {
+	prov := okProvider(t)
+	dir := writeDataDir(t, prov.URL, "toolsets:\n  member: [web, nope]\n")
+	path := filepath.Join(dir, "config.yaml")
+	d := &Doctor{DataDir: dir, ConfigPath: path, HC: prov.Client(), LookPath: allPrograms,
+		Getenv: func(string) string { return "" }, UnitPaths: []string{filepath.Join(dir, "no-unit.service")}}
+	checks := d.Run(ctx)
+	c := find(t, checks, "config")
+	if c.Status != StatusFail || c.Detail != `toolsets.member: unknown toolset "nope"` ||
+		c.Next != "correct toolsets.member in "+path+", then run tether doctor again" {
+		t.Fatalf("%+v", c)
+	}
+	// The other checks still run.
+	if p := find(t, checks, "provider primary"); p.Status != StatusOK {
+		t.Fatalf("%+v", p)
+	}
+}
+
 func TestMCPListCheckFilter(t *testing.T) {
 	defs := []mcp.ToolDef{{Name: "search"}, {Name: "old_list"}, {Name: "create_issue"}}
 	c := mcpListCheck(Check{Name: "mcp gh", Status: StatusOK}, "gh", config.DefaultMCPServer(), defs)
@@ -1491,7 +1511,7 @@ func TestMCPListCheckFilter(t *testing.T) {
 }
 
 func TestDoctorBoundSecrets(t *testing.T) {
-	t.Cleanup(func() { security.SetBoundSecretNames(nil) })
+	t.Cleanup(security.ResetPolicy)
 	d := doctorWithFakes(t, okProvider(t), okTelegram(t), allPrograms)
 	cfg := filepath.Join(d.DataDir, "config.yaml")
 	raw, _ := os.ReadFile(cfg)
@@ -1531,7 +1551,7 @@ func TestDoctorBoundSecrets(t *testing.T) {
 }
 
 func TestDoctorBoundSecretsAllSet(t *testing.T) {
-	t.Cleanup(func() { security.SetBoundSecretNames(nil) })
+	t.Cleanup(security.ResetPolicy)
 	d := doctorWithFakes(t, okProvider(t), okTelegram(t), allPrograms)
 	cfg := filepath.Join(d.DataDir, "config.yaml")
 	raw, _ := os.ReadFile(cfg)
@@ -1679,8 +1699,8 @@ func TestInProcessUsesRunningConfig(t *testing.T) {
 
 // The in-process doctor does not change the bound secret names. The CLI doctor sets them.
 func TestInProcessKeepsBoundNames(t *testing.T) {
-	security.SetBoundSecretNames([]string{"GH_TOKEN"})
-	t.Cleanup(func() { security.SetBoundSecretNames(nil) })
+	security.UpdatePolicy(func(p *security.Policy) { p.BoundSecrets = []string{"GH_TOKEN"} })
+	t.Cleanup(security.ResetPolicy)
 	d := doctorWithFakes(t, okProvider(t), okTelegram(t), allPrograms)
 	cfg := loadRunning(t, d)
 	cfg.ExecSecrets = map[string]config.ExecSecret{"DEPLOY_TOKEN": {Commands: []string{"deploy"}}}
@@ -1895,5 +1915,162 @@ func TestCheckpointsStoreSize(t *testing.T) {
 	}
 	if c := find(t, d.Run(ctx), "checkpoints"); c.Status != StatusOK || c.Detail != "on; the store uses 3.0 MB of 500 MB" {
 		t.Fatalf("3 MiB store: %+v", c)
+	}
+}
+
+// delayTransport waits before each request. wait gives the delay.
+type delayTransport struct {
+	base http.RoundTripper
+	wait func() time.Duration
+}
+
+func (t delayTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	time.Sleep(t.wait())
+	return t.base.RoundTrip(r)
+}
+
+// slowDoctor returns a doctor with a provider, Telegram, one MCP server, ACP, and a release
+// API. Each network call and each ACP probe waits for wait().
+func slowDoctor(t *testing.T, wait func() time.Duration) *Doctor {
+	t.Helper()
+	fakeEUID(t, 1000)
+	prov, tg := okProvider(t), okTelegram(t)
+	rel, _ := releaseServer(t, "v0.9.0", "2026-10-20T10:00:00Z")
+	block := "telegram:\n  enabled: true\n  allowed_users: [\"12345\"]\n" +
+		"mcp:\n  servers:\n    broken:\n      command: [\"/nonexistent/tether-mcp-server\"]\n      connect_timeout_s: 5\n" + acpYAML
+	dir := writeDataDir(t, prov.URL, block)
+	return &Doctor{
+		DataDir: dir, ConfigPath: filepath.Join(dir, "config.yaml"), LookPath: allPrograms,
+		HC:           &http.Client{Transport: delayTransport{base: http.DefaultTransport, wait: wait}},
+		TelegramBase: tg.URL, ReleaseAPI: rel.URL, Version: "0.4.0",
+		Getenv:    func(string) string { return "" },
+		UnitPaths: []string{filepath.Join(dir, "no-unit.service")},
+		freeBytes: func(string) (uint64, error) { return 50 << 30, nil },
+		probeACP: func(context.Context, string, config.ACPAgent, map[string]string) (acp.ProbeResult, error) {
+			time.Sleep(wait())
+			return probeOK, nil
+		},
+	}
+}
+
+func checkNames(checks []Check) []string {
+	names := make([]string, len(checks))
+	for i, c := range checks {
+		names[i] = c.Name
+	}
+	return names
+}
+
+func findCheck(checks []Check, name string) (Check, bool) {
+	for _, c := range checks {
+		if c.Name == name {
+			return c, true
+		}
+	}
+	return Check{}, false
+}
+
+// The 4 network groups run at the same time: the slowest group sets the run time.
+func TestDoctorGroupsRunInParallel(t *testing.T) {
+	d := slowDoctor(t, func() time.Duration { return 200 * time.Millisecond })
+	start := time.Now()
+	out := d.Run(ctx)
+	if took := time.Since(start); took >= 600*time.Millisecond {
+		t.Fatalf("Run took %v; the groups do not run at the same time", took)
+	}
+	for _, name := range []string{"provider primary", "telegram", "telegram updates", "acp allowlist", "release"} {
+		find(t, out, name)
+	}
+}
+
+// The output order does not change: each group writes into its own slot.
+func TestDoctorOrderIsFixed(t *testing.T) {
+	var mu sync.Mutex
+	rng := mrand.New(mrand.NewPCG(1, 2))
+	wait := func() time.Duration {
+		mu.Lock()
+		defer mu.Unlock()
+		return time.Duration(rng.IntN(51)) * time.Millisecond
+	}
+	d := slowDoctor(t, wait)
+	first := checkNames(d.Run(ctx))
+	// The groups keep their places between the checks of the calling goroutine.
+	pos := func(name string) int {
+		i := slices.Index(first, name)
+		if i < 0 {
+			t.Fatalf("no check %q in %v", name, first)
+		}
+		return i
+	}
+	order := []string{"config", "provider primary", "telegram", "telegram updates", "dashboard", "state.db",
+		"mcp broken", "acp allowlist", "disk", "release"}
+	for i := 1; i < len(order); i++ {
+		if pos(order[i-1]) >= pos(order[i]) {
+			t.Fatalf("%q must come before %q in %v", order[i-1], order[i], first)
+		}
+	}
+	for range 4 {
+		if got := checkNames(d.Run(ctx)); !slices.Equal(got, first) {
+			t.Fatalf("the order changed:\n%v\n%v", first, got)
+		}
+	}
+}
+
+// A panic in a group gives a failed check in its slot, and the other checks still run.
+func TestDoctorGroupPanic(t *testing.T) {
+	d := acpDoctor(t, acpYAML, probeOK, nil)
+	d.probeACP = func(context.Context, string, config.ACPAgent, map[string]string) (acp.ProbeResult, error) {
+		panic("boom")
+	}
+	d.ReleaseAPI = "http://127.0.0.1:1"
+	out := d.Run(ctx)
+	c, ok := findCheck(out, "mcp and acp")
+	if !ok || c.Status != StatusFail || c.Detail != "the check stopped with an internal error; the log has the cause" {
+		t.Fatalf("%+v", c)
+	}
+	if _, ok := findCheck(out, "release"); !ok {
+		t.Fatal("the other groups still run")
+	}
+}
+
+// The doctor changes only the bound names. It keeps the human-only list and the protected
+// paths. The in-process doctor does not change the bound names.
+func TestDoctorKeepsPolicy(t *testing.T) {
+	for _, inProcess := range []bool{false, true} {
+		t.Run(strconv.FormatBool(inProcess), func(t *testing.T) {
+			security.SetPolicy(security.Policy{HumanOnly: []string{"recursive_delete"}, ProtectedPaths: []string{"/srv/data/"}})
+			t.Cleanup(security.ResetPolicy)
+			d := doctorWithFakes(t, okProvider(t), okTelegram(t), allPrograms)
+			f, err := os.OpenFile(d.ConfigPath, os.O_APPEND|os.O_WRONLY, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.WriteString("exec_secrets:\n  DEPLOY_TOKEN:\n    commands: [\"deploy\"]\n"); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if inProcess {
+				cfg := loadRunning(t, d)
+				cfg.ExecSecrets = nil
+				d.Cfg, d.InProcess = cfg, true
+			}
+			d.Run(ctx)
+			// IsSecretName matches the _TOKEN suffix with no bound name, so check the bound list.
+			if got := slices.Contains(security.BoundSecretNames(), "DEPLOY_TOKEN"); got == inProcess {
+				t.Fatalf("DEPLOY_TOKEN bound = %v with InProcess %v", got, inProcess)
+			}
+			if !security.IsSecretName("DEPLOY_TOKEN", nil) {
+				t.Fatal("DEPLOY_TOKEN must be a secret name")
+			}
+			if !security.IsHumanOnlyRaised("recursive_delete") {
+				t.Fatal("the doctor cleared the human-only list")
+			}
+			cmd := "rm /srv/data/a"
+			if len(security.MatchAllDangerousParsed(cmd, security.ReadCommand(cmd))) == 0 {
+				t.Fatal("the doctor cleared the protected paths")
+			}
+		})
 	}
 }

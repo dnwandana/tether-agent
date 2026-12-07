@@ -3,11 +3,15 @@ package gateway
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"runtime/debug"
 	"slices"
 
 	"github.com/dnwandana/tether-agent/internal/goals"
 )
+
+// beforeStepCancel is a test seam. It is nil in production.
+var beforeStepCancel func()
 
 // goalStep runs the goal step after the turn of p. It returns the continuation to queue,
 // or nil. It does not hold g.mu, so the key stays busy and an owner text steers the run.
@@ -25,7 +29,7 @@ func (g *Gateway) goalStep(ctx context.Context, p *pendingTurn, end turnEnd) (co
 		}
 	}()
 	g.mu.Lock()
-	skip := p.discard || p.takeOver
+	skip := p.dropped()
 	rs := g.key(key).running
 	if rs == nil || rs.stopped {
 		skip = true
@@ -39,9 +43,18 @@ func (g *Gateway) goalStep(ctx context.Context, p *pendingTurn, end turnEnd) (co
 	if err != nil || !ok || before.Status != goals.StatusActive {
 		return nil
 	}
+	if beforeStepCancel != nil {
+		beforeStepCancel()
+	}
 	stepCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	g.mu.Lock()
+	// A /now or a /stop after the first check found no cancel.
+	if rs.stopped || p.dropped() {
+		g.mu.Unlock()
+		cancel()
+		return nil
+	}
 	rs.StepCancel = cancel
 	g.mu.Unlock()
 	defer func() {
@@ -71,18 +84,7 @@ func (g *Gateway) goalStep(ctx context.Context, p *pendingTurn, end turnEnd) (co
 	g.applyGoalDecision(key, end.sess.ID, before.Epoch, p, rs, res)
 	// The waker must know the barrier before the notices go out. A process can exit while a
 	// notice is sent, and Wake ignores a session that Arm did not see.
-	if res.Parked || res.RetryAfter > 0 {
-		st, ok, err := g.Deps.Goals.Load(ctx, end.sess.ID)
-		if err != nil {
-			log.Warn("gateway: cannot read the goal to arm the waker", "key", key, "session", end.sess.ID, "err", err.Error())
-		}
-		if ok && res.Parked {
-			g.GoalWaker().Arm(key, end.sess.ID, st)
-		}
-		if ok && res.RetryAfter > 0 {
-			g.GoalWaker().ArmRetry(key, end.sess.ID, st.Epoch, res.RetryAfter)
-		}
-	}
+	armAfterStep(ctx, *g.Deps, g.GoalWaker(), key, end.sess.ID, res, log)
 	// The reply of the turn is already out, so each notice comes after it.
 	for _, n := range res.Notices {
 		g.sendGoalNotice(ctx, key, end.sess, end.r, n)
@@ -105,7 +107,7 @@ func (g *Gateway) applyGoalDecision(key, sessionID string, epoch int64, p *pendi
 	}
 	g.mu.Lock()
 	// /stop or the stop of the gateway owns the queue after it came.
-	if p.discard || rs.stopped || g.stopping.Load() {
+	if p.dropped() || rs.stopped || g.stopping.Load() {
 		g.mu.Unlock()
 		return
 	}
@@ -126,18 +128,43 @@ func newPark(res goals.StepResult) bool {
 	})
 }
 
+// newGoalTurnLocked returns a goal turn for text on the key of ks. It uses the newest
+// message of the key and its renderer. The renderer is nil when the key has none. The
+// caller holds g.mu.
+func (g *Gateway) newGoalTurnLocked(ks *keyState, text string) *pendingTurn {
+	// Only an owner starts a goal, so a goal turn is an owner turn.
+	return &pendingTurn{kind: turnGoal, in: textTurn(ks.last, text, true), newRenderer: ks.lastRenderer}
+}
+
 // goalTurnLocked returns the queued goal turn of c for the key of p. It uses the newest
 // message of the key, or else the message of p. The caller holds g.mu.
 func (g *Gateway) goalTurnLocked(ks *keyState, p *pendingTurn, c goals.Continuation) *pendingTurn {
-	in, newRenderer := ks.last, ks.lastRenderer
-	if newRenderer == nil {
-		in, newRenderer = p.in, p.newRenderer
+	gt := g.newGoalTurnLocked(ks, c.Text)
+	if gt.newRenderer == nil {
+		gt.in, gt.newRenderer = textTurn(p.in, c.Text, true), p.newRenderer
 	}
-	in.Key, in.Text, in.Images, in.Files, in.IsText, in.Slash = p.in.Key, c.Text, nil, nil, true, false
-	// Only an owner starts a goal, so a goal turn is an owner turn.
-	in.Owner = true
-	return &pendingTurn{
-		in: in, newRenderer: newRenderer,
-		system: true, goalTurn: true, goalSession: c.SessionID, goalEpoch: c.Epoch, goalLine: c.StatusLine(),
+	gt.in.Key = p.in.Key
+	gt.goalSession, gt.goalEpoch, gt.goalLine = c.SessionID, c.Epoch, c.StatusLine()
+	return gt
+}
+
+// armAfterStep arms the waker for a parked goal or a retry of a step result. A plain result
+// reads no goal.
+func armAfterStep(ctx context.Context, d Deps, w *GoalWaker, key, sessionID string, res goals.StepResult, log *slog.Logger) {
+	if !res.Parked && res.RetryAfter <= 0 {
+		return
+	}
+	st, ok, err := d.Goals.Load(ctx, sessionID)
+	if err != nil {
+		log.Warn("gateway: cannot read the goal to arm the waker", "key", key, "session", sessionID, "err", err.Error())
+	}
+	if !ok {
+		return
+	}
+	if res.Parked {
+		w.Arm(key, sessionID, st)
+	}
+	if res.RetryAfter > 0 {
+		w.ArmRetry(key, sessionID, st.Epoch, res.RetryAfter)
 	}
 }

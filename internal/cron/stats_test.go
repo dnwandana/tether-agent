@@ -230,3 +230,27 @@ func TestCostByJob(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A row with no model, for example a fixed text, is not a call, so it is not unpriced.
+func TestCostByJobSkipsRowsWithNoModel(t *testing.T) {
+	c := fixedNow(2026, 11, 20, 10, 0)
+	s := store(t, c)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.DB.ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO sessions (id, session_key, source) VALUES ('s1', 'cron:job1', 'cron')`)
+	ts := c.t.Add(-time.Hour).UnixMilli()
+	exec(`INSERT INTO messages (session_id, role, cost_usd, model, timestamp) VALUES ('s1', 'assistant', 0.2, 'm', ?)`, ts)
+	exec(`INSERT INTO messages (session_id, role, cost_usd, model, timestamp) VALUES ('s1', 'assistant', NULL, '', ?)`, ts)
+	got, err := CostByJob(ctx, s.DB, time.Unix(0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]JobCost{"job1": {USD: 0.2}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}

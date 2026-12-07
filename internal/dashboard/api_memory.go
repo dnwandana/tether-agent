@@ -1,7 +1,6 @@
 package dashboard
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -106,14 +105,6 @@ func (a *MemoryAPI) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/memory/undo", a.undo)
 }
 
-// hide returns text with the secrets removed.
-func (a *MemoryAPI) hide(text string) string {
-	if a.redact == nil {
-		return text
-	}
-	return a.redact(text)
-}
-
 // memoryEntries returns the entries of target for the page. A blocked entry shows as its
 // blocked line, and no other text of it leaves the server.
 func (a *MemoryAPI) memoryEntries(raw []string) []MemoryEntry {
@@ -124,7 +115,7 @@ func (a *MemoryAPI) memoryEntries(raw []string) []MemoryEntry {
 		if line, blocked := tools.MemoryBlockedLineWithin(e, limit); blocked {
 			row.Text, row.Blocked = line, true
 		} else {
-			row.Text = a.hide(e)
+			row.Text = redactText(a.redact, e)
 		}
 		out = append(out, row)
 	}
@@ -136,19 +127,19 @@ func (a *MemoryAPI) memoryEntries(raw []string) []MemoryEntry {
 func (a *MemoryAPI) buildView(result string, editIDs []int64) (MemoryView, int, string) {
 	mem, err := a.st.ReadEntries(memory.TargetMemory)
 	if err != nil {
-		return MemoryView{}, http.StatusInternalServerError, a.hide(err.Error())
+		return MemoryView{}, http.StatusInternalServerError, maskErr(a.redact, err)
 	}
 	user, err := a.st.ReadEntries(memory.TargetUser)
 	if err != nil {
-		return MemoryView{}, http.StatusInternalServerError, a.hide(err.Error())
+		return MemoryView{}, http.StatusInternalServerError, maskErr(a.redact, err)
 	}
 	rule, err := a.st.ReadEntries(memory.TargetRule)
 	if err != nil {
-		return MemoryView{}, http.StatusInternalServerError, a.hide(err.Error())
+		return MemoryView{}, http.StatusInternalServerError, maskErr(a.redact, err)
 	}
 	infos, err := a.st.TopicInfos()
 	if err != nil {
-		return MemoryView{}, http.StatusInternalServerError, a.hide(err.Error())
+		return MemoryView{}, http.StatusInternalServerError, maskErr(a.redact, err)
 	}
 	if editIDs == nil {
 		editIDs = []int64{}
@@ -177,20 +168,20 @@ func (a *MemoryAPI) buildView(result string, editIDs []int64) (MemoryView, int, 
 func (a *MemoryAPI) view(w http.ResponseWriter, _ *http.Request) {
 	v, status, msg := a.buildView("", nil)
 	if status != 0 {
-		memoryErr(w, status, msg)
+		writeErr(w, status, msg)
 		return
 	}
-	memoryJSON(w, http.StatusOK, v)
+	respondJSON(w, http.StatusOK, v)
 }
 
 func (a *MemoryAPI) topic(w http.ResponseWriter, r *http.Request) {
 	topic := r.PathValue("topic")
 	text, err := a.st.Read(topic, 1, 0)
 	if err != nil {
-		memoryErr(w, http.StatusNotFound, a.hide(err.Error()))
+		writeErr(w, http.StatusNotFound, maskErr(a.redact, err))
 		return
 	}
-	memoryJSON(w, http.StatusOK, TopicView{Topic: topic, Text: a.hide(text)})
+	respondJSON(w, http.StatusOK, TopicView{Topic: topic, Text: redactText(a.redact, text)})
 }
 
 // memoryMaxHits is the largest number of hits of one search.
@@ -200,7 +191,7 @@ func (a *MemoryAPI) search(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query().Get("q")
 	hits, err := a.st.SearchHits(q, memoryMaxHits)
 	if err != nil {
-		memoryErr(w, http.StatusBadRequest, a.hide(err.Error()))
+		writeErr(w, http.StatusBadRequest, maskErr(a.redact, err))
 		return
 	}
 	limit := a.st.EntryLimit()
@@ -209,33 +200,32 @@ func (a *MemoryAPI) search(w http.ResponseWriter, r *http.Request) {
 		row := MemoryHit{File: h.File}
 		if line, blocked := tools.MemoryBlockedLineWithin(h.Entry, limit); blocked {
 			row.Entry, row.Match, row.Blocked = line, line, true
-		} else if red := a.hide(h.Entry); red != h.Entry {
+		} else if red := redactText(a.redact, h.Entry); red != h.Entry {
 			// The brackets of the snippet can split a secret, so the match is the whole
 			// redacted entry.
 			row.Entry, row.Match = red, red
 		} else {
-			row.Entry, row.Match = h.Entry, a.hide(h.Match)
+			row.Entry, row.Match = h.Entry, redactText(a.redact, h.Match)
 		}
 		out.Hits = append(out.Hits, row)
 	}
-	memoryJSON(w, http.StatusOK, out)
+	respondJSON(w, http.StatusOK, out)
 }
 
 func (a *MemoryAPI) edit(w http.ResponseWriter, r *http.Request) {
 	var e MemoryEdit
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, memoryBodyMax)).Decode(&e); err != nil {
-		memoryErr(w, http.StatusBadRequest, "the request body is not valid JSON")
+	if !decodeBody(w, r, memoryBodyMax, &e, decodeOptions{BadText: "the request body is not valid JSON"}) {
 		return
 	}
 	switch e.Action {
 	case "add", "replace", "remove":
 	default:
-		memoryErr(w, http.StatusBadRequest, a.hide(fmt.Sprintf("unknown action %q; use add, replace, or remove", e.Action)))
+		writeErr(w, http.StatusBadRequest, redactText(a.redact, fmt.Sprintf("unknown action %q; use add, replace, or remove", e.Action)))
 		return
 	}
 	if (e.Action == "add" || e.Action == "replace") && a.st.Threat != nil {
 		if msg := a.st.Threat(e.Content); msg != "" {
-			memoryErr(w, http.StatusBadRequest, a.hide(msg))
+			writeErr(w, http.StatusBadRequest, redactText(a.redact, msg))
 			return
 		}
 	}
@@ -243,7 +233,7 @@ func (a *MemoryAPI) edit(w http.ResponseWriter, r *http.Request) {
 	if e.ID != "" && e.Action != "add" {
 		entries, err := a.st.ReadEntries(e.Target)
 		if err != nil {
-			memoryErr(w, http.StatusBadRequest, a.hide(err.Error()))
+			writeErr(w, http.StatusBadRequest, maskErr(a.redact, err))
 			return
 		}
 		raw, found := "", false
@@ -254,7 +244,7 @@ func (a *MemoryAPI) edit(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !found {
-			memoryErr(w, http.StatusNotFound, a.hide(fmt.Sprintf("no entry in %s has the ID %s", e.Target, e.ID)))
+			writeErr(w, http.StatusNotFound, redactText(a.redact, fmt.Sprintf("no entry in %s has the ID %s", e.Target, e.ID)))
 			return
 		}
 		old = raw
@@ -263,72 +253,61 @@ func (a *MemoryAPI) edit(w http.ResponseWriter, r *http.Request) {
 	res, err := a.st.ApplyContext(r.Context(), memory.Op{Action: e.Action, Target: e.Target, Content: e.Content,
 		OldText: old, Topic: e.Topic, Exact: exact, Source: memory.SourceOwner})
 	if err != nil {
-		memoryErr(w, http.StatusBadRequest, a.hide(err.Error()))
+		writeErr(w, http.StatusBadRequest, maskErr(a.redact, err))
 		return
 	}
-	v, status, msg := a.buildView(a.hide(res.Text), res.EditIDs)
+	v, status, msg := a.buildView(redactText(a.redact, res.Text), res.EditIDs)
 	if status != 0 {
-		memoryErr(w, status, msg)
+		writeErr(w, status, msg)
 		return
 	}
-	memoryJSON(w, http.StatusOK, v)
+	respondJSON(w, http.StatusOK, v)
 }
 
 // undo reverses one history row of the owner page.
 func (a *MemoryAPI) undo(w http.ResponseWriter, r *http.Request) {
 	var b MemoryUndo
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, memoryBodyMax)).Decode(&b); err != nil {
-		memoryErr(w, http.StatusBadRequest, "the request body is not valid JSON")
+	if !decodeBody(w, r, memoryBodyMax, &b, decodeOptions{BadText: "the request body is not valid JSON"}) {
 		return
 	}
 	if b.EditID <= 0 {
-		memoryErr(w, http.StatusBadRequest, "edit_id is required")
+		writeErr(w, http.StatusBadRequest, "edit_id is required")
 		return
 	}
 	if a.st.History == nil {
-		memoryErr(w, http.StatusNotFound, "The memory history is not available.")
+		writeErr(w, http.StatusNotFound, "The memory history is not available.")
 		return
 	}
 	e, err := a.st.History.Get(r.Context(), b.EditID)
 	if err != nil {
-		memoryErr(w, http.StatusNotFound, fmt.Sprintf("No memory edit has the ID %d.", b.EditID))
+		writeErr(w, http.StatusNotFound, fmt.Sprintf("No memory edit has the ID %d.", b.EditID))
 		return
 	}
 	res, err := a.st.Undo(r.Context(), b.EditID, e.Stamp)
 	switch {
 	case errors.Is(err, memory.ErrChanged):
-		memoryErr(w, http.StatusConflict, "The entry changed after this edit. Nothing was undone.")
+		writeErr(w, http.StatusConflict, "The entry changed after this edit. Nothing was undone.")
 		return
 	case errors.Is(err, memory.ErrUndone):
-		memoryErr(w, http.StatusConflict, "This edit is undone already.")
+		writeErr(w, http.StatusConflict, "This edit is undone already.")
 		return
 	case errors.Is(err, memory.ErrThreat):
-		memoryErr(w, http.StatusBadRequest, "The text matched the memory threat scan. Nothing was restored.")
+		writeErr(w, http.StatusBadRequest, "The text matched the memory threat scan. Nothing was restored.")
 		return
 	case err != nil:
-		memoryErr(w, http.StatusInternalServerError, a.hide(err.Error()))
+		fail(w, nil, a.redact, err)
 		return
 	}
-	v, status, msg := a.buildView(a.hide(res.Text), res.EditIDs)
+	v, status, msg := a.buildView(redactText(a.redact, res.Text), res.EditIDs)
 	if status != 0 {
-		memoryErr(w, status, msg)
+		writeErr(w, status, msg)
 		return
 	}
-	memoryJSON(w, http.StatusOK, v)
+	respondJSON(w, http.StatusOK, v)
 }
 
 // memoryBodyMax is the largest body of a memory edit in bytes.
 const memoryBodyMax = 64 << 10
-
-func memoryJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-func memoryErr(w http.ResponseWriter, status int, msg string) {
-	memoryJSON(w, status, map[string]string{"error": msg})
-}
 
 func init() {
 	registerAPI(MemoryView{}, MemoryEntry{}, TopicRow{}, TopicView{}, MemoryHit{}, MemorySearchView{}, MemoryEdit{}, MemoryUndo{})

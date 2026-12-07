@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/agent"
@@ -41,8 +42,7 @@ type builder struct {
 	mcpServers []string
 }
 
-// loadConfig needs a.DataDir and opts.ConfigPath. It sets b.dotenv, a.cfgPath, a.Cfg, the
-// human-only rules, and the bound secret names.
+// loadConfig needs a.DataDir and opts.ConfigPath. It sets b.dotenv, a.cfgPath, and a.Cfg.
 func (b *builder) loadConfig(_ context.Context) (err error) {
 	a := b.a
 	if b.dotenv, err = security.LoadDotEnv(filepath.Join(a.DataDir, ".env")); err != nil {
@@ -56,13 +56,9 @@ func (b *builder) loadConfig(_ context.Context) (err error) {
 	if a.Cfg, err = config.Load(cfgPath, security.EnvLookup(b.dotenv)); err != nil {
 		return err
 	}
-	if err := security.CheckHumanOnly(a.Cfg.Approvals.HumanOnly); err != nil {
-		return fmt.Errorf("config: %w", err)
+	if err := CheckConfig(a.Cfg); err != nil {
+		return err
 	}
-	// The gate, the goal gates, and the MCP manager read the raise list.
-	security.SetHumanOnlyRules(a.Cfg.Approvals.HumanOnly)
-	// A bound name is a secret name. ChildEnv strips it from each child.
-	security.SetBoundSecretNames(boundNames(a.Cfg))
 	return nil
 }
 
@@ -76,10 +72,19 @@ func (b *builder) makeDirs(_ context.Context) error {
 	return nil
 }
 
-// logs needs b.dotenv, a.Cfg, and opts. It sets a.Redactor, a.DotEnv, a.Log (through
-// a.openLog), the data modes, and a.WorkDir.
+// logs needs b.dotenv, a.Cfg, and opts. It sets b.home, the security policy, a.Redactor,
+// a.DotEnv, a.Log (through a.openLog), the data modes, and a.WorkDir.
 func (b *builder) logs(_ context.Context) (err error) {
 	a, dir := b.a, b.a.DataDir
+	b.home, _ = os.UserHomeDir()
+	// Set the policy before the redactor. KnownSecretPairs reads the bound names, so a bound
+	// name that only the process env holds is masked. Use one call with all 3 fields, because
+	// SetPolicy replaces the whole policy.
+	security.SetPolicy(security.Policy{
+		HumanOnly:      a.Cfg.Approvals.HumanOnly,
+		ProtectedPaths: security.ProtectedPaths(dir, b.home),
+		BoundSecrets:   boundNames(a.Cfg),
+	})
 	a.Redactor = NewNamedRedactor(b.dotenv)
 	a.DotEnv = security.NewDotEnvStore(filepath.Join(dir, ".env"), b.dotenv, a.Redactor.Add)
 	if err := a.openLog(b.opts); err != nil {
@@ -92,8 +97,7 @@ func (b *builder) logs(_ context.Context) (err error) {
 	return nil
 }
 
-// skillsAndPaths needs a.Log. It sets b.skillsDir, b.home, the bootstrap skills, and the
-// protected paths.
+// skillsAndPaths needs a.Log. It sets b.skillsDir and the bootstrap skills.
 func (b *builder) skillsAndPaths(_ context.Context) error {
 	a, dir := b.a, b.a.DataDir
 	b.skillsDir = filepath.Join(dir, "skills")
@@ -102,9 +106,6 @@ func (b *builder) skillsAndPaths(_ context.Context) error {
 	} else if len(copied) > 0 {
 		a.Log.Info("bootstrap skills copied", "names", copied)
 	}
-	b.home, _ = os.UserHomeDir()
-	// Call it one time with the full list, because each call replaces the rules.
-	security.AddProtectedPathPatterns(security.ProtectedPaths(dir, b.home))
 	return nil
 }
 
@@ -157,9 +158,8 @@ func (b *builder) providers(_ context.Context) (err error) {
 	return nil
 }
 
-// gate needs a.Prov (Judge.Prov copies it), a.recordUsage, b.dotenv, a.DB, and opts.Gateway.
-// It sets a.Gate with InGateway, a.CLIAsk, and the commands /approvals, /mode, and
-// /secrets. It holds work of the gateway role: InGateway.
+// gate needs a.Prov (Judge.Prov copies it), a.recordUsage, b.dotenv, and a.DB. It sets a.Gate,
+// a.CLIAsk, and the commands /approvals, /mode, and /secrets.
 func (b *builder) gate(ctx context.Context) error {
 	a := b.a
 	a.Gate = security.NewGate(a.Cfg.Approvals, a.DB)
@@ -180,7 +180,6 @@ func (b *builder) gate(ctx context.Context) error {
 	} else if n > 0 {
 		a.Log.Info("approvals: the update removed the old Always answers; the gate asks again once for each command", "count", n)
 	}
-	a.Gate.InGateway = b.opts.Gateway
 	a.Gate.ScriptsDir = filepath.Join(a.DataDir, "scripts")
 	// The command reads and removes the Always answers of the gate of this process.
 	gateway.Register(gateway.ApprovalsCommand(a.Gate))
@@ -210,64 +209,84 @@ func (b *builder) memoryAndSkills(_ context.Context) (err error) {
 	return nil
 }
 
-// checkToolsets needs a.Cfg. It sets b.mcpServers.
+// checkToolsets needs a.Cfg. It sets b.mcpServers. The config step checked the names.
 func (b *builder) checkToolsets(_ context.Context) error {
 	cfg := b.a.Cfg
 	b.mcpServers = make([]string, 0, len(cfg.MCP.Servers))
 	for name := range cfg.MCP.Servers {
 		b.mcpServers = append(b.mcpServers, name)
 	}
-	// The config package cannot check the names, because the toolset names are in tools.
-	for _, key := range slices.Sorted(maps.Keys(cfg.Toolsets)) {
-		for _, name := range cfg.Toolsets[key] {
-			if !tools.ValidToolset(name, b.mcpServers) {
-				return fmt.Errorf("config: toolsets.%s: unknown toolset %q", key, name)
+	return nil
+}
+
+// cronStore needs b.mcpServers. It sets a.Cron.
+func (b *builder) cronStore(_ context.Context) error {
+	a := b.a
+	mcpServers := b.mcpServers
+	var err error
+	a.Cron, err = cron.NewStore(cron.StoreDeps{DB: a.DB, Loc: time.Local,
+		RunHistory: a.Cfg.Cron.RunHistory, FailStreakLimit: a.Cfg.Cron.FailStreakLimit, Redact: a.Redactor.Redact,
+		IsPrivate:    a.isPrivateTarget,
+		ValidToolset: func(s string) bool { return tools.ValidToolset(s, mcpServers) }})
+	return err
+}
+
+// gatewayParts needs a.Gate, a.Skills (newScheduler copies Skills.Load), a.Cron, and a.role.
+// It runs only for RoleGateway. It sets a.Sched, a.Gate.InGateway, a.Batches, and the command /restart.
+func (b *builder) gatewayParts(_ context.Context) error {
+	a := b.a
+	if a.role != RoleGateway {
+		return nil
+	}
+	var err error
+	if a.Sched, err = a.newScheduler(); err != nil {
+		return err
+	}
+	// Only the gateway can restart itself. The chat role has no /restart.
+	drain := time.Duration(a.Cfg.Agent.RestartDrainTimeoutS) * time.Second
+	gateway.Register(gateway.RestartCommand(a.requestRestart, drain))
+	a.Gate.InGateway = true
+	a.Batches = &agent.Batches{
+		DB:  a.DB,
+		Log: a.Log,
+		Enqueue: func(ctx context.Context, key, text string, owner bool) error {
+			if err := a.Gateway().EnqueueAs(ctx, key, text, owner); err != nil {
+				return err
 			}
-		}
+			// A batch result can lift the barrier of a goal that waits on the batches.
+			if sess, err := a.Store.Active(ctx, key); err == nil && sess != nil {
+				a.wakeGoal(ctx, sess.ID)
+			}
+			return nil
+		},
+		// RecoverLost reports only the batches of the channels of this process.
+		Owns: func(key string) bool {
+			src, _, _ := strings.Cut(key, ":")
+			_, ok := a.Gateway().Channels[src]
+			return ok
+		},
 	}
 	return nil
 }
 
-// cron needs a.Gate (newScheduler reads Gate.Guard), a.Skills (newScheduler copies
-// Skills.Load), b.mcpServers, and opts.Gateway. It sets a.Cron, a.Sched, and the commands
-// /jobs and /brief. It holds work of the gateway role: the scheduler.
-func (b *builder) cron(_ context.Context) error {
+// cronCommands needs a.Cron and a.Sched. It sets the commands /jobs and /brief.
+func (b *builder) cronCommands(_ context.Context) error {
 	a := b.a
-	mcpServers := b.mcpServers
-	a.Cron = &cron.Store{DB: a.DB, Loc: time.Local,
-		RunHistory: a.Cfg.Cron.RunHistory, FailStreakLimit: a.Cfg.Cron.FailStreakLimit, Redact: a.Redactor.Redact,
-		IsPrivate:    a.isPrivateTarget,
-		ValidToolset: func(s string) bool { return tools.ValidToolset(s, mcpServers) }}
-	if b.opts.Gateway {
-		a.Sched = a.newScheduler()
-	}
-	// The chat role has no scheduler: Run now in /jobs makes the job due, and the gateway runs it.
-	var jobsRunNow func(context.Context, string) error
-	if a.Sched != nil {
-		jobsRunNow = a.Sched.RunNow
-	}
-	gateway.Register(gateway.JobsCommand(a.Cron, jobsRunNow))
+	gateway.Register(gateway.JobsCommand(a.Cron, a.runNow()))
 	gateway.Register(gateway.BriefCommand(a.briefText))
 	return nil
 }
 
-// tools needs a.Cfg, a.Cron, a.Memory, a.Learn, a.cfgPath, and opts.Gateway. It sets
-// a.Registry, a.gatewayRole, a.Procs, a.Handles, the tools, a.MCP, and the command
-// /restart. It holds work of the gateway role: /restart.
+// tools needs a.Cfg, a.Cron, a.Memory, a.Learn, a.cfgPath, and a.role. It sets
+// a.Registry, a.Procs, a.Handles, the tools, and a.MCP.
 func (b *builder) tools(ctx context.Context) error {
 	a := b.a
 	a.Registry = tools.NewRegistry()
-	a.gatewayRole = b.opts.Gateway
 	a.Procs = tools.NewProcRegistry()
 	a.Procs.Keep = time.Duration(a.Cfg.Terminal.ProcessKeepS) * time.Second
 	a.Handles = security.NewHandles()
-	a.registerTools(b.opts.Gateway)
+	a.registerTools()
 	a.startMCP(ctx, a.cfgPath)
-	if b.opts.Gateway {
-		// Only the gateway can restart itself. The chat role has no /restart.
-		drain := time.Duration(a.Cfg.Agent.RestartDrainTimeoutS) * time.Second
-		gateway.Register(gateway.RestartCommand(a.requestRestart, drain))
-	}
 	return nil
 }
 
@@ -276,8 +295,6 @@ func (b *builder) tools(ctx context.Context) error {
 func (b *builder) agent(_ context.Context) error {
 	a, dir := b.a, b.a.DataDir
 	a.Agent = &agent.Agent{
-		Prov:           a.Prov,
-		Providers:      a.Providers,
 		Chains:         a.Set,
 		Tools:          a.Registry,
 		Store:          a.Store,
@@ -309,12 +326,12 @@ func (b *builder) agent(_ context.Context) error {
 	return nil
 }
 
-// delegation needs a.Agent, opts.Version, and opts.Gateway. It sets a.ACP, a.Delegator,
-// a.Batches, and Compactor.Todo. It holds work of the gateway role: the background batches.
+// delegation needs a.Agent, opts.Version, and a.Batches, which gatewayParts sets only in the
+// gateway role. It sets a.ACP, a.Delegator, and Compactor.Todo.
 func (b *builder) delegation(ctx context.Context) error {
 	a := b.a
 	a.startACP(ctx, b.opts.Version)
-	a.registerDelegation(b.opts.Gateway)
+	a.registerDelegation()
 	// The open items of the todo list go to the end of a compaction summary.
 	a.Agent.Compactor.Todo = a.todoSnapshot
 	return nil

@@ -164,14 +164,7 @@ func (t *TerminalTool) giveHandles(ctx context.Context, env *Env, plan secretPla
 		return nil, lines
 	}
 	if sources := Outside(env).Sources; len(sources) > 0 {
-		var pinner SecretPinner
-		if env != nil && env.Gate != nil {
-			pinner, _ = env.Gate.(SecretPinner)
-		}
-		if pinner == nil {
-			return refuse(reasonOutside)
-		}
-		allow, err := pinner.AskPin(ctx, env, PinRequest{Command: command, Handles: names, Sources: sources})
+		allow, err := GateOf(env).AskPin(ctx, env, PinRequest{Command: command, Handles: names, Sources: sources})
 		if errors.Is(err, security.ErrNoPrompter) {
 			return refuse(reasonOutside)
 		}
@@ -206,14 +199,10 @@ func (t *TerminalTool) pinReason(ctx context.Context, env *Env, plan secretPlan,
 		return ""
 	}
 	first := missing[0]
-	var pinner SecretPinner
-	if env != nil && env.Gate != nil {
-		pinner, _ = env.Gate.(SecretPinner)
-	}
-	if t.Pins == nil || pinner == nil {
+	if t.Pins == nil {
 		return fmt.Sprintf(reasonNotYet, first.Path)
 	}
-	allow, err := pinner.AskPin(ctx, env, PinRequest{Name: b.Name, Path: first.Path, SHA256: first.SHA256, Command: command})
+	allow, err := GateOf(env).AskPin(ctx, env, PinRequest{Name: b.Name, Path: first.Path, SHA256: first.SHA256, Command: command})
 	if errors.Is(err, security.ErrNoPrompter) {
 		return fmt.Sprintf(reasonNotYet, first.Path)
 	}

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/dnwandana/tether-agent/internal/cron"
 )
 
 // enumValues holds the values of each string type that registerEnum named.
@@ -20,6 +22,14 @@ func registerEnum(t reflect.Type, values ...string) {
 		panic("dashboard: registerEnum needs a named string type")
 	}
 	enumValues[t] = values
+}
+
+// cron cannot import dashboard, so the dashboard registers the cron types.
+func init() {
+	registerEnum(reflect.TypeFor[cron.JobState](), string(cron.StateDone), string(cron.StateFailing), string(cron.StateOK),
+		string(cron.StatePaused), string(cron.StatePending), string(cron.StateWatch))
+	registerEnum(reflect.TypeFor[cron.RunStatus](), string(cron.StatusNone), string(cron.StatusDeliveryFailed),
+		string(cron.StatusError), string(cron.StatusOK), string(cron.StatusStopped))
 }
 
 // GenerateTypes returns web/src/api/types.gen.ts for the types that registerAPI collected.

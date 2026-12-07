@@ -29,8 +29,9 @@ const (
 // SetAll is the name in a toolset list that means every toolset.
 const SetAll = "all"
 
-// mcpPrefix starts the set name of the tools of one MCP server.
-const mcpPrefix = SetMCP + "_"
+// MCPPrefix starts the name of each MCP tool and the set name of the tools of
+// one MCP server. It is SetMCP and "_".
+const MCPPrefix = "mcp_"
 
 // AllToolsets returns the names of the named toolsets, MCP included.
 func AllToolsets() []string {
@@ -52,7 +53,7 @@ func ValidToolset(name string, mcpServers []string) bool {
 			return true
 		}
 	}
-	if server, ok := strings.CutPrefix(name, mcpPrefix); ok {
+	if server, ok := strings.CutPrefix(name, MCPPrefix); ok {
 		for _, s := range mcpServers {
 			if s != "" && s == server {
 				return true
@@ -65,7 +66,7 @@ func ValidToolset(name string, mcpServers []string) bool {
 // covers reports whether the set list sets allows the toolset name. The
 // set "mcp" allows each mcp_<server> set.
 func covers(sets map[string]bool, name string) bool {
-	return sets[name] || (strings.HasPrefix(name, mcpPrefix) && sets[SetMCP])
+	return sets[name] || (strings.HasPrefix(name, MCPPrefix) && sets[SetMCP])
 }
 
 // expand returns the list as a set, with "all" replaced by every toolset.
@@ -112,7 +113,7 @@ func Resolve(channel []string, narrow []string, remove []string) map[string]bool
 		delete(out, name)
 		if name == SetMCP {
 			for n := range out {
-				if strings.HasPrefix(n, mcpPrefix) {
+				if strings.HasPrefix(n, MCPPrefix) {
 					delete(out, n)
 				}
 			}

@@ -1,4 +1,4 @@
-package tools
+package security
 
 import (
 	"bytes"
@@ -21,10 +21,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"mvdan.cc/sh/v3/syntax"
-
-	"github.com/dnwandana/tether-agent/internal/security"
 )
 
 // maxStagedPaths is the largest count of credential paths that StagedCredentials returns.
@@ -42,7 +38,7 @@ var maxHashBytes int64 = 32 << 20
 var gitRun = func(ctx context.Context, git, dir string, args []string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, git, args...)
 	cmd.Dir = dir
-	cmd.Env = security.ChildEnv(os.Environ(), nil, nil)
+	cmd.Env = ChildEnv(os.Environ(), nil, nil)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -100,7 +96,7 @@ type stageCheck struct {
 // The check cannot know which files an earlier part of the command makes. So a broad add after
 // a part that can write a file is unchecked, and a named path that does not exist is unchecked
 // after a part that can make a folder.
-func StagedCredentials(ctx context.Context, p security.Parsed, workdir string) (paths []string, unchecked bool) {
+func StagedCredentials(ctx context.Context, p Parsed, workdir string) (paths []string, unchecked bool) {
 	cwd, known := workdir, true
 	ctx, cancel := context.WithTimeout(ctx, stageTimeout)
 	defer cancel()
@@ -112,19 +108,19 @@ func StagedCredentials(ctx context.Context, p security.Parsed, workdir string) (
 			continue
 		}
 		// The shell opens the file of a redirect before the program starts.
-		if redirectWrites(c.Redirs) {
+		if RedirectWrites(c.Redirs) {
 			s.writes = true
 		}
 		switch path.Base(c.Argv[0]) {
 		case "cd", "pushd", "popd":
 			if !cdChecked {
-				cdMoves, cdChecked = !cdOutsideShell(p.View), true
+				cdMoves, cdChecked = !p.CdOutsideMain, true
 			}
 			if c.Depth > 0 || !cdMoves || path.Base(c.Argv[0]) == "popd" {
 				// The cd runs in another shell, or at a time that the check cannot tell.
 				known = false
 			} else {
-				cwd, known = moveDir(cwd, known, c.Argv[1:])
+				cwd, known = MoveDir(cwd, known, c.Argv[1:])
 			}
 			continue
 		}
@@ -158,7 +154,7 @@ func StagedCredentials(ctx context.Context, p security.Parsed, workdir string) (
 
 // addPart checks the git add part cmds[i]. It returns the credential files that the part
 // would stage, and true when the check cannot tell.
-func (s *stageCheck) addPart(cmds []security.SimpleCmd, i int, g gitAdd, cwd string, known bool) ([]string, bool) {
+func (s *stageCheck) addPart(cmds []SimpleCmd, i int, g gitAdd, cwd string, known bool) ([]string, bool) {
 	c := cmds[i]
 	// An assignment or a variable of the command can move the repository, the work tree, the
 	// index, or the config. A wrapper can run git as another user, on another host, or with
@@ -264,7 +260,7 @@ func stagedFiles(ctx context.Context, git, dir string, g gitAdd, a addArgs, spec
 			return nil, err
 		}
 		for name := range strings.SplitSeq(string(out), "\x00") {
-			if name != "" && security.IsCredentialFile(name) {
+			if name != "" && IsCredentialFile(name) {
 				names = append(names, name)
 			}
 		}
@@ -341,7 +337,7 @@ func (e *indexEntry) readStat(line string) {
 // as the entry is not changed, as git does. Else the check hashes the file in Go, because git
 // can run a filter driver when it compares a file with the index.
 func (e indexEntry) changed(ctx context.Context, top string, indexTime time.Time) bool {
-	if !security.IsCredentialFile(e.name) || e.mode == "160000" {
+	if !IsCredentialFile(e.name) || e.mode == "160000" {
 		return false
 	}
 	full := filepath.Join(top, filepath.FromSlash(e.name))
@@ -512,89 +508,10 @@ func (c ctxReader) Read(p []byte) (int, error) {
 	return c.r.Read(p)
 }
 
-// cdOutsideShell reports whether a cd, pushd, or popd of text runs outside the shell of the
-// later parts: in a subshell, a substitution, a pipeline, a background job, a coprocess, or a
-// function. Such a cd does not move the folder of the later parts, or moves it at a time that
-// the check cannot tell. It returns true when text cannot be parsed.
-func cdOutsideShell(text string) bool {
-	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
-	if err != nil {
-		return true
-	}
-	found := false
-	syntax.Walk(f, func(n syntax.Node) bool {
-		if found {
-			return false
-		}
-		switch x := n.(type) {
-		case *syntax.Subshell, *syntax.CmdSubst, *syntax.ProcSubst, *syntax.CoprocClause, *syntax.FuncDecl:
-			found = hasCd(x)
-			return false
-		case *syntax.BinaryCmd:
-			if x.Op == syntax.Pipe || x.Op == syntax.PipeAll {
-				found = hasCd(x)
-				return false
-			}
-		case *syntax.Stmt:
-			if x.Background {
-				found = hasCd(x)
-				return false
-			}
-		}
-		return true
-	})
-	return found
-}
-
-// hasCd reports whether a simple command under n has the word cd, pushd, or popd.
-func hasCd(n syntax.Node) bool {
-	found := false
-	syntax.Walk(n, func(x syntax.Node) bool {
-		if c, ok := x.(*syntax.CallExpr); ok {
-			for _, w := range c.Args {
-				switch litWord(w) {
-				case "cd", "pushd", "popd":
-					found = true
-				}
-			}
-		}
-		return !found
-	})
-	return found
-}
-
-// litWord returns the text of a word with no expansion, after quote removal. It returns ""
-// for a word with an expansion.
-func litWord(w *syntax.Word) string {
-	var b strings.Builder
-	var add func(parts []syntax.WordPart) bool
-	add = func(parts []syntax.WordPart) bool {
-		for _, p := range parts {
-			switch v := p.(type) {
-			case *syntax.Lit:
-				b.WriteString(strings.ReplaceAll(v.Value, `\`, ""))
-			case *syntax.SglQuoted:
-				b.WriteString(v.Value)
-			case *syntax.DblQuoted:
-				if !add(v.Parts) {
-					return false
-				}
-			default:
-				return false
-			}
-		}
-		return true
-	}
-	if !add(w.Parts) {
-		return ""
-	}
-	return b.String()
-}
-
-// redirectWrites reports whether one of the redirects can write a file. A copy of a file
+// RedirectWrites reports whether one of the redirects can write a file. A copy of a file
 // descriptor and a write to /dev/null do not write a file. An unknown operator counts as a
 // write.
-func redirectWrites(redirs []string) bool {
+func RedirectWrites(redirs []string) bool {
 	for i := 0; i+1 < len(redirs); i += 2 {
 		op, target := strings.TrimLeft(redirs[i], "0123456789"), redirs[i+1]
 		switch op {
@@ -631,9 +548,9 @@ var readOnlyGitFlags = []string{"--no-pager", "-P", "--no-optional-locks", "--li
 // partWrites reports whether part i of p can write a file or make a folder with its program.
 // A wrapper that runs the next part is not such a part: the next part tells. A program in a
 // folder other than /bin and /usr/bin can be any program.
-func partWrites(p security.Parsed, i int) bool {
+func partWrites(p Parsed, i int) bool {
 	c := p.Cmds[i]
-	if wrapsNext(p.Cmds, i) {
+	if c.inner > 0 {
 		return false
 	}
 	prog := c.Argv[0]
@@ -680,18 +597,8 @@ func readOnlyGit(argv []string) bool {
 	return false
 }
 
-// wrapsNext reports whether part i is a wrapper that runs part i+1: the next part is inside
-// a new shell of the wrapper, or its words are the last words of the wrapper.
-func wrapsNext(cmds []security.SimpleCmd, i int) bool {
-	if _, ok := security.LookupWrapper(path.Base(cmds[i].Argv[0])); !ok || i+1 >= len(cmds) {
-		return false
-	}
-	next := cmds[i+1]
-	return next.Depth > cmds[i].Depth || endsWith(cmds[i].Argv, next.Argv)
-}
-
 // xargsWrapped reports whether an xargs part runs part i. xargs adds paths from its input.
-func xargsWrapped(cmds []security.SimpleCmd, i int) bool {
+func xargsWrapped(cmds []SimpleCmd, i int) bool {
 	for j := range i {
 		if path.Base(cmds[j].Argv[0]) == "xargs" && endsWith(cmds[j].Argv, cmds[i].Argv) {
 			return true
@@ -707,7 +614,7 @@ func endsWith(long, short []string) bool {
 
 // setsGitEnv reports whether c can set or remove a variable of gitEnvNameRe, as in
 // "export GIT_DIR=x", "unset HOME", or "read GIT_DIR".
-func setsGitEnv(c security.SimpleCmd) bool {
+func setsGitEnv(c SimpleCmd) bool {
 	switch path.Base(c.Argv[0]) {
 	case "echo", "printf", "cat", "ls", "test", "[", "cd", "pushd", "popd":
 		return false
@@ -715,9 +622,9 @@ func setsGitEnv(c security.SimpleCmd) bool {
 	return slices.ContainsFunc(c.Argv[1:], gitEnvNameRe.MatchString)
 }
 
-// moveDir returns the folder after a literal cd or pushd. It returns known false when the
+// MoveDir returns the folder after a literal cd or pushd. It returns known false when the
 // folder depends on the shell state.
-func moveDir(cwd string, known bool, args []string) (string, bool) {
+func MoveDir(cwd string, known bool, args []string) (string, bool) {
 	dir := ""
 	for _, a := range args {
 		if a == "-" {
@@ -762,7 +669,7 @@ func parseGitAdd(argv []string) (gitAdd, bool) {
 	for i < len(argv) {
 		a := argv[i]
 		switch {
-		case security.IsGitValueOption(a):
+		case IsGitValueOption(a):
 			if i+1 >= len(argv) {
 				return g, false
 			}
@@ -834,7 +741,7 @@ func parseAddArgs(rest []string) addArgs {
 			continue
 		}
 		body, val, hasVal := strings.Cut(w[2:], "=")
-		name, neg, ok := security.GitAddLongOption(body)
+		name, neg, ok := GitAddLongOption(body)
 		if !ok {
 			a.unknown = true
 			continue

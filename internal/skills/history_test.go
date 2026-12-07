@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -263,5 +264,50 @@ func TestLockSkillsBlocks(t *testing.T) {
 	}
 	if !exists(filepath.Join(dir, ".lock")) {
 		t.Fatal(".lock is missing")
+	}
+}
+
+func TestTryLockSkills(t *testing.T) {
+	dir := t.TempDir()
+	release, ok, err := TryLockSkills(dir)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	// A second open file in the same process gets its own flock, so it sees the lock.
+	if _, ok, err := TryLockSkills(dir); ok || err != nil {
+		t.Fatalf("a held lock: ok=%v err=%v", ok, err)
+	}
+	release()
+	again, ok, err := TryLockSkills(dir)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	again()
+}
+
+func TestLockSkillsKeepsModesAndTexts(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "skills")
+	unlock, err := LockSkills(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _ := os.Stat(dir)
+	lk, _ := os.Stat(filepath.Join(dir, ".lock"))
+	if st.Mode().Perm() != 0o755 || lk.Mode().Perm() != 0o600 {
+		t.Fatal(st.Mode(), lk.Mode())
+	}
+	if _, ok, err := TryLockSkills(dir); ok || err != nil {
+		t.Fatal("a held lock gives ok false and no error:", ok, err)
+	}
+	unlock()
+	release, ok, err := TryLockSkills(dir)
+	if !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	release()
+	file := filepath.Join(t.TempDir(), "file")
+	os.WriteFile(file, nil, 0o600)
+	if _, err := LockSkills(filepath.Join(file, "skills")); err == nil || !strings.HasPrefix(err.Error(), "cannot create the skills folder ") {
+		t.Fatal(err)
 	}
 }

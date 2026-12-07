@@ -13,21 +13,15 @@ type EditRef struct {
 	ID   int64
 }
 
-// editsKey is the Env.Values key of a []EditRef.
-const editsKey = "edits"
-
 // AddEdit adds a change to the edit sink of env. A nil env does nothing.
 func AddEdit(env *Env, kind string, id int64) {
 	if env == nil {
 		return
 	}
-	valuesMu.Lock()
-	defer valuesMu.Unlock()
-	if env.Values == nil {
-		env.Values = map[string]any{}
-	}
-	refs, _ := env.Values[editsKey].([]EditRef)
-	env.Values[editsKey] = append(refs, EditRef{Kind: kind, ID: id})
+	t := env.turn()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.Edits = append(t.Edits, EditRef{Kind: kind, ID: id})
 }
 
 // Edits returns a copy of the edit sink of env, or nil when the sink is empty.
@@ -35,23 +29,13 @@ func Edits(env *Env) []EditRef {
 	if env == nil {
 		return nil
 	}
-	valuesMu.Lock()
-	defer valuesMu.Unlock()
-	refs, _ := env.Values[editsKey].([]EditRef)
-	if len(refs) == 0 {
+	t := env.turn()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.Edits) == 0 {
 		return nil
 	}
-	return append([]EditRef(nil), refs...)
-}
-
-// ResetEdits empties the edit sink of env.
-func ResetEdits(env *Env) {
-	if env == nil {
-		return
-	}
-	valuesMu.Lock()
-	defer valuesMu.Unlock()
-	delete(env.Values, editsKey)
+	return append([]EditRef(nil), t.Edits...)
 }
 
 // MemorySource maps a run kind to the source of a memory change. A kind that cannot

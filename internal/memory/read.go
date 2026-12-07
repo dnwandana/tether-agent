@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/dnwandana/tether-agent/internal/textutil"
 )
 
 // MaxReadChars is the largest result of Read in characters (runes). It is the
@@ -67,7 +69,7 @@ func (s *Store) Read(topic string, from, maxChars int) (string, error) {
 	}
 	fmt.Fprintf(&b, "modified %s), %d entries:", n.Modified.UTC().Format(time.RFC3339), count)
 	if count == 0 {
-		return clampRunes(b.String(), limit), nil
+		return textutil.CutRunes(b.String(), limit), nil
 	}
 	from = max(from, 1)
 	if from > count {
@@ -103,15 +105,7 @@ func (s *Store) Read(topic string, from, maxChars int) (string, error) {
 		break
 	}
 	// A limit that is shorter than the header and the cut line cuts them too.
-	return clampRunes(b.String(), limit), nil
-}
-
-// clampRunes returns the first limit runes of s.
-func clampRunes(s string, limit int) string {
-	if utf8.RuneCountInString(s) <= limit {
-		return s
-	}
-	return string([]rune(s)[:max(0, limit)])
+	return textutil.CutRunes(b.String(), limit), nil
 }
 
 // cutLine returns the last line of a Read result that is cut after entry k.

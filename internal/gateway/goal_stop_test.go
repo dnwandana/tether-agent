@@ -5,12 +5,35 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/goals"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 )
+
+func TestStopKeepReplyNamesThePausedGoal(t *testing.T) {
+	for _, c := range []struct {
+		stopped bool
+		waiting int
+		paused  bool
+		want    string
+	}{
+		{true, 2, true, stopKeepManyReply + "\n" + GoalPausedLine},
+		{true, 1, false, stopKeepOneReply},
+		{false, 0, true, GoalPausedLine},
+		{false, 0, false, NoTaskReply},
+	} {
+		cc, out := cmdCtx(t, "k")
+		cc.Hooks.StopKeep = func() (bool, int, bool) { return c.stopped, c.waiting, c.paused }
+		stopKeep(cc)
+		if got := strings.TrimSpace(out.String()); got != c.want {
+			t.Errorf("%+v: got %q", c, got)
+		}
+	}
+}
 
 // goalBusyGateway returns a gateway with an active goal on key "k" and a turn that runs
 // until the test calls release on the fake provider. The debounce window is short.
@@ -182,5 +205,57 @@ func TestGoalStepStopCancelsTheJudge(t *testing.T) {
 	}
 	if got := fp.lastUserTexts(); len(got) != 1 {
 		t.Fatalf("no continuation must run after /stop: %q", got)
+	}
+}
+
+// A judge call blocks, and /now arrives. The step ends before the judge returns, and the
+// moved message runs. The cancelled step writes nothing and sends no notice.
+func TestNowCancelsTheGoalStep(t *testing.T) {
+	ctx := context.Background()
+	j := &judgeProv{hold: make(chan struct{}), replies: []string{`{"verdict": "continue", "reason": "not yet"}`}}
+	g, fp, f, sess := stepGateway(t, j)
+	before := loadGoal(t, g.Deps, sess.ID)
+	go func() { _ = g.Handle(ctx, inb("k", "first"), f.new) }()
+	waitFor(t, func() bool { return j.count() == 1 })
+	_ = g.Handle(ctx, inb("k", "owner note"), f.new)
+	waitFor(t, func() bool { rs, ok := g.Running("k"); return ok && rs.Steer.Pending() == "owner note" })
+	_ = g.Handle(ctx, inb("k", "/now"), f.new)
+	waitFor(t, j.wasCanceled)
+	// j.hold never closes, so the moved message starts only when /now ends the judge.
+	waitFor(t, func() bool { return len(fp.lastUserTexts()) == 2 })
+	if !g.Wait(5 * time.Second) {
+		t.Fatal("wait")
+	}
+	// Only the step of "owner note" counts a turn. Its judge gives "done".
+	after := loadGoal(t, g.Deps, sess.ID)
+	if j.count() != 2 || after.TurnsUsed != before.TurnsUsed+1 {
+		t.Fatalf("calls %d, turns %d -> %d", j.count(), before.TurnsUsed, after.TurnsUsed)
+	}
+	// Also check that no reply and no notice of the renderers of f holds "not yet".
+}
+
+// /now arrives after the skip check of goalStep and before rs.StepCancel is set. The judge
+// of that step does not run, so the moved message starts at once.
+func TestNowBeforeStepCancelSkipsTheJudge(t *testing.T) {
+	ctx := context.Background()
+	j := &judgeProv{hold: make(chan struct{})}
+	g, fp, f, _ := stepGateway(t, j)
+	var once sync.Once
+	beforeStepCancel = func() {
+		once.Do(func() {
+			_ = g.Handle(ctx, inb("k", "owner note"), f.new)
+			_ = g.Handle(ctx, inb("k", "/now"), f.new)
+		})
+	}
+	t.Cleanup(func() { beforeStepCancel = nil })
+	go func() { _ = g.Handle(ctx, inb("k", "first"), f.new) }()
+	// A judge call of the step of "first" would block on j.hold, and "owner note" would wait.
+	waitFor(t, func() bool { return len(fp.lastUserTexts()) == 2 })
+	close(j.hold)
+	if !g.Wait(5 * time.Second) {
+		t.Fatal("wait")
+	}
+	if j.count() != 1 {
+		t.Fatalf("judge calls %d, want 1 (only the step of owner note)", j.count())
 	}
 }
