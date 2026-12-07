@@ -151,7 +151,7 @@ These keys apply to all entries of `providers`.
 | Key | Default | Effect |
 |---|---|---|
 | `agent.max_turns` | `90` | The maximum number of tool rounds in one turn. After the last round, the model writes a summary. |
-| `agent.tool_concurrency` | `4` | The maximum number of tool calls that run at the same time in one round. |
+| `agent.tool_concurrency` | `4` | The maximum number of tool calls that run at the same time in one round. It also limits the parallel tool calls of one `execute_code` script. |
 | `agent.vision_provider` | `""` | The provider entry for `view_image`. `""` uses the default chain when `primary` has `vision: true`. Else the agent has no `view_image` tool. `primary` uses the default chain. In the default chain, the call goes only to the entries with `vision: true`. Another name uses that entry alone, with no fallback. |
 | `agent.delegation_provider` | `""` | The provider for child runs of `delegate_task`, as `name` or `name:model`. The value is the pin of the child session, so that entry is first in the chain of the child. `""` uses the pin of the parent session. |
 | `agent.restart_drain_timeout_s` | `180` | The maximum time in seconds that a stop or a restart waits for the running turns. The turns that still run after it are cancelled, and they continue after the restart. `tether setup` writes `TimeoutStopSec` from this value. |
@@ -290,10 +290,11 @@ See "The child environment" in [SECURITY.md](SECURITY.md).
 
 | Key | Default | Effect |
 |---|---|---|
-| `code_execution.timeout_s` | `300` | The timeout of one `execute_code` call, in seconds. |
+| `code_execution.timeout_s` | `300` | The timeout of one `execute_code` call, in seconds. The time at an approval prompt does not count, up to `approvals.timeout_s` in total. |
 | `code_execution.max_tool_calls` | `50` | The maximum number of tool calls from one `execute_code` call. |
 | `code_execution.max_stdout_bytes` | `50000` | The maximum stdout of one `execute_code` call that goes back to the model. |
 | `code_execution.max_stderr_chars` | `10000` | The maximum stderr text that a failed `execute_code` script returns, in characters. The minimum is 100. |
+| `code_execution.callable` | `core` | The tools that an `execute_code` script can call. `core` gives `web_search`, `web_fetch`, `read_file`, `write_file`, `patch`, `terminal`, `session_search`, `skills_list`, and `skill_view`. `all` also gives `view_image` and each MCP tool of the session. With `all`, the script gets the raw MCP results, and plain Python can send data out with no outbound scan. A change needs a restart. |
 
 ## files
 
@@ -337,12 +338,12 @@ The file checkpoints of `/rollback`. They need `git` 2.32 or later. See
 | Key | Default | Effect |
 |---|---|---|
 | `approvals.mode` | `manual` | The approval mode for dangerous commands: `manual`, `smart`, or `off`. |
-| `approvals.timeout_s` | `600` | The time that the gate waits for an answer, in seconds. No answer is a denial. It also ends the confirm of a dangerous goal gate. |
-| `approvals.cron_mode` | `deny` | The result for a dangerous command in a cron run: `deny` or `approve`. |
+| `approvals.timeout_s` | `600` | The time that the gate waits for an answer, in seconds. No answer is a denial. It also ends the confirm of a dangerous goal gate. It also limits the total paused time of one `execute_code` script. |
+| `approvals.cron_mode` | `deny` | The result for a dangerous command and for each `execute_code` script in a cron run: `deny` or `approve`. |
 | `approvals.smart_timeout_s` | `30` | The time limit of one call of the smart judge, in seconds. The minimum is 1. The maximum is 2592000. |
-| `approvals.smart_script_max_chars` | `8000` | The smart judge gets at most this number of characters of a script. The minimum is 100. |
+| `approvals.smart_script_max_chars` | `8000` | The smart judge reads a script only when the script has at most this number of characters. A longer script goes to the owner for approval. The minimum is 100. |
 | `approvals.human_only` | `[]` | More rules that need the owner to tap Approve each time. Each entry is a rule ID, for example `git_force_push`, or an MCP tool as `mcp:<server>.<tool>`. The list can only raise a rule. The built-in human-only rules always apply. |
-| `approvals.log_retention_days` | `180` | The gateway deletes an approval log row when it is older than this number of days. `0` keeps all rows. |
+| `approvals.log_retention_days` | `180` | The gateway deletes an approval log row when it is older than this number of days. It also clears the stored args of the inner calls of `execute_code` scripts. `0` keeps all rows and args. |
 
 ## outbound
 

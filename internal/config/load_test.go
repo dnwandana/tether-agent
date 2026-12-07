@@ -169,6 +169,7 @@ func TestValidateEnums(t *testing.T) {
 		{func(c *Config) { c.Memory.Notifications = "loud" }, "memory.notifications"},
 		{func(c *Config) { c.Providers["fallback"] = Provider{Format: "x"} }, "providers.fallback.format"},
 		{func(c *Config) { c.Provider.CacheTTL = "2h" }, "provider.cache_ttl"},
+		{func(c *Config) { c.CodeExecution.Callable = "x" }, "code_execution.callable"},
 	}
 	for _, tc := range cases {
 		c := Default()
@@ -212,6 +213,30 @@ func TestMemoryNotificationsLoad(t *testing.T) {
 	for _, bad := range []string{"loud", `""`} {
 		_, err := Load(writeTemp(t, minimal+"memory:\n  notifications: "+bad+"\n"), mapEnv(nil))
 		if err == nil || !strings.Contains(err.Error(), "memory.notifications") {
+			t.Fatalf("%s: got %v", bad, err)
+		}
+	}
+}
+
+// TestCodeExecutionCallableLoad loads each value of code_execution.callable from YAML text.
+// A file with no key gets core. An unknown value or an empty value stops the load.
+func TestCodeExecutionCallableLoad(t *testing.T) {
+	c, err := Load(writeTemp(t, minimal), mapEnv(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, c.CodeExecution.Callable, "core")
+	eq(t, Default().CodeExecution.Callable, "core")
+	for _, v := range []string{"core", "all"} {
+		c, err := Load(writeTemp(t, minimal+"code_execution:\n  callable: "+v+"\n"), mapEnv(nil))
+		if err != nil {
+			t.Fatalf("%s: %v", v, err)
+		}
+		eq(t, c.CodeExecution.Callable, v)
+	}
+	for _, bad := range []string{"mcp", "ALL", `""`} {
+		_, err := Load(writeTemp(t, minimal+"code_execution:\n  callable: "+bad+"\n"), mapEnv(nil))
+		if err == nil || !strings.Contains(err.Error(), "code_execution.callable") || !strings.Contains(err.Error(), "core | all") {
 			t.Fatalf("%s: got %v", bad, err)
 		}
 	}

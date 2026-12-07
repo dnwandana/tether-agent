@@ -369,6 +369,7 @@ func (c *Config) Validate() error {
 		oneOf("telegram.streaming.transport", c.Telegram.Streaming.Transport, "auto", "edit", "draft"),
 		oneOf("telegram.tool_progress", c.Telegram.ToolProgress, "off", "new", "all", "verbose"),
 		oneOf("memory.notifications", c.Memory.Notifications, "off", "on", "verbose"),
+		oneOf("code_execution.callable", c.CodeExecution.Callable, "core", "all"),
 	)
 	return errors.Join(errs...)
 }

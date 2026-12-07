@@ -304,6 +304,10 @@ type CodeExecConfig struct {
 	MaxStdoutBytes int `yaml:"max_stdout_bytes"`
 	// MaxStderrChars is the maximum stderr text that a failed script returns, in characters.
 	MaxStderrChars int `yaml:"max_stderr_chars"`
+	// Callable selects the tools that a script can call: "core" or "all". "all" adds
+	// view_image and the MCP tools of the session. app.New reads it once, so a change
+	// needs a restart.
+	Callable string `yaml:"callable"`
 }
 
 // FilesConfig sets the limits of the file tools.
@@ -832,6 +836,7 @@ func Default() Config {
 			MaxToolCalls:   50,
 			MaxStdoutBytes: 50000,
 			MaxStderrChars: 10000,
+			Callable:       "core",
 		},
 		Files:       FilesConfig{ReadMaxLines: 2000, ReadMaxLineChars: 2000, PatchContextLines: 3},
 		Checkpoints: CheckpointsConfig{MaxSnapshots: 20, MaxTotalSizeMB: 500, MaxFileSizeMB: 10, RetentionDays: 7},
