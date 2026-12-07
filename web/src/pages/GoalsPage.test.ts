@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { describe, it, expect, vi, beforeEach } from "vitest"
 import { render, screen, within } from "@testing-library/vue"
 import userEvent from "@testing-library/user-event"
@@ -16,7 +18,7 @@ vi.mock("../stores/ui", async (importOriginal) => ({
 }))
 import { emitEvents } from "../lib/bus"
 import { api, runCommand } from "../api/client"
-import { confirm } from "../stores/ui"
+import { confirm, toast } from "../stores/ui"
 import { session } from "../stores/session"
 import { fullTime, shortTime } from "../lib/time"
 import GoalsPage from "./GoalsPage.vue"
@@ -97,6 +99,7 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ request_id: "r", text: "⏸ Goal paused.", buttons: [], edit: false })
   vi.mocked(confirm).mockReset()
+  vi.mocked(toast).mockReset()
   session.id = "s1"
 })
 
@@ -254,6 +257,36 @@ describe("GoalsPage", () => {
     await flushPromises()
     expect(router.currentRoute.value.name).toBe("chat")
   })
+  it("shows the error state on the first failure, and Retry loads again", async () => {
+    const user = setup()
+    vi.mocked(api).mockRejectedValueOnce(new Error("HTTP 500"))
+    await mk()
+    expect(within(screen.getByRole("alert")).getByText("HTTP 500")).toBeTruthy()
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    await flushPromises()
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.getByText("Ship v0.24 with green tests")).toBeTruthy()
+  })
+
+  it("keeps the data and shows a toast when a reload fails", async () => {
+    await mk()
+    vi.mocked(api).mockRejectedValueOnce(new Error("boom"))
+    emitEvents([{ name: "goal.state", data: { session_id: "s2", status: "paused" } }])
+    await flushPromises()
+    expect(screen.getByText("Ship v0.24 with green tests")).toBeTruthy()
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(toast).toHaveBeenCalledWith("boom", "error")
+  })
+
+  it("resets the state on a change to Finished, so a failed route shows the error state", async () => {
+    const user = setup()
+    await mk()
+    vi.mocked(api).mockRejectedValueOnce(new Error("finished failed"))
+    await user.click(within(filterGroup()).getByRole("button", { name: "Finished (30 d)" }))
+    await flushPromises()
+    expect(within(screen.getByRole("alert")).getByText("finished failed")).toBeTruthy()
+  })
+
   it("opens the page of the route and goes to page 1 on a filter change", async () => {
     const user = setup()
     const many = Array.from({ length: 25 }, (_, i) =>
@@ -271,4 +304,15 @@ describe("GoalsPage", () => {
     expect(screen.getByText("1–20 of 25")).toBeTruthy()
     expect(screen.getByText("Goal 0")).toBeTruthy()
   })
+})
+
+it("casts no table row", () => {
+  const src = readFileSync(join(import.meta.dirname, "GoalsPage.vue"), "utf8")
+  expect(src).not.toContain("as unknown as")
+})
+
+it("uses lib/format for the time", () => {
+  const src = readFileSync(join(import.meta.dirname, "GoalsPage.vue"), "utf8")
+  expect(src).not.toMatch(/function when\(/)
+  expect(src).not.toMatch(/shortTime\([^)]*\) \|\| "—"/)
 })

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import DataTable from "./DataTable.vue"
 import { flushPromises } from "@vue/test-utils"
+import { toRaw } from "vue"
 
 const h = vi.hoisted(() => ({ width: 0 }))
 vi.mock("@vueuse/core", async (importOriginal) => {
@@ -36,7 +37,7 @@ afterEach(() => {
 
 describe("DataTable", () => {
   it("renders the headers, the cells, and the card labels", () => {
-    render(DataTable, { props: { columns, rows, rowKey: "id" } })
+    render(DataTable, { props: { columns, rows, rowKey: "id", pageKey: "t", pageLabel: "Rows" } })
     expect(screen.getAllByRole("columnheader").map(text)).toEqual(["Job", "Next run", "Cost", ""])
     const cells = cellsOf(bodyRows()[0])
     expect(cells.map(text)).toEqual(["nightly-backup", "02:00", "$0.0120", ""])
@@ -54,7 +55,7 @@ describe("DataTable", () => {
 
   it("uses the cell slot", () => {
     render(DataTable, {
-      props: { columns, rows, rowKey: "id" },
+      props: { columns, rows, rowKey: "id", pageKey: "t", pageLabel: "Rows" },
       slots: {
         "cell-name":
           '<template #cell-name="{ row, value }"><b>{{ value }} ({{ row.id }})</b></template>',
@@ -102,13 +103,17 @@ describe("DataTable", () => {
 
   it("emits row-click with the row", async () => {
     const user = userEvent.setup()
-    const { emitted } = render(DataTable, { props: { columns, rows, rowKey: "id" } })
+    const { emitted } = render(DataTable, {
+      props: { columns, rows, rowKey: "id", pageKey: "t", pageLabel: "Rows" },
+    })
     await user.click(screen.getByText("gh-digest"))
     expect(emitted()["row-click"]).toEqual([[rows[1]]])
   })
 
   it("shows Nothing to show. with no rows", () => {
-    render(DataTable, { props: { columns, rows: [], rowKey: "id" } })
+    render(DataTable, {
+      props: { columns, rows: [], rowKey: "id", pageKey: "t", pageLabel: "Rows" },
+    })
     const cell = screen.getByText("Nothing to show.")
     expect(cell.getAttribute("colspan")).toBe("4")
   })
@@ -119,7 +124,9 @@ describe("DataTable", () => {
       asked.push(q)
       return { matches: true, media: q, addEventListener: () => {}, removeEventListener: () => {} }
     })
-    render(DataTable, { props: { columns, rows, rowKey: "id", cardsBelow: 1024 } })
+    render(DataTable, {
+      props: { columns, rows, rowKey: "id", pageKey: "t", cardsBelow: 1024, pageLabel: "Rows" },
+    })
     expect(asked).toContain("(max-width: 1023px)")
     expect(screen.getByRole("table").closest("[data-layout]")?.getAttribute("data-layout")).toBe(
       "cards",
@@ -142,7 +149,9 @@ const sizeSelect = () => screen.getByLabelText("Rows per page") as HTMLSelectEle
 
 describe("DataTable paging", () => {
   it("shows no pager with 10 rows or fewer", () => {
-    render(DataTable, { props: { columns, rows: many(10), rowKey: "id", pageKey: "t" } })
+    render(DataTable, {
+      props: { columns, rows: many(10), rowKey: "id", pageKey: "t", pageLabel: "Rows" },
+    })
     expect(bodyRows()).toHaveLength(10)
     expect(screen.queryByRole("navigation")).toBeNull()
   })
@@ -150,7 +159,7 @@ describe("DataTable paging", () => {
   it("slices the rows in the browser", async () => {
     const user = userEvent.setup()
     const { emitted } = render(DataTable, {
-      props: { columns, rows: many(25), rowKey: "id", pageKey: "t" },
+      props: { columns, rows: many(25), rowKey: "id", pageKey: "t", pageLabel: "Rows" },
     })
     expect(bodyRows()).toHaveLength(20)
     expect(screen.getByText("1–20 of 25")).toBeTruthy()
@@ -161,23 +170,30 @@ describe("DataTable paging", () => {
     expect(emitted()["update:page"]).toEqual([[2]])
   })
 
-  it("names the nav from pageLabel, with Rows as the default", () => {
+  it("names the nav from pageLabel", () => {
     render(DataTable, {
       props: { columns, rows: many(25), rowKey: "id", pageKey: "t", pageLabel: "Jobs" },
     })
     expect(screen.getByRole("navigation", { name: "Jobs pages" })).toBeTruthy()
+    expect(screen.queryByRole("navigation", { name: "Rows pages" })).toBeNull()
   })
 
-  it("uses Rows pages with no pageLabel", () => {
-    render(DataTable, { props: { columns, rows: many(25), rowKey: "id", pageKey: "t" } })
-    expect(screen.getByRole("navigation", { name: "Rows pages" })).toBeTruthy()
+  it("gives the cell slot the row object of rows", () => {
+    const seen: unknown[] = []
+    render(DataTable, {
+      props: { columns, rows, rowKey: "id", pageKey: "t", pageLabel: "Jobs" },
+      slots: { "cell-name": (p: { row: unknown }) => (seen.push(p.row), "x") },
+    })
+    // The test renderer passes the props through reactive(), so the slot gets a proxy of the row.
+    expect(toRaw(seen[0])).toBe(rows[0])
+    expect(toRaw(seen[1])).toBe(rows[1])
   })
 
   it("reads and writes the stored size of its pageKey", async () => {
     const user = userEvent.setup()
     localStorage.setItem("tether.rows.t", "10")
     const { emitted } = render(DataTable, {
-      props: { columns, rows: many(25), rowKey: "id", pageKey: "t" },
+      props: { columns, rows: many(25), rowKey: "id", pageKey: "t", pageLabel: "Rows" },
     })
     expect(bodyRows()).toHaveLength(10)
     expect(screen.getByText("1–10 of 25")).toBeTruthy()
@@ -189,14 +205,16 @@ describe("DataTable paging", () => {
 
   it("does not read the size of another pageKey", () => {
     localStorage.setItem("tether.rows.t", "10")
-    render(DataTable, { props: { columns, rows: many(25), rowKey: "id", pageKey: "u" } })
+    render(DataTable, {
+      props: { columns, rows: many(25), rowKey: "id", pageKey: "u", pageLabel: "Rows" },
+    })
     expect(bodyRows()).toHaveLength(20)
   })
 
   it("goes to page 1 on a size change", async () => {
     const user = userEvent.setup()
     const { emitted } = render(DataTable, {
-      props: { columns, rows: many(25), rowKey: "id", pageKey: "t" },
+      props: { columns, rows: many(25), rowKey: "id", pageKey: "t", pageLabel: "Rows" },
     })
     await user.click(screen.getByRole("button", { name: "Next Page" }))
     await user.selectOptions(sizeSelect(), "10")
@@ -208,7 +226,7 @@ describe("DataTable paging", () => {
   it("follows v-model:page in browser mode", async () => {
     const user = userEvent.setup()
     const { emitted, rerender } = render(DataTable, {
-      props: { columns, rows: many(25), rowKey: "id", pageKey: "t", page: 2 },
+      props: { columns, rows: many(25), rowKey: "id", pageKey: "t", page: 2, pageLabel: "Rows" },
     })
     expect(firstName()).toBe("Row 21")
     await user.click(screen.getByRole("button", { name: "Page 1" }))
@@ -221,7 +239,16 @@ describe("DataTable paging", () => {
   it("shows the server rows as they are, with the total of the parent", async () => {
     const user = userEvent.setup()
     const { emitted } = render(DataTable, {
-      props: { columns, rows: many(20), rowKey: "id", pageKey: "s", total: 412, page: 2, size: 20 },
+      props: {
+        columns,
+        rows: many(20),
+        rowKey: "id",
+        pageKey: "s",
+        total: 412,
+        page: 2,
+        size: 20,
+        pageLabel: "Rows",
+      },
     })
     expect(bodyRows()).toHaveLength(20)
     expect(firstName()).toBe("Row 1")
@@ -245,6 +272,7 @@ describe("DataTable paging", () => {
         page: 2,
         size: 20,
         loading: true,
+        pageLabel: "Rows",
       },
     })
     expect(screen.getByRole("button", { name: "Next Page" }).hasAttribute("disabled")).toBe(true)
@@ -254,7 +282,7 @@ describe("DataTable paging", () => {
   it("moves to the last page when the browser rows shrink", async () => {
     const user = userEvent.setup()
     const { emitted, rerender } = render(DataTable, {
-      props: { columns, rows: many(25), rowKey: "id", pageKey: "t" },
+      props: { columns, rows: many(25), rowKey: "id", pageKey: "t", pageLabel: "Rows" },
     })
     await user.click(screen.getByRole("button", { name: "Next Page" }))
     await rerender({ rows: many(22) })
@@ -267,7 +295,7 @@ describe("DataTable paging", () => {
 
   it("moves a page beyond the end to the last page at mount", async () => {
     const { emitted } = render(DataTable, {
-      props: { columns, rows: many(25), rowKey: "id", pageKey: "t", page: 99 },
+      props: { columns, rows: many(25), rowKey: "id", pageKey: "t", page: 99, pageLabel: "Rows" },
     })
     await flushPromises()
     expect(emitted()["update:page"]).toEqual([[2]])
@@ -275,7 +303,7 @@ describe("DataTable paging", () => {
 
   it("keeps the page at mount while the rows are not loaded", async () => {
     const { emitted } = render(DataTable, {
-      props: { columns, rows: [], rowKey: "id", pageKey: "t", page: 3 },
+      props: { columns, rows: [], rowKey: "id", pageKey: "t", page: 3, pageLabel: "Rows" },
     })
     await flushPromises()
     expect(emitted()["update:page"]).toBeUndefined()
@@ -284,7 +312,7 @@ describe("DataTable paging", () => {
   it("renders the footer slot on each page and does not count it", async () => {
     const user = userEvent.setup()
     render(DataTable, {
-      props: { columns, rows: many(25), rowKey: "id", pageKey: "t" },
+      props: { columns, rows: many(25), rowKey: "id", pageKey: "t", pageLabel: "Rows" },
       slots: { footer: '<tr><td colspan="4">Total · 3 jobs</td></tr>' },
     })
     expect(screen.getByText("Total · 3 jobs").closest("tfoot")).not.toBeNull()
@@ -296,7 +324,9 @@ describe("DataTable paging", () => {
 
   it("scrolls the table top into view when it is above the view", async () => {
     const user = userEvent.setup()
-    render(DataTable, { props: { columns, rows: many(25), rowKey: "id", pageKey: "t" } })
+    render(DataTable, {
+      props: { columns, rows: many(25), rowKey: "id", pageKey: "t", pageLabel: "Rows" },
+    })
     const wrap = screen.getByRole("table").closest<HTMLElement>('[data-slot="data-table"]')!
     wrap.scrollIntoView = vi.fn()
     wrap.getBoundingClientRect = () => ({ top: -200 }) as DOMRect
@@ -306,7 +336,9 @@ describe("DataTable paging", () => {
 
   it("does not scroll when the table top is in view", async () => {
     const user = userEvent.setup()
-    render(DataTable, { props: { columns, rows: many(25), rowKey: "id", pageKey: "t" } })
+    render(DataTable, {
+      props: { columns, rows: many(25), rowKey: "id", pageKey: "t", pageLabel: "Rows" },
+    })
     const wrap = screen.getByRole("table").closest<HTMLElement>('[data-slot="data-table"]')!
     wrap.scrollIntoView = vi.fn()
     wrap.getBoundingClientRect = () => ({ top: 40 }) as DOMRect
@@ -351,19 +383,25 @@ function stubCards() {
 
 describe("DataTable columns", () => {
   it("writes a col width for each type and the act width", () => {
-    render(DataTable, { props: { columns: typed, rows: typedRows, rowKey: "id" } })
+    render(DataTable, {
+      props: { columns: typed, rows: typedRows, rowKey: "id", pageKey: "t", pageLabel: "Rows" },
+    })
     expect(colWidths()).toEqual(["", "9rem", "8rem", "6rem", "", "", "11rem"])
     expect(screen.getByRole("table").className).toContain("table-fixed")
   })
 
   it("sets the minimum width of the table", () => {
-    render(DataTable, { props: { columns: typed, rows: typedRows, rowKey: "id" } })
+    render(DataTable, {
+      props: { columns: typed, rows: typedRows, rowKey: "id", pageKey: "t", pageLabel: "Rows" },
+    })
     expect(minWidth()).toBe("64rem")
     expect(screen.getByRole("table").className).toContain("min-w-(--table-min)")
   })
 
   it("gives each cell the classes of its type", () => {
-    render(DataTable, { props: { columns: typed, rows: typedRows, rowKey: "id" } })
+    render(DataTable, {
+      props: { columns: typed, rows: typedRows, rowKey: "id", pageKey: "t", pageLabel: "Rows" },
+    })
     const [name, , , n, note, tags, act] = cellsOf(bodyRows()[0])
     expect(name.className).toContain("overflow-hidden")
     expect(name.className).toContain("text-ellipsis")
@@ -380,7 +418,7 @@ describe("DataTable columns", () => {
 
   it("puts the act cell content in an inline-flex box", () => {
     render(DataTable, {
-      props: { columns: typed, rows: typedRows, rowKey: "id" },
+      props: { columns: typed, rows: typedRows, rowKey: "id", pageKey: "t", pageLabel: "Rows" },
       slots: { "cell-actions": "<template #cell-actions><button>Run</button></template>" },
     })
     const box = screen.getByRole("button", { name: "Run" }).parentElement!
@@ -391,7 +429,14 @@ describe("DataTable columns", () => {
   it("has no colgroup and no fixed layout in card mode", () => {
     stubCards()
     render(DataTable, {
-      props: { columns: typed, rows: typedRows, rowKey: "id", cardsBelow: 1024 },
+      props: {
+        columns: typed,
+        rows: typedRows,
+        rowKey: "id",
+        pageKey: "t",
+        cardsBelow: 1024,
+        pageLabel: "Rows",
+      },
     })
     expect(colWidths()).toEqual([])
     expect(screen.getByRole("table").className).not.toContain("table-fixed")
@@ -400,7 +445,9 @@ describe("DataTable columns", () => {
 
   it("is a container and shows the optional columns when the table fits", () => {
     h.width = 500
-    render(DataTable, { props: { columns: optCols, rows: optRows, rowKey: "id" } })
+    render(DataTable, {
+      props: { columns: optCols, rows: optRows, rowKey: "id", pageKey: "t", pageLabel: "Rows" },
+    })
     const wrap = screen.getByRole("table").closest('[data-slot="data-table"]')!
     expect(wrap.className).toContain("@container")
     expect(headers()).toEqual(["Name", "Started", "Messages", ""])
@@ -409,7 +456,9 @@ describe("DataTable columns", () => {
 
   it("hides the optional columns while the wrapper is narrower than the full table", () => {
     h.width = 400
-    render(DataTable, { props: { columns: optCols, rows: optRows, rowKey: "id" } })
+    render(DataTable, {
+      props: { columns: optCols, rows: optRows, rowKey: "id", pageKey: "t", pageLabel: "Rows" },
+    })
     expect(headers()).toEqual(["Name", ""])
     expect(colWidths()).toEqual(["", "6rem"])
     expect(cellsOf(bodyRows()[0])).toHaveLength(2)
@@ -418,14 +467,18 @@ describe("DataTable columns", () => {
 
   it("shows the optional columns before the first measure", () => {
     h.width = 0
-    render(DataTable, { props: { columns: optCols, rows: optRows, rowKey: "id" } })
+    render(DataTable, {
+      props: { columns: optCols, rows: optRows, rowKey: "id", pageKey: "t", pageLabel: "Rows" },
+    })
     expect(headers()).toEqual(["Name", "Started", "Messages", ""])
   })
 
   it("shows the optional columns in card mode", () => {
     stubCards()
     h.width = 400
-    render(DataTable, { props: { columns: optCols, rows: optRows, rowKey: "id" } })
+    render(DataTable, {
+      props: { columns: optCols, rows: optRows, rowKey: "id", pageKey: "t", pageLabel: "Rows" },
+    })
     expect(cellsOf(bodyRows()[0])).toHaveLength(4)
   })
 })

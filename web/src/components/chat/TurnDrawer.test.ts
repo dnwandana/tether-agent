@@ -1,4 +1,6 @@
 import { it, expect, vi, beforeEach, afterEach } from "vitest"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { cleanup, fireEvent, render, screen } from "@testing-library/vue"
 import userEvent from "@testing-library/user-event"
 import { flushPromises } from "@vue/test-utils"
@@ -256,4 +258,10 @@ it("shows interrupted when the detail route has no tool row for the script", asy
   mk({ ...script, call: "call_7" })
   await flushPromises()
   expect(screen.getByText("interrupted")).toBeTruthy()
+})
+
+it("uses lib/format for the run time", () => {
+  const src = readFileSync(join(import.meta.dirname, "TurnDrawer.vue"), "utf8")
+  expect(src).not.toMatch(/function seconds\(/)
+  expect(src).not.toMatch(/\/ 1000\)\.toFixed\(1\)/)
 })

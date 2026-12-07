@@ -22,6 +22,7 @@ vi.mock("./bus", () => ({
     return () => (bus.reconnect = bus.reconnect.filter((f) => f !== fn))
   },
 }))
+vi.mock("../stores/ui", () => ({ toast: vi.fn() }))
 vi.mock("../router", () => ({ restorePendingScroll: vi.fn() }))
 vi.mock("../api/client", () => {
   class ApiError extends Error {
@@ -34,7 +35,8 @@ vi.mock("../api/client", () => {
   return { api: vi.fn(), ApiError }
 })
 
-import { followTask, useLiveData } from "./live"
+import { followTask, useLiveData, useLoad } from "./live"
+import { toast } from "../stores/ui"
 import { restorePendingScroll } from "../router"
 import { api, ApiError } from "../api/client"
 
@@ -62,6 +64,7 @@ beforeEach(() => {
   bus.reconnect = []
   vi.mocked(restorePendingScroll).mockClear()
   vi.mocked(api).mockReset()
+  vi.mocked(toast).mockClear()
   Object.defineProperty(document, "hidden", { configurable: true, get: () => false })
 })
 afterEach(() => vi.useRealTimers())
@@ -214,6 +217,135 @@ describe("useLiveData", () => {
     focus()
     await flushPromises()
     expect(load).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("useLiveData state", () => {
+  it("is loading, then ready after the first load", async () => {
+    const { live } = host(async () => {})
+    expect(live().state.value).toBe("loading")
+    await flushPromises()
+    expect(live().state.value).toBe("ready")
+    expect(live().error.value).toBe("")
+  })
+
+  it("shows the error state when the first load fails", async () => {
+    const { live } = host(async () => {
+      throw new Error("boom")
+    })
+    await flushPromises()
+    expect(live().state.value).toBe("error")
+    expect(live().error.value).toBe("boom")
+    expect(toast).not.toHaveBeenCalled()
+  })
+
+  it("keeps ready and shows a toast when a later load fails", async () => {
+    let fail = false
+    const { live } = host(async () => {
+      if (fail) throw new Error("boom")
+    })
+    await flushPromises()
+    fail = true
+    await live().refresh()
+    expect(live().state.value).toBe("ready")
+    expect(toast).toHaveBeenCalledWith("boom", "error")
+  })
+
+  it("shows the error state again after reset", async () => {
+    let fail = false
+    const { live } = host(async () => {
+      if (fail) throw new Error("boom")
+    })
+    await flushPromises()
+    live().reset()
+    expect(live().state.value).toBe("loading")
+    fail = true
+    await live().refresh()
+    expect(live().state.value).toBe("error")
+    expect(live().error.value).toBe("boom")
+  })
+
+  it("drops a load that started before a reset and a refresh", async () => {
+    const gates: { resolve: () => void; reject: (e: Error) => void }[] = []
+    const load = vi.fn(
+      () => new Promise<void>((resolve, reject) => gates.push({ resolve, reject })),
+    )
+    const { live } = host(load)
+    await flushPromises()
+    // The first load for the old key passes. A later load for the old key runs.
+    gates[0].resolve()
+    await flushPromises()
+    const at = live().updatedAt.value
+    vi.setSystemTime(new Date(2026, 10, 23, 9, 1, 0))
+    void live().refresh()
+    await flushPromises()
+    live().reset()
+    void live().refresh()
+    gates[1].resolve()
+    await flushPromises()
+    expect(live().state.value).toBe("loading")
+    expect(live().updatedAt.value).toEqual(at)
+    expect(load).toHaveBeenCalledTimes(3)
+    // A failure of the new key shows the error state, not a toast.
+    gates[2].reject(new Error("boom"))
+    await flushPromises()
+    expect(live().state.value).toBe("error")
+    expect(live().error.value).toBe("boom")
+    expect(toast).not.toHaveBeenCalled()
+  })
+
+  it("drops a failed load that started before a reset and a refresh", async () => {
+    const gates: { resolve: () => void; reject: (e: Error) => void }[] = []
+    const { live } = host(
+      () => new Promise<void>((resolve, reject) => gates.push({ resolve, reject })),
+    )
+    await flushPromises()
+    live().reset()
+    void live().refresh()
+    gates[0].reject(new Error("old"))
+    await flushPromises()
+    expect(live().state.value).toBe("loading")
+    expect(live().error.value).toBe("")
+    expect(toast).not.toHaveBeenCalled()
+    gates[1].resolve()
+    await flushPromises()
+    expect(live().state.value).toBe("ready")
+  })
+
+  it("counts a running load for the new key when no load follows the reset", async () => {
+    const gates: { resolve: () => void; reject: (e: Error) => void }[] = []
+    const { live } = host(
+      () => new Promise<void>((resolve, reject) => gates.push({ resolve, reject })),
+    )
+    await flushPromises()
+    live().reset()
+    gates[0].reject(new Error("gone"))
+    await flushPromises()
+    expect(live().state.value).toBe("error")
+    expect(live().error.value).toBe("gone")
+    expect(gates).toHaveLength(1)
+  })
+})
+
+describe("useLoad", () => {
+  it("sets the data and ready, or the error state", async () => {
+    const ok = effectScope().run(() => useLoad(async () => 7))!
+    expect(ok.state.value).toBe("loading")
+    expect(ok.data.value).toBeUndefined()
+    await ok.run()
+    expect(ok.state.value).toBe("ready")
+    expect(ok.data.value).toBe(7)
+    expect(ok.error.value).toBe("")
+
+    const bad = effectScope().run(() =>
+      useLoad(async (): Promise<number> => {
+        throw new Error("boom")
+      }),
+    )!
+    await bad.run()
+    expect(bad.state.value).toBe("error")
+    expect(bad.error.value).toBe("boom")
+    expect(toast).not.toHaveBeenCalled()
   })
 })
 

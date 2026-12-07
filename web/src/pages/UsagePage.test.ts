@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from "vitest"
 import { render, screen, within } from "@testing-library/vue"
 import userEvent from "@testing-library/user-event"
@@ -14,12 +16,21 @@ afterAll(() => {
 })
 
 const h = vi.hoisted(() => ({
-  live: null as null | { load: () => Promise<void>; opts?: { events?: string[] } },
+  resets: 0,
+  live: null as null | {
+    load: () => Promise<void>
+    refresh: () => Promise<void>
+    opts?: { events?: string[] }
+  },
 }))
 vi.mock("../api/client", () => ({
   api: vi.fn(),
   runCommand: vi.fn(),
   ApiError: class extends Error {},
+}))
+vi.mock("../stores/ui", async () => ({
+  ...(await vi.importActual<object>("../stores/ui")),
+  toast: vi.fn(),
 }))
 vi.mock("../lib/errors", () => ({
   friendlyError: (e: unknown) => (e instanceof Error ? e.message : String(e)),
@@ -27,12 +38,44 @@ vi.mock("../lib/errors", () => ({
 vi.mock("../lib/live", async () => {
   const actual = await vi.importActual<object>("../lib/live")
   const { onMounted, ref } = await import("vue")
+  const { toast } = await import("../stores/ui")
+  const { friendlyError } = await import("../lib/errors")
   return {
     ...actual,
     useLiveData: (load: () => Promise<void>, opts?: any) => {
-      h.live = { load, opts }
-      onMounted(() => void load())
-      return { stale: ref(false), updatedAt: ref(null), refresh: load }
+      h.live = { load, opts, refresh: async () => {} }
+      const state = ref<"loading" | "ready" | "error">("loading")
+      const error = ref("")
+      let passed = false
+      const refresh = async () => {
+        try {
+          await load()
+          state.value = "ready"
+          error.value = ""
+          passed = true
+        } catch (e) {
+          if (passed) toast(friendlyError(e), "error")
+          else {
+            state.value = "error"
+            error.value = friendlyError(e)
+          }
+        }
+      }
+      h.live.refresh = refresh
+      onMounted(() => void refresh())
+      return {
+        stale: ref(false),
+        updatedAt: ref(null),
+        refresh,
+        state,
+        error,
+        reset: () => {
+          h.resets++
+          passed = false
+          state.value = "loading"
+          error.value = ""
+        },
+      }
     },
   }
 })
@@ -48,6 +91,7 @@ vi.mock("@vueuse/core", async (importOriginal) => {
 })
 import { api } from "../api/client"
 import { session } from "../stores/session"
+import { toast } from "../stores/ui"
 import UsagePage from "./UsagePage.vue"
 
 const Blank = { render: () => null }
@@ -122,12 +166,7 @@ async function mk() {
 }
 
 const reply = (d: object, c: object = cron, u: object = usage) =>
-  vi
-    .mocked(api)
-    .mockImplementation(
-      async (_m: string, p: string) =>
-        (p.startsWith("/api/usage/daily") ? d : p.startsWith("/api/usage/cron") ? c : u) as any,
-    )
+  vi.mocked(api).mockImplementation(async () => ({ usage: u, daily: d, cron: c }) as any)
 const dayRow = (model: string, usd: number) => ({
   day: "2026-11-19",
   model,
@@ -164,6 +203,8 @@ let cb: (e: { contentRect: { width: number } }[]) => void = () => {}
 
 beforeEach(() => {
   box.width = 2000
+  h.resets = 0
+  vi.mocked(toast).mockReset()
   window.matchMedia = ((q: string) => ({
     matches: false,
     media: q,
@@ -172,27 +213,13 @@ beforeEach(() => {
   })) as any
   vi.mocked(api)
     .mockReset()
-    .mockImplementation(
-      async (_m: string, p: string) =>
-        (p.startsWith("/api/usage/daily")
-          ? daily
-          : p.startsWith("/api/usage/cron")
-            ? cron
-            : usage) as any,
-    )
+    .mockImplementation(async () => ({ usage, daily, cron }) as any)
 })
 
 describe("UsagePage", () => {
   it("draws one row for one model under two providers", async () => {
     const r = usage.rows[0]
-    vi.mocked(api).mockImplementation(
-      async (_m: string, p: string) =>
-        (p.startsWith("/api/usage/daily")
-          ? daily
-          : p.startsWith("/api/usage/cron")
-            ? cron
-            : { ...usage, rows: [r, { ...r, provider: "backup · zai", calls: 7 }] }) as any,
-    )
+    reply(daily, cron, { ...usage, rows: [r, { ...r, provider: "backup · zai", calls: 7 }] })
     await mk()
     const rows = screen
       .getAllByRole("row")
@@ -202,14 +229,10 @@ describe("UsagePage", () => {
     expect(rows).toHaveLength(2)
   })
 
-  it("loads the three routes for 30 days and shows the tiles", async () => {
+  it("loads the usage of 30 days and shows the tiles", async () => {
     await mk()
-    for (const p of [
-      "/api/usage?range=30d",
-      "/api/usage/daily?range=30d",
-      "/api/usage/cron?range=30d",
-    ])
-      expect(api).toHaveBeenCalledWith("GET", p)
+    expect(api).toHaveBeenCalledTimes(1)
+    expect(api).toHaveBeenCalledWith("GET", "/api/usage?range=30d")
     for (const s of [
       "$14.00+",
       "96 calls have no price",
@@ -259,17 +282,43 @@ describe("UsagePage", () => {
     )
     await flushPromises()
     expect(api).toHaveBeenCalledWith("GET", "/api/usage?range=today")
-    expect(api).toHaveBeenCalledWith("GET", "/api/usage/daily?range=today")
+  })
+
+  it("shows the error state on the first failure, and Retry loads again", async () => {
+    vi.mocked(api).mockRejectedValueOnce(new Error("HTTP 500"))
+    const { user } = await mk()
+    expect(screen.getByRole("alert").textContent).toContain("HTTP 500")
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    await flushPromises()
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.getByText("$14.00+")).toBeTruthy()
+  })
+
+  it("keeps the data and shows a toast when a reload fails", async () => {
+    await mk()
+    vi.mocked(api).mockRejectedValueOnce(new Error("boom"))
+    await h.live!.refresh()
+    await flushPromises()
+    expect(screen.getByText("$14.00+")).toBeTruthy()
+    expect(toast).toHaveBeenCalledWith("boom", "error")
+  })
+
+  it("resets the live state on a range click, so a failure shows the error state", async () => {
+    const { user } = await mk()
+    vi.mocked(api).mockRejectedValueOnce(new Error("range failed"))
+    await user.click(
+      within(screen.getByRole("group", { name: "Range" })).getByRole("button", { name: "Today" }),
+    )
+    await flushPromises()
+    expect(h.resets).toBe(1)
+    expect(screen.getByRole("alert").textContent).toContain("range failed")
   })
 
   it("shows the empty text when there are no rows", async () => {
-    vi.mocked(api).mockImplementation(
-      async (_m: string, p: string) =>
-        (p.startsWith("/api/usage/daily")
-          ? { range: "today", from: "", to: "", days: [] }
-          : p.startsWith("/api/usage/cron")
-            ? { range: "today", jobs: [], flagged: [] }
-            : { ...usage, rows: [] }) as any,
+    reply(
+      { range: "today", from: "", to: "", days: [] },
+      { range: "today", jobs: [], flagged: [] },
+      { ...usage, rows: [] },
     )
     const { user } = await mk()
     expect(screen.getByText("No usage in this range.")).toBeTruthy()
@@ -619,4 +668,10 @@ describe("UsagePage", () => {
     const deepseek = bodyRows(table).find((r) => r.textContent!.includes("deepseek-chat"))!
     expect(within(deepseek).getByText("0.00M")).toBeTruthy()
   })
+})
+
+it("uses lib/format", () => {
+  const src = readFileSync(join(import.meta.dirname, "UsagePage.vue"), "utf8")
+  expect(src).not.toMatch(/function (usd|when|millions)\(/)
+  expect(src).not.toMatch(/shortTime\([^)]*\) \|\| "—"/)
 })

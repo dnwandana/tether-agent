@@ -10,6 +10,7 @@ import { status } from "../../stores/status"
 import { Badge } from "@/components/ui/badge"
 import { Separator } from "@/components/ui/separator"
 import { MODES, toolIcon } from "../../lib/glyphs"
+import { seconds } from "../../lib/format"
 import PanelFrame from "../PanelFrame.vue"
 import ToolResult from "./ToolResult.vue"
 
@@ -92,7 +93,7 @@ const stateClass = computed(() =>
 )
 const duration = computed(() => {
   const ms = props.tool?.duration_ms ?? 0
-  return ms > 0 ? (ms / 1000).toFixed(1) + " s" : "—"
+  return ms > 0 ? seconds(ms) : "—"
 })
 // The icon and the label of the current mode. An unknown mode shows as typed.
 const mode = computed(() => MODES[status.mode] ?? null)

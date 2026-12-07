@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { flushPromises } from "@vue/test-utils"
 import { cleanup, render, screen, within } from "@testing-library/vue"
 import userEvent from "@testing-library/user-event"
@@ -18,7 +20,8 @@ vi.mock("../stores/ui", async (importOriginal) => ({
 import { api, runCommand } from "../api/client"
 import TranscriptPage from "./TranscriptPage.vue"
 import { fullTime, shortTime } from "../lib/time"
-import { rememberListQuery } from "../stores/ui"
+import { rememberListQuery, toast } from "../stores/ui"
+import { emitEvents } from "../lib/bus"
 
 const scrollToMessage = vi.fn(() => true)
 vi.mock("@/components/ui/message-scroller", async (orig) => ({
@@ -150,6 +153,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   scrollToMessage.mockClear()
+  vi.mocked(toast).mockClear()
 })
 
 describe("TranscriptPage", () => {
@@ -334,13 +338,11 @@ describe("TranscriptPage", () => {
     vi.mocked(api).mockImplementation(
       async (_m: string, p: string) =>
         (p === "/api/sessions/s2"
-          ? { ...info, parent_id: "p1", children: [child] }
-          : p === "/api/sessions/p1"
-            ? { ...info, id: "p1", title: "Release notes" }
-            : pg(msgs)) as any,
+          ? { ...info, parent_id: "p1", parent_title: "Release notes", children: [child] }
+          : pg(msgs)) as any,
     )
     await mk()
-    expect(api).toHaveBeenCalledWith("GET", "/api/sessions/p1")
+    expect(api).not.toHaveBeenCalledWith("GET", "/api/sessions/p1")
     expect(screen.getByRole("link", { name: "subagent run" }).getAttribute("href")).toBe(
       "/sessions/c1",
     )
@@ -490,4 +492,93 @@ describe("TranscriptPage", () => {
       rememberListQuery("sessions", {})
     }
   })
+
+  it("shows the error state on the first failure, and Retry loads again", async () => {
+    vi.mocked(api).mockRejectedValueOnce(new Error("HTTP 500"))
+    const user = userEvent.setup()
+    const { c } = await mk()
+    expect(screen.getByRole("alert").textContent).toContain("HTTP 500")
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    await flushPromises()
+    expect(screen.queryByText("Could not load")).toBeNull()
+    expect(c.textContent).toContain("Photos")
+  })
+
+  it("keeps the data and shows a toast when a reload fails", async () => {
+    const { c } = await mk()
+    vi.mocked(api).mockReset().mockRejectedValue(new Error("boom"))
+    emitEvents([{ name: "reconnected", data: null }])
+    await flushPromises()
+    expect(toast).toHaveBeenCalledWith("boom", "error")
+    expect(screen.queryByText("Could not load")).toBeNull()
+    expect(c.textContent).toContain("Photos")
+  })
+
+  it("resets the state when the route id changes", async () => {
+    let release!: (v: unknown) => void
+    const late = new Promise((r) => (release = r))
+    vi.mocked(api).mockImplementation(async (_m: string, p: string) => {
+      if (p === "/api/sessions/s3") return (await late) as any
+      if (p.startsWith("/api/sessions/s3/"))
+        return pg([msg({ id: 5, text: "other session" })]) as any
+      if (p === "/api/sessions/s2") return info as any
+      return pg(msgs) as any
+    })
+    const { c, router } = await mk()
+    await router.push("/sessions/s3")
+    await flushPromises()
+    expect(c.textContent).not.toContain("Photos")
+    expect(c.textContent).not.toContain("other session")
+    release({ ...info, id: "s3", title: "Second" })
+    await flushPromises()
+    expect(c.textContent).toContain("Second")
+    expect(c.textContent).toContain("other session")
+  })
+
+  it("shows only the new session after a route change while the old one loads", async () => {
+    let release!: (v: unknown) => void
+    const late = new Promise((r) => (release = r))
+    vi.mocked(api).mockImplementation(async (_m: string, p: string) => {
+      if (p === "/api/sessions/s2") return (await late) as any
+      if (p === "/api/sessions/s3") return { ...info, id: "s3", title: "Second" } as any
+      if (p.startsWith("/api/sessions/s3/"))
+        return pg([msg({ id: 5, text: "other session" })]) as any
+      return pg(msgs) as any
+    })
+    const { c, router } = await mk()
+    await router.push("/sessions/s3")
+    await flushPromises()
+    release(info)
+    await flushPromises()
+    expect(c.textContent).toContain("Second")
+    expect(c.textContent).toContain("other session")
+    expect(c.textContent).not.toContain("Photos")
+    expect(c.textContent).not.toContain("Find the flaky test.")
+    expect(api).toHaveBeenCalledWith("GET", "/api/sessions/s3/messages?limit=50")
+    expect(api).not.toHaveBeenCalledWith("GET", "/api/sessions/s3/messages?after=12&limit=50")
+  })
+
+  it("shows the error state when the new session fails after a route change", async () => {
+    let release!: (v: unknown) => void
+    const late = new Promise((r) => (release = r))
+    vi.mocked(api).mockImplementation(async (_m: string, p: string) => {
+      if (p === "/api/sessions/s2") return (await late) as any
+      if (p.startsWith("/api/sessions/s3")) throw new Error("HTTP 500")
+      return pg(msgs) as any
+    })
+    const { c, router } = await mk()
+    await router.push("/sessions/s3")
+    await flushPromises()
+    release(info)
+    await flushPromises()
+    expect(screen.getByRole("alert").textContent).toContain("HTTP 500")
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy()
+    expect(c.textContent).not.toContain("Photos")
+    expect(toast).not.toHaveBeenCalled()
+  })
+})
+
+it("uses lib/format for money and time", () => {
+  const src = readFileSync(join(import.meta.dirname, "TranscriptPage.vue"), "utf8")
+  expect(src).not.toMatch(/function (usd|when)\(/)
 })

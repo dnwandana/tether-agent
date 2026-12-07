@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from "vue"
+import { computed, ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
 import { ArrowDownIcon, ChevronLeftIcon } from "@lucide/vue"
 import { Badge } from "@/components/ui/badge"
@@ -17,30 +17,40 @@ import ResultNote from "../components/ResultNote.vue"
 import SidePanel from "../components/SidePanel.vue"
 import StateBlock from "../components/StateBlock.vue"
 import { friendlyError } from "../lib/errors"
-import { followTask, useLiveData } from "../lib/live"
+import { useLiveData } from "../lib/live"
 import { renderDocument } from "../lib/markdown"
+import { useSkillAction, type SkillAction } from "../lib/skillaction"
 import { TONE, chips, lastReadText, type Tone } from "../lib/skills"
+import { taskEnded } from "../lib/task"
 import type { Column } from "../lib/table"
-import { fullTime, shortTime } from "../lib/time"
+import { timeOrDash } from "../lib/format"
+import { fullTime } from "../lib/time"
 import type { ResultNoteData } from "../lib/command"
 import { confirm, isSecure, listLink, toast, ui } from "../stores/ui"
-
-type Action = "update" | "uninstall" | "reset" | "keep" | "unkeep"
-type Running = { id: string; action: Action; waiting: boolean }
 
 const LOST = "The gateway restarted. The result of the task is lost."
 
 const route = useRoute()
 const router = useRouter()
-const state = ref<"loading" | "ready" | "error">("loading")
-const errorText = ref("")
 const view = ref<SkillDetailView | null>(null)
 const note = ref<ResultNoteData | null>(null)
-const running = ref<Running | null>(null)
 const forceOffer = ref<"update" | null>(null)
 const manual = ref<{ findings: string } | null>(null)
+const { start, verbs, verdictTone, busy } = useSkillAction({
+  onDone: (verb, _name, _ok, t) => settle(t, actionOf(verb)),
+})
+// A new task clears the note and the offers of the task before it.
+watch(
+  () => busy.value?.id,
+  (id) => {
+    if (!id) return
+    note.value = null
+    forceOffer.value = null
+    manual.value = null
+  },
+  { flush: "sync" },
+)
 const file = ref<{ path: string; line: number | null } | null>(null)
-const busy = computed(() => running.value !== null)
 
 const name = computed(() => String(route.params.name))
 const html = computed(() => renderDocument(view.value?.body ?? ""))
@@ -65,8 +75,6 @@ const findingColumns: Column[] = [
   { key: "severity", label: "Severity", type: "badge" },
   { key: "match", label: "Match", type: "text", optional: true },
 ]
-type Finding = SkillDetailView["findings"][number]
-const f = (x: unknown) => x as Finding
 const findingRows = computed(() =>
   (view.value?.findings ?? []).map((x, i) => ({
     ...x,
@@ -75,18 +83,8 @@ const findingRows = computed(() =>
   })),
 )
 
-function verdictTone(v: string): Tone {
-  if (v === "safe") return "ok"
-  if (v === "dangerous") return "bad"
-  return "warn"
-}
-
 function severityTone(s: string): Tone {
   return s === "high" || s === "critical" ? "bad" : "warn"
-}
-
-function when(s: string): string {
-  return shortTime(s) || "—"
 }
 
 // Returns true when the route can open the file. Other paths are refused by the server.
@@ -156,35 +154,27 @@ function scrollToFindings(): void {
 async function load(): Promise<void> {
   try {
     view.value = await api<SkillDetailView>("GET", `/api/skills/${encodeURIComponent(name.value)}`)
-    state.value = "ready"
   } catch (e) {
-    // A failed reload keeps the shown skill. A 404 means the skill is gone, so it shows the error.
-    if (state.value === "ready" && !(e instanceof ApiError && e.status === 404)) {
-      toast(friendlyError(e), "error")
-      return
-    }
-    errorText.value = friendlyError(e)
-    state.value = "error"
+    // A 404 means the skill is gone, so the error state shows also after a passed load.
+    if (e instanceof ApiError && e.status === 404) reset()
+    throw e
   }
 }
 
 // Returns true for the end of a task of the kind skills.
 function isEnd(_name: string, data: unknown): boolean {
   const t = data as Partial<TaskView> | null
-  return !!t && t.kind === "skills" && (t.state === "done" || t.state === "error")
+  return !!t && t.kind === "skills" && taskEnded(t.state ?? "")
 }
 
-const verbs: Record<Action, [string, string]> = {
-  update: ["Updating", "Updated"],
-  uninstall: ["Uninstalling", "Uninstalled"],
-  reset: ["Resetting", "Reset"],
-  keep: ["Keeping", "Kept"],
-  unkeep: ["Releasing", "Released"],
+// Returns the action that a past verb of the hook names.
+function actionOf(verb: string): SkillAction {
+  for (const [a, v] of Object.entries(verbs)) if (v[1] === verb) return a as SkillAction
+  return "update"
 }
 
 // Shows the end of a task. The rules have a fixed order.
-function settle(t: TaskView, action: Action): void {
-  running.value = null
+function settle(t: TaskView, action: SkillAction): void {
   const title = `/${name.value}`
   if (t.state === "lost") {
     note.value = { title, at: new Date(), text: LOST, kind: "error" }
@@ -195,8 +185,12 @@ function settle(t: TaskView, action: Action): void {
     }
     if (action === "keep") toast(`Kept /${name.value}. The curator never archives it.`, "ok")
     else if (action === "unkeep") toast(`/${name.value} is not kept now.`, "ok")
-    else toast(`${verbs[action][1]} /${name.value}. It loads in new sessions.`, "ok")
-    void load()
+    else
+      toast(
+        `${verbs[action as keyof typeof verbs][1]} /${name.value}. It loads in new sessions.`,
+        "ok",
+      )
+    void refresh()
   } else if (t.code === "need_force") {
     note.value = { title, at: new Date(), text: t.text, kind: "warn" }
     forceOffer.value = "update"
@@ -209,81 +203,6 @@ function settle(t: TaskView, action: Action): void {
   }
 }
 
-const stops = new Set<() => void>()
-// True after the page unmounts. An await can end after that.
-let gone = false
-
-// Follows one task. Each end of the task goes to settle.
-function track(id: string, action: Action): void {
-  running.value = { id, action, waiting: false }
-  note.value = null
-  forceOffer.value = null
-  manual.value = null
-  let stop: (() => void) | null = null
-  let ended = false
-  stop = followTask(id, (t) => {
-    if (ended) return
-    if (t.state === "running") {
-      if (running.value && running.value.id === id) running.value.waiting = t.waiting
-      return
-    }
-    ended = true
-    if (stop) {
-      stop()
-      stops.delete(stop)
-    }
-    settle(t, action)
-  })
-  // A follow that starts after the page is gone stops at once.
-  if (ended || gone) stop()
-  else stops.add(stop)
-}
-
-onBeforeUnmount(() => {
-  gone = true
-  stops.forEach((fn) => fn())
-  stops.clear()
-})
-
-async function start(action: Action, force?: boolean): Promise<void> {
-  let id = ""
-  try {
-    const path = `/api/skills/${encodeURIComponent(name.value)}/${action}`
-    const r = force
-      ? await api<{ task_id: string }>("POST", path, { force: true })
-      : await api<{ task_id: string }>("POST", path)
-    id = r.task_id
-  } catch (e) {
-    toast(friendlyError(e), "error")
-    return
-  }
-  toast(`${verbs[action][0]} /${name.value}…`, "info")
-  track(id, action)
-}
-
-// Posts one skill action. Reset and uninstall ask a confirm first.
-async function skillAction(action: Action): Promise<void> {
-  const n = name.value
-  if (action === "reset") {
-    const ok = await confirm({
-      title: `Reset /${n}?`,
-      body: "The bundled version replaces your local changes.",
-      confirmLabel: "Reset",
-    })
-    if (!ok) return
-  }
-  if (action === "uninstall") {
-    const ok = await confirm({
-      title: `Remove /${n}?`,
-      body: "A confirm card follows in Waiting.",
-      confirmLabel: "Remove",
-      danger: true,
-    })
-    if (!ok) return
-  }
-  await start(action)
-}
-
 async function updateAnyway(): Promise<void> {
   const ok = await confirm({
     title: `Update /${name.value} anyway?`,
@@ -292,7 +211,7 @@ async function updateAnyway(): Promise<void> {
     danger: true,
   })
   if (!ok) return
-  await start("update", true)
+  await start(name.value, "update", true)
 }
 
 async function copy(text: string): Promise<void> {
@@ -304,7 +223,10 @@ async function copy(text: string): Promise<void> {
   }
 }
 
-const { stale, updatedAt, refresh } = useLiveData(load, { events: ["task"], filter: isEnd })
+const { stale, updatedAt, refresh, state, error, reset } = useLiveData(load, {
+  events: ["task"],
+  filter: isEnd,
+})
 </script>
 
 <template>
@@ -318,9 +240,9 @@ const { stale, updatedAt, refresh } = useLiveData(load, { events: ["task"], filt
     <StateBlock
       v-else-if="state === 'error'"
       state="error"
-      :text="errorText"
+      :text="error"
       action="Retry"
-      @action="load"
+      @action="refresh"
     />
     <template v-else-if="view">
       <div class="flex flex-wrap items-center gap-3">
@@ -331,7 +253,9 @@ const { stale, updatedAt, refresh } = useLiveData(load, { events: ["task"], filt
         <Badge v-if="view.override" variant="outline" :class="TONE.warn" data-tone="warn"
           >Owner override</Badge
         >
-        <Badge v-if="busy" variant="outline" :class="TONE.info" data-tone="info">Running…</Badge>
+        <Badge v-if="busy !== null" variant="outline" :class="TONE.info" data-tone="info"
+          >Running…</Badge
+        >
         <Badge
           v-for="ch in chips(view.skill)"
           :key="ch.text"
@@ -344,24 +268,24 @@ const { stale, updatedAt, refresh } = useLiveData(load, { events: ["task"], filt
         <Button
           v-if="view.skill.actions.includes('update') && !view.skill.pinned"
           variant="outline"
-          :disabled="busy"
-          @click="skillAction('update')"
+          :disabled="busy !== null"
+          @click="start(name, 'update')"
         >
           Update
         </Button>
         <Button
           v-if="view.skill.actions.includes('reset')"
           variant="outline"
-          :disabled="busy"
-          @click="skillAction('reset')"
+          :disabled="busy !== null"
+          @click="start(name, 'reset')"
         >
           Reset
         </Button>
         <Button
           v-if="view.skill.actions.includes('uninstall')"
           variant="destructive"
-          :disabled="busy"
-          @click="skillAction('uninstall')"
+          :disabled="busy !== null"
+          @click="start(name, 'uninstall')"
         >
           Uninstall
         </Button>
@@ -371,17 +295,19 @@ const { stale, updatedAt, refresh } = useLiveData(load, { events: ["task"], filt
         <Switch
           id="keep-skill"
           :model-value="view.skill.kept"
-          :disabled="busy"
-          @update:model-value="(v: boolean) => skillAction(v ? 'keep' : 'unkeep')"
+          :disabled="busy !== null"
+          @update:model-value="(v: boolean) => start(name, v ? 'keep' : 'unkeep')"
         />
         <Label for="keep-skill">Keep this skill</Label>
       </div>
       <p class="text-muted-foreground">{{ view.skill.description }}</p>
       <ResultNote :note="note" @close="note = null" />
       <div v-if="forceOffer" class="flex items-center gap-2">
-        <Button variant="outline" :disabled="busy" @click="updateAnyway">Update anyway…</Button>
+        <Button variant="outline" :disabled="busy !== null" @click="updateAnyway"
+          >Update anyway…</Button
+        >
       </div>
-      <div v-if="running?.waiting" class="flex items-center gap-2">
+      <div v-if="busy?.waiting" class="flex items-center gap-2">
         <span class="flex-1">Answer the card in Waiting.</span>
         <Button variant="outline" size="sm" @click="ui.trayOpen = true">Open Waiting</Button>
       </div>
@@ -515,13 +441,13 @@ const { stale, updatedAt, refresh } = useLiveData(load, { events: ["task"], filt
                 <dt class="text-muted-foreground">Installed</dt>
                 <dd data-test="installed-at">
                   <span class="whitespace-nowrap" :title="fullTime(view.installed_at)">{{
-                    when(view.installed_at)
+                    timeOrDash(view.installed_at)
                   }}</span>
                 </dd>
                 <dt class="text-muted-foreground">Updated</dt>
                 <dd data-test="updated-at">
                   <span class="whitespace-nowrap" :title="fullTime(view.updated_at)">{{
-                    when(view.updated_at)
+                    timeOrDash(view.updated_at)
                   }}</span>
                 </dd>
                 <dt class="text-muted-foreground">Content hash</dt>
@@ -556,35 +482,35 @@ const { stale, updatedAt, refresh } = useLiveData(load, { events: ["task"], filt
         </h2>
         <DataTable
           :columns="findingColumns"
-          :rows="findingRows as unknown as Record<string, unknown>[]"
+          :rows="findingRows"
           row-key="key"
           page-key="skill-findings"
           page-label="Guard findings"
         >
           <template #cell-pattern="{ row }"
-            ><span class="font-mono text-xs">{{ f(row).pattern }}</span></template
+            ><span class="font-mono text-xs">{{ row.pattern }}</span></template
           >
           <template #cell-where="{ row }">
             <Button
-              v-if="canOpen(f(row).file)"
+              v-if="canOpen(row.file)"
               variant="link"
               class="h-auto p-0 font-mono"
-              @click="openFile(f(row).file, f(row).line)"
+              @click="openFile(row.file, row.line)"
             >
-              {{ f(row).file }}:{{ f(row).line }}
+              {{ row.file }}:{{ row.line }}
             </Button>
-            <span v-else class="font-mono text-xs">{{ f(row).file }}:{{ f(row).line }}</span>
+            <span v-else class="font-mono text-xs">{{ row.file }}:{{ row.line }}</span>
           </template>
           <template #cell-severity="{ row }"
             ><Badge
               variant="outline"
-              :class="TONE[severityTone(f(row).severity)]"
-              :data-tone="severityTone(f(row).severity)"
-              >{{ f(row).severity }}</Badge
+              :class="TONE[severityTone(row.severity)]"
+              :data-tone="severityTone(row.severity)"
+              >{{ row.severity }}</Badge
             ></template
           >
           <template #cell-match="{ row }"
-            ><code class="font-mono text-xs">{{ f(row).match }}</code></template
+            ><code class="font-mono text-xs">{{ row.match }}</code></template
           >
         </DataTable>
       </section>

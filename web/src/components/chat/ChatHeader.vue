@@ -50,6 +50,7 @@ const { run, reply, closeReply } = useCommand()
 const modelLabel = computed(() =>
   session.entry ? `${session.model} (${session.entry})` : session.model,
 )
+// Context text rule: "~61.4k / 200k". format.ts has no function with this rule.
 const ctxText = computed(() =>
   session.context
     ? `~${(session.context.tokens / 1000).toFixed(1)}k / ${Math.round(session.context.window / 1000)}k`

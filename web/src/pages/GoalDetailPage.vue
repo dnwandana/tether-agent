@@ -5,9 +5,9 @@ import { useRoute, useRouter } from "vue-router"
 import { api, ApiError } from "../api/client"
 import type { GoalDetail } from "../api/types.gen"
 import { useCommand } from "../lib/command"
-import { friendlyError } from "../lib/errors"
 import { useLiveData } from "../lib/live"
-import { fullTime, shortTime } from "../lib/time"
+import { timeOrDash } from "../lib/format"
+import { fullTime } from "../lib/time"
 import { confirm, toast } from "../stores/ui"
 import LiveHeader from "../components/LiveHeader.vue"
 import StateBlock from "../components/StateBlock.vue"
@@ -28,8 +28,6 @@ const router = useRouter()
 const sid = computed(() => String(route.params.session))
 const { run } = useCommand()
 const d = ref<GoalDetail | null>(null)
-const state = ref<"loading" | "error" | "ready">("loading")
-const errText = ref("")
 const missing = ref(false)
 const setText = ref("")
 const gateFull = ref("")
@@ -52,10 +50,6 @@ function scoped(cmd: string): string {
 }
 
 // Returns the time text, or a dash when there is no time.
-function when(s: string | null | undefined): string {
-  return shortTime(s) || "—"
-}
-
 const parked = computed(() => !!d.value && d.value.row.status === "active" && d.value.row.waiting)
 const hasContract = computed(() => {
   const g = d.value
@@ -87,10 +81,6 @@ const gateCols: Column[] = [
   { key: "tail", label: "Output tail", type: "block" },
   { key: "actions", label: "", type: "act", width: "7rem" },
 ]
-// Returns the output tail of a gate row. The table slot types a row as unknown.
-function tailOf(row: unknown): string {
-  return String((row as { tail?: string }).tail ?? "")
-}
 const gateRows = computed(() =>
   (d.value?.gates ?? []).map((g, i) => ({
     ...g,
@@ -106,15 +96,18 @@ async function load(): Promise<void> {
   try {
     d.value = await api<GoalDetail>("GET", `/api/goals/${encodeURIComponent(sid.value)}`)
     missing.value = false
-    state.value = "ready"
   } catch (e) {
     missing.value = e instanceof ApiError && e.status === 404
-    errText.value = friendlyError(e)
-    state.value = "error"
+    // A 404 after a passed load means the goal is gone. Clear the old goal for the not-found state.
+    if (missing.value) {
+      d.value = null
+      reset()
+    }
+    throw e
   }
 }
 
-const { stale, updatedAt, refresh } = useLiveData(load, {
+const { stale, updatedAt, refresh, state, error, reset } = useLiveData(load, {
   events: ["goal.state"],
   filter: (_n, data) => (data as { session_id?: string }).session_id === sid.value,
 })
@@ -234,7 +227,7 @@ watch(
     // Drop the old goal, so scoped() never mixes the new session with the old goal.
     d.value = null
     missing.value = false
-    state.value = "loading"
+    reset()
     void refresh()
   },
 )
@@ -251,16 +244,11 @@ watch(
     <StateBlock
       v-else-if="missing"
       state="empty"
-      :text="errText"
+      :text="error"
       action="Back to Goals"
       @action="router.push({ name: 'goals' })"
     />
-    <StateBlock
-      v-else-if="state === 'error' || !d"
-      state="error"
-      :text="errText"
-      @action="refresh"
-    />
+    <StateBlock v-else-if="state === 'error' || !d" state="error" :text="error" @action="refresh" />
     <div v-else class="flex flex-col gap-6" :aria-busy="stale || undefined">
       <div class="flex flex-wrap items-center gap-2">
         <h1 class="text-xl font-semibold tracking-tight">{{ d.row.goal }}</h1>
@@ -355,13 +343,13 @@ watch(
               <dt class="text-muted-foreground">Last turn</dt>
               <dd>
                 <span class="whitespace-nowrap" :title="fullTime(d.row.last_turn_at)">{{
-                  when(d.row.last_turn_at)
+                  timeOrDash(d.row.last_turn_at)
                 }}</span>
               </dd>
               <dt class="text-muted-foreground">Changed</dt>
               <dd>
                 <span class="whitespace-nowrap" :title="fullTime(d.row.updated_at)">{{
-                  when(d.row.updated_at)
+                  timeOrDash(d.row.updated_at)
                 }}</span>
               </dd>
               <template v-if="parked">
@@ -372,13 +360,13 @@ watch(
                 <dt class="text-muted-foreground">Since</dt>
                 <dd>
                   <span class="whitespace-nowrap" :title="fullTime(d.waiting_since)">{{
-                    when(d.waiting_since)
+                    timeOrDash(d.waiting_since)
                   }}</span>
                 </dd>
                 <dt class="text-muted-foreground">Ends at the latest</dt>
                 <dd>
                   <span class="whitespace-nowrap" :title="fullTime(d.waiting_until)">{{
-                    when(d.waiting_until)
+                    timeOrDash(d.waiting_until)
                   }}</span>
                 </dd>
               </template>
@@ -440,13 +428,16 @@ watch(
         </template>
         <template #cell-tail="{ row }">
           <span class="font-mono whitespace-pre-wrap">{{
-            tailOf(row).split("\n").slice(-2).join("\n")
+            String(row.tail ?? "")
+              .split("\n")
+              .slice(-2)
+              .join("\n")
           }}</span>
           <Button
-            v-if="tailOf(row).split('\n').length > 2"
+            v-if="String(row.tail ?? '').split('\n').length > 2"
             variant="ghost"
             size="sm"
-            @click="gateFull = tailOf(row)"
+            @click="gateFull = String(row.tail ?? '')"
           >
             Show all
           </Button>

@@ -3,7 +3,6 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useRoute } from "vue-router"
 import { api } from "../../api/client"
 import type { LogEntry, LogPage } from "../../api/types.gen"
-import { friendlyError } from "../../lib/errors"
 import { useLiveData } from "../../lib/live"
 import { lastPage, readSize, writeSize, type PageSize } from "../../lib/pager"
 import type { Column } from "../../lib/table"
@@ -42,8 +41,6 @@ const decision = ref("")
 const noAnswer = ref(false)
 const q = ref("")
 const log = ref<LogPage | null>(null)
-const state = ref<"loading" | "ready" | "error">("loading")
-const cause = ref("")
 const busy = ref(false)
 const page = ref(1)
 const size = ref<PageSize>(readSize("approval-log"))
@@ -68,7 +65,7 @@ function path(p: number): string {
 }
 
 // Reads one page. A reply of an old request is dropped. A page beyond the last page reads
-// the last page.
+// the last page. A failure of the newest request throws.
 async function read(p: number): Promise<void> {
   const my = ++seq
   page.value = p
@@ -79,37 +76,86 @@ async function read(p: number): Promise<void> {
     const last = lastPage(r.total, size.value)
     if (r.total > 0 && p > last) return read(last)
     log.value = r
-    state.value = "ready"
   } catch (e) {
     if (my !== seq) return
-    cause.value = friendlyError(e)
-    state.value = "error"
+    throw e
   } finally {
     if (my === seq) busy.value = false
   }
 }
 
+// The newest read. A newer read makes an older read drop its reply.
+let latest: Promise<void> = Promise.resolve()
+// True while the live load runs.
+let loading = false
+// True when a pager or a filter change started the read of the next live load.
+let started = false
+
+// Starts the read of page p. The live load reports its failure.
+function begin(p: number): void {
+  const r = read(p)
+  r.catch(() => {})
+  latest = r
+}
+
+// The live load. It waits for the newest read, so that a read that a newer read replaced
+// does not count as a pass or a failure.
+async function load(): Promise<void> {
+  if (!started) begin(page.value)
+  started = false
+  loading = true
+  try {
+    for (;;) {
+      const r = latest
+      try {
+        await r
+      } catch (e) {
+        if (r === latest) throw e
+        continue
+      }
+      if (r === latest) return
+    }
+  } finally {
+    loading = false
+  }
+}
+
+const { refresh, state, error, reset } = useLiveData(load, {
+  events: ["card.done"],
+  filter: (_n, d) => (d as { kind?: string }).kind === "approval",
+})
+
+// Reads page p at once, also while an older read runs. A running live load waits for this
+// read. Else a new live load starts.
+function jump(p: number): void {
+  begin(p)
+  if (loading) return
+  started = true
+  void refresh()
+}
+
 // Reads the page that the pager asks for.
 function goPage(p: number): void {
-  if (p !== page.value) void read(p)
+  if (p !== page.value) jump(p)
 }
 
 // Keeps the new size and reads page 1.
 function setSize(n: PageSize): void {
   size.value = n
   writeSize("approval-log", n)
-  void read(1)
+  firstPage()
 }
 
-useLiveData(() => read(page.value), {
-  events: ["card.done"],
-  filter: (_n, d) => (d as { kind?: string }).kind === "approval",
-})
+// Shows the loading state again and reads page 1 for the new key.
+function firstPage(): void {
+  reset()
+  jump(1)
+}
 
-watch([scope, decision, noAnswer], () => void read(1))
+watch([scope, decision, noAnswer], firstPage)
 watch(q, () => {
   clearTimeout(timer)
-  timer = setTimeout(() => void read(1), 250)
+  timer = setTimeout(firstPage, 250)
 })
 
 // Clears the scope filter.
@@ -207,7 +253,7 @@ const fields = computed(() => {
       <span class="text-xs text-muted-foreground">Kept 180 days.</span>
     </div>
     <StateBlock v-if="state === 'loading' && !log" state="loading" />
-    <StateBlock v-else-if="state === 'error'" state="error" :text="cause" @action="read(page)" />
+    <StateBlock v-else-if="state === 'error'" state="error" :text="error" @action="refresh" />
     <StateBlock
       v-else-if="log && log.total === 0"
       state="empty"

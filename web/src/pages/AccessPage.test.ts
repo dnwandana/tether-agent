@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { describe, it, expect, vi, beforeEach } from "vitest"
 import { flushPromises } from "@vue/test-utils"
 import { render, screen, within } from "@testing-library/vue"
@@ -303,6 +305,31 @@ describe("AccessPage", () => {
     expect(api).toHaveBeenCalledWith("GET", "/api/pairing")
   })
 
+  it("shows the error state on the first failure, and Retry loads again", async () => {
+    vi.mocked(api).mockRejectedValueOnce(new Error("HTTP 500"))
+    const { user } = await mk()
+    expect(within(screen.getByRole("alert")).getByText("HTTP 500")).toBeTruthy()
+    await user.click(button("Retry"))
+    await flushPromises()
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.getByText("Mira K.")).toBeTruthy()
+  })
+
+  it("keeps the data and shows a toast when a reload fails", async () => {
+    await mk()
+    vi.mocked(api).mockRejectedValueOnce(new Error("boom"))
+    emitEvents([
+      {
+        name: "card.done",
+        data: { id: "c3", kind: "signin", header: "", preview: "", session_id: "", at: "" },
+      },
+    ])
+    await flushPromises()
+    expect(screen.getByText("Mira K.")).toBeTruthy()
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(toast).toHaveBeenCalledWith("boom", "error")
+  })
+
   it.each([
     ["pending", "access-pending", "Pending requests"],
     ["approved", "access-approved", "Approved people"],
@@ -321,4 +348,9 @@ describe("AccessPage", () => {
     expect(screen.getByText("11–11 of 11")).toBeTruthy()
     expect(screen.getByText("Person 11")).toBeTruthy()
   })
+})
+
+it("uses lib/format", () => {
+  const src = readFileSync(join(import.meta.dirname, "AccessPage.vue"), "utf8")
+  expect(src).not.toMatch(/function (usd|when)\(/)
 })

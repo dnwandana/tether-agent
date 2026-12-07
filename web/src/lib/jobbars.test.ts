@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { describe, it, expect } from "vitest"
 import type { JobRow, RunRow } from "../api/types.gen"
 import {
@@ -72,4 +74,17 @@ describe("lastSeven", () => {
   it("gives 7 empty bars for no runs", () => {
     expect(lastSeven([])).toEqual(Array(7).fill("none"))
   })
+})
+
+describe("costText", () => {
+  it.each([
+    [{ cost_7d_known: false, cost_7d_usd: 0, cost_7d_unpriced: false }, "—"],
+    [{ cost_7d_known: true, cost_7d_usd: 0.0291, cost_7d_unpriced: false }, "$0.0291"],
+    [{ cost_7d_known: true, cost_7d_usd: 0.0291, cost_7d_unpriced: true }, "$0.0291+"],
+  ])("costText %o gives %s", (row, want) => expect(costText(row as JobRow)).toBe(want))
+})
+
+it("uses lib/format for money", () => {
+  const src = readFileSync(join(import.meta.dirname, "jobbars.ts"), "utf8")
+  expect(src).not.toMatch(/toFixed\(/)
 })

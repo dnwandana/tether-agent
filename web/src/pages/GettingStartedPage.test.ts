@@ -6,7 +6,11 @@ import { createRouter, createMemoryHistory } from "vue-router"
 import type { SetupStep } from "../api/types.gen"
 
 const h = vi.hoisted(() => ({
-  live: null as null | { load: () => Promise<void>; opts?: { events?: string[] } },
+  live: null as null | {
+    load: () => Promise<void>
+    refresh: () => Promise<void>
+    opts?: { events?: string[] }
+  },
 }))
 vi.mock("../api/client", () => ({
   api: vi.fn(),
@@ -25,12 +29,42 @@ vi.mock("../lib/errors", () => ({
 vi.mock("../lib/live", async () => {
   const actual = await vi.importActual<object>("../lib/live")
   const { onMounted, ref } = await import("vue")
+  const { toast } = await import("../stores/ui")
+  const { friendlyError } = await import("../lib/errors")
   return {
     ...actual,
     useLiveData: (load: () => Promise<void>, opts?: any) => {
-      h.live = { load, opts }
-      onMounted(() => void load())
-      return { stale: ref(false), updatedAt: ref(null), refresh: load }
+      const state = ref<"loading" | "ready" | "error">("loading")
+      const error = ref("")
+      let passed = false
+      const refresh = async () => {
+        try {
+          await load()
+          state.value = "ready"
+          error.value = ""
+          passed = true
+        } catch (e) {
+          if (passed) toast(friendlyError(e), "error")
+          else {
+            state.value = "error"
+            error.value = friendlyError(e)
+          }
+        }
+      }
+      h.live = { load, refresh, opts }
+      onMounted(() => void refresh())
+      return {
+        stale: ref(false),
+        updatedAt: ref(null),
+        refresh,
+        state,
+        error,
+        reset: () => {
+          passed = false
+          state.value = "loading"
+          error.value = ""
+        },
+      }
     },
   }
 })
@@ -189,6 +223,26 @@ describe("GettingStartedPage", () => {
     )
     await mk()
     expect(buttons("Run doctor")).toHaveLength(0)
+  })
+
+  it("shows the error state on the first failure, and Retry loads again", async () => {
+    vi.mocked(api).mockRejectedValueOnce(new Error("HTTP 500"))
+    const { user } = await mk()
+    expect(within(screen.getByRole("alert")).getByText("HTTP 500")).toBeTruthy()
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    await flushPromises()
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.getByText("Primary provider")).toBeTruthy()
+  })
+
+  it("keeps the data and shows a toast when a reload fails", async () => {
+    await mk()
+    vi.mocked(api).mockRejectedValueOnce(new Error("boom"))
+    await h.live!.refresh()
+    await flushPromises()
+    expect(screen.getByText("Primary provider")).toBeTruthy()
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(toast).toHaveBeenCalledWith("boom", "error")
   })
 
   it("reloads only on a focus and a reconnect", async () => {

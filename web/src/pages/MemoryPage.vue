@@ -17,7 +17,6 @@ import type {
   MemoryHit,
   MemorySearchView,
   MemoryView,
-  TopicRow,
   TopicView,
 } from "../api/types.gen"
 import DataTable from "../components/DataTable.vue"
@@ -29,13 +28,12 @@ import type { ResultNoteData } from "../lib/command"
 import { useDirty } from "../lib/dirty"
 import { friendlyError } from "../lib/errors"
 import { useLiveData } from "../lib/live"
-import { fullTime, shortTime } from "../lib/time"
+import { timeOrDash } from "../lib/format"
+import { fullTime } from "../lib/time"
 import { confirm, toast } from "../stores/ui"
 
 type Target = "rule" | "memory" | "user"
 
-const state = ref<"loading" | "ready" | "error">("loading")
-const errorText = ref("")
 const view = ref<MemoryView | null>(null)
 const query = ref("")
 const hits = ref<MemoryHit[] | null>(null)
@@ -69,7 +67,6 @@ const topicColumns: Column[] = [
   { key: "modified", label: "Modified", type: "date" },
   { key: "actions", label: "", type: "act", width: "6rem" },
 ]
-const t = (x: unknown) => x as TopicRow
 
 // One row for each target, so a new target cannot fall into the wrong branch.
 const FILE_NAMES: Record<Target, string> = {
@@ -119,24 +116,10 @@ const dirty = computed(() => editing.value !== "" && draft.value !== original.va
 useDirty(dirty)
 const num = (n: number) => n.toLocaleString("en-US")
 
-function when(s: string): string {
-  return shortTime(s) || "—"
-}
-
 async function load(): Promise<void> {
-  try {
-    view.value = await api<MemoryView>("GET", "/api/memory")
-    state.value = "ready"
-  } catch (e) {
-    if (view.value) {
-      toast(friendlyError(e, "/api/memory"), "error")
-      return
-    }
-    errorText.value = friendlyError(e, "/api/memory")
-    state.value = "error"
-  }
+  view.value = await api<MemoryView>("GET", "/api/memory")
 }
-const { stale, updatedAt, refresh } = useLiveData(load)
+const { stale, updatedAt, refresh, state, error } = useLiveData(load)
 
 // Tells if the server masked a secret in the text. A save of such text would write the mask.
 const MASKED = /«[^»\n]+»|\*\*\*|\[REDACTED[^\]]*\]|\w{6}\.\.\.\w{4}/
@@ -216,7 +199,7 @@ async function save(
   }
   // A remove or an Undo must not drop the draft of another open editor.
   if (action !== "remove") cancel()
-  await load()
+  await refresh()
 }
 
 async function remove(target: Target, e: MemoryEntry): Promise<void> {
@@ -326,7 +309,7 @@ async function removeTopicEntry(text: string): Promise<void> {
     })
     toast("Removed. Applies to new sessions.", "ok")
     await openTopic(topicName.value)
-    await load()
+    await refresh()
   } catch (e) {
     toast(friendlyError(e, "/api/memory"), "error")
   }
@@ -379,9 +362,9 @@ onBeforeUnmount(() => {
     <StateBlock
       v-else-if="state === 'error'"
       state="error"
-      :text="errorText"
+      :text="error"
       action="Retry"
-      @action="load"
+      @action="refresh"
     />
     <template v-else-if="view">
       <Card v-if="hits || searching">
@@ -632,7 +615,7 @@ onBeforeUnmount(() => {
       <DataTable
         v-else
         :columns="topicColumns"
-        :rows="view.topics as unknown as Record<string, unknown>[]"
+        :rows="view.topics"
         row-key="name"
         page-key="memory-topics"
         page-label="Topic notes"
@@ -641,16 +624,16 @@ onBeforeUnmount(() => {
       >
         <template #cell-name="{ row }">
           <div class="flex min-w-0 items-center gap-2">
-            <span class="min-w-0 truncate font-mono" :title="t(row).name">{{ t(row).name }}</span>
+            <span class="min-w-0 truncate font-mono" :title="row.name">{{ row.name }}</span>
             <Badge
-              v-if="t(row).name.startsWith('inbox-')"
+              v-if="row.name.startsWith('inbox-')"
               variant="outline"
               class="shrink-0 border-warning/40 text-warning"
               data-tone="warn"
               >inbox</Badge
             >
             <Badge
-              v-if="t(row).held"
+              v-if="row.held"
               variant="outline"
               class="shrink-0 border-warning/40 text-warning"
               data-tone="warn"
@@ -659,12 +642,9 @@ onBeforeUnmount(() => {
           </div>
         </template>
         <template #cell-modified="{ row }"
-          ><span
-            data-test="modified"
-            class="whitespace-nowrap"
-            :title="fullTime(t(row).modified)"
-            >{{ when(t(row).modified) }}</span
-          ></template
+          ><span data-test="modified" class="whitespace-nowrap" :title="fullTime(row.modified)">{{
+            timeOrDash(row.modified)
+          }}</span></template
         >
         <template #cell-actions="{ row }">
           <Button
@@ -672,7 +652,7 @@ onBeforeUnmount(() => {
             size="sm"
             class="max-tab:h-11"
             type="button"
-            @click.stop="openTopic(t(row).name)"
+            @click.stop="openTopic(row.name)"
           >
             Open
           </Button>

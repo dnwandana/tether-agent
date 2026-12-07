@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { render, screen, within } from "@testing-library/vue"
 import userEvent from "@testing-library/user-event"
 import ToolResult from "./ToolResult.vue"
@@ -208,4 +210,10 @@ describe("ToolResult", () => {
     expect(screen.getByText("Untrusted content")).toBeTruthy()
     expect(screen.getByText("exit 0")).toBeTruthy()
   })
+})
+
+it("uses lib/format for the run time", () => {
+  const src = readFileSync(join(import.meta.dirname, "ToolResult.vue"), "utf8")
+  expect(src).not.toMatch(/function seconds\(/)
+  expect(src).not.toMatch(/\/ 1000\)\.toFixed\(1\)/)
 })

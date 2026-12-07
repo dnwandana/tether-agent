@@ -13,11 +13,10 @@ import LiveHeader from "../components/LiveHeader.vue"
 import StateBlock from "../components/StateBlock.vue"
 import { friendlyError } from "../lib/errors"
 import { useLiveData } from "../lib/live"
+import { timeOrDash } from "../lib/format"
 import { fullTime, shortTime } from "../lib/time"
 import { confirm, toast } from "../stores/ui"
 
-const state = ref<"loading" | "ready" | "error">("loading")
-const errorText = ref("")
 const pending = ref<PairingRow[]>([])
 const approved = ref<PairingRow[]>([])
 const revoked = ref<PairingRow[]>([])
@@ -89,14 +88,8 @@ const approvedColumns: Column[] = [
 ]
 
 const rowKey = (r: PairingRow): string => `${r.platform}:${r.user_id}`
-const asRow = (r: unknown): PairingRow => r as PairingRow
-const asRows = (r: PairingRow[]): Record<string, unknown>[] =>
-  r.map((x) => ({ ...x, key: rowKey(x) }))
-
-// Returns a short local time, or a dash for a zero or missing time.
-function when(s: string): string {
-  return shortTime(s) || "—"
-}
+type KeyedRow = PairingRow & { key: string }
+const keyed = (r: PairingRow[]): KeyedRow[] => r.map((x) => ({ ...x, key: rowKey(x) }))
 
 function inMinutes(s: string): string {
   const t = new Date(s).getTime()
@@ -105,22 +98,16 @@ function inMinutes(s: string): string {
 }
 
 async function load(): Promise<void> {
-  try {
-    const v = await api<AccessView>("GET", "/api/pairing")
-    pending.value = v.pending ?? []
-    approved.value = v.approved ?? []
-    revoked.value = v.revoked ?? []
-    pairingOn.value = v.pairing_on
-    lockedUntil.value = v.locked_until
-    triesLeft.value = v.tries_left
-    state.value = "ready"
-  } catch (e) {
-    errorText.value = friendlyError(e)
-    state.value = "error"
-  }
+  const v = await api<AccessView>("GET", "/api/pairing")
+  pending.value = v.pending ?? []
+  approved.value = v.approved ?? []
+  revoked.value = v.revoked ?? []
+  pairingOn.value = v.pairing_on
+  lockedUntil.value = v.locked_until
+  triesLeft.value = v.tries_left
 }
 
-const { stale, updatedAt, refresh } = useLiveData(load, {
+const { stale, updatedAt, refresh, state, error } = useLiveData(load, {
   events: ["card.done"],
   filter: (_n, d) => (d as { kind?: string }).kind === "signin",
 })
@@ -202,7 +189,7 @@ async function denyRow(row: PairingRow): Promise<void> {
     <StateBlock
       v-else-if="state === 'error'"
       state="error"
-      :text="errorText"
+      :text="error"
       action="Retry"
       @action="refresh"
     />
@@ -229,55 +216,49 @@ async function denyRow(row: PairingRow): Promise<void> {
       <DataTable
         v-else
         :columns="pendingColumns"
-        :rows="asRows(pending)"
+        :rows="keyed(pending)"
         row-key="key"
         page-key="access-pending"
         page-label="Pending requests"
       >
         <template #cell-name="{ row }">
-          <b class="font-medium">{{ asRow(row).name }}</b>
+          <b class="font-medium">{{ row.name }}</b>
           <div
             class="truncate font-mono text-xs text-muted-foreground"
-            :title="`${asRow(row).platform} · ${asRow(row).user_id}`"
+            :title="`${row.platform} · ${row.user_id}`"
           >
-            {{ asRow(row).platform }} · {{ asRow(row).user_id }}
+            {{ row.platform }} · {{ row.user_id }}
           </div>
         </template>
         <template #cell-since="{ row }">
-          <span class="whitespace-nowrap" :title="fullTime(asRow(row).since)">{{
-            when(asRow(row).since)
+          <span class="whitespace-nowrap" :title="fullTime(row.since)">{{
+            timeOrDash(row.since)
           }}</span>
         </template>
-        <template #cell-expires="{ row }">{{ inMinutes(asRow(row).expires) }}</template>
+        <template #cell-expires="{ row }">{{ inMinutes(row.expires) }}</template>
         <template #cell-code="{ row }">
           <div class="flex flex-wrap items-center gap-2">
-            <Label class="sr-only" :for="'code-' + rowKey(asRow(row))"
-              >Code of {{ asRow(row).name }}</Label
-            >
+            <Label class="sr-only" :for="'code-' + rowKey(row)">Code of {{ row.name }}</Label>
             <Input
-              :id="'code-' + rowKey(asRow(row))"
-              v-model="codes[rowKey(asRow(row))]"
+              :id="'code-' + rowKey(row)"
+              v-model="codes[rowKey(row)]"
               class="w-36 font-mono"
               maxlength="8"
               placeholder="8-char code"
-              :aria-label="`Code of ${asRow(row).name}`"
+              :aria-label="`Code of ${row.name}`"
               autocapitalize="characters"
               autocomplete="off"
               spellcheck="false"
-              @keydown.enter.prevent="approve(asRow(row))"
+              @keydown.enter.prevent="approve(row)"
             />
-            <Button
-              type="button"
-              :disabled="locked || busyRows[rowKey(asRow(row))]"
-              @click="approve(asRow(row))"
-            >
+            <Button type="button" :disabled="locked || busyRows[rowKey(row)]" @click="approve(row)">
               Approve
             </Button>
             <Button
               variant="outline"
               type="button"
-              :disabled="busyRows[rowKey(asRow(row))]"
-              @click="deny(asRow(row))"
+              :disabled="busyRows[rowKey(row)]"
+              @click="deny(row)"
             >
               Deny
             </Button>
@@ -296,28 +277,28 @@ async function denyRow(row: PairingRow): Promise<void> {
       <DataTable
         v-if="approved.length > 0"
         :columns="approvedColumns"
-        :rows="asRows(approved)"
+        :rows="keyed(approved)"
         row-key="key"
         page-key="access-approved"
         page-label="Approved people"
       >
         <template #cell-name="{ row }">
-          <b class="font-medium">{{ asRow(row).name }}</b>
+          <b class="font-medium">{{ row.name }}</b>
           <div
             class="truncate font-mono text-xs text-muted-foreground"
-            :title="`${asRow(row).platform} · ${asRow(row).user_id}`"
+            :title="`${row.platform} · ${row.user_id}`"
           >
-            {{ asRow(row).platform }} · {{ asRow(row).user_id }}
+            {{ row.platform }} · {{ row.user_id }}
           </div>
         </template>
         <template #cell-role><Badge variant="outline">owner</Badge></template>
         <template #cell-since="{ row }">
-          <span class="whitespace-nowrap" :title="fullTime(asRow(row).since)">{{
-            when(asRow(row).since)
+          <span class="whitespace-nowrap" :title="fullTime(row.since)">{{
+            timeOrDash(row.since)
           }}</span>
         </template>
         <template #cell-actions="{ row }">
-          <Button variant="destructive" size="sm" type="button" @click="revoke(asRow(row))">
+          <Button variant="destructive" size="sm" type="button" @click="revoke(row)">
             Revoke
           </Button>
         </template>
@@ -329,23 +310,23 @@ async function denyRow(row: PairingRow): Promise<void> {
         <p class="text-xs text-muted-foreground">They can send /start again.</p>
         <DataTable
           :columns="revokedColumns"
-          :rows="asRows(revoked)"
+          :rows="keyed(revoked)"
           row-key="key"
           page-key="access-revoked"
           page-label="Revoked people"
         >
           <template #cell-name="{ row }">
-            <b class="font-medium">{{ asRow(row).name }}</b>
+            <b class="font-medium">{{ row.name }}</b>
             <div
               class="truncate font-mono text-xs text-muted-foreground"
-              :title="`${asRow(row).platform} · ${asRow(row).user_id}`"
+              :title="`${row.platform} · ${row.user_id}`"
             >
-              {{ asRow(row).platform }} · {{ asRow(row).user_id }}
+              {{ row.platform }} · {{ row.user_id }}
             </div>
           </template>
           <template #cell-since="{ row }">
-            <span class="whitespace-nowrap" :title="fullTime(asRow(row).since)">{{
-              when(asRow(row).since)
+            <span class="whitespace-nowrap" :title="fullTime(row.since)">{{
+              timeOrDash(row.since)
             }}</span>
           </template>
         </DataTable>

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { describe, it, expect, vi, beforeEach } from "vitest"
 import { render, screen, within } from "@testing-library/vue"
 import userEvent from "@testing-library/user-event"
@@ -220,4 +222,9 @@ describe("DevicesTable", () => {
     expect(r.container.querySelector("colgroup")).toBeNull()
     expect(screen.getAllByRole("button", { name: "Sign out" })).toHaveLength(2)
   })
+})
+
+it("casts no table row", () => {
+  const src = readFileSync(join(import.meta.dirname, "DevicesTable.vue"), "utf8")
+  expect(src).not.toContain("as unknown as")
 })

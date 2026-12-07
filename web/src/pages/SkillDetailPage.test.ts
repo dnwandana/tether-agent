@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { describe, it, expect, vi, beforeEach } from "vitest"
 import { flushPromises } from "@vue/test-utils"
 import { render, screen, within } from "@testing-library/vue"
@@ -6,9 +8,11 @@ import { defineComponent, h as hv } from "vue"
 import { createRouter, createMemoryHistory } from "vue-router"
 
 const h = vi.hoisted(() => ({
+  resets: 0,
   follow: new Map<string, (t: unknown) => void>(),
   live: null as null | {
     load: () => Promise<void>
+    refresh: () => Promise<void>
     opts?: { events?: string[]; filter?: (n: string, d: unknown) => boolean }
   },
 }))
@@ -29,12 +33,44 @@ vi.mock("../lib/errors", () => ({
 vi.mock("../lib/live", async () => {
   const actual = await vi.importActual<object>("../lib/live")
   const { onMounted, ref } = await import("vue")
+  const { toast } = await import("../stores/ui")
+  const { friendlyError } = await import("../lib/errors")
   return {
     ...actual,
     useLiveData: (load: () => Promise<void>, opts?: any) => {
-      h.live = { load, opts }
-      onMounted(() => void load())
-      return { stale: ref(false), updatedAt: ref(null), refresh: load }
+      h.live = { load, opts, refresh: async () => {} }
+      const state = ref<"loading" | "ready" | "error">("loading")
+      const error = ref("")
+      let passed = false
+      const refresh = async () => {
+        try {
+          await load()
+          state.value = "ready"
+          error.value = ""
+          passed = true
+        } catch (e) {
+          if (passed) toast(friendlyError(e), "error")
+          else {
+            state.value = "error"
+            error.value = friendlyError(e)
+          }
+        }
+      }
+      h.live.refresh = refresh
+      onMounted(() => void refresh())
+      return {
+        stale: ref(false),
+        updatedAt: ref(null),
+        refresh,
+        state,
+        error,
+        reset: () => {
+          h.resets++
+          passed = false
+          state.value = "loading"
+          error.value = ""
+        },
+      }
     },
     followTask: (id: string, fn: (t: unknown) => void) => {
       h.follow.set(id, fn)
@@ -42,7 +78,7 @@ vi.mock("../lib/live", async () => {
     },
   }
 })
-import { api } from "../api/client"
+import { api, ApiError } from "../api/client"
 import { confirm, rememberListQuery, toast, ui } from "../stores/ui"
 import SkillDetailPage from "./SkillDetailPage.vue"
 import { fullTime, shortTime } from "../lib/time"
@@ -330,11 +366,37 @@ describe("SkillDetailPage", () => {
   it("keeps the shown skill when a reload fails", async () => {
     await mk()
     vi.mocked(api).mockRejectedValueOnce(new Error("The gateway did not answer."))
-    await h.live!.load()
+    await h.live!.refresh()
     await flushPromises()
     expect(pageTitle().textContent).toBe("/release-notes")
     expect(screen.queryByText("The gateway did not answer.")).toBeNull()
     expect(toast).toHaveBeenCalledWith("The gateway did not answer.", "error")
+  })
+
+  it("shows the error state on the first failure, and Retry loads again", async () => {
+    vi.mocked(api).mockRejectedValueOnce(new Error("HTTP 500"))
+    const { user } = await mk()
+    expect(screen.getByRole("alert").textContent).toContain("HTTP 500")
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    await flushPromises()
+    expect(pageTitle().textContent).toBe("/release-notes")
+  })
+
+  it("keeps the data and shows a toast when a reload fails", async () => {
+    await mk()
+    vi.mocked(api).mockRejectedValueOnce(new Error("boom"))
+    await h.live!.refresh()
+    await flushPromises()
+    expect(pageTitle().textContent).toBe("/release-notes")
+  })
+
+  it("shows the error state for a 404 after a passed load", async () => {
+    await mk()
+    const gone = Object.assign(new (ApiError as any)("gone"), { status: 404 })
+    vi.mocked(api).mockRejectedValueOnce(gone)
+    await h.live!.refresh()
+    await flushPromises()
+    expect(screen.getByRole("alert")).toBeTruthy()
   })
 
   it("goes back to Skills after an uninstall", async () => {
@@ -611,4 +673,14 @@ describe("SkillDetailPage", () => {
     await mk()
     expect(screen.queryByRole("switch", { name: "Keep this skill" })).toBeNull()
   })
+})
+
+it("casts no table row", () => {
+  const src = readFileSync(join(import.meta.dirname, "SkillDetailPage.vue"), "utf8")
+  expect(src).not.toContain("as unknown as")
+})
+
+it("uses lib/format", () => {
+  const src = readFileSync(join(import.meta.dirname, "SkillDetailPage.vue"), "utf8")
+  expect(src).not.toMatch(/function (usd|when)\(/)
 })

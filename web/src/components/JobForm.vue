@@ -10,7 +10,7 @@ import type { JobDetail } from "../api/types.gen"
 import { replyKind } from "../lib/command"
 import { friendlyError } from "../lib/errors"
 import { useDirty } from "../lib/dirty"
-import { shortTime } from "../lib/time"
+import { timeOrDash } from "../lib/format"
 import { toast } from "../stores/ui"
 import { XIcon } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
@@ -171,11 +171,6 @@ function nextRunOf(text: string): string {
   return m && m[1] !== "none" ? m[1] : ""
 }
 
-// Returns the short local time, or a dash for a zero or bad time.
-function when(iso: string | undefined): string {
-  return shortTime(iso) || "—"
-}
-
 async function save(): Promise<void> {
   if (busy.value) return
   note.value = ""
@@ -280,7 +275,7 @@ onMounted(async () => {
           time.</FieldDescription
         >
         <FieldDescription v-if="props.job && f.schedule.trim() === base.schedule"
-          >Next run: {{ when(props.job.job.next_run) }}</FieldDescription
+          >Next run: {{ timeOrDash(props.job.job.next_run) }}</FieldDescription
         >
       </Field>
       <Field :data-invalid="!!errors.prompt || undefined">

@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest"
 import { render, screen } from "@testing-library/vue"
 import userEvent from "@testing-library/user-event"
 import { flushPromises } from "@vue/test-utils"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 
 vi.mock("../../api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/client")>()),
@@ -120,4 +122,9 @@ describe("SecretsTab", () => {
     expect(set.closest("td")!.classList.contains("text-right")).toBe(true)
     expect(screen.getByRole("navigation", { name: "Secrets pages" })).toBeTruthy()
   })
+})
+
+it("casts no table row", () => {
+  const src = readFileSync(join(import.meta.dirname, "SecretsTab.vue"), "utf8")
+  expect(src).not.toContain("as unknown as")
 })

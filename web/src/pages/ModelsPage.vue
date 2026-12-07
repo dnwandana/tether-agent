@@ -6,11 +6,9 @@ import type { HealthView, ModelEntryRow, ModelsView } from "../api/types.gen"
 import DataTable from "../components/DataTable.vue"
 import LiveHeader from "../components/LiveHeader.vue"
 import StateBlock from "../components/StateBlock.vue"
-import { friendlyError } from "../lib/errors"
 import type { Column } from "../lib/table"
 import { useLiveData } from "../lib/live"
 import { status } from "../stores/status"
-import { toast } from "../stores/ui"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 
@@ -29,8 +27,6 @@ const TONE_ICON: Readonly<Record<Tone, Component>> = {
   bad: XIcon,
 }
 
-const state = ref<"loading" | "ready" | "error">("loading")
-const errorText = ref("")
 const view = ref<ModelsView | null>(null)
 const now = ref(Date.now())
 let timer: ReturnType<typeof setInterval> | null = null
@@ -84,20 +80,9 @@ function stopTimer(): void {
 }
 
 async function load(): Promise<void> {
-  try {
-    view.value = await api<ModelsView>("GET", "/api/models")
-    now.value = Date.now()
-    state.value = "ready"
-    if (timer === null && skipRuns()) timer = setInterval(tick, 1000)
-  } catch (e) {
-    // Keep the data on screen after a failed reload. Only the first load shows the error state.
-    if (state.value === "ready") {
-      toast(friendlyError(e), "error")
-      return
-    }
-    errorText.value = friendlyError(e)
-    state.value = "error"
-  }
+  view.value = await api<ModelsView>("GET", "/api/models")
+  now.value = Date.now()
+  if (timer === null && skipRuns()) timer = setInterval(tick, 1000)
 }
 
 // Gives the step state of one chain entry from its health row.
@@ -146,7 +131,7 @@ function used(name: string): boolean {
   return (v?.chain ?? []).includes(name) || (v?.roles ?? []).some((r) => r.value === name)
 }
 
-// Formats a context window as "200k", or as "1M" from one million tokens.
+// Context window rule: whole "k", or "M" from one million. format.ts has no function with this rule.
 function ctxLabel(n: number): string {
   if (n >= 1_000_000) return `${+(n / 1_000_000).toFixed(1)}M`
   if (n >= 1000) return `${Math.round(n / 1000)}k`
@@ -204,7 +189,7 @@ function st(v: unknown): { text: string; tone: Tone } {
   return v as { text: string; tone: Tone }
 }
 
-const { stale, updatedAt, refresh } = useLiveData(load, {
+const { stale, updatedAt, refresh, state, error } = useLiveData(load, {
   events: ["status"],
   filter: changed,
 })
@@ -218,7 +203,7 @@ onBeforeUnmount(stopTimer)
       <LiveHeader :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
     </div>
     <StateBlock v-if="state === 'loading'" state="loading" />
-    <StateBlock v-else-if="state === 'error'" state="error" :text="errorText" @action="load" />
+    <StateBlock v-else-if="state === 'error'" state="error" :text="error" @action="refresh" />
     <StateBlock
       v-else-if="rows.length === 0"
       state="empty"

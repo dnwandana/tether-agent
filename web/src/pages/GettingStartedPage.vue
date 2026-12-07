@@ -16,24 +16,16 @@ import { useLiveData } from "../lib/live"
 import { isSecure, toast } from "../stores/ui"
 
 const router = useRouter()
-const state = ref<"loading" | "ready" | "error">("loading")
-const errorText = ref("")
 const steps = ref<SetupStep[]>([])
 const unknownCount = computed(() => steps.value.filter((s) => s.state === "unknown").length)
 const helpOpen = ref(false)
 const host = location.hostname
 
 async function load(): Promise<void> {
-  try {
-    steps.value = await api<SetupStep[]>("GET", "/api/setup")
-    state.value = "ready"
-  } catch (e) {
-    errorText.value = friendlyError(e)
-    state.value = "error"
-  }
+  steps.value = await api<SetupStep[]>("GET", "/api/setup")
 }
 
-const { stale, updatedAt, refresh } = useLiveData(load)
+const { stale, updatedAt, refresh, state, error } = useLiveData(load)
 
 type StepTone = "done" | "unknown" | "on"
 // Maps a step tone to the colors of its mark.
@@ -99,9 +91,9 @@ async function copy(text: string): Promise<void> {
     <StateBlock
       v-else-if="state === 'error'"
       state="error"
-      :text="errorText"
+      :text="error"
       action="Retry"
-      @action="load"
+      @action="refresh"
     />
     <StateBlock v-else-if="steps.length === 0" state="empty" text="No setup steps" />
     <template v-else>

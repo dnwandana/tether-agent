@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from "vue"
+import { computed, ref } from "vue"
 import { useRouter } from "vue-router"
 import { Button } from "@/components/ui/button"
 import {
@@ -23,7 +23,8 @@ import StateBlock from "../components/StateBlock.vue"
 import Tabs from "../components/Tabs.vue"
 import { friendlyError } from "../lib/errors"
 import { type ResultNoteData, useCommand } from "../lib/command"
-import { followTask, useLiveData } from "../lib/live"
+import { useLiveData, useLoad } from "../lib/live"
+import { taskEnded, useTask } from "../lib/task"
 import { fullTime, shortTime } from "../lib/time"
 import { confirm, isSecure, toast } from "../stores/ui"
 
@@ -32,9 +33,12 @@ const { run } = useCommand()
 
 const LOST_TEXT = "The gateway restarted. The result of the task is lost."
 
-const config = ref<ConfigView | null>(null)
-const configState = ref<"loading" | "ready" | "error">("loading")
-const configError = ref("")
+const {
+  state: configState,
+  error: configError,
+  data: config,
+  run: loadConfig,
+} = useLoad(() => api<ConfigView>("GET", "/api/config"))
 const boot = ref<BootstrapView | null>(null)
 const drain = computed(() => boot.value?.drain_s ?? 180)
 const update = ref<UpdateInfo | null>(null)
@@ -46,21 +50,9 @@ const backingUp = ref(false)
 const backupNote = ref<ResultNoteData | null>(null)
 const updateNote = ref<ResultNoteData | null>(null)
 const restartNote = ref<ResultNoteData | null>(null)
-const stops = new Set<() => void>()
-// True after the page unmounts. An await can end after that.
-let gone = false
+const { follow } = useTask()
 const updating = ref(false)
 const restarting = ref(false)
-
-async function loadConfig(): Promise<void> {
-  try {
-    config.value = await api<ConfigView>("GET", "/api/config")
-    configState.value = "ready"
-  } catch (e) {
-    configError.value = friendlyError(e)
-    configState.value = "error"
-  }
-}
 
 async function loadBoot(): Promise<void> {
   try {
@@ -102,9 +94,7 @@ function isLive(name: string, data: unknown): boolean {
   if (name === "restart") return true
   if (name !== "task") return false
   const t = data as Partial<TaskView> | null
-  return (
-    (t?.kind === "backup" || t?.kind === "update") && (t.state === "done" || t.state === "error")
-  )
+  return (t?.kind === "backup" || t?.kind === "update") && taskEnded(t.state ?? "")
 }
 
 const { stale, updatedAt, refresh } = useLiveData(load, {
@@ -130,17 +120,13 @@ async function runUpdate(): Promise<void> {
   updateNote.value = null
   try {
     const r = await api<{ task_id: string }>("POST", "/api/update", { confirm: true })
-    const stop = followTask(r.task_id, (t) => {
-      if (t.state === "error") updateNote.value = note("Update", t.text, "error")
-      else if (t.state === "lost") updateNote.value = note("Update", LOST_TEXT, "error")
-      else if (t.state !== "done") return
-      updating.value = false
-      stop()
-      stops.delete(stop)
+    follow(r.task_id, {
+      onEnd: (t) => {
+        if (t.state === "error") updateNote.value = note("Update", t.text, "error")
+        else if (t.state === "lost") updateNote.value = note("Update", LOST_TEXT, "error")
+        updating.value = false
+      },
     })
-    // A follow that starts after the page is gone stops at once.
-    if (gone) stop()
-    else stops.add(stop)
   } catch (e) {
     toast(friendlyError(e), "error")
     updating.value = false
@@ -187,21 +173,17 @@ async function createBackup(): Promise<void> {
   backupNote.value = null
   try {
     const r = await api<{ task_id: string }>("POST", "/api/backup")
-    const stop = followTask(r.task_id, (t) => {
-      if (t.state === "done") {
-        const warn = (t.backup?.warnings ?? []).length > 0
-        backupNote.value = note("Backup", report(t), warn ? "warn" : "info")
-        void loadBackups()
-      } else if (t.state === "error") backupNote.value = note("Backup", t.text, "error")
-      else if (t.state === "lost") backupNote.value = note("Backup", LOST_TEXT, "error")
-      else return
-      backingUp.value = false
-      stop()
-      stops.delete(stop)
+    follow(r.task_id, {
+      onEnd: (t) => {
+        if (t.state === "done") {
+          const warn = (t.backup?.warnings ?? []).length > 0
+          backupNote.value = note("Backup", report(t), warn ? "warn" : "info")
+          void loadBackups()
+        } else if (t.state === "error") backupNote.value = note("Backup", t.text, "error")
+        else backupNote.value = note("Backup", LOST_TEXT, "error")
+        backingUp.value = false
+      },
     })
-    // A follow that starts after the page is gone stops at once.
-    if (gone) stop()
-    else stops.add(stop)
   } catch (e) {
     toast(friendlyError(e), "error")
     backingUp.value = false
@@ -304,12 +286,6 @@ const cols: Column[] = [
   { key: "modified", label: "Date", type: "date" },
   { key: "actions", label: "", type: "act", width: "7rem" },
 ]
-
-onBeforeUnmount(() => {
-  gone = true
-  stops.forEach((f) => f())
-  stops.clear()
-})
 </script>
 
 <template>

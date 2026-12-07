@@ -4,11 +4,11 @@ import { useRouter } from "vue-router"
 import { api } from "../api/client"
 import type { GoalRowView } from "../api/types.gen"
 import { useCommand } from "../lib/command"
-import { friendlyError } from "../lib/errors"
 import { useLiveData } from "../lib/live"
 import { useRoutePage } from "../lib/routePage"
 import type { Column } from "../lib/table"
-import { fullTime, shortTime } from "../lib/time"
+import { timeOrDash } from "../lib/format"
+import { fullTime } from "../lib/time"
 import { confirm } from "../stores/ui"
 import DataTable from "../components/DataTable.vue"
 import LiveHeader from "../components/LiveHeader.vue"
@@ -26,8 +26,6 @@ const { run } = useCommand()
 const filter = ref<Filter>("all")
 const finished = computed(() => filter.value === "finished")
 const rows = ref<GoalRowView[]>([])
-const state = ref<"loading" | "error" | "ready">("loading")
-const errText = ref("")
 
 const columns: Column[] = [
   { key: "state", label: "State", type: "badge" },
@@ -64,10 +62,6 @@ function line(g: GoalRowView): string {
 }
 
 // Returns the time text, or a dash when there is no time.
-function when(s: string | null): string {
-  return shortTime(s) || "—"
-}
-
 // Returns the goal command for the row. The active dashboard session uses the plain form.
 // Another dashboard or Telegram session uses --session, so the command acts on its goal.
 function goalCmd(g: GoalRowView, verb: "pause" | "clear"): string {
@@ -103,16 +97,10 @@ const FILTERS: { key: Filter; label: string }[] = [
 ]
 
 async function load(): Promise<void> {
-  try {
-    rows.value = await api<GoalRowView[]>(
-      "GET",
-      finished.value ? "/api/goals?finished=1" : "/api/goals",
-    )
-    state.value = "ready"
-  } catch (e) {
-    errText.value = friendlyError(e)
-    state.value = "error"
-  }
+  rows.value = await api<GoalRowView[]>(
+    "GET",
+    finished.value ? "/api/goals?finished=1" : "/api/goals",
+  )
 }
 
 // Sets the filter. Only a change to or from Finished loads again, because only Finished uses
@@ -122,7 +110,7 @@ async function pick(f: Filter): Promise<void> {
   filter.value = f
   setPage(1)
   if (!changed) return
-  state.value = "loading"
+  reset()
   await refresh()
 }
 
@@ -131,7 +119,9 @@ function onFilter(v: unknown): void {
   if (typeof v === "string" && FILTERS.some((f) => f.key === v)) void pick(v as Filter)
 }
 
-const { stale, updatedAt, refresh } = useLiveData(load, { events: ["goal.state"] })
+const { stale, updatedAt, refresh, state, error, reset } = useLiveData(load, {
+  events: ["goal.state"],
+})
 </script>
 
 <template>
@@ -153,7 +143,13 @@ const { stale, updatedAt, refresh } = useLiveData(load, { events: ["goal.state"]
     </ToggleGroup>
     <p v-if="finished" class="text-sm text-muted-foreground">Last goal of each session</p>
     <StateBlock v-if="state === 'loading'" state="loading" />
-    <StateBlock v-else-if="state === 'error'" state="error" :text="errText" @action="refresh" />
+    <StateBlock
+      v-else-if="state === 'error'"
+      state="error"
+      :text="error"
+      action="Retry"
+      @action="refresh"
+    />
     <StateBlock
       v-else-if="rows.length === 0 && !finished"
       state="empty"
@@ -177,7 +173,7 @@ const { stale, updatedAt, refresh } = useLiveData(load, { events: ["goal.state"]
     <div v-else class="flex flex-col gap-6" :aria-busy="stale || undefined">
       <DataTable
         :columns="columns"
-        :rows="shown as unknown as Record<string, unknown>[]"
+        :rows="shown"
         row-key="session_id"
         page-key="goals"
         page-label="Goals"
@@ -185,47 +181,35 @@ const { stale, updatedAt, refresh } = useLiveData(load, { events: ["goal.state"]
         @update:page="setPage"
       >
         <template #cell-state="{ row }">
-          <Badge
-            :variant="BADGE[chipState(row as unknown as GoalRowView)].variant"
-            :class="cn(BADGE[chipState(row as unknown as GoalRowView)].cls)"
-            >{{ chipState(row as unknown as GoalRowView) }}</Badge
-          >
+          <Badge :variant="BADGE[chipState(row)].variant" :class="cn(BADGE[chipState(row)].cls)">{{
+            chipState(row)
+          }}</Badge>
         </template>
         <template #cell-goal="{ row }">
           <RouterLink
             class="block truncate font-semibold"
-            :title="(row as unknown as GoalRowView).goal"
+            :title="row.goal"
             :to="{
               name: 'goal',
-              params: { session: (row as unknown as GoalRowView).session_id },
+              params: { session: row.session_id },
             }"
-            >{{ (row as unknown as GoalRowView).goal }}</RouterLink
+            >{{ row.goal }}</RouterLink
           >
         </template>
         <template #cell-session="{ row }">
-          <span
-            class="block truncate text-xs text-muted-foreground"
-            :title="line(row as unknown as GoalRowView)"
-            >{{ line(row as unknown as GoalRowView) }}</span
-          >
+          <span class="block truncate text-xs text-muted-foreground" :title="line(row)">{{
+            line(row)
+          }}</span>
         </template>
-        <template #cell-turns="{ row }"
-          >{{ (row as unknown as GoalRowView).turns_used }}/{{
-            (row as unknown as GoalRowView).max_turns
-          }}</template
-        >
-        <template #cell-last_verdict="{ row }">{{
-          (row as unknown as GoalRowView).last_verdict || "—"
-        }}</template>
+        <template #cell-turns="{ row }">{{ row.turns_used }}/{{ row.max_turns }}</template>
+        <template #cell-last_verdict="{ row }">{{ row.last_verdict || "—" }}</template>
         <template #cell-last_turn="{ row }">
-          <span
-            class="whitespace-nowrap"
-            :title="fullTime((row as unknown as GoalRowView).last_turn_at)"
-            >{{ when((row as unknown as GoalRowView).last_turn_at) }}</span
-          >
+          <span class="whitespace-nowrap" :title="fullTime(row.last_turn_at)">{{
+            timeOrDash(row.last_turn_at)
+          }}</span>
         </template>
         <template #cell-actions="{ row }">
-          <template v-for="g in [row as unknown as GoalRowView]" :key="g.session_id">
+          <template v-for="g in [row]" :key="g.session_id">
             <Button
               v-if="g.can_resume && g.status === 'paused'"
               variant="secondary"

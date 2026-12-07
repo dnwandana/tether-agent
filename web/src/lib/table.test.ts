@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { columnType, tableMinRem, type Column } from "./table"
+import { cellSlot, columnType, tableMinRem, type Column } from "./table"
 
 const wide: Column[] = [
   { key: "name", label: "Name" },
@@ -52,5 +52,12 @@ describe("tableMinRem", () => {
 
   it("counts an act column with no width as 0", () => {
     expect(tableMinRem([{ key: "actions", label: "" }], true)).toBe(0)
+  })
+})
+
+describe("cellSlot", () => {
+  it("names the slot of a cell", () => {
+    expect(cellSlot("name")).toBe("cell-name")
+    expect(cellSlot("actions")).toBe("cell-actions")
   })
 })

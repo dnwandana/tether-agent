@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { render, screen, within } from "@testing-library/vue"
 import userEvent from "@testing-library/user-event"
@@ -401,4 +403,10 @@ describe("JobForm", () => {
       expect(now.value).toBe("edited")
     }
   })
+})
+
+it("uses lib/format", () => {
+  const src = readFileSync(join(import.meta.dirname, "JobForm.vue"), "utf8")
+  expect(src).not.toMatch(/function (usd|when|millions)\(/)
+  expect(src).not.toMatch(/shortTime\([^)]*\) \|\| "—"/)
 })

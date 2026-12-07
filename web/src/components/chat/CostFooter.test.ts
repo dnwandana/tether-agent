@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { render } from "@testing-library/vue"
 import CostFooter from "./CostFooter.vue"
 
@@ -43,5 +45,11 @@ describe("CostFooter", () => {
     expect(t).toContain("512 out")
     expect(t).toContain("$0.0291+")
     expect(t).toContain("2 m 5 s")
+  })
+
+  it("uses lib/format for tokens and money", () => {
+    const src = readFileSync(join(import.meta.dirname, "CostFooter.vue"), "utf8")
+    expect(src).not.toMatch(/function tokens\(/)
+    expect(src).not.toMatch(/toFixed\(/)
   })
 })

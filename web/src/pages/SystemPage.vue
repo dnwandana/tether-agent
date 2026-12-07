@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, type Component } from "vue"
+import { computed, ref, type Component } from "vue"
 import {
   BotIcon,
   CheckIcon,
@@ -33,13 +33,12 @@ import type { Column } from "../lib/table"
 import Tabs from "../components/Tabs.vue"
 import { friendlyError } from "../lib/errors"
 import { useCommand, type ResultNoteData } from "../lib/command"
-import { followTask, useLiveData } from "../lib/live"
+import { useLiveData, useLoad } from "../lib/live"
+import { taskEnded, useTask } from "../lib/task"
 import { GLYPH_TONE_CLASS } from "../lib/glyphs"
 import { renderMarkdown } from "../lib/markdown"
 import { duration, fullTime, shortTime } from "../lib/time"
 import { confirm, toast } from "../stores/ui"
-
-type Load = "loading" | "ready" | "error"
 
 const router = useRouter()
 const { run } = useCommand()
@@ -47,15 +46,24 @@ const { run } = useCommand()
 const LIST_CAP = 20
 const LOST_TEXT = "The gateway restarted. The result of the task is lost."
 
-const doctor = ref<DoctorView | null>(null)
-const mcp = ref<McpRow[]>([])
-const runtime = ref<RuntimeView | null>(null)
-const doctorState = ref<Load>("loading")
-const mcpState = ref<Load>("loading")
-const runtimeState = ref<Load>("loading")
-const doctorError = ref("")
-const mcpError = ref("")
-const runtimeError = ref("")
+const {
+  state: doctorState,
+  error: doctorError,
+  data: doctor,
+  run: loadDoctor,
+} = useLoad(() => api<DoctorView>("GET", "/api/doctor"))
+const {
+  state: mcpState,
+  error: mcpError,
+  data: mcp,
+  run: loadMcp,
+} = useLoad(() => api<McpRow[]>("GET", "/api/mcp"))
+const {
+  state: runtimeState,
+  error: runtimeError,
+  data: runtime,
+  run: loadRuntime,
+} = useLoad(() => api<RuntimeView>("GET", "/api/runtime"))
 const doctorNote = ref<ResultNoteData | null>(null)
 const doctorRunning = ref(false)
 const mcpNote = ref<ResultNoteData | null>(null)
@@ -64,7 +72,7 @@ const showAllProcs = ref(false)
 const showAllAcp = ref(false)
 const openSummary = ref(new Set<string>())
 const resumed = new Set<string>()
-const stops = new Set<() => void>()
+const { follow } = useTask()
 
 const mcpColumns: Column[] = [
   { key: "name", label: "Server", type: "text" },
@@ -113,7 +121,7 @@ const tab = computed({
 })
 
 const mcpRows = computed(() =>
-  mcp.value.map((m) => ({
+  (mcp.value ?? []).map((m) => ({
     name: m.name,
     transport: m.transport,
     tools: m.tools,
@@ -215,36 +223,6 @@ const acps = computed(() => {
   return showAllAcp.value ? all : all.slice(0, LIST_CAP)
 })
 
-async function loadDoctor(): Promise<void> {
-  try {
-    doctor.value = await api<DoctorView>("GET", "/api/doctor")
-    doctorState.value = "ready"
-  } catch (e) {
-    doctorError.value = friendlyError(e)
-    doctorState.value = "error"
-  }
-}
-
-async function loadMcp(): Promise<void> {
-  try {
-    mcp.value = await api<McpRow[]>("GET", "/api/mcp")
-    mcpState.value = "ready"
-  } catch (e) {
-    mcpError.value = friendlyError(e)
-    mcpState.value = "error"
-  }
-}
-
-async function loadRuntime(): Promise<void> {
-  try {
-    runtime.value = await api<RuntimeView>("GET", "/api/runtime")
-    runtimeState.value = "ready"
-  } catch (e) {
-    runtimeError.value = friendlyError(e)
-    runtimeState.value = "error"
-  }
-}
-
 async function load(): Promise<void> {
   await Promise.all([loadDoctor(), loadMcp(), loadRuntime()])
   resume()
@@ -255,29 +233,16 @@ function trackDoctor(id: string): void {
   doctorRunning.value = true
   resumed.add(id)
   doctorNote.value = null
-  let stop: (() => void) | null = null
-  let ended = false
-  const finish = (): void => {
-    ended = true
-    doctorRunning.value = false
-    if (stop) {
-      stop()
-      stops.delete(stop)
-    }
-  }
-  stop = followTask(id, (t) => {
-    if (ended) return
-    if (t.state === "done") {
-      finish()
-      void loadDoctor()
-    } else if (t.state === "error" || t.state === "lost") {
-      finish()
-      const text = t.state === "lost" ? LOST_TEXT : t.text
-      doctorNote.value = { title: "Doctor", at: new Date(), text, kind: "error" }
-    }
+  follow(id, {
+    onEnd: (t) => {
+      doctorRunning.value = false
+      if (t.state === "done") void loadDoctor()
+      else {
+        const text = t.state === "lost" ? LOST_TEXT : t.text
+        doctorNote.value = { title: "Doctor", at: new Date(), text, kind: "error" }
+      }
+    },
   })
-  if (ended) stop()
-  else stops.add(stop)
 }
 
 async function runDoctor(): Promise<void> {
@@ -321,7 +286,7 @@ const last = { running_batches: 0, running_acp: 0, running_shell: 0, browser_on:
 function isLive(name: string, data: unknown): boolean {
   if (name === "task") {
     const t = data as { kind?: string; state?: string } | null
-    return t?.kind === "doctor" && (t.state === "done" || t.state === "error")
+    return t?.kind === "doctor" && taskEnded(t.state ?? "")
   }
   if (name === "status") {
     const s = (data ?? {}) as Partial<Status>
@@ -339,10 +304,6 @@ function isLive(name: string, data: unknown): boolean {
 const { stale, updatedAt, refresh } = useLiveData(load, {
   events: ["task", "status"],
   filter: isLive,
-})
-onBeforeUnmount(() => {
-  stops.forEach((f) => f())
-  stops.clear()
 })
 </script>
 

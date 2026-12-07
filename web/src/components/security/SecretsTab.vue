@@ -65,7 +65,7 @@ async function setValue(s: SecretView): Promise<void> {
     <DataTable
       v-else
       :columns="cols"
-      :rows="secrets as unknown as Record<string, unknown>[]"
+      :rows="secrets"
       row-key="name"
       page-key="secrets"
       page-label="Secrets"
@@ -107,7 +107,7 @@ async function setValue(s: SecretView): Promise<void> {
             size="sm"
             class="max-tab:h-11"
             type="button"
-            @click="unpin(row as unknown as SecretView, p)"
+            @click="unpin(row, p)"
           >
             Unpin
           </Button>
@@ -122,7 +122,7 @@ async function setValue(s: SecretView): Promise<void> {
           size="sm"
           class="max-tab:h-11"
           type="button"
-          @click="setValue(row as unknown as SecretView)"
+          @click="setValue(row)"
         >
           Set value…
         </Button>

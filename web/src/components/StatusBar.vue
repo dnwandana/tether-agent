@@ -31,6 +31,7 @@ import {
   TriangleAlertIcon,
 } from "@lucide/vue"
 import { cn } from "@/lib/utils"
+import { usd } from "../lib/format"
 import { GLYPH_TONE_CLASS, MODES, splitGlyph } from "../lib/glyphs"
 import { ICONS } from "../lib/icons"
 import { cards } from "../stores/cards"
@@ -49,7 +50,7 @@ const mode = computed<{ label: string; icon: Component | null }>(
   () => MODES[status.mode] ?? { label: status.mode, icon: null },
 )
 const waiting = computed(() => cards.open.length)
-const spend = computed(() => "$" + status.spend24h.toFixed(2) + (status.unpriced ? "+" : ""))
+const spend = computed(() => usd(status.spend24h, { unpriced: status.unpriced, digits: 2 }))
 // The full spend text. A phone shows only the amount, so the label keeps the full text.
 const spendLabel = computed(() => "Spend 24 h " + spend.value)
 // The resolved system theme. A change listener keeps it current, because matchMedia is not reactive.

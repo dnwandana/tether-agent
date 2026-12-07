@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { flushPromises } from "@vue/test-utils"
 import { render, screen, within } from "@testing-library/vue"
+import userEvent from "@testing-library/user-event"
 
 const h = vi.hoisted(() => ({
   live: null as null | {
@@ -23,12 +24,42 @@ vi.mock("../lib/errors", () => ({
 vi.mock("../lib/live", async () => {
   const actual = await vi.importActual<object>("../lib/live")
   const { onMounted, ref } = await import("vue")
+  const { toast } = await import("../stores/ui")
+  const { friendlyError } = await import("../lib/errors")
   return {
     ...actual,
     useLiveData: (load: () => Promise<void>, opts?: any) => {
-      h.live = { load, opts }
-      onMounted(() => void load())
-      return { stale: ref(false), updatedAt: ref(null), refresh: load }
+      const state = ref<"loading" | "ready" | "error">("loading")
+      const error = ref("")
+      let passed = false
+      const refresh = async () => {
+        try {
+          await load()
+          state.value = "ready"
+          error.value = ""
+          passed = true
+        } catch (e) {
+          if (passed) toast(friendlyError(e), "error")
+          else {
+            state.value = "error"
+            error.value = friendlyError(e)
+          }
+        }
+      }
+      h.live = { load: refresh, opts }
+      onMounted(() => void refresh())
+      return {
+        stale: ref(false),
+        updatedAt: ref(null),
+        refresh,
+        state,
+        error,
+        reset: () => {
+          passed = false
+          state.value = "loading"
+          error.value = ""
+        },
+      }
     },
   }
 })
@@ -106,6 +137,30 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe("ModelsPage", () => {
+  it("shows the error state on the first failure, and Retry loads again", async () => {
+    vi.mocked(api).mockRejectedValueOnce(new Error("HTTP 500"))
+    const { unmount } = await mk()
+    expect(screen.getByRole("alert").textContent).toContain("HTTP 500")
+    vi.mocked(api).mockResolvedValue({ ...view, fallback: { ...view.fallback, active: false } })
+    await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }))
+    await flushPromises()
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(bodyRows(entries()).length).toBe(3)
+    unmount()
+  })
+
+  it("keeps the data and shows a toast when a reload fails", async () => {
+    vi.mocked(api).mockResolvedValue({ ...view, fallback: { ...view.fallback, active: false } })
+    const { unmount } = await mk()
+    vi.mocked(api).mockRejectedValue(new Error("boom"))
+    await h.live!.load()
+    await flushPromises()
+    expect(bodyRows(entries()).length).toBe(3)
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(toast).toHaveBeenCalledWith("boom", "error")
+    unmount()
+  })
+
   it("shows the status of each entry from the Health snapshot", async () => {
     const { unmount } = await mk()
     expect(api).toHaveBeenCalledWith("GET", "/api/models")
@@ -240,6 +295,19 @@ describe("ModelsPage", () => {
       "128k",
       "1M",
     ])
+    unmount()
+  })
+
+  it("pins the context column rule", async () => {
+    vi.mocked(api).mockResolvedValue({
+      ...view,
+      entries: [
+        entry({ name: "a", context_window: 200000 }),
+        entry({ name: "b", context_window: 1000000 }),
+      ],
+    })
+    const { unmount } = await mk()
+    expect(bodyRows(entries()).map((r) => cells(r)[5].textContent?.trim())).toEqual(["200k", "1M"])
     unmount()
   })
 

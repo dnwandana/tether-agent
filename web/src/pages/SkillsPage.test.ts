@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { describe, it, expect, vi, beforeEach } from "vitest"
 import { flushPromises } from "@vue/test-utils"
 import { render, screen, within } from "@testing-library/vue"
@@ -6,9 +8,11 @@ import { defineComponent, h as hv } from "vue"
 import { createRouter, createMemoryHistory } from "vue-router"
 
 const h = vi.hoisted(() => ({
+  resets: 0,
   follow: new Map<string, (t: unknown) => void>(),
   live: null as null | {
     load: () => Promise<void>
+    refresh: () => Promise<void>
     opts?: { events?: string[]; filter?: (n: string, d: unknown) => boolean }
   },
 }))
@@ -29,12 +33,44 @@ vi.mock("../lib/errors", () => ({
 vi.mock("../lib/live", async () => {
   const actual = await vi.importActual<object>("../lib/live")
   const { onMounted, ref } = await import("vue")
+  const { toast } = await import("../stores/ui")
+  const { friendlyError } = await import("../lib/errors")
   return {
     ...actual,
     useLiveData: (load: () => Promise<void>, opts?: any) => {
-      h.live = { load, opts }
-      onMounted(() => void load())
-      return { stale: ref(false), updatedAt: ref(null), refresh: load }
+      h.live = { load, opts, refresh: async () => {} }
+      const state = ref<"loading" | "ready" | "error">("loading")
+      const error = ref("")
+      let passed = false
+      const refresh = async () => {
+        try {
+          await load()
+          state.value = "ready"
+          error.value = ""
+          passed = true
+        } catch (e) {
+          if (passed) toast(friendlyError(e), "error")
+          else {
+            state.value = "error"
+            error.value = friendlyError(e)
+          }
+        }
+      }
+      h.live.refresh = refresh
+      onMounted(() => void refresh())
+      return {
+        stale: ref(false),
+        updatedAt: ref(null),
+        refresh,
+        state,
+        error,
+        reset: () => {
+          h.resets++
+          passed = false
+          state.value = "loading"
+          error.value = ""
+        },
+      }
     },
     followTask: (id: string, fn: (t: unknown) => void) => {
       h.follow.set(id, fn)
@@ -386,10 +422,79 @@ describe("SkillsPage", () => {
     vi.mocked(api).mockImplementation(async () => {
       throw new Error("boom")
     })
-    await h.live!.load()
+    await h.live!.refresh()
     await flushPromises()
     expect(screen.getByText("/pr-review")).toBeTruthy()
     expect(toast).toHaveBeenCalledWith("boom", "error")
+  })
+
+  it("shows the error state on the first failure, and Retry loads again", async () => {
+    vi.mocked(api).mockRejectedValueOnce(new Error("HTTP 500"))
+    const { user } = await mk()
+    expect(screen.getByRole("alert").textContent).toContain("HTTP 500")
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    await flushPromises()
+    expect(screen.getByText("/pr-review")).toBeTruthy()
+  })
+
+  it("shows the catalog rows after the catalog tab opens", async () => {
+    const { user } = await mk()
+    expect(api).not.toHaveBeenCalledWith("GET", "/api/skills/catalog")
+    await user.click(screen.getByRole("tab", { name: "Catalog" }))
+    await flushPromises()
+    expect(screen.getByText("/changelog-check")).toBeTruthy()
+  })
+
+  it("shows the error state of a failed catalog read with the friendly text", async () => {
+    const { user } = await mk()
+    vi.mocked(api).mockImplementation(async (_m: string, p: string) => {
+      if (p === "/api/skills/catalog") throw new Error("catalog down")
+      return [] as any
+    })
+    await user.click(screen.getByRole("tab", { name: "Catalog" }))
+    await flushPromises()
+    expect(screen.getByRole("alert").textContent).toContain("catalog down")
+  })
+
+  it("loads the catalog tab and shows the error state with Retry when the list fails", async () => {
+    vi.mocked(api).mockImplementation(async (_m: string, p: string) => {
+      if (p === "/api/skills") throw new Error("list down")
+      if (p === "/api/tasks?kind=skills") return [] as any
+      if (p === "/api/skills/archived") return [] as any
+      return catalogOf as any
+    })
+    const { user } = await mk("/skills?tab=catalog")
+    expect(screen.getByText("/changelog-check")).toBeTruthy()
+    expect(api).toHaveBeenCalledWith("GET", "/api/skills/archived")
+    expect(api).toHaveBeenCalledWith("GET", "/api/tasks?kind=skills")
+    await user.click(screen.getByRole("tab", { name: "Installed (0)" }))
+    await flushPromises()
+    expect(screen.getByRole("alert").textContent).toContain("list down")
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy()
+  })
+
+  it("shows the error of a failed catalog reload and the loading state while Retry runs", async () => {
+    const { user } = await mk("/skills?tab=catalog")
+    expect(screen.getByText("/changelog-check")).toBeTruthy()
+    const answer = vi.mocked(api).getMockImplementation()!
+    vi.mocked(api).mockImplementation(async (m: string, p: string) => {
+      if (p === "/api/skills/catalog") throw new Error("catalog down")
+      return answer(m, p)
+    })
+    await h.live!.refresh()
+    await flushPromises()
+    expect(screen.getByRole("alert").textContent).toContain("catalog down")
+    let release: () => void = () => {}
+    const gate = new Promise<void>((r) => (release = r))
+    vi.mocked(api).mockImplementation(async (m: string, p: string) => {
+      if (p === "/api/skills/catalog") await gate
+      return answer(m, p)
+    })
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    expect(screen.getByRole("status", { name: "Loading" })).toBeTruthy()
+    release()
+    await flushPromises()
+    expect(screen.getByText("/changelog-check")).toBeTruthy()
   })
 
   it("switches to the catalog with the tabs", async () => {
@@ -503,6 +608,15 @@ describe("SkillsPage", () => {
     await flushPromises()
     expect(api).toHaveBeenCalledWith("POST", "/api/skills/release-notes/update")
     expect(toast).toHaveBeenCalledWith("Updating /release-notes…", "info")
+  })
+
+  it("encodes the skill name in the action URL", async () => {
+    rowsOf = [skill({ name: "a/b?c", check: "update available", update: true })]
+    const { user } = await mk()
+    await user.click(btns("Update")[0])
+    await flushPromises()
+    expect(api).toHaveBeenCalledWith("POST", "/api/skills/a%2Fb%3Fc/update")
+    expect(toast).toHaveBeenCalledWith("Updating /a/b?c…", "info")
   })
 
   it("does not post when the owner declines", async () => {
@@ -624,4 +738,9 @@ describe("SkillsPage", () => {
     expect(r.textContent).toContain(shortTime("2026-11-20T10:00:00Z"))
     expect(r.textContent).toContain("kept")
   })
+})
+
+it("casts no table row", () => {
+  const src = readFileSync(join(import.meta.dirname, "SkillsPage.vue"), "utf8")
+  expect(src).not.toContain("as unknown as")
 })

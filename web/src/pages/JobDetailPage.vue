@@ -29,6 +29,7 @@ import { useLiveData } from "../lib/live"
 import { clampPage, readSize, writeSize, type PageSize } from "../lib/pager"
 import { readableSchedule } from "../lib/schedule"
 import type { Column } from "../lib/table"
+import { seconds, timeOrDash, usd } from "../lib/format"
 import { fullTime, shortTime } from "../lib/time"
 import { host } from "../stores/host"
 import { toast } from "../stores/ui"
@@ -49,8 +50,6 @@ const route = useRoute()
 const router = useRouter()
 const id = computed(() => String(route.params.id))
 
-const state = ref<"loading" | "ready" | "error">("loading")
-const errorText = ref("")
 const detail = ref<JobDetail | null>(null)
 const runs = ref<RunRow[]>([])
 const page = ref(1)
@@ -95,15 +94,6 @@ function barClass(b: Bar): string {
       : b === "stop"
         ? "bg-warning"
         : "bg-muted"
-}
-
-function usd(n: number): string {
-  return "$" + n.toFixed(4)
-}
-
-// Returns a short local time, or a dash for a zero or missing time.
-function when(s: string | undefined): string {
-  return shortTime(s) || "—"
 }
 
 function hhmm(s: string): string {
@@ -159,12 +149,11 @@ async function load(): Promise<void> {
       await router.push({ name: "jobs" })
       return
     }
-    errorText.value = friendlyError(e)
-    state.value = "error"
-    return
+    // A 404 means that another client deleted the job, so the not-found state shows also after a passed load.
+    if (e instanceof ApiError && e.status === 404) reset()
+    throw e
   }
   await loadRuns(page.value)
-  state.value = "ready"
 }
 
 // Reads the page that the pager asks for.
@@ -180,7 +169,7 @@ function setSize(n: PageSize): void {
 }
 
 const { run } = useCommand()
-const { stale, updatedAt, refresh } = useLiveData(load, {
+const { stale, updatedAt, refresh, state, error, reset } = useLiveData(load, {
   events: ["job.run"],
   filter: (_n, d) => (d as { job_id?: string }).job_id === id.value,
 })
@@ -222,7 +211,7 @@ function closeForm(): void {
     <StateBlock
       v-else-if="state === 'error'"
       state="error"
-      :text="errorText"
+      :text="error"
       action="Retry"
       @action="refresh"
     />
@@ -340,14 +329,14 @@ function closeForm(): void {
               <dt class="text-muted-foreground">Last run</dt>
               <dd class="min-w-0 break-words">
                 <span class="whitespace-nowrap" :title="fullTime(j.last_run)">{{
-                  when(j.last_run)
+                  timeOrDash(j.last_run)
                 }}</span
                 >{{ j.last_status ? ` · ${j.last_status}` : "" }}
               </dd>
               <dt class="text-muted-foreground">Next run</dt>
               <dd class="min-w-0 break-words">
                 <span class="whitespace-nowrap" :title="fullTime(j.next_run)">{{
-                  when(j.next_run)
+                  timeOrDash(j.next_run)
                 }}</span>
               </dd>
               <dt class="text-muted-foreground">Last 7</dt>
@@ -406,7 +395,7 @@ function closeForm(): void {
       <template v-else>
         <DataTable
           :columns="columns"
-          :rows="runs as unknown as Record<string, unknown>[]"
+          :rows="runs"
           row-key="id"
           page-key="job-runs"
           page-label="Runs"
@@ -417,35 +406,25 @@ function closeForm(): void {
           @update:page="goPage"
           @update:size="setSize"
         >
-          <template #cell-started="{ row }">{{
-            when((row as unknown as RunRow).started_at)
-          }}</template>
-          <template #cell-finished="{ row }">{{
-            when((row as unknown as RunRow).finished_at)
-          }}</template>
-          <template #cell-duration="{ row }"
-            >{{ ((row as unknown as RunRow).duration_ms / 1000).toFixed(1) }} s</template
-          >
+          <template #cell-started="{ row }">{{ timeOrDash(row.started_at) }}</template>
+          <template #cell-finished="{ row }">{{ timeOrDash(row.finished_at) }}</template>
+          <template #cell-duration="{ row }">{{ seconds(row.duration_ms) }}</template>
           <template #cell-status="{ row }">
-            <Badge
-              :variant="(row as unknown as RunRow).status === 'ok' ? 'secondary' : 'destructive'"
-              >{{ (row as unknown as RunRow).status }}</Badge
-            >
+            <Badge :variant="row.status === 'ok' ? 'secondary' : 'destructive'">{{
+              row.status
+            }}</Badge>
           </template>
           <template #cell-delivery_err="{ row }">
             <span
-              v-if="(row as unknown as RunRow).delivery_err"
+              v-if="row.delivery_err"
               class="block truncate font-mono text-destructive"
-              :title="plain((row as unknown as RunRow).delivery_err)"
-              >{{ plain((row as unknown as RunRow).delivery_err) }}</span
+              :title="plain(row.delivery_err)"
+              >{{ plain(row.delivery_err) }}</span
             >
           </template>
           <template #cell-cost="{ row }">
-            {{
-              (row as unknown as RunRow).cost_known
-                ? usd((row as unknown as RunRow).cost_usd)
-                : "—"
-            }}<template v-if="(row as unknown as RunRow).cost_flag"
+            {{ row.cost_known ? usd(row.cost_usd) : "—"
+            }}<template v-if="row.cost_flag"
               ><CircleDollarSignIcon class="ml-1 inline size-3.5 text-warning" /><span
                 class="sr-only"
                 >cost alert</span
@@ -458,12 +437,12 @@ function closeForm(): void {
               size="sm"
               class="max-tab:min-h-11"
               type="button"
-              @click.stop="showOutput(row as unknown as RunRow)"
+              @click.stop="showOutput(row)"
             >
               Output
             </Button>
             <Button
-              v-if="(row as unknown as RunRow).session_id"
+              v-if="row.session_id"
               variant="secondary"
               size="sm"
               class="max-tab:min-h-11"
@@ -471,7 +450,7 @@ function closeForm(): void {
               @click.stop="
                 router.push({
                   name: 'transcript',
-                  params: { id: (row as unknown as RunRow).session_id },
+                  params: { id: row.session_id },
                 })
               "
             >

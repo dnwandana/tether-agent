@@ -4,7 +4,7 @@ const dismissed = new Set<string>()
 </script>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue"
+import { computed, ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
 import { api } from "../api/client"
 import type { ArchivedSkillRow, CatalogRow, SkillRow, TaskView } from "../api/types.gen"
@@ -19,42 +19,66 @@ import SidePanel from "../components/SidePanel.vue"
 import StateBlock from "../components/StateBlock.vue"
 import Tabs from "../components/Tabs.vue"
 import { friendlyError } from "../lib/errors"
-import { followTask, useLiveData } from "../lib/live"
+import { useLiveData, useLoad } from "../lib/live"
 import { useRoutePage } from "../lib/routePage"
+import { useSkillAction, type SkillAction } from "../lib/skillaction"
 import { TONE, chips, type Tone } from "../lib/skills"
+import { taskEnded } from "../lib/task"
 import type { Column } from "../lib/table"
 import { fullTime, shortTime } from "../lib/time"
 import type { ResultNoteData } from "../lib/command"
 import { confirm, isSecure, rememberListQuery, toast, ui } from "../stores/ui"
 
-type Action = "install" | "update" | "uninstall" | "reset" | "restore"
-type Running = { id: string; name: string; action: Action | "check"; waiting: boolean }
 type Manual = { name: string; action: "install" | "update"; findings: string }
 
-const stops = new Set<() => void>()
 const LOST = "The gateway restarted. The result of the task is lost."
 
 const route = useRoute()
 const router = useRouter()
 const { page, setPage } = useRoutePage("skills")
-const state = ref<"loading" | "ready" | "error">("loading")
-const errorText = ref("")
 const rows = ref<SkillRow[]>([])
-const catalog = ref<CatalogRow[]>([])
 const archived = ref<ArchivedSkillRow[]>([])
 const archivedPage = ref(1)
-const catalogState = ref<"idle" | "loading" | "ready" | "error">("idle")
-const catalogError = ref("")
+const catalogAsked = ref(false)
+const {
+  state: catalogState,
+  error: catalogError,
+  data: catalogData,
+  run: runCatalog,
+} = useLoad(() => api<CatalogRow[]>("GET", "/api/skills/catalog"))
+const catalogRetrying = ref(false)
+// Runs the catalog load again from the Retry button and shows the loading state meanwhile.
+async function retryCatalog(): Promise<void> {
+  catalogRetrying.value = true
+  try {
+    await runCatalog()
+  } finally {
+    catalogRetrying.value = false
+  }
+}
+const catalog = computed(() => catalogData.value ?? [])
 const search = ref("")
 const installedQuery = ref("")
 const trust = ref<"all" | "trusted" | "community" | "local">("all")
 const inst = ref<"all" | "yes" | "no">("all")
 const note = ref<ResultNoteData | null>(null)
 const noteId = ref("")
-const running = ref<Running | null>(null)
 const forceOffer = ref<{ name: string; action: "install" | "update" } | null>(null)
 const manual = ref<Manual | null>(null)
-const busy = computed(() => running.value !== null)
+const { start, track, verbs, verdictTone, busy } = useSkillAction({
+  onDone: (verb, name, _ok, t) => settle(t, name, verb === "" ? "check" : actionOf(verb), true),
+})
+// A new task clears the note and the offers of the task before it.
+watch(
+  () => busy.value?.id,
+  (id) => {
+    if (!id) return
+    note.value = null
+    forceOffer.value = null
+    manual.value = null
+  },
+  { flush: "sync" },
+)
 let restored = false
 
 const tab = computed(() => (route.query.tab === "catalog" ? "catalog" : "installed"))
@@ -88,10 +112,6 @@ const catalogColumns: Column[] = [
   { key: "checks", label: "Trust", type: "block" },
   { key: "actions", label: "", type: "act", width: "6rem" },
 ]
-
-const s = (x: unknown) => x as SkillRow
-const c = (x: unknown) => x as CatalogRow
-const ar = (x: unknown) => x as ArchivedSkillRow
 
 const shownRows = computed(() => {
   const q = installedQuery.value.trim().toLowerCase()
@@ -150,18 +170,7 @@ function canUpdate(r: SkillRow): boolean {
 }
 
 async function loadRows(): Promise<void> {
-  try {
-    rows.value = await api<SkillRow[]>("GET", "/api/skills")
-    state.value = "ready"
-  } catch (e) {
-    // Keep the data on screen after a failed reload. Only the first load shows the error state.
-    if (state.value === "ready") {
-      toast(friendlyError(e), "error")
-      return
-    }
-    errorText.value = friendlyError(e)
-    state.value = "error"
-  }
+  rows.value = await api<SkillRow[]>("GET", "/api/skills")
 }
 
 async function loadArchived(): Promise<void> {
@@ -172,59 +181,50 @@ async function loadArchived(): Promise<void> {
   }
 }
 
-async function loadCatalog(): Promise<void> {
-  catalogState.value = "loading"
-  try {
-    catalog.value = await api<CatalogRow[]>("GET", "/api/skills/catalog")
-    catalogState.value = "ready"
-  } catch (e) {
-    catalogError.value = friendlyError(e)
-    catalogState.value = "error"
-  }
-}
-
 // Reads the installed list, then the catalog when it was read once. The first call also
-// shows the newest skills task again.
+// shows the newest skills task again. A failed installed list does not stop the other reads.
+// Its error goes on after them, so that the page shows the error state.
 async function load(): Promise<void> {
-  await loadRows()
+  let failed: { e: unknown } | null = null
+  try {
+    await loadRows()
+  } catch (e) {
+    failed = { e }
+  }
   await loadArchived()
-  if (catalogState.value === "ready" || (catalogState.value === "idle" && tab.value === "catalog"))
-    await loadCatalog()
+  if (catalogAsked.value || tab.value === "catalog") {
+    catalogAsked.value = true
+    await runCatalog()
+  }
   if (!restored) {
     restored = true
     await restore()
   }
+  if (failed) throw failed.e
 }
 
 function setTab(t: "installed" | "catalog"): void {
   void router.replace({ query: t === "catalog" ? { tab: "catalog" } : {} })
-  if (t === "catalog" && catalogState.value === "idle") void loadCatalog()
+  if (t === "catalog" && !catalogAsked.value) {
+    catalogAsked.value = true
+    void runCatalog()
+  }
 }
 
 // Returns true for the end of a task of the kind skills.
 function isEnd(_name: string, data: unknown): boolean {
   const t = data as Partial<TaskView> | null
-  return !!t && t.kind === "skills" && (t.state === "done" || t.state === "error")
+  return !!t && t.kind === "skills" && taskEnded(t.state ?? "")
 }
 
-// Returns the tone of a guard verdict.
-function verdictTone(v: string): Tone {
-  if (v === "safe") return "ok"
-  if (v === "dangerous") return "bad"
-  return "warn"
-}
-
-const verbs: Record<Action, [string, string]> = {
-  install: ["Installing", "Installed"],
-  update: ["Updating", "Updated"],
-  uninstall: ["Uninstalling", "Uninstalled"],
-  reset: ["Resetting", "Reset"],
-  restore: ["Restoring", "Restored"],
+// Returns the action that a past verb of the hook names.
+function actionOf(verb: string): SkillAction | null {
+  for (const [a, v] of Object.entries(verbs)) if (v[1] === verb) return a as SkillAction
+  return null
 }
 
 // Shows the end of a task. A live end also toasts a done task.
-function settle(t: TaskView, name: string, action: Action | "check" | null, live: boolean): void {
-  running.value = null
+function settle(t: TaskView, name: string, action: SkillAction | null, live: boolean): void {
   noteId.value = t.id
   const isCheck = action === "check" || (action === null && name === "")
   const title = isCheck ? "Check for updates" : `/${name}`
@@ -236,13 +236,13 @@ function settle(t: TaskView, name: string, action: Action | "check" | null, live
         : "install"
   const doneText = isCheck
     ? "Checked the skill sources."
-    : `${verbs[action ?? a][1]} /${name}. It loads in new sessions.`
+    : `${verbs[(action ?? a) as keyof typeof verbs][1]} /${name}. It loads in new sessions.`
   if (t.state === "lost") {
     note.value = { title, at: new Date(), text: LOST, kind: "error" }
   } else if (t.state === "done") {
     note.value = { title, at: new Date(), text: t.text || doneText, kind: "info" }
     if (live) toast(doneText, "ok")
-    if (action === "restore") void load()
+    if (action === "restore") void refresh()
   } else if (t.code === "need_force") {
     note.value = { title, at: new Date(), text: t.text, kind: "warn" }
     forceOffer.value = { name, action: a }
@@ -253,31 +253,6 @@ function settle(t: TaskView, name: string, action: Action | "check" | null, live
   } else {
     note.value = { title, at: new Date(), text: t.text, kind: "error" }
   }
-}
-
-// Follows one task. Each end of the task goes to settle.
-function track(id: string, name: string, action: Action | "check"): void {
-  running.value = { id, name, action, waiting: false }
-  note.value = null
-  forceOffer.value = null
-  manual.value = null
-  let stop: (() => void) | null = null
-  let ended = false
-  stop = followTask(id, (t) => {
-    if (ended) return
-    if (t.state === "running") {
-      if (running.value && running.value.id === id) running.value.waiting = t.waiting
-      return
-    }
-    ended = true
-    if (stop) {
-      stop()
-      stops.delete(stop)
-    }
-    settle(t, name, action, true)
-  })
-  if (ended) stop()
-  else stops.add(stop)
 }
 
 // Reads the newest skills task. A running task is followed. A finished task shows again.
@@ -292,58 +267,15 @@ async function restore(): Promise<void> {
   if (!t) return
   if (t.state === "running") {
     track(t.id, t.subject, "update")
-    if (running.value) running.value.waiting = t.waiting
+    if (busy.value) busy.value.waiting = t.waiting
   } else if (!dismissed.has(t.id)) {
     settle(t, t.subject, null, false)
   }
 }
 
-onBeforeUnmount(() => {
-  stops.forEach((f) => f())
-  stops.clear()
-})
-
 function closeNote(): void {
   dismissed.add(noteId.value)
   note.value = null
-}
-
-async function start(name: string, action: Action, force?: boolean): Promise<void> {
-  let id = ""
-  try {
-    const path = `/api/skills/${name}/${action}`
-    const r = force
-      ? await api<{ task_id: string }>("POST", path, { force: true })
-      : await api<{ task_id: string }>("POST", path)
-    id = r.task_id
-  } catch (e) {
-    toast(friendlyError(e), "error")
-    return
-  }
-  toast(`${verbs[action][0]} /${name}…`, "info")
-  track(id, name, action)
-}
-
-// Posts one skill action. Reset and uninstall ask a confirm first.
-async function skillAction(name: string, action: Action): Promise<void> {
-  if (action === "reset") {
-    const ok = await confirm({
-      title: `Reset /${name}?`,
-      body: "The bundled version replaces your local changes.",
-      confirmLabel: "Reset",
-    })
-    if (!ok) return
-  }
-  if (action === "uninstall") {
-    const ok = await confirm({
-      title: `Remove /${name}?`,
-      body: "A confirm card follows in Waiting.",
-      confirmLabel: "Remove",
-      danger: true,
-    })
-    if (!ok) return
-  }
-  await start(name, action)
 }
 
 async function installAnyway(): Promise<void> {
@@ -378,7 +310,7 @@ async function check(): Promise<void> {
 // A dangerous skill does not install from the dashboard. The terminal command shows instead.
 function install(r: CatalogRow): void {
   if (r.verdict === "dangerous") manual.value = { name: r.name, action: "install", findings: "" }
-  else void skillAction(r.name, "install")
+  else void start(r.name, "install")
 }
 
 function terminalCommand(m: Manual): string {
@@ -394,7 +326,10 @@ async function copy(text: string): Promise<void> {
   }
 }
 
-const { stale, updatedAt, refresh } = useLiveData(load, { events: ["task"], filter: isEnd })
+const { stale, updatedAt, refresh, state, error } = useLiveData(load, {
+  events: ["task"],
+  filter: isEnd,
+})
 </script>
 
 <template>
@@ -402,15 +337,15 @@ const { stale, updatedAt, refresh } = useLiveData(load, { events: ["task"], filt
     <div class="flex flex-wrap items-center gap-3">
       <h1 class="text-xl font-semibold tracking-tight">Skills</h1>
       <LiveHeader :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
-      <Button variant="outline" :disabled="busy" @click="check">Check for updates</Button>
+      <Button variant="outline" :disabled="busy !== null" @click="check">Check for updates</Button>
     </div>
     <ResultNote :note="note" @close="closeNote" />
     <div v-if="forceOffer" class="flex items-center gap-2">
-      <Button variant="outline" :disabled="busy" @click="installAnyway">
+      <Button variant="outline" :disabled="busy !== null" @click="installAnyway">
         {{ forceOffer.action === "install" ? "Install anyway…" : "Update anyway…" }}
       </Button>
     </div>
-    <div v-if="running?.waiting" class="flex items-center gap-2">
+    <div v-if="busy?.waiting" class="flex items-center gap-2">
       <span class="flex-1">Answer the card in Waiting.</span>
       <Button variant="outline" size="sm" @click="ui.trayOpen = true">Open Waiting</Button>
     </div>
@@ -421,9 +356,9 @@ const { stale, updatedAt, refresh } = useLiveData(load, { events: ["task"], filt
       <StateBlock
         v-else-if="state === 'error'"
         state="error"
-        :text="errorText"
+        :text="error"
         action="Retry"
-        @action="load"
+        @action="refresh"
       />
       <StateBlock
         v-else-if="rows.length === 0"
@@ -443,7 +378,7 @@ const { stale, updatedAt, refresh } = useLiveData(load, { events: ["task"], filt
         <DataTable
           v-else
           :columns="columns"
-          :rows="shownRows as unknown as Record<string, unknown>[]"
+          :rows="shownRows"
           row-key="name"
           page-key="skills-installed"
           page-label="Installed skills"
@@ -455,47 +390,47 @@ const { stale, updatedAt, refresh } = useLiveData(load, { events: ["task"], filt
             <div class="min-w-0">
               <router-link
                 class="font-medium underline-offset-4 hover:underline"
-                :to="{ name: 'skill', params: { name: s(row).name } }"
-                >/{{ s(row).name }}</router-link
+                :to="{ name: 'skill', params: { name: row.name } }"
+                >/{{ row.name }}</router-link
               >
               <div
                 class="line-clamp-2 whitespace-normal text-xs text-muted-foreground"
-                :title="s(row).description"
+                :title="row.description"
               >
-                {{ s(row).description }}
+                {{ row.description }}
               </div>
             </div>
           </template>
           <template #cell-trust="{ row }">
             <Badge
               variant="outline"
-              :class="TONE[trustTone(s(row).trust)]"
-              :data-tone="trustTone(s(row).trust)"
-              >{{ trustLabel(s(row).trust) }}</Badge
+              :class="TONE[trustTone(row.trust)]"
+              :data-tone="trustTone(row.trust)"
+              >{{ trustLabel(row.trust) }}</Badge
             >
           </template>
           <template #cell-source="{ row }"
-            ><span class="font-mono text-xs">{{ s(row).source || "—" }}</span></template
+            ><span class="font-mono text-xs">{{ row.source || "—" }}</span></template
           >
           <template #cell-env="{ row }">{{
-            s(row).required_env.length ? s(row).required_env.join(", ") : "—"
+            row.required_env.length ? row.required_env.join(", ") : "—"
           }}</template>
           <template #cell-last_read="{ row }"
-            ><span :title="s(row).last_read ? fullTime(s(row).last_read) : undefined">{{
-              s(row).last_read ? shortTime(s(row).last_read) : "—"
+            ><span :title="row.last_read ? fullTime(row.last_read) : undefined">{{
+              row.last_read ? shortTime(row.last_read) : "—"
             }}</span></template
           >
           <template #cell-status="{ row }">
             <Badge
-              v-if="running && running.name === s(row).name"
+              v-if="busy && busy.name === row.name"
               variant="outline"
               :class="TONE.info"
               data-tone="info"
               >Running…</Badge
             >
-            <template v-if="chips(s(row)).length">
+            <template v-if="chips(row).length">
               <Badge
-                v-for="ch in chips(s(row))"
+                v-for="ch in chips(row)"
                 :key="ch.text"
                 variant="outline"
                 :class="TONE[ch.tone]"
@@ -503,37 +438,35 @@ const { stale, updatedAt, refresh } = useLiveData(load, { events: ["task"], filt
                 >{{ ch.text }}</Badge
               >
             </template>
-            <span
-              v-else-if="!(running && running.name === s(row).name)"
-              class="text-muted-foreground"
+            <span v-else-if="!(busy && busy.name === row.name)" class="text-muted-foreground"
               >—</span
             >
           </template>
           <template #cell-actions="{ row }">
             <Button
-              v-if="canUpdate(s(row))"
+              v-if="canUpdate(row)"
               variant="outline"
               size="sm"
-              :disabled="busy"
-              @click.stop="skillAction(s(row).name, 'update')"
+              :disabled="busy !== null"
+              @click.stop="start(row.name, 'update')"
             >
               Update
             </Button>
             <Button
-              v-if="s(row).actions.includes('reset')"
+              v-if="row.actions.includes('reset')"
               variant="outline"
               size="sm"
-              :disabled="busy"
-              @click.stop="skillAction(s(row).name, 'reset')"
+              :disabled="busy !== null"
+              @click.stop="start(row.name, 'reset')"
             >
               Reset
             </Button>
             <Button
-              v-if="s(row).actions.includes('uninstall')"
+              v-if="row.actions.includes('uninstall')"
               variant="destructive"
               size="sm"
-              :disabled="busy"
-              @click.stop="skillAction(s(row).name, 'uninstall')"
+              :disabled="busy !== null"
+              @click.stop="start(row.name, 'uninstall')"
             >
               Uninstall
             </Button>
@@ -546,7 +479,7 @@ const { stale, updatedAt, refresh } = useLiveData(load, { events: ["task"], filt
         <DataTable
           v-else
           :columns="archivedColumns"
-          :rows="archived as unknown as Record<string, unknown>[]"
+          :rows="archived"
           row-key="name"
           page-key="skills-archived"
           page-label="Archived skills"
@@ -554,22 +487,22 @@ const { stale, updatedAt, refresh } = useLiveData(load, { events: ["task"], filt
           @update:page="(p: number) => (archivedPage = p)"
         >
           <template #cell-name="{ row }"
-            ><b>/{{ ar(row).name }}</b></template
+            ><b>/{{ row.name }}</b></template
           >
           <template #cell-rel_dir="{ row }"
-            ><span class="font-mono text-xs">{{ ar(row).rel_dir }}</span></template
+            ><span class="font-mono text-xs">{{ row.rel_dir }}</span></template
           >
           <template #cell-archived_at="{ row }"
-            ><span :title="fullTime(ar(row).archived_at)">{{
-              shortTime(ar(row).archived_at)
+            ><span :title="fullTime(row.archived_at)">{{
+              shortTime(row.archived_at)
             }}</span></template
           >
           <template #cell-actions="{ row }">
             <Button
               variant="outline"
               size="sm"
-              :disabled="busy"
-              @click.stop="start(ar(row).name, 'restore')"
+              :disabled="busy !== null"
+              @click.stop="start(row.name, 'restore')"
             >
               Restore
             </Button>
@@ -579,13 +512,13 @@ const { stale, updatedAt, refresh } = useLiveData(load, { events: ["task"], filt
     </template>
 
     <template v-else>
-      <StateBlock v-if="catalogState === 'idle' || catalogState === 'loading'" state="loading" />
+      <StateBlock v-if="catalogState === 'loading' || catalogRetrying" state="loading" />
       <StateBlock
         v-else-if="catalogState === 'error'"
         state="error"
         :text="catalogError"
         action="Retry"
-        @action="loadCatalog"
+        @action="retryCatalog"
       />
       <template v-else>
         <Input
@@ -611,7 +544,7 @@ const { stale, updatedAt, refresh } = useLiveData(load, { events: ["task"], filt
         <DataTable
           v-else
           :columns="catalogColumns"
-          :rows="filtered as unknown as Record<string, unknown>[]"
+          :rows="filtered"
           row-key="name"
           page-key="skills-catalog"
           page-label="Catalog"
@@ -621,40 +554,38 @@ const { stale, updatedAt, refresh } = useLiveData(load, { events: ["task"], filt
           <template #cell-name="{ row }">
             <!-- One box: a phone card puts the children of a cell in one row. -->
             <div class="min-w-0">
-              <b>/{{ c(row).name }}</b>
+              <b>/{{ row.name }}</b>
               <div
                 class="line-clamp-2 whitespace-normal text-xs text-muted-foreground"
-                :title="c(row).description"
+                :title="row.description"
               >
-                {{ c(row).description }}
+                {{ row.description }}
               </div>
             </div>
           </template>
           <template #cell-url="{ row }"
-            ><span class="font-mono text-xs">{{ c(row).url }}</span></template
+            ><span class="font-mono text-xs">{{ row.url }}</span></template
           >
           <template #cell-checks="{ row }">
             <Badge
-              v-if="c(row).verdict"
+              v-if="row.verdict"
               variant="outline"
-              :class="TONE[verdictTone(c(row).verdict)]"
-              :data-tone="verdictTone(c(row).verdict)"
-              >{{ c(row).verdict }}</Badge
+              :class="TONE[verdictTone(row.verdict)]"
+              :data-tone="verdictTone(row.verdict)"
+              >{{ row.verdict }}</Badge
             >
             <Badge
-              v-if="c(row).source_trust"
+              v-if="row.source_trust"
               variant="outline"
-              :class="TONE[trustTone(c(row).source_trust)]"
-              :data-tone="trustTone(c(row).source_trust)"
-              >{{ trustLabel(c(row).source_trust) }}</Badge
+              :class="TONE[trustTone(row.source_trust)]"
+              :data-tone="trustTone(row.source_trust)"
+              >{{ trustLabel(row.source_trust) }}</Badge
             >
-            <span v-if="!c(row).verdict && !c(row).source_trust" class="text-muted-foreground"
-              >—</span
-            >
+            <span v-if="!row.verdict && !row.source_trust" class="text-muted-foreground">—</span>
           </template>
           <template #cell-actions="{ row }">
-            <Badge v-if="c(row).installed" variant="secondary">installed</Badge>
-            <Button v-else size="sm" :disabled="busy" @click.stop="install(c(row))">
+            <Badge v-if="row.installed" variant="secondary">installed</Badge>
+            <Button v-else size="sm" :disabled="busy !== null" @click.stop="install(row)">
               Install
             </Button>
           </template>

@@ -1,4 +1,4 @@
-<script setup lang="ts">
+<script setup lang="ts" generic="T extends object">
 import { useElementSize } from "@vueuse/core"
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import TablePager from "@/components/TablePager.vue"
@@ -12,35 +12,42 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import type { PageSize } from "@/lib/pager"
-import { DEFAULT_SIZE, clampPage, readSize, writeSize } from "@/lib/pager"
+import { clampPage, readSize, writeSize } from "@/lib/pager"
 import type { Column } from "@/lib/table"
-import { columnType, tableMinRem } from "@/lib/table"
+import { cellSlot, columnType, tableMinRem } from "@/lib/table"
 import { cn } from "@/lib/utils"
 
 const props = withDefaults(
   defineProps<{
     columns: Column[]
-    rows: Record<string, unknown>[]
-    rowKey: string
+    rows: T[]
+    rowKey: keyof T & string
     cardsBelow?: number
-    pageKey?: string
-    pageLabel?: string
+    pageKey: string
+    pageLabel: string
     total?: number
     page?: number
     size?: PageSize
     loading?: boolean
   }>(),
-  { cardsBelow: 600, pageLabel: "Rows" },
+  { cardsBelow: 600 },
 )
 const emit = defineEmits<{
-  "row-click": [row: Record<string, unknown>]
+  "row-click": [row: T]
   "update:page": [page: number]
   "update:size": [size: PageSize]
 }>()
+defineSlots<
+  {
+    footer(): unknown
+  } & {
+    [K in `cell-${string}`]?: (props: { row: T; value: unknown }) => unknown
+  }
+>()
 
 const server = computed(() => props.total !== undefined)
 const ownPage = ref(1)
-const ownSize = ref<PageSize>(props.pageKey ? readSize(props.pageKey) : DEFAULT_SIZE)
+const ownSize = ref<PageSize>(readSize(props.pageKey))
 const curPage = computed(() => props.page ?? ownPage.value)
 const curSize = computed(() => props.size ?? ownSize.value)
 const count = computed(() => props.total ?? props.rows.length)
@@ -77,7 +84,7 @@ function onPage(p: number): void {
 function onSize(n: PageSize): void {
   if (props.size === undefined) {
     ownSize.value = n
-    if (props.pageKey) writeSize(props.pageKey, n)
+    writeSize(props.pageKey, n)
   }
   emit("update:size", n)
   movePage(1)
@@ -158,6 +165,12 @@ const cols = computed(() =>
     }),
 )
 
+// Returns the value of a cell. This is the only cast of the file: a column key is not always a
+// field of the row.
+function cell(row: T, key: string): unknown {
+  return (row as Record<string, unknown>)[key]
+}
+
 // Returns the text of a cell with no slot. Only a string or a number is a readable value.
 function plain(v: unknown): string {
   return typeof v === "string" || typeof v === "number" ? String(v) : ""
@@ -197,7 +210,7 @@ function plain(v: unknown): string {
         </TableRow>
         <TableRow
           v-for="row in shown"
-          :key="String(row[rowKey])"
+          :key="String(row[props.rowKey])"
           :class="cn(cards && 'flex flex-col gap-1 rounded-lg border! p-3')"
           @click="emit('row-click', row)"
         >
@@ -208,8 +221,8 @@ function plain(v: unknown): string {
             :data-first="c.first ? '' : undefined"
             :data-act-col="c.act ? '' : undefined"
             :title="
-              !$slots['cell-' + c.key] && c.type === 'text'
-                ? plain(row[c.key]) || undefined
+              !$slots[cellSlot(c.key)] && c.type === 'text'
+                ? plain(cell(row, c.key)) || undefined
                 : undefined
             "
             :class="
@@ -228,20 +241,20 @@ function plain(v: unknown): string {
           >
             <div v-if="c.act" class="inline-flex items-center justify-end gap-2">
               <slot
-                v-if="$slots['cell-' + c.key]"
-                :name="`cell-${c.key}`"
+                v-if="$slots[cellSlot(c.key)]"
+                :name="cellSlot(c.key)"
                 :row="row"
-                :value="row[c.key]"
+                :value="cell(row, c.key)"
               />
-              <template v-else>{{ plain(row[c.key]) }}</template>
+              <template v-else>{{ plain(cell(row, c.key)) }}</template>
             </div>
             <slot
-              v-else-if="$slots['cell-' + c.key]"
-              :name="`cell-${c.key}`"
+              v-else-if="$slots[cellSlot(c.key)]"
+              :name="cellSlot(c.key)"
               :row="row"
-              :value="row[c.key]"
+              :value="cell(row, c.key)"
             />
-            <template v-else>{{ plain(row[c.key]) }}</template>
+            <template v-else>{{ plain(cell(row, c.key)) }}</template>
           </TableCell>
         </TableRow>
       </TableBody>

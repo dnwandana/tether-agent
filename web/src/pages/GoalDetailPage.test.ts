@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { describe, it, expect, vi, beforeEach } from "vitest"
 import { render, screen, within, cleanup } from "@testing-library/vue"
 import userEvent from "@testing-library/user-event"
@@ -18,7 +20,7 @@ vi.mock("../stores/ui", async (importOriginal) => ({
 import { ApiError } from "../api/client"
 import { emitEvents } from "../lib/bus"
 import { api, runCommand } from "../api/client"
-import { confirm } from "../stores/ui"
+import { confirm, toast } from "../stores/ui"
 import { session } from "../stores/session"
 import { fullTime, shortTime } from "../lib/time"
 import GoalDetailPage from "./GoalDetailPage.vue"
@@ -373,4 +375,60 @@ describe("GoalDetailPage", () => {
     const remove = within(row).getByRole("button", { name: "Remove" })
     expect(remove.closest("td")!.classList.contains("text-right")).toBe(true)
   })
+
+  it("shows the error state on the first failure, and Retry loads again", async () => {
+    const user = setup()
+    vi.mocked(api).mockRejectedValueOnce(new Error("HTTP 500"))
+    await mk()
+    expect(screen.getByRole("alert").textContent).toContain("HTTP 500")
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    await flushPromises()
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.getByRole("heading", { level: 1, name: detail.row.goal })).toBeTruthy()
+  })
+
+  it("keeps the data and shows a toast when a reload fails", async () => {
+    await mk()
+    vi.mocked(api).mockRejectedValue(new Error("boom"))
+    emitEvents([{ name: "goal.state", data: { session_id: "s1", status: "paused" } }])
+    await flushPromises()
+    expect(screen.getByRole("heading", { level: 1, name: detail.row.goal })).toBeTruthy()
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(toast).toHaveBeenCalledWith("boom", "error")
+  })
+
+  it("shows the missing block after a passed load when the goal is gone", async () => {
+    await mk()
+    vi.mocked(api).mockRejectedValue(
+      Object.assign(Object.create(ApiError.prototype), {
+        status: 404,
+        serverText: "No goal for this session.",
+        message: "No goal for this session.",
+      }),
+    )
+    emitEvents([{ name: "goal.state", data: { session_id: "s1", status: "paused" } }])
+    await flushPromises()
+    expect(screen.getByRole("button", { name: "Back to Goals" })).toBeTruthy()
+    expect(screen.queryByRole("heading", { level: 1 })).toBeNull()
+  })
+
+  it("resets the load state when the route param changes", async () => {
+    await mk()
+    vi.mocked(api).mockRejectedValue(new Error("HTTP 503"))
+    await router.push("/goals/s2")
+    await flushPromises()
+    expect(screen.getByRole("alert").textContent).toContain("HTTP 503")
+  })
+})
+
+it("casts no table row", () => {
+  const src = readFileSync(join(import.meta.dirname, "GoalDetailPage.vue"), "utf8")
+  expect(src).not.toContain("tailOf")
+  expect(src).not.toContain("as unknown as")
+})
+
+it("uses lib/format for the time", () => {
+  const src = readFileSync(join(import.meta.dirname, "GoalDetailPage.vue"), "utf8")
+  expect(src).not.toMatch(/function when\(/)
+  expect(src).not.toMatch(/shortTime\([^)]*\) \|\| "—"/)
 })

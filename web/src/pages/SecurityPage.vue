@@ -17,7 +17,6 @@ import LiveHeader from "../components/LiveHeader.vue"
 import ResultNote from "../components/ResultNote.vue"
 import StateBlock from "../components/StateBlock.vue"
 import Tabs from "../components/Tabs.vue"
-import { friendlyError } from "../lib/errors"
 import { MODES } from "../lib/glyphs"
 import type { Column } from "../lib/table"
 import { fullTime, shortTime } from "../lib/time"
@@ -38,21 +37,13 @@ const tab = computed<Tab>(() => {
 })
 
 const view = ref<SecurityView | null>(null)
-const state = ref<"loading" | "error" | "ready">("loading")
-const cause = ref("")
 
 async function load(): Promise<void> {
-  try {
-    view.value = await api<SecurityView>("GET", "/api/security")
-    state.value = "ready"
-  } catch (e) {
-    cause.value = friendlyError(e)
-    state.value = "error"
-  }
+  view.value = await api<SecurityView>("GET", "/api/security")
 }
 
 const { run } = useCommand()
-const { stale, updatedAt, refresh } = useLiveData(load, {
+const { stale, updatedAt, refresh, state, error } = useLiveData(load, {
   events: ["card.done"],
   filter: (_n, d) => ["secret", "approval"].includes((d as { kind?: string }).kind ?? ""),
 })
@@ -151,7 +142,7 @@ const tabModel = computed({
       <div :aria-busy="stale || undefined">
         <DevicesTable v-if="tab === 'devices'" />
         <StateBlock v-else-if="state === 'loading'" state="loading" />
-        <StateBlock v-else-if="state === 'error'" state="error" :text="cause" @action="refresh" />
+        <StateBlock v-else-if="state === 'error'" state="error" :text="error" @action="refresh" />
         <template v-else-if="view">
           <!-- Modes -->
           <div v-if="tab === 'modes'" class="flex flex-col gap-4">

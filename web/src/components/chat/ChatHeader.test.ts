@@ -94,6 +94,12 @@ describe("ChatHeader", () => {
     expect(runCommand).toHaveBeenCalledWith("/compact")
   })
 
+  it("pins the context text rule", async () => {
+    session.context = { tokens: 61400, window: 200000, threshold: 0.8 }
+    await mk()
+    expect(screen.getByRole("button", { name: /~61\.4k \/ 200k/ })).toBeTruthy()
+  })
+
   it("opens the model picker from the /model reply", async () => {
     vi.mocked(runCommand).mockResolvedValueOnce(
       reply("Pick a provider.", [

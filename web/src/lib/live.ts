@@ -2,18 +2,33 @@ import { onBeforeUnmount, onMounted, ref, type Ref } from "vue"
 import { api, ApiError } from "../api/client"
 import type { TaskView } from "../api/types.gen"
 import { restorePendingScroll } from "../router"
+import { toast } from "../stores/ui"
 import { onEvent, onReconnected } from "./bus"
+import { friendlyError } from "./errors"
 
 // A reconnect does not load when a reconnect or a focus load started less than this long ago.
 const JOIN_MS = 10_000
 // A focus does not load when any load started less than this long ago.
 const FOCUS_MS = 10_000
 
+type LoadState = "loading" | "ready" | "error"
+
 export function useLiveData(
   load: () => Promise<void>,
   opts?: { events?: string[]; filter?: (name: string, data: unknown) => boolean; focus?: boolean },
-): { stale: Ref<boolean>; updatedAt: Ref<Date | null>; refresh: () => Promise<void> } {
+): {
+  stale: Ref<boolean>
+  updatedAt: Ref<Date | null>
+  refresh: () => Promise<void>
+  state: Ref<LoadState>
+  error: Ref<string>
+  reset: () => void
+} {
   const stale = ref(false)
+  const state = ref<LoadState>("loading")
+  const error = ref("")
+  // True after a load passed since the last reset.
+  let passed = false
   const updatedAt = ref<Date | null>(null)
   let running: Promise<void> | null = null
   let again = false
@@ -21,6 +36,8 @@ export function useLiveData(
   const life = { gone: false }
   let lastStart = -Infinity
   let lastJoinStart = -Infinity
+  // Counts the resets. A load that started before a reset is for the old key of the page.
+  let epoch = 0
 
   // One load runs at a time. Triggers during a load set one follow-up flag.
   async function drain(): Promise<void> {
@@ -28,11 +45,30 @@ export function useLiveData(
       again = false
       lastStart = Date.now()
       stale.value = true
+      const my = epoch
+      let failed: { e: unknown } | null = null
       try {
         await load()
+      } catch (e) {
+        failed = { e }
+      }
+      // A reset during the load, with a newer load queued, drops the result: no state, no
+      // error, and no toast. With no newer load queued, the load is the first one for the new key.
+      if (my !== epoch && again) {
+        stale.value = false
+        continue
+      }
+      if (!failed) {
         updatedAt.value = new Date()
-      } catch {
-        // The page shows its own error. The queue goes on.
+        passed = true
+        state.value = "ready"
+        error.value = ""
+      } else if (passed) {
+        // The first failure shows the error state. A later failure shows a toast. The queue goes on.
+        toast(friendlyError(failed.e), "error")
+      } else {
+        state.value = "error"
+        error.value = friendlyError(failed.e)
       }
       stale.value = false
       if (!firstDone) {
@@ -89,7 +125,39 @@ export function useLiveData(
     offs.forEach((f) => f())
   })
 
-  return { stale, updatedAt, refresh }
+  // Shows the loading state again and forgets the passed load. A page calls it when its key
+  // changes, and then calls refresh. The result of a running load for the old key is dropped.
+  function reset(): void {
+    epoch++
+    state.value = "loading"
+    error.value = ""
+    passed = false
+  }
+
+  return { stale, updatedAt, refresh, state, error, reset }
+}
+
+// Loads one source of a page and keeps its state.
+export function useLoad<T>(fn: () => Promise<T>): {
+  state: Ref<LoadState>
+  error: Ref<string>
+  data: Ref<T | undefined>
+  run: () => Promise<void>
+} {
+  const state = ref<LoadState>("loading")
+  const error = ref("")
+  const data = ref<T>() as Ref<T | undefined>
+  async function run(): Promise<void> {
+    try {
+      data.value = await fn()
+      state.value = "ready"
+      error.value = ""
+    } catch (e) {
+      state.value = "error"
+      error.value = friendlyError(e)
+    }
+  }
+  return { state, error, data, run }
 }
 
 const LOST_TEXT = "The gateway restarted. The result of the task is lost."

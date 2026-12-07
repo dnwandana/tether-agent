@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue"
-import { useRoute, useRouter, type LocationQuery } from "vue-router"
+import { useRoute, useRouter } from "vue-router"
 import { api } from "../api/client"
-import type { SearchHitView, SessionPage, SessionRow } from "../api/types.gen"
+import type { SessionPage, SessionRow } from "../api/types.gen"
 import { ChevronDownIcon, ChevronRightIcon, CornerDownRightIcon } from "@lucide/vue"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -18,23 +18,26 @@ import type { Column } from "../lib/table"
 import LiveHeader from "../components/LiveHeader.vue"
 import RowMenu from "../components/RowMenu.vue"
 import StateBlock from "../components/StateBlock.vue"
-import { friendlyError } from "../lib/errors"
+import { useListRouteQuery } from "../lib/routequery"
+import { markParts, useSessionSearch } from "../lib/sessionsearch"
 import { useCommand } from "../lib/command"
 import { useLiveData } from "../lib/live"
-import { fullTime, shortTime } from "../lib/time"
+import { timeOrDash, usd } from "../lib/format"
+import { fullTime } from "../lib/time"
 import { session } from "../stores/session"
 import { clampPage, parsePage, readSize, writeSize, type PageSize } from "../lib/pager"
 import { rememberListQuery, toast, type ToastKind } from "../stores/ui"
 
-type TableRow = SessionRow & { child?: boolean; actions?: string; toggle?: boolean; count?: number }
+// A session row of the table. The child flag marks a row under a parent.
+type SessionTableRow = SessionRow & { child?: boolean; actions?: string; toggle?: false }
+// The row that shows or hides the child rows of one parent.
+type ToggleRow = { id: string; parent_id: string; toggle: true; count: number }
+type TableRow = SessionTableRow | ToggleRow
 
 const router = useRouter()
 const route = useRoute()
-const state = ref<"loading" | "ready" | "error">("loading")
-const errorText = ref("")
 const rows = ref<SessionRow[]>([])
 const total = ref(0)
-const hits = ref<SearchHitView[]>([])
 const q0 = route.query
 const str = (v: unknown): string => (typeof v === "string" ? v : "")
 const search = ref(str(q0.q))
@@ -53,8 +56,6 @@ function firstPage(): number {
   return Number.isInteger(off) && off >= 0 ? Math.floor(off / size.value) + 1 : 1
 }
 const pageNo = ref(firstPage())
-const hitsMore = ref(false)
-const searchError = ref("")
 const activeTotal = ref(0)
 const archivedTotal = ref(0)
 const renaming = ref("")
@@ -84,10 +85,6 @@ const columns = computed<Column[]>(() => {
   ]
   return kind.value === "chat" ? all.filter((c) => c.key !== "kind") : all
 })
-
-function usd(n: number): string {
-  return "$" + n.toFixed(4)
-}
 
 // Builds the list query with the six keys in a fixed order.
 function listPath(f: {
@@ -120,63 +117,28 @@ function routeQuery(): Record<string, string> {
   return out
 }
 
-// Returns true when the two queries hold the same keys and values.
-function sameQuery(a: Record<string, string>, b: LocationQuery): boolean {
-  const ak = Object.keys(a)
-  const bk = Object.keys(b)
-  return ak.length === bk.length && ak.every((k) => a[k] === b[k])
-}
-
-// Writes the route query only on this route and only when it changes. A write during a
-// navigation to another route cancels that navigation. It also keeps the query for the
-// back link of the transcript.
-function syncRoute(): void {
-  if (route.name !== "sessions") return
-  const q = routeQuery()
-  rememberListQuery("sessions", q)
-  if (sameQuery(q, route.query)) return
-  void router.replace({ query: q })
-}
+const {
+  hits,
+  more: hitsMore,
+  error: searchError,
+  ticket,
+  search: runSearch,
+  loadMore: loadMoreHits,
+  clear: clearHits,
+} = useSessionSearch({ search, source, kind, archived })
+const { sync: syncRoute } = useListRouteQuery("sessions", routeQuery)
 syncRoute()
-
-// Builds the search query with the six keys in a fixed order.
-function searchPath(off: number): string {
-  const q = new URLSearchParams({
-    q: search.value.trim(),
-    limit: "20",
-    offset: String(off),
-    source: source.value,
-    kind: kind.value,
-    archived: archived.value ? "1" : "0",
-  })
-  return "/api/search?" + q.toString()
-}
-
-// Counts the loads. A reply that is older than the newest request is dropped.
-let seq = 0
 
 const searching = computed(() => fullText.value && search.value.trim() !== "")
 
 async function load(): Promise<void> {
-  const my = ++seq
+  const current = ticket()
   const text = search.value.trim()
   if (fullText.value && text !== "") {
-    try {
-      const res = (await api<SearchHitView[]>("GET", searchPath(0))) ?? []
-      if (my !== seq) return
-      hits.value = res
-      hitsMore.value = res.length === 20
-      searchError.value = ""
-    } catch (e) {
-      if (my !== seq) return
-      searchError.value = "Search failed: " + friendlyError(e)
-    }
-    if (state.value === "loading") state.value = "ready"
+    await runSearch()
     return
   }
-  hits.value = []
-  hitsMore.value = false
-  searchError.value = ""
+  clearHits()
   loading.value = true
   try {
     const res = await api<SessionPage>(
@@ -190,7 +152,7 @@ async function load(): Promise<void> {
         limit: size.value,
       }),
     )
-    if (my !== seq) return
+    if (!current()) return
     // A Remove or a live reload can shrink the list. A page beyond the end loads the last page.
     const fixed = clampPage(pageNo.value, res.total, size.value)
     if (res.total > 0 && fixed !== pageNo.value) {
@@ -203,82 +165,17 @@ async function load(): Promise<void> {
       pageNo.value = 1
       syncRoute()
     }
-    // The other state needs only its total. A failure keeps the old count.
-    let otherTotal: number | null = null
-    try {
-      const other = await api<SessionPage>(
-        "GET",
-        listPath({
-          source: source.value,
-          kind: kind.value,
-          search: fullText.value ? "" : text,
-          archived: !archived.value,
-          offset: 0,
-          limit: 1,
-        }),
-      )
-      otherTotal = other.total
-    } catch {
-      otherTotal = null
-    }
-    if (my !== seq) return
     rows.value = res.rows ?? []
     total.value = res.total
-    if (archived.value) {
-      archivedTotal.value = res.total
-      if (otherTotal !== null) activeTotal.value = otherTotal
-    } else {
-      activeTotal.value = res.total
-      if (otherTotal !== null) archivedTotal.value = otherTotal
-    }
-    loading.value = false
-    state.value = "ready"
-  } catch (e) {
-    if (my !== seq) return
-    loading.value = false
-    errorText.value = friendlyError(e)
-    state.value = "error"
+    activeTotal.value = res.active_total
+    archivedTotal.value = res.archived_total
+  } finally {
+    if (current()) loading.value = false
   }
-}
-
-async function loadMoreHits(): Promise<void> {
-  const my = ++seq
-  try {
-    const res = (await api<SearchHitView[]>("GET", searchPath(hits.value.length))) ?? []
-    if (my !== seq) return
-    hits.value = [...hits.value, ...res]
-    hitsMore.value = res.length === 20
-    searchError.value = ""
-  } catch (e) {
-    if (my !== seq) return
-    searchError.value = "Search failed: " + friendlyError(e)
-  }
-}
-
-// Splits a search snippet into text parts. A part between "[" and "]" is a match.
-function markParts(s: string): { text: string; mark: boolean }[] {
-  const out: { text: string; mark: boolean }[] = []
-  let cur = ""
-  let open = false
-  const flush = (): void => {
-    if (cur !== "") out.push({ text: cur, mark: open })
-    cur = ""
-  }
-  for (const ch of s) {
-    if (ch === "[" && !open) {
-      flush()
-      open = true
-    } else if (ch === "]" && open) {
-      flush()
-      open = false
-    } else cur += ch
-  }
-  flush()
-  return out
 }
 
 const { run } = useCommand()
-const { stale, updatedAt, refresh } = useLiveData(load)
+const { stale, updatedAt, refresh, state, error, reset } = useLiveData(load)
 
 // Runs one command, then loads the page again.
 async function command(text: string): Promise<ToastKind> {
@@ -319,7 +216,7 @@ async function download(path: string, name: string): Promise<void> {
 const tableRows = computed<TableRow[]>(() => {
   const out: TableRow[] = []
   for (const r of rows.value) {
-    out.push(r)
+    out.push({ ...r, toggle: false })
     const kids = r.children ?? []
     if (kids.length === 0) continue
     out.push({
@@ -327,9 +224,9 @@ const tableRows = computed<TableRow[]>(() => {
       parent_id: r.id,
       toggle: true,
       count: kids.length,
-    } as unknown as TableRow)
+    })
     if (openKids.value.has(r.id))
-      for (const c of kids) out.push({ ...c, read_only: true, child: true })
+      for (const c of kids) out.push({ ...c, read_only: true, child: true, toggle: false })
   }
   return out
 })
@@ -346,7 +243,7 @@ function toggleKids(parent: string): void {
 
 // Returns the chip and the name of a child row. A child whose title equals its kind
 // shows its name once.
-function childLabel(r: TableRow): { chip: string; text: string } {
+function childLabel(r: SessionTableRow): { chip: string; text: string } {
   if (r.title === r.kind)
     return { chip: "", text: r.kind === "review" ? "Background review" : r.title }
   return { chip: r.kind, text: r.title || "New session" }
@@ -432,7 +329,8 @@ watch(search, () => {
   timer = setTimeout(() => {
     pageNo.value = 1
     syncRoute()
-    void load()
+    reset()
+    void refresh()
   }, 250)
 })
 watch(source, (s) => {
@@ -441,7 +339,8 @@ watch(source, (s) => {
 watch([fullText, source, kind, archived], () => {
   pageNo.value = 1
   syncRoute()
-  void load()
+  reset()
+  void refresh()
 })
 
 // A tap on the pressed item sends an empty value. It changes nothing.
@@ -461,14 +360,16 @@ function clearFilters(): void {
   archived.value = false
   pageNo.value = 1
   syncRoute()
-  void load()
+  ticket()
+  void refresh()
 }
 
 function setPage(p: number): void {
   if (p === pageNo.value) return
   pageNo.value = p
   syncRoute()
-  void load()
+  ticket()
+  void refresh()
 }
 
 function setSize(n: PageSize): void {
@@ -476,7 +377,8 @@ function setSize(n: PageSize): void {
   size.value = n
   pageNo.value = 1
   syncRoute()
-  void load()
+  ticket()
+  void refresh()
 }
 
 // A NavRail link to /sessions from ?page=3 shows page 1.
@@ -488,7 +390,8 @@ watch(
     if (p === pageNo.value) return
     pageNo.value = p
     rememberListQuery("sessions", routeQuery())
-    void load()
+    ticket()
+    void refresh()
   },
 )
 
@@ -543,7 +446,7 @@ onBeforeUnmount(() => clearTimeout(timer))
     <StateBlock
       v-else-if="state === 'error'"
       state="error"
-      :text="errorText"
+      :text="error"
       action="Retry"
       @action="refresh"
     />
@@ -581,7 +484,7 @@ onBeforeUnmount(() => clearTimeout(timer))
               <span
                 class="text-xs whitespace-nowrap text-muted-foreground"
                 :title="fullTime(h.date)"
-                >{{ shortTime(h.date) || "—" }}</span
+                >{{ timeOrDash(h.date) }}</span
               >
             </RouterLink>
           </CardContent>
@@ -603,7 +506,7 @@ onBeforeUnmount(() => clearTimeout(timer))
           <div :aria-busy="stale || undefined">
             <DataTable
               :columns="columns"
-              :rows="tableRows as unknown as Record<string, unknown>[]"
+              :rows="tableRows"
               row-key="id"
               page-key="sessions"
               page-label="Sessions"
@@ -616,36 +519,29 @@ onBeforeUnmount(() => clearTimeout(timer))
             >
               <template #cell-title="{ row }">
                 <Button
-                  v-if="(row as unknown as TableRow).toggle"
+                  v-if="row.toggle"
                   variant="link"
                   size="sm"
                   type="button"
-                  :aria-expanded="openKids.has((row as unknown as TableRow).parent_id)"
-                  @click="toggleKids((row as unknown as TableRow).parent_id)"
+                  :aria-expanded="openKids.has(row.parent_id)"
+                  @click="toggleKids(row.parent_id)"
                 >
-                  <ChevronDownIcon v-if="openKids.has((row as unknown as TableRow).parent_id)" />
+                  <ChevronDownIcon v-if="openKids.has(row.parent_id)" />
                   <ChevronRightIcon v-else />
-                  {{ (row as unknown as TableRow).count }}
-                  {{
-                    (row as unknown as TableRow).count === 1 ? "child session" : "child sessions"
-                  }}
+                  {{ row.count }}
+                  {{ row.count === 1 ? "child session" : "child sessions" }}
                 </Button>
-                <span
-                  v-else-if="(row as unknown as TableRow).child"
-                  class="flex min-w-0 items-center gap-1.5 pl-4"
-                >
+                <span v-else-if="row.child" class="flex min-w-0 items-center gap-1.5 pl-4">
                   <CornerDownRightIcon class="size-4 shrink-0 text-muted-foreground" />
-                  <Badge v-if="childLabel(row as unknown as TableRow).chip" variant="secondary">{{
-                    childLabel(row as unknown as TableRow).chip
+                  <Badge v-if="childLabel(row).chip" variant="secondary">{{
+                    childLabel(row).chip
                   }}</Badge>
-                  <span
-                    class="min-w-0 truncate"
-                    :title="childLabel(row as unknown as TableRow).text"
-                    >{{ childLabel(row as unknown as TableRow).text }}</span
-                  >
+                  <span class="min-w-0 truncate" :title="childLabel(row).text">{{
+                    childLabel(row).text
+                  }}</span>
                 </span>
                 <span
-                  v-else-if="renaming === (row as unknown as TableRow).id"
+                  v-else-if="renaming === row.id"
                   class="flex min-w-0 flex-wrap items-center gap-2"
                 >
                   <Input
@@ -654,16 +550,11 @@ onBeforeUnmount(() => clearTimeout(timer))
                     autofocus
                     class="min-w-0 flex-1 basis-40"
                     aria-label="New title"
-                    @keydown.enter.prevent="finishRename((row as unknown as TableRow).id)"
+                    @keydown.enter.prevent="finishRename(row.id)"
                     @keydown.esc.prevent="cancelRename"
                     @blur="onRenameBlur"
                   />
-                  <Button
-                    size="sm"
-                    type="button"
-                    @mousedown.prevent
-                    @click="finishRename((row as unknown as TableRow).id)"
-                  >
+                  <Button size="sm" type="button" @mousedown.prevent @click="finishRename(row.id)">
                     Save
                   </Button>
                   <Button
@@ -681,50 +572,42 @@ onBeforeUnmount(() => clearTimeout(timer))
                     :class="
                       cn(
                         'block min-w-0 truncate font-semibold',
-                        !(row as unknown as TableRow).title && 'text-muted-foreground',
+                        !row.title && 'text-muted-foreground',
                       )
                     "
-                    :to="{ name: 'transcript', params: { id: (row as unknown as TableRow).id } }"
-                    :title="(row as unknown as TableRow).title"
-                    >{{ (row as unknown as TableRow).title || "New session" }}</RouterLink
+                    :to="{ name: 'transcript', params: { id: row.id } }"
+                    :title="row.title"
+                    >{{ row.title || "New session" }}</RouterLink
                   >
-                  <Badge v-if="(row as unknown as TableRow).id === session.id" class="shrink-0"
-                    >active</Badge
-                  >
+                  <Badge v-if="row.id === session.id" class="shrink-0">active</Badge>
                 </span>
               </template>
               <template #cell-source_label="{ row }"
-                ><template v-if="!(row as unknown as TableRow).toggle"
-                  ><bdi class="block truncate" :title="(row as unknown as TableRow).source_label">{{
-                    (row as unknown as TableRow).source_label
+                ><template v-if="!row.toggle"
+                  ><bdi class="block truncate" :title="row.source_label">{{
+                    row.source_label
                   }}</bdi></template
                 ></template
               >
               <template #cell-started="{ row }"
-                ><template v-if="!(row as unknown as TableRow).toggle"
-                  ><span
-                    class="whitespace-nowrap"
-                    :title="fullTime((row as unknown as TableRow).started)"
-                    >{{ shortTime((row as unknown as TableRow).started) || "—" }}</span
-                  ></template
+                ><template v-if="!row.toggle"
+                  ><span class="whitespace-nowrap" :title="fullTime(row.started)">{{
+                    timeOrDash(row.started)
+                  }}</span></template
                 ></template
               >
               <template #cell-last_active="{ row }"
-                ><template v-if="!(row as unknown as TableRow).toggle"
-                  ><span
-                    class="whitespace-nowrap"
-                    :title="fullTime((row as unknown as TableRow).last_active)"
-                    >{{ shortTime((row as unknown as TableRow).last_active) || "—" }}</span
-                  ></template
+                ><template v-if="!row.toggle"
+                  ><span class="whitespace-nowrap" :title="fullTime(row.last_active)">{{
+                    timeOrDash(row.last_active)
+                  }}</span></template
                 ></template
               >
               <template #cell-cost_usd="{ row }"
-                ><template v-if="!(row as unknown as TableRow).toggle">{{
-                  usd((row as unknown as TableRow).cost_usd)
-                }}</template></template
+                ><template v-if="!row.toggle">{{ usd(row.cost_usd) }}</template></template
               >
               <template #cell-actions="{ row }">
-                <template v-for="r in [row as unknown as TableRow]" :key="r.id">
+                <template v-for="r in [row]" :key="r.id">
                   <template v-if="!r.toggle">
                     <Button
                       v-if="r.child"

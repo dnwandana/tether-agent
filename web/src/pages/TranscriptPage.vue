@@ -14,7 +14,8 @@ import { friendlyError } from "../lib/errors"
 import { useCommand } from "../lib/command"
 import { useLiveData } from "../lib/live"
 import { renderMarkdown } from "../lib/markdown"
-import { fullTime, shortTime } from "../lib/time"
+import { timeOrDash, usd } from "../lib/format"
+import { fullTime } from "../lib/time"
 import { session } from "../stores/session"
 import { listLink, toast } from "../stores/ui"
 import {
@@ -48,8 +49,6 @@ const route = useRoute()
 const router = useRouter()
 const { run } = useCommand()
 const id = computed(() => String(route.params.id))
-const state = ref<"loading" | "ready" | "error">("loading")
-const errorText = ref("")
 const info = ref<SessionRow | null>(null)
 const parentTitle = ref("")
 const messages = ref<MessageView[]>([])
@@ -62,14 +61,6 @@ const newer = ref(false)
 const openTool = ref<ToolView | null>(null)
 // The id of the message to scroll to. It is empty when the route has no search hit.
 const jumpTo = ref("")
-
-function usd(n: number, unpriced: boolean): string {
-  return "$" + n.toFixed(4) + (unpriced ? "+" : "")
-}
-
-function when(s: string): string {
-  return shortTime(s) || "—"
-}
 
 function costOf(m: MessageView): CostView {
   return {
@@ -107,45 +98,28 @@ let gen = 0
 async function load(): Promise<void> {
   const my = ++gen
   jumpTo.value = ""
-  state.value = "loading"
   openTool.value = null
-  try {
-    const base = `/api/sessions/${id.value}`
-    const row = await api<SessionRow>("GET", base)
-    if (my !== gen) return
-    info.value = row
-    parentTitle.value = ""
-    if (row.parent_id) {
-      try {
-        const parent = await api<SessionRow>("GET", `/api/sessions/${row.parent_id}`)
-        if (my !== gen) return
-        parentTitle.value = parent.title
-      } catch {
-        if (my !== gen) return
-        parentTitle.value = ""
-      }
-    }
-    // A tool result merges into the view of its call, so the number of views does not tell if
-    // older messages exist. The page tells it with has_older.
-    const page = await api<MessagePage>(
+  const base = `/api/sessions/${id.value}`
+  // A tool result merges into the view of its call, so the number of views does not tell if
+  // older messages exist. The page tells it with has_older.
+  const [row, page] = await Promise.all([
+    api<SessionRow>("GET", base),
+    api<MessagePage>(
       "GET",
       hitId.value > 0
         ? `${base}/messages?around=${hitId.value}&limit=25`
         : `${base}/messages?limit=50`,
-    )
-    if (my !== gen) return
-    messages.value = page.rows ?? []
-    firstId.value = page.first_id
-    lastId.value = page.last_id
-    more.value = page.has_older
-    newer.value = page.has_newer
-    state.value = "ready"
-    jumpTo.value = hitId.value > 0 ? String(hitId.value) : ""
-  } catch (e) {
-    if (my !== gen) return
-    errorText.value = friendlyError(e)
-    state.value = "error"
-  }
+    ),
+  ])
+  if (my !== gen) return
+  info.value = row
+  parentTitle.value = row.parent_title ?? ""
+  messages.value = page.rows ?? []
+  firstId.value = page.first_id
+  lastId.value = page.last_id
+  more.value = page.has_older
+  newer.value = page.has_newer
+  jumpTo.value = hitId.value > 0 ? String(hitId.value) : ""
 }
 
 // Loads the 50 saved messages before the smallest saved id of the loaded pages. A summary row has
@@ -168,19 +142,24 @@ async function loadOlder(): Promise<void> {
   }
 }
 
-// Loads the 50 saved messages after the largest saved id of the loaded pages.
-async function loadNewer(): Promise<void> {
+// Reads the 50 saved messages after the largest saved id of the loaded pages. It throws on a failure.
+async function fetchNewer(): Promise<void> {
   const my = gen
+  const page = await api<MessagePage>(
+    "GET",
+    `/api/sessions/${id.value}/messages?after=${lastId.value}&limit=50`,
+  )
+  if (my !== gen) return
+  const have = new Set(messages.value.map((m) => m.id))
+  messages.value = [...messages.value, ...(page.rows ?? []).filter((m) => !have.has(m.id))]
+  lastId.value = Math.max(lastId.value, page.last_id)
+  newer.value = page.has_newer
+}
+
+// Loads the newer messages for the button. A failure shows a toast.
+async function loadNewer(): Promise<void> {
   try {
-    const page = await api<MessagePage>(
-      "GET",
-      `/api/sessions/${id.value}/messages?after=${lastId.value}&limit=50`,
-    )
-    if (my !== gen) return
-    const have = new Set(messages.value.map((m) => m.id))
-    messages.value = [...messages.value, ...(page.rows ?? []).filter((m) => !have.has(m.id))]
-    lastId.value = Math.max(lastId.value, page.last_id)
-    newer.value = page.has_newer
+    await fetchNewer()
   } catch (e) {
     toast(friendlyError(e), "error")
   }
@@ -193,18 +172,13 @@ async function live(): Promise<void> {
     return
   }
   const my = gen
-  try {
-    const row = await api<SessionRow>("GET", `/api/sessions/${id.value}`)
-    if (my !== gen) return
-    info.value = row
-  } catch (e) {
-    toast(friendlyError(e), "error")
-    return
-  }
-  await loadNewer()
+  const row = await api<SessionRow>("GET", `/api/sessions/${id.value}`)
+  if (my !== gen) return
+  info.value = row
+  await fetchNewer()
 }
 
-const { stale, updatedAt, refresh } = useLiveData(live)
+const { stale, updatedAt, refresh, state, error, reset } = useLiveData(live)
 
 function jumpLatest(): void {
   void router.push({ name: "transcript", params: { id: id.value } })
@@ -264,7 +238,11 @@ async function resume(): Promise<void> {
 watch(
   () => [route.params.id, route.query.message],
   () => {
-    if (route.name === "transcript") void load()
+    if (route.name !== "transcript") return
+    // A running load of the old session must not write to the page.
+    gen++
+    reset()
+    void refresh()
   },
 )
 </script>
@@ -282,9 +260,9 @@ watch(
       <StateBlock
         v-else-if="state === 'error'"
         state="error"
-        :text="errorText"
+        :text="error"
         action="Retry"
-        @action="load"
+        @action="refresh"
       />
       <template v-else-if="info">
         <div class="flex flex-wrap items-center gap-2">
@@ -322,7 +300,7 @@ watch(
           <Card>
             <CardHeader>
               <CardDescription>Cost</CardDescription>
-              <CardTitle>{{ usd(info.cost_usd, false) }}</CardTitle>
+              <CardTitle>{{ usd(info.cost_usd) }}</CardTitle>
             </CardHeader>
           </Card>
           <Card>
@@ -330,7 +308,7 @@ watch(
               <CardDescription>Started</CardDescription>
               <CardTitle>
                 <span class="whitespace-nowrap" :title="fullTime(info.started)">{{
-                  when(info.started)
+                  timeOrDash(info.started)
                 }}</span>
               </CardTitle>
             </CardHeader>
@@ -426,7 +404,7 @@ watch(
                         class="whitespace-nowrap"
                         :datetime="m.created"
                         :title="fullTime(m.created)"
-                        >{{ when(m.created) }}</time
+                        >{{ timeOrDash(m.created) }}</time
                       >
                       <Badge v-if="m.id === hitId" variant="secondary">Search hit</Badge>
                     </MessageHeader>
@@ -454,7 +432,7 @@ watch(
                         class="whitespace-nowrap"
                         :datetime="m.created"
                         :title="fullTime(m.created)"
-                        >{{ when(m.created) }}</time
+                        >{{ timeOrDash(m.created) }}</time
                       >
                       <Badge v-if="m.id === hitId" variant="secondary">Search hit</Badge>
                     </MessageHeader>

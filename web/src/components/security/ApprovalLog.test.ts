@@ -9,7 +9,13 @@ vi.mock("../../api/client", async (importOriginal) => ({
   api: vi.fn(),
   runCommand: vi.fn(),
 }))
+vi.mock("../../stores/ui", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../stores/ui")>()),
+  toast: vi.fn(),
+}))
 import { api } from "../../api/client"
+import { toast } from "../../stores/ui"
+import { emitEvents } from "../../lib/bus"
 import ApprovalLog from "./ApprovalLog.vue"
 import { fullTime, shortTime } from "../../lib/time"
 
@@ -88,6 +94,7 @@ beforeEach(() => {
     removeEventListener() {},
   })) as any
   vi.mocked(api).mockReset().mockResolvedValue(logPage)
+  vi.mocked(toast).mockClear()
 })
 
 describe("ApprovalLog", () => {
@@ -262,6 +269,20 @@ describe("ApprovalLog", () => {
     )
   })
 
+  it("shows the error state when the filter read fails while an old page loads", async () => {
+    let release!: (v: unknown) => void
+    const { user, r } = await mk()
+    vi.mocked(api).mockImplementationOnce(() => new Promise((res) => (release = res)) as any)
+    await user.click(pager().getByRole("button", { name: "Next Page" }))
+    vi.mocked(api).mockRejectedValueOnce(new Error("boom"))
+    await user.selectOptions(decisionSel(), "blocked")
+    release({ ...logPage, offset: 20, rows: [entry({ preview: "old page" })] })
+    await flushPromises()
+    expect(screen.getByRole("alert").textContent).toContain("boom")
+    expect(toast).not.toHaveBeenCalled()
+    expect(r.container.textContent).not.toContain("old page")
+  })
+
   it("shows the empty text with Show all scopes", async () => {
     vi.mocked(api).mockResolvedValue({ total: 0, offset: 0, limit: 20, rows: [] })
     const { user } = await mk("/security?tab=log&scope=dashboard")
@@ -309,5 +330,40 @@ describe("ApprovalLog", () => {
     await mk()
     const preview = screen.getByText("rm -rf build/")
     expect(preview.closest("td")!.classList.contains("whitespace-normal")).toBe(true)
+  })
+
+  it("shows the error state on the first failure, and Retry loads again", async () => {
+    vi.mocked(api)
+      .mockReset()
+      .mockRejectedValueOnce(new Error("HTTP 500"))
+      .mockResolvedValue(logPage)
+    const { user } = await mk()
+    expect(screen.getByRole("alert").textContent).toContain("HTTP 500")
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    await flushPromises()
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.getByText("1–20 of 412")).toBeTruthy()
+  })
+
+  it("keeps the data and shows a toast when a reload fails", async () => {
+    await mk()
+    vi.mocked(api).mockReset().mockRejectedValue(new Error("boom"))
+    emitEvents([{ name: "card.done", data: { kind: "approval" } }])
+    await flushPromises()
+    expect(toast).toHaveBeenCalledWith("boom", "error")
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.getByText("1–20 of 412")).toBeTruthy()
+  })
+
+  it("reads page 1 on a filter change, and a failure shows the error state", async () => {
+    const { user } = await mk()
+    vi.mocked(api).mockReset().mockRejectedValue(new Error("boom"))
+    await user.selectOptions(decisionSel(), "denied")
+    await flushPromises()
+    expect(api).toHaveBeenLastCalledWith(
+      "GET",
+      base + "scope=&decision=denied&source=&q=&offset=0&limit=20",
+    )
+    expect(screen.getByRole("alert").textContent).toContain("boom")
   })
 })

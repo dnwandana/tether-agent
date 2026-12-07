@@ -16,7 +16,7 @@ vi.mock("../stores/ui", async (importOriginal) => ({
   confirm: vi.fn(),
 }))
 import { api, runCommand } from "../api/client"
-import { confirm, ui } from "../stores/ui"
+import { confirm, toast, ui } from "../stores/ui"
 import { emitEvents } from "../lib/bus"
 import SecurityPage from "./SecurityPage.vue"
 
@@ -451,5 +451,26 @@ describe("SecurityPage", () => {
     expect(screen.getByText("git push origin main").getAttribute("title")).toBe(
       "git push origin main",
     )
+  })
+
+  it("shows the error state on the first failure, and Retry loads again", async () => {
+    vi.mocked(api).mockRejectedValueOnce(new Error("HTTP 500"))
+    const user = userEvent.setup()
+    await mk()
+    expect(screen.getByRole("alert").textContent).toContain("HTTP 500")
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    await flushPromises()
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.getByText(/Process mode/)).toBeTruthy()
+  })
+
+  it("keeps the data and shows a toast when a reload fails", async () => {
+    await mk()
+    vi.mocked(api).mockReset().mockRejectedValue(new Error("boom"))
+    emitEvents([{ name: "card.done", data: card("approval") }])
+    await flushPromises()
+    expect(toast).toHaveBeenCalledWith("boom", "error")
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.getByText(/Process mode/)).toBeTruthy()
   })
 })

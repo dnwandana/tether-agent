@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { flushPromises } from "@vue/test-utils"
 import { fireEvent, render, screen, within } from "@testing-library/vue"
@@ -31,12 +33,42 @@ vi.mock("../lib/errors", () => ({
 vi.mock("../lib/live", async () => {
   const actual = await vi.importActual<object>("../lib/live")
   const { onMounted, ref } = await import("vue")
+  const { toast } = await import("../stores/ui")
+  const { friendlyError } = await import("../lib/errors")
   return {
     ...actual,
     useLiveData: (load: () => Promise<void>, opts?: any) => {
-      h.live = { load, opts }
-      onMounted(() => void load())
-      return { stale: ref(false), updatedAt: ref(null), refresh: load }
+      const state = ref<"loading" | "ready" | "error">("loading")
+      const error = ref("")
+      let passed = false
+      const refresh = async () => {
+        try {
+          await load()
+          state.value = "ready"
+          error.value = ""
+          passed = true
+        } catch (e) {
+          if (passed) toast(friendlyError(e), "error")
+          else {
+            state.value = "error"
+            error.value = friendlyError(e)
+          }
+        }
+      }
+      h.live = { load: refresh, opts }
+      onMounted(() => void refresh())
+      return {
+        stale: ref(false),
+        updatedAt: ref(null),
+        refresh,
+        state,
+        error,
+        reset: () => {
+          passed = false
+          state.value = "loading"
+          error.value = ""
+        },
+      }
     },
   }
 })
@@ -147,6 +179,28 @@ afterEach(() => {
 })
 
 describe("MemoryPage", () => {
+  it("shows the error state on the first failure, and Retry loads again", async () => {
+    const ok = vi.mocked(api).getMockImplementation()!
+    vi.mocked(api).mockRejectedValueOnce(new Error("HTTP 500"))
+    const { user } = await mk()
+    expect(screen.getByRole("alert").textContent).toContain("HTTP 500")
+    vi.mocked(api).mockImplementation(ok)
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    await flushPromises()
+    expect(screen.queryByText("Could not load")).toBeNull()
+    expect(screen.getByText("Time zone: Asia/Jakarta.")).toBeTruthy()
+  })
+
+  it("keeps the data and shows a toast when a reload fails", async () => {
+    await mk()
+    vi.mocked(api).mockRejectedValue(new Error("boom"))
+    await h.live!.load()
+    await flushPromises()
+    expect(screen.getByText("Time zone: Asia/Jakarta.")).toBeTruthy()
+    expect(screen.queryByText("Could not load")).toBeNull()
+    expect(toast).toHaveBeenCalledWith("boom", "error")
+  })
+
   it("shows the modified date in the shared short format, and a dash for a zero time", async () => {
     vi.mocked(api).mockImplementation(
       async (m: string) =>
@@ -698,4 +752,15 @@ describe("MemoryPage", () => {
     expect(screen.getByText("topic-24")).toBeTruthy()
     expect(screen.queryByText("topic-0")).toBeNull()
   })
+})
+
+it("casts no table row", () => {
+  const src = readFileSync(join(import.meta.dirname, "MemoryPage.vue"), "utf8")
+  expect(src).not.toContain("as unknown as")
+})
+
+it("uses lib/format for the time", () => {
+  const src = readFileSync(join(import.meta.dirname, "MemoryPage.vue"), "utf8")
+  expect(src).not.toMatch(/function when\(/)
+  expect(src).not.toMatch(/shortTime\([^)]*\) \|\| "—"/)
 })

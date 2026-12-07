@@ -30,7 +30,6 @@ const columns: Column[] = [
 ]
 
 const others = computed(() => devices.value.filter((d) => !d.this_device).length)
-const rows = computed(() => devices.value as unknown as Record<string, unknown>[])
 
 // Formats a past time as "now", "12 min ago", or "9 h ago".
 function ago(iso: string, at: number): string {
@@ -129,7 +128,7 @@ onMounted(load)
     <DataTable
       v-else
       :columns="columns"
-      :rows="rows"
+      :rows="devices"
       row-key="id"
       :cards-below="1024"
       page-key="devices"
@@ -137,42 +136,25 @@ onMounted(load)
     >
       <template #cell-label="{ row }">
         <MonitorIcon aria-hidden="true" />
-        <b class="font-medium">{{ (row as unknown as DeviceRow).label }}</b
-        >{{ " "
-        }}<Badge v-if="(row as unknown as DeviceRow).this_device" variant="secondary"
-          >This device</Badge
-        >
+        <b class="font-medium">{{ row.label }}</b
+        >{{ " " }}<Badge v-if="row.this_device" variant="secondary">This device</Badge>
         <details>
-          <summary>{{ deviceLabel((row as unknown as DeviceRow).browser) }}</summary>
-          <span class="font-mono text-xs break-all">{{
-            (row as unknown as DeviceRow).browser
-          }}</span>
+          <summary>{{ deviceLabel(row.browser) }}</summary>
+          <span class="font-mono text-xs break-all">{{ row.browser }}</span>
         </details>
       </template>
       <template #cell-ip="{ row }"
-        ><span class="font-mono" :title="(row as unknown as DeviceRow).ip">{{
-          (row as unknown as DeviceRow).ip
-        }}</span></template
+        ><span class="font-mono" :title="row.ip">{{ row.ip }}</span></template
       >
       <template #cell-created="{ row }"
-        ><span class="whitespace-nowrap" :title="fullTime((row as unknown as DeviceRow).created)">{{
-          shortTime((row as unknown as DeviceRow).created) || "—"
+        ><span class="whitespace-nowrap" :title="fullTime(row.created)">{{
+          shortTime(row.created) || "—"
         }}</span></template
       >
-      <template #cell-last_seen="{ row }">{{
-        ago((row as unknown as DeviceRow).last_seen, now)
-      }}</template>
-      <template #cell-expires="{ row }">{{
-        until((row as unknown as DeviceRow).expires, now)
-      }}</template>
+      <template #cell-last_seen="{ row }">{{ ago(row.last_seen, now) }}</template>
+      <template #cell-expires="{ row }">{{ until(row.expires, now) }}</template>
       <template #cell-actions="{ row }">
-        <Button
-          variant="outline"
-          size="sm"
-          type="button"
-          class="max-tab:h-11"
-          @click="revoke(row as unknown as DeviceRow)"
-        >
+        <Button variant="outline" size="sm" type="button" class="max-tab:h-11" @click="revoke(row)">
           Sign out
         </Button>
       </template>

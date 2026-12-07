@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { render, screen } from "@testing-library/vue"
 import userEvent from "@testing-library/user-event"
 import ToolLine from "./ToolLine.vue"
@@ -96,4 +98,10 @@ describe("ToolLine", () => {
     const todo = render(ToolLine, { props: { tool: tool({ name: "todo_list", emoji: "📋" }) } })
     expect(todo.container.querySelector("button")).toBeNull()
   })
+})
+
+it("uses lib/format for the run time", () => {
+  const src = readFileSync(join(import.meta.dirname, "ToolLine.vue"), "utf8")
+  expect(src).not.toMatch(/function seconds\(/)
+  expect(src).not.toMatch(/\/ 1000\)\.toFixed\(1\)/)
 })

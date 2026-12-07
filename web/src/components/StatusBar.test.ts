@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { flushPromises } from "@vue/test-utils"
 import { render, screen, waitFor, within } from "@testing-library/vue"
 import userEvent from "@testing-library/user-event"
@@ -442,4 +444,9 @@ describe("StatusBar", () => {
     unmount()
     expect(mql.removeEventListener).toHaveBeenCalled()
   })
+})
+
+it("uses lib/format for money", () => {
+  const src = readFileSync(join(import.meta.dirname, "StatusBar.vue"), "utf8")
+  expect(src).not.toMatch(/toFixed\(/)
 })

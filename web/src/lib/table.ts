@@ -39,3 +39,8 @@ export function tableMinRem(cols: Column[], withOptional: boolean): number {
   }
   return sum
 }
+
+// Returns the slot name of the cells of the column key.
+export function cellSlot(key: string): `cell-${string}` {
+  return `cell-${key}`
+}

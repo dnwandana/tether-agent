@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { defineComponent, h, onMounted } from "vue"
 import { render, screen, within } from "@testing-library/vue"
 import userEvent from "@testing-library/user-event"
@@ -16,7 +18,7 @@ vi.mock("../stores/ui", async (importOriginal) => ({
   confirm: vi.fn(),
 }))
 import { api, runCommand } from "../api/client"
-import { confirm } from "../stores/ui"
+import { confirm, toast } from "../stores/ui"
 import { setHost } from "../stores/host"
 import { emitEvents } from "../lib/bus"
 import { fullTime, shortTime } from "../lib/time"
@@ -449,4 +451,38 @@ describe("JobsPage", () => {
     expect(router.currentRoute.value.query.page).toBeUndefined()
     expect(screen.getByRole("link", { name: "job-0" })).toBeTruthy()
   })
+
+  it("shows the error state on the first failure, and Retry loads again", async () => {
+    const user = userEvent.setup()
+    const answer = vi.mocked(api).getMockImplementation()!
+    vi.mocked(api).mockRejectedValueOnce(new Error("HTTP 500"))
+    await mk()
+    expect(screen.getByRole("alert").textContent).toContain("HTTP 500")
+    vi.mocked(api).mockImplementation(answer)
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    await flushPromises()
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.getByRole("link", { name: "nightly-backup" })).toBeTruthy()
+  })
+
+  it("keeps the data and shows a toast when a reload fails", async () => {
+    await mk()
+    vi.mocked(api).mockRejectedValue(new Error("boom"))
+    emitEvents([{ name: "job.run", data: {} }])
+    await flushPromises()
+    expect(screen.getByRole("link", { name: "nightly-backup" })).toBeTruthy()
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(toast).toHaveBeenCalledWith("boom", "error")
+  })
+})
+
+it("casts no table row", () => {
+  const src = readFileSync(join(import.meta.dirname, "JobsPage.vue"), "utf8")
+  expect(src).not.toContain("as unknown as")
+})
+
+it("uses lib/format for money and time", () => {
+  const src = readFileSync(join(import.meta.dirname, "JobsPage.vue"), "utf8")
+  expect(src).not.toMatch(/function (usd|when)\(/)
+  expect(src).not.toMatch(/toFixed\(/)
 })

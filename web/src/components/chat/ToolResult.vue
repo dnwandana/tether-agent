@@ -15,6 +15,7 @@ import DataTable from "@/components/DataTable.vue"
 import type { Column } from "@/lib/table"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { renderMarkdown } from "../../lib/markdown"
+import { seconds } from "../../lib/format"
 import DiffView from "./DiffView.vue"
 import CodeView from "./CodeView.vue"
 import DelegateCards from "./DelegateCards.vue"
@@ -70,7 +71,7 @@ const callRows = computed(() =>
     seq: c.seq,
     tool: c.tool,
     args: c.args,
-    time: (c.duration_ms / 1000).toFixed(1) + " s",
+    time: seconds(c.duration_ms),
     state: c.failed ? "error" : "ok",
   })),
 )

@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { render, screen, within, fireEvent, cleanup, waitFor } from "@testing-library/vue"
 import userEvent from "@testing-library/user-event"
 import { flushPromises } from "@vue/test-utils"
@@ -46,6 +48,8 @@ const row = (o: object) => ({
 })
 const page = {
   total: 4,
+  active_total: 4,
+  archived_total: 2,
   rows: [
     row({ id: "s1", title: "Release notes" }),
     row({
@@ -234,17 +238,53 @@ describe("SessionsPage", () => {
     expect(screen.getByRole("alert")).toBeTruthy()
     await user.click(screen.getByRole("button", { name: "Retry" }))
     await flushPromises()
-    // The failed load made one call. The reload makes two: the list and the other total.
-    expect(api).toHaveBeenCalledTimes(3)
+    // The failed load made one call. The reload makes one more.
+    expect(api).toHaveBeenCalledTimes(2)
     expect(screen.getByText("Release notes")).toBeTruthy()
   })
 
-  it("keeps the list when the request for the other total fails", async () => {
-    vi.mocked(api).mockResolvedValueOnce(page).mockRejectedValueOnce(new Error("HTTP 500"))
+  it("shows the error state on the first failure, and Retry loads again", async () => {
+    const user = setup()
+    vi.mocked(api).mockRejectedValueOnce(new Error("HTTP 500"))
     await mk()
-    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.getByRole("alert").textContent).toContain("HTTP 500")
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    await flushPromises()
     expect(screen.getByText("Release notes")).toBeTruthy()
+  })
+
+  it("keeps the data and shows a toast when a reload fails", async () => {
+    const user = setup()
+    vi.mocked(runCommand).mockResolvedValueOnce({
+      request_id: "r",
+      text: "Archived.",
+      buttons: [],
+      edit: false,
+    })
+    await mk()
+    vi.mocked(api).mockRejectedValueOnce(new Error("boom"))
+    await menu(user, "Old chat", "Archive")
+    await flushPromises()
+    expect(screen.getByText("Release notes")).toBeTruthy()
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(toast).toHaveBeenCalledWith("boom", "error")
+  })
+
+  it("shows the error state when the list of a new filter fails", async () => {
+    const user = setup()
+    await mk()
+    vi.mocked(api).mockRejectedValueOnce(new Error("boom"))
+    await user.click(screen.getByRole("button", { name: "Archived · 2" }))
+    await flushPromises()
+    expect(screen.getByRole("alert").textContent).toContain("boom")
+    expect(toast).not.toHaveBeenCalledWith("boom", "error")
+  })
+
+  it("shows both totals from one request", async () => {
+    await mk()
     expect(screen.getByRole("button", { name: "Active · 4" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Archived · 2" })).toBeTruthy()
+    expect(api).toHaveBeenCalledTimes(1)
   })
 
   it("shows a Busy refusal as a warn toast with the Stop button", async () => {
@@ -376,7 +416,7 @@ describe("SessionsPage", () => {
       "",
     ])
     expect(screen.getByRole("button", { name: "Active · 4" })).toBeTruthy()
-    expect(screen.getByRole("button", { name: "Archived · 4" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Archived · 2" })).toBeTruthy()
     first.unmount()
     cleanup()
     await mk("/sessions?kind=")
@@ -684,6 +724,28 @@ describe("SessionsPage", () => {
     expect(prevPage().disabled).toBe(false)
   })
 
+  it("starts a new load on a route page change while an older load runs", async () => {
+    const user = setup()
+    const slow = deferred<unknown>()
+    let hang = false
+    vi.mocked(api).mockImplementation(async (_m: string, p: string) => {
+      if (!p.includes("limit=20")) return page as any
+      if (p.includes("offset=20"))
+        return { total: 86, rows: [row({ id: "p2", title: "Page two" })] } as any
+      if (hang) return slow.p as any
+      return { ...page, total: 86 } as any
+    })
+    const { router } = await mk()
+    hang = true
+    await user.click(screen.getByRole("button", { name: "Refresh" }))
+    await router.push({ name: "sessions", query: { page: "2" } })
+    await flushPromises()
+    slow.resolve({ ...page, total: 86 })
+    await flushPromises()
+    expect(screen.getByText("Page two")).toBeTruthy()
+    expect(screen.queryByText("Old chat")).toBeNull()
+  })
+
   it("loads the last page for a page beyond the end", async () => {
     vi.mocked(api).mockImplementation(
       async (_m: string, p: string) =>
@@ -819,4 +881,15 @@ describe("SessionsPage", () => {
     expect(label.classList.contains("min-w-0")).toBe(true)
     expect(label.parentElement!.classList.contains("min-w-0")).toBe(true)
   })
+})
+
+it("casts no table row", () => {
+  const src = readFileSync(join(import.meta.dirname, "SessionsPage.vue"), "utf8")
+  expect(src).not.toContain("as unknown as")
+})
+
+it("uses lib/format", () => {
+  const src = readFileSync(join(import.meta.dirname, "SessionsPage.vue"), "utf8")
+  expect(src).not.toMatch(/function (usd|when|millions)\(/)
+  expect(src).not.toMatch(/shortTime\([^)]*\) \|\| "—"/)
 })

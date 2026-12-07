@@ -29,20 +29,19 @@ import SidePanel from "../components/SidePanel.vue"
 import StateBlock from "../components/StateBlock.vue"
 import { replyKind, useCommand } from "../lib/command"
 import { friendlyError } from "../lib/errors"
+import { timeOrDash, usd } from "../lib/format"
 import { costText, lastSeven, stateIcon, type Bar } from "../lib/jobbars"
 import { GLYPH_TONE_CLASS, type GlyphTone } from "../lib/glyphs"
 import { useLiveData } from "../lib/live"
 import { useRoutePage } from "../lib/routePage"
 import { readableSchedule } from "../lib/schedule"
 import type { Column } from "../lib/table"
-import { fullTime, shortTime } from "../lib/time"
+import { fullTime } from "../lib/time"
 import { host } from "../stores/host"
 import { confirm, toast } from "../stores/ui"
 
 const router = useRouter()
 const { page, setPage } = useRoutePage("jobs")
-const state = ref<"loading" | "ready" | "error">("loading")
-const errorText = ref("")
 const brief = ref<BriefView | null>(null)
 const jobs = ref<JobRow[]>([])
 const held = ref<HeldView[]>([])
@@ -69,22 +68,13 @@ const kindIcon: Record<string, { icon: Component; tone: GlyphTone }> = {
 }
 
 // Returns the icon, the tone, and the word of the state of a job row.
-function stateOf(row: Record<string, unknown>): { icon: Component; tone: GlyphTone; word: string } {
-  return stateIcon[(row as unknown as JobRow).state]
+function stateOf(row: JobRow): { icon: Component; tone: GlyphTone; word: string } {
+  return stateIcon[row.state]
 }
 
 // Returns the schedule text in the browser zone, with the raw text in the title.
 function sched(raw: string): { text: string; title: string } {
   return readableSchedule(raw, host.zone, host.offsetMin, -new Date().getTimezoneOffset())
-}
-
-function usd(n: number): string {
-  return "$" + n.toFixed(4)
-}
-
-// Returns a short local time, or a dash for a zero or missing time.
-function when(s: string): string {
-  return shortTime(s) || "—"
 }
 
 function age(sec: number): string {
@@ -118,24 +108,20 @@ function okOf(j: JobRow): number {
 }
 
 async function load(): Promise<void> {
-  try {
-    const [b, j, h] = await Promise.all([
-      api<BriefView>("GET", "/api/brief"),
-      api<JobRow[]>("GET", "/api/jobs"),
-      api<HeldView[]>("GET", "/api/held"),
-    ])
-    brief.value = b
-    jobs.value = j
-    held.value = h
-    state.value = "ready"
-  } catch (e) {
-    errorText.value = friendlyError(e)
-    state.value = "error"
-  }
+  const [b, j, h] = await Promise.all([
+    api<BriefView>("GET", "/api/brief"),
+    api<JobRow[]>("GET", "/api/jobs"),
+    api<HeldView[]>("GET", "/api/held"),
+  ])
+  brief.value = b
+  jobs.value = j
+  held.value = h
 }
 
 const { run } = useCommand()
-const { stale, updatedAt, refresh } = useLiveData(load, { events: ["held", "job.run"] })
+const { stale, updatedAt, refresh, state, error } = useLiveData(load, {
+  events: ["held", "job.run"],
+})
 
 async function command(text: string): Promise<void> {
   await run(text)
@@ -190,7 +176,7 @@ async function saved(): Promise<void> {
     <StateBlock
       v-else-if="state === 'error'"
       state="error"
-      :text="errorText"
+      :text="error"
       action="Retry"
       @action="refresh"
     />
@@ -232,7 +218,7 @@ async function saved(): Promise<void> {
           <span v-else>Jobs: {{ brief.runs_ok }} of {{ brief.runs_total }} runs OK in 24 h</span
           ><span class="flex-1" />
           <span
-            >Spend in 24 h: ${{ brief.spend_usd.toFixed(4)
+            >Spend in 24 h: {{ usd(brief.spend_usd)
             }}{{ brief.spend_unpriced ? " · unpriced" : "" }}</span
           >
         </CardFooter>
@@ -249,7 +235,7 @@ async function saved(): Promise<void> {
       <DataTable
         v-else
         :columns="columns"
-        :rows="jobs as unknown as Record<string, unknown>[]"
+        :rows="jobs"
         row-key="id"
         page-key="jobs"
         page-label="Jobs"
@@ -265,67 +251,55 @@ async function saved(): Promise<void> {
             <span class="sr-only">{{ stateOf(row).word }}</span>
             <router-link
               class="min-w-0 truncate font-medium"
-              :title="(row as unknown as JobRow).name"
-              :to="{ name: 'job', params: { id: (row as unknown as JobRow).id } }"
-              >{{ (row as unknown as JobRow).name }}</router-link
+              :title="row.name"
+              :to="{ name: 'job', params: { id: row.id } }"
+              >{{ row.name }}</router-link
             >
-            <Badge
-              v-if="(row as unknown as JobRow).watch"
-              variant="outline"
-              class="shrink-0 text-info"
-              >watch</Badge
-            >
+            <Badge v-if="row.watch" variant="outline" class="shrink-0 text-info">watch</Badge>
           </div>
         </template>
         <template #cell-schedule="{ row }"
-          ><span class="block truncate" :title="sched((row as unknown as JobRow).schedule).title">{{
-            sched((row as unknown as JobRow).schedule).text
+          ><span class="block truncate" :title="sched(row.schedule).title">{{
+            sched(row.schedule).text
           }}</span></template
         >
         <template #cell-next_run="{ row }"
-          ><span class="whitespace-nowrap" :title="fullTime((row as unknown as JobRow).next_run)">{{
-            when((row as unknown as JobRow).next_run)
+          ><span class="whitespace-nowrap" :title="fullTime(row.next_run)">{{
+            timeOrDash(row.next_run)
           }}</span></template
         >
         <template #cell-runs7="{ row }">
-          <span v-if="(row as unknown as JobRow).history_off" class="text-muted-foreground">—</span>
-          <span
-            v-else-if="((row as unknown as JobRow).last7 ?? []).length === 0"
-            class="text-xs text-muted-foreground"
+          <span v-if="row.history_off" class="text-muted-foreground">—</span>
+          <span v-else-if="(row.last7 ?? []).length === 0" class="text-xs text-muted-foreground"
             >No runs</span
           >
           <template v-else>
             <span data-runs7 class="inline-flex gap-0.5"
               ><i
-                v-for="(b, n) in barsOf(row as unknown as JobRow)"
+                v-for="(b, n) in barsOf(row)"
                 :key="n"
                 :data-bar="b"
                 :class="cn('h-3 w-1.5 rounded-sm', barClass(b))"
             /></span>
             {{ " "
             }}<span class="text-xs text-muted-foreground"
-              >{{ okOf(row as unknown as JobRow) }}/{{
-                ((row as unknown as JobRow).last7 ?? []).length
-              }}
-              ok</span
+              >{{ okOf(row) }}/{{ (row.last7 ?? []).length }} ok</span
             >
           </template>
         </template>
         <template #cell-cost_7d="{ row }">
-          {{ costText(row as unknown as JobRow) }}
+          {{ costText(row) }}
         </template>
         <template #cell-actions="{ row }">
-          <span v-if="(row as unknown as JobRow).state === 'done'" class="text-muted-foreground"
-            >done</span
-          >
+          <span v-if="row.state === 'done'" class="text-muted-foreground">done</span>
           <template v-else>
             <Button
-              v-if="(row as unknown as JobRow).enabled"
+              v-if="row.enabled"
               variant="secondary"
               size="sm"
               class="max-tab:min-h-11"
               type="button"
-              @click.stop="command(`/jobs pause ${(row as unknown as JobRow).id}`)"
+              @click.stop="command(`/jobs pause ${row.id}`)"
             >
               Pause
             </Button>
@@ -335,7 +309,7 @@ async function saved(): Promise<void> {
               size="sm"
               class="max-tab:min-h-11"
               type="button"
-              @click.stop="command(`/jobs resume ${(row as unknown as JobRow).id}`)"
+              @click.stop="command(`/jobs resume ${row.id}`)"
             >
               Resume
             </Button>
@@ -344,9 +318,9 @@ async function saved(): Promise<void> {
               size="sm"
               class="max-tab:min-h-11"
               type="button"
-              :disabled="!(row as unknown as JobRow).enabled"
-              :title="(row as unknown as JobRow).enabled ? undefined : 'Resume the job first'"
-              @click.stop="command(`/jobs run ${(row as unknown as JobRow).id}`)"
+              :disabled="!row.enabled"
+              :title="row.enabled ? undefined : 'Resume the job first'"
+              @click.stop="command(`/jobs run ${row.id}`)"
             >
               Run now
             </Button>

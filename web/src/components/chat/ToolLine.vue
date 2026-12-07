@@ -2,15 +2,11 @@
 import type { ToolView } from "../../api/types.gen"
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, XIcon } from "@lucide/vue"
 import { toolIcon } from "../../lib/glyphs"
+import { seconds } from "../../lib/format"
 import { TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace"
 
 const props = defineProps<{ tool: ToolView; selected?: boolean }>()
 const emit = defineEmits<{ select: [] }>()
-
-// Returns the time of a tool call, for example "4.2 s".
-function seconds(ms: number): string {
-  return (ms / 1000).toFixed(1) + " s"
-}
 
 // Returns the state of a finished call: ok is false for an error, and word is "done",
 // "exit N", or "error".

@@ -9,6 +9,7 @@ import {
 } from "@lucide/vue"
 import type { JobRow, JobState, RunRow } from "../api/types.gen"
 
+import { usd } from "./format"
 import type { GlyphTone } from "./glyphs"
 
 export type Bar = "ok" | "bad" | "stop" | "none"
@@ -39,5 +40,5 @@ export const stateIcon: Record<JobState, { icon: Component; tone: GlyphTone; wor
 // calls have no price, so the true cost is higher.
 export function costText(j: JobRow): string {
   if (!j.cost_7d_known) return "—"
-  return "$" + j.cost_7d_usd.toFixed(4) + (j.cost_7d_unpriced ? "+" : "")
+  return usd(j.cost_7d_usd, { unpriced: j.cost_7d_unpriced })
 }

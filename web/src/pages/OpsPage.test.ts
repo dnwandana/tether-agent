@@ -39,12 +39,42 @@ vi.mock("../lib/command", async () => {
 vi.mock("../lib/live", async () => {
   const actual = await vi.importActual<object>("../lib/live")
   const { onMounted, ref } = await import("vue")
+  const { toast } = await import("../stores/ui")
+  const { friendlyError } = await import("../lib/errors")
   return {
     ...actual,
     useLiveData: (load: () => Promise<void>, opts?: any) => {
       h.live = { load, opts }
-      onMounted(() => void load())
-      return { stale: ref(false), updatedAt: ref(null), refresh: load }
+      const state = ref<"loading" | "ready" | "error">("loading")
+      const error = ref("")
+      let passed = false
+      const refresh = async () => {
+        try {
+          await load()
+          state.value = "ready"
+          error.value = ""
+          passed = true
+        } catch (e) {
+          if (passed) toast(friendlyError(e), "error")
+          else {
+            state.value = "error"
+            error.value = friendlyError(e)
+          }
+        }
+      }
+      onMounted(() => void refresh())
+      return {
+        stale: ref(false),
+        updatedAt: ref(null),
+        refresh,
+        state,
+        error,
+        reset: () => {
+          passed = false
+          state.value = "loading"
+          error.value = ""
+        },
+      }
     },
     followTask: (id: string, fn: (t: unknown) => void) => {
       h.follow.set(id, fn)
@@ -181,6 +211,17 @@ describe("OpsPage", () => {
     const text = screen.getByText(/primary:/).textContent!
     expect(text).not.toContain("agent:")
     expect(text).not.toContain("telegram:")
+  })
+
+  it("shows the config error and keeps the other parts", async () => {
+    const base = vi.mocked(api).getMockImplementation()!
+    vi.mocked(api).mockImplementation((m: string, p: string, ...rest: unknown[]) =>
+      p === "/api/config" ? Promise.reject(new Error("HTTP 500")) : base(m, p, ...rest),
+    )
+    await mk()
+    expect(within(screen.getByRole("alert")).getByText(/HTTP 500/)).toBeTruthy()
+    expect(screen.queryByRole("combobox", { name: "Config group" })).toBeNull()
+    expect(backupRows()).toHaveLength(1)
   })
 
   it("checks for an update at load and shows the version and the check time", async () => {
