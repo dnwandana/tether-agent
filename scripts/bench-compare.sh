@@ -14,6 +14,7 @@ if [ "$#" -ne 2 ]; then
 	exit 2
 fi
 
+# shellcheck disable=SC2034 # bench-lib.sh reads BENCH_SCRIPT.
 BENCH_SCRIPT=bench-compare
 # shellcheck source=scripts/bench-lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/bench-lib.sh"
@@ -66,8 +67,16 @@ git -C "$root" worktree add --detach "$work/before" "$base" >/dev/null ||
 mkdir -p "$work/before/internal/dbtest" "$work/before/internal/dashboard/dist"
 cp -R "$root/internal/dbtest/." "$work/before/internal/dbtest/"
 cp -R "$root/internal/dashboard/dist/." "$work/before/internal/dashboard/dist/"
+# Both sides serve the page of the working tree. Write the hash of the web/ of the base tree
+# again, so that the check of the built page passes when web/ changed after the base.
+(cd "$work/before" && CGO_ENABLED=0 go run ./cmd/tether gen-dashboard-hash) ||
+	die "cannot write the page hash of the base tree"
 cp "$snap/db.go" "$work/before/internal/db/db.go"
 cp "$snap/terminal.go" "$work/before/internal/tools/terminal.go"
+# Files that give the base tree an API that a bench file of the working tree calls.
+if [ -d "$root/scripts/testdata/bench-base" ]; then
+	cp -R "$root/scripts/testdata/bench-base/." "$work/before/"
+fi
 # The startup test and the soak of the working tree read TETHER_STARTUP_BIN and
 # SOAK_FAKE_BIN, which bench-macro.sh sets. At bfbab0e, the two files are the same
 # with no seams.

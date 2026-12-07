@@ -21,18 +21,18 @@ has "$out" "bash scripts/bench-side.sh /tmp/bench-x" "make bench"
 grep -qF -- "-count 10" <<<"$out" && fail "make bench must not run go test -bench: $out"
 
 out="$(make -n bench-harness)"
-has "$out" "tether-bench/harness-bfbab0e" "make bench-harness"
+has "$out" "tether-bench/harness-d507ab8" "make bench-harness"
 has "$out" "internal/db/db.go" "make bench-harness"
 has "$out" "internal/tools/terminal.go" "make bench-harness"
 
 out="$(make -n bench-compare)"
 [ "$(first "$out")" = "$facts" ] || fail "make bench-compare: the first line is not the facts line: $out"
-has "$out" "bash scripts/bench-compare.sh bfbab0e docs/benchmarks/vps-2c4g" "make bench-compare"
+has "$out" "bash scripts/bench-compare.sh d507ab8 docs/benchmarks/vps-2c4g" "make bench-compare"
 
 out="$(make -n bench-compare BENCH_PROFILE=host)"
 [ "$(first "$out")" = 'bash scripts/bench-profile.sh facts "host" >/dev/null' ] ||
 	fail "make bench-compare BENCH_PROFILE=host: the first line is not the facts line: $out"
-has "$out" "bash scripts/bench-compare.sh bfbab0e docs/benchmarks/host" "make bench-compare BENCH_PROFILE=host"
+has "$out" "bash scripts/bench-compare.sh d507ab8 docs/benchmarks/host" "make bench-compare BENCH_PROFILE=host"
 
 out="$(make -n bench-report)"
 [ "$(first "$out")" = "$facts" ] || fail "make bench-report: the first line is not the facts line: $out"

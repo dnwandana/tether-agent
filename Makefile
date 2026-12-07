@@ -127,7 +127,7 @@ export BENCH_PROFILE
 # The folder for one side of a run. "make bench" needs it.
 BENCH_OUT ?=
 # The commit of the "before" side of "make bench-compare".
-BENCH_BASE ?= bfbab0e
+BENCH_BASE ?= d507ab8
 # The folder that holds the before and after results of the profile.
 BENCH_ROOT ?= docs/benchmarks/$(BENCH_PROFILE)
 # golang.org/x/perf has no version tags, so the pin is a pseudo-version that is 14 days
