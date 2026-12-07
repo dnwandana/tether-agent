@@ -1893,14 +1893,14 @@ func TestAppCoreLimitsDefaults(t *testing.T) {
 }
 
 // limitsConfig sets a non-default value for each tool limit that registerTools wires.
-const limitsConfig = "agent:\n  vision_provider: primary\n" +
+const limitsConfig = "agent:\n  vision_provider: primary\n  tool_concurrency: 2\n" +
 	"web:\n  http_timeout_s: 45\n  search_default_results: 4\n  search_max_results: 12\n" +
 	"browser:\n  action_timeout_s: 40\n  navigate_excerpt_chars: 3000\n  settle_s: 0.25\n" +
 	"files:\n  read_max_lines: 500\n  read_max_line_chars: 300\n  patch_context_lines: 5\n" +
 	"skills:\n  skill_md_max_chars: 50000\n  support_file_max_bytes: 2048\n  view_max_linked_files: 7\n" +
 	"sessions:\n  search_default_results: 3\n  search_max_results: 9\n  scroll_default_window: 4\n  scroll_max_window: 30\n" +
 	"terminal:\n  process_keep_s: 900\n" +
-	"code_execution:\n  max_stderr_chars: 2000\n" +
+	"code_execution:\n  max_stderr_chars: 2000\n  callable: all\n" +
 	"media:\n  vision_max_bytes: 2048\n  image_download_timeout_s: 90\n"
 
 func TestRegisterToolsUsesConfigLimits(t *testing.T) {
@@ -1948,8 +1948,12 @@ func TestRegisterToolsUsesConfigLimits(t *testing.T) {
 	if a.Procs.Keep != 900*time.Second {
 		t.Fatalf("process keep %v", a.Procs.Keep)
 	}
-	if code, ok := a.Registry.Get("execute_code"); ok && code.(tools.ExecuteCodeTool).MaxStderrChars != 2000 {
-		t.Fatalf("execute_code %+v", code)
+	if code, ok := a.Registry.Get("execute_code"); ok {
+		ec := code.(tools.ExecuteCodeTool)
+		if ec.MaxStderrChars != 2000 || ec.Callable != tools.CallableAll || ec.Concurrency != 2 ||
+			ec.MaxPauseS != 600 || ec.CodeCalls == nil || ec.Redactor != a.Gate.Redactor {
+			t.Fatalf("execute_code %+v", ec)
+		}
 	}
 	vt := get("view_image").(tools.VisionTool)
 	if vt.MaxBytes != 2048 || vt.DownloadTimeout != 90*time.Second {
@@ -2137,6 +2141,49 @@ func TestHousekeepingPrunesApprovalLog(t *testing.T) {
 	}
 }
 
+func TestRegisterToolsClampsScriptConcurrency(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is not on PATH, so app.New registers no execute_code")
+	}
+	for _, n := range []int{0, -1} {
+		dir := t.TempDir()
+		writeConfig(t, dir, fakeProviderURL(t), fmt.Sprintf("agent:\n  tool_concurrency: %d\n", n))
+		a, err := New(ctx, Options{DataDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tl, _ := a.Registry.Get("execute_code")
+		got := tl.(tools.ExecuteCodeTool).Concurrency
+		a.Close()
+		if got != 1 {
+			t.Fatalf("tool_concurrency %d gives Concurrency %d, want 1", n, got)
+		}
+	}
+}
+
+func TestHousekeepingClearsOldCodeCallArgs(t *testing.T) {
+	a := newApp(t)
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	a.clock = func() time.Time { return now }
+	day := 24 * time.Hour
+	for i, age := range []time.Duration{181 * day, 179 * day} {
+		if err := a.Store.RecordCodeCall(ctx, sessions.CodeCall{SessionID: "s1", ToolCallID: "call_0",
+			Seq: i + 1, Tool: "web_fetch", ArgsHead: "https://example.com", At: now.Add(-age)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	a.Housekeeping(hctx)
+	got, err := a.Store.CodeCalls(ctx, "s1", "call_0", 0, 0)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("the rows must stay: %+v %v", got, err)
+	}
+	if got[0].ArgsHead != "" || got[1].ArgsHead != "https://example.com" {
+		t.Fatalf("only the args older than 180 days must go: %q %q", got[0].ArgsHead, got[1].ArgsHead)
+	}
+}
+
 func TestHousekeepingLogRetentionZeroKeepsAll(t *testing.T) {
 	dir := t.TempDir()
 	writeConfig(t, dir, fakeProviderURL(t), "approvals:\n  log_retention_days: 0\n")
@@ -2148,9 +2195,16 @@ func TestHousekeepingLogRetentionZeroKeepsAll(t *testing.T) {
 	if _, err := a.DB.ExecContext(ctx, `INSERT INTO approval_log(at, decision, source) VALUES (0, 'blocked', 'hardline')`); err != nil {
 		t.Fatal(err)
 	}
+	if err := a.Store.RecordCodeCall(ctx, sessions.CodeCall{SessionID: "s1", ToolCallID: "call_0", Seq: 1,
+		Tool: "web_fetch", ArgsHead: "https://example.com", At: time.UnixMilli(0)}); err != nil {
+		t.Fatal(err)
+	}
 	hctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	a.Housekeeping(hctx)
+	if cc, err := a.Store.CodeCalls(ctx, "s1", "call_0", 0, 0); err != nil || len(cc) != 1 || cc[0].ArgsHead != "https://example.com" {
+		t.Fatalf("log_retention_days 0 must keep the args: %+v %v", cc, err)
+	}
 	var n int
 	if err := a.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM approval_log`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("log_retention_days 0 must keep all rows: %d %v", n, err)

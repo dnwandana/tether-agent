@@ -1036,6 +1036,11 @@ func (a *App) registerTools(gatewayRole bool) {
 			Passthrough:    func(*tools.Env) []string { return skillPassthrough(cfg) },
 			InGateway:      gatewayRole,
 			MaxStderrChars: cfg.CodeExecution.MaxStderrChars,
+			Callable:       cfg.CodeExecution.Callable,
+			Concurrency:    max(cfg.Agent.ToolConcurrency, 1),
+			MaxPauseS:      cfg.Approvals.TimeoutS,
+			CodeCalls:      a.Store,
+			Redactor:       a.Gate.Redactor,
 		})
 	}
 }
@@ -1452,8 +1457,8 @@ func (a *App) pruneSessions(ctx context.Context) {
 	}
 }
 
-// pruneLog deletes the approval log rows that are older than approvals.log_retention_days.
-// 0 keeps all rows.
+// pruneLog deletes the approval log rows, and clears the args of the script calls, that are
+// older than approvals.log_retention_days. 0 keeps all rows and args.
 func (a *App) pruneLog(ctx context.Context) {
 	days := a.Cfg.Approvals.LogRetentionDays
 	if days <= 0 || a.Gate == nil {
@@ -1463,12 +1468,23 @@ func (a *App) pruneLog(ctx context.Context) {
 	if a.clock != nil {
 		now = a.clock
 	}
-	n, err := a.Gate.PruneLog(ctx, now().Add(-time.Duration(days)*24*time.Hour))
+	cutoff := now().Add(-time.Duration(days) * 24 * time.Hour)
+	n, err := a.Gate.PruneLog(ctx, cutoff)
 	if err != nil {
 		a.Log.Warn("housekeeping: cannot delete the old approval log rows; the next run tries again", "err", err.Error())
 	}
 	if n > 0 {
 		a.Log.Info("housekeeping: old approval log rows deleted", "count", n, "retention_days", days)
+	}
+	if a.Store == nil {
+		return
+	}
+	n, err = a.Store.ClearCodeCallArgs(ctx, cutoff)
+	if err != nil {
+		a.Log.Warn("housekeeping: cannot clear the old args of the script calls; the next run tries again", "err", err.Error())
+	}
+	if n > 0 {
+		a.Log.Info("housekeeping: old args of the script calls cleared", "count", n, "retention_days", days)
 	}
 }
 
