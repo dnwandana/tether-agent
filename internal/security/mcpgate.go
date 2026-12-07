@@ -224,6 +224,10 @@ func (g *Gate) mcpAsk(ctx context.Context, req ApprovalRequest, call MCPCall, p 
 		return nil, blocked("BLOCKED: MCP call flagged for approval (%s), and no user is present to approve it. "+
 			"Find an alternative approach that avoids this call.", req.Description)
 	}
+	if text, ok := noPromptText(ctx); ok {
+		g.record(ctx, req, DecisionDenied, sourceScriptDenied, "")
+		return nil, blocked("%s", text)
+	}
 	scope, err := g.prompt(ctx, req, p)
 	switch {
 	case ctx.Err() != nil:

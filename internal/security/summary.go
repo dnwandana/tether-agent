@@ -18,6 +18,12 @@ const (
 // CleanSummary returns s as one line of safe text for the approval message.
 // An empty result means that there is no summary.
 func CleanSummary(s string) string {
+	return cutRunes(cleanLine(s), maxSummaryRunes)
+}
+
+// cleanLine returns s as one line with no ANSI sequence and no control or format rune. It does
+// not cut the text.
+func cleanLine(s string) string {
 	s = strings.ToValidUTF8(s, "\uFFFD")
 	s = ansiRe.ReplaceAllLiteralString(s, "")
 	s = strings.Map(func(r rune) rune {
@@ -31,8 +37,7 @@ func CleanSummary(s string) string {
 		}
 		return r
 	}, s)
-	s = strings.Join(strings.Fields(s), " ")
-	return cutRunes(s, maxSummaryRunes)
+	return strings.Join(strings.Fields(s), " ")
 }
 
 // ShowHidden returns s with each control rune and each format rune written as a visible

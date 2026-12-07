@@ -143,6 +143,68 @@ func ToolCallIDFrom(ctx context.Context) string {
 	return id
 }
 
+// PromptAnswer is the end of one approval prompt.
+type PromptAnswer int
+
+const (
+	// PromptAllowed means that the owner let the call run.
+	PromptAllowed PromptAnswer = iota
+	// PromptDenied means that the owner denied the call, or that the prompt failed.
+	PromptDenied
+	// PromptTimedOut means that the owner did not answer in time.
+	PromptTimedOut
+)
+
+// PromptWait gets the start and the end of each approval prompt of a request. The execute_code
+// server pauses the script clock with it. A nil function is not called.
+type PromptWait struct {
+	Start func()
+	End   func(answer PromptAnswer)
+}
+
+type promptWaitKey struct{}
+
+type noPromptKey struct{}
+
+// WithPromptWait returns ctx with w. Gate.prompt calls w.Start before it asks and w.End with
+// the answer after the wait.
+func WithPromptWait(ctx context.Context, w PromptWait) context.Context {
+	return context.WithValue(ctx, promptWaitKey{}, w)
+}
+
+// WithNoPrompt returns ctx with text. The gate denies each request of ctx that would ask the
+// owner, with text as the reason and with no prompt.
+func WithNoPrompt(ctx context.Context, text string) context.Context {
+	return context.WithValue(ctx, noPromptKey{}, text)
+}
+
+// noPromptText returns the text of WithNoPrompt, and false when ctx has none.
+func noPromptText(ctx context.Context) (string, bool) {
+	text, ok := ctx.Value(noPromptKey{}).(string)
+	return text, ok
+}
+
+// sourceScriptDenied is the source of a request that WithNoPrompt denied.
+const sourceScriptDenied = "script-denied"
+
+// promptAnswer maps the result of Gate.prompt to a PromptAnswer. It gives the final decision
+// of the gate, not only the answer of the owner. "Send redacted" with no findings is a denial,
+// and so is an Allow answer when the mode changed to read-only during the wait.
+func (g *Gate) promptAnswer(ctx context.Context, req ApprovalRequest, scope Scope, err error) PromptAnswer {
+	switch {
+	case err == nil && (scope == ScopeOnce || scope == ScopeSession || scope == ScopeAlways ||
+		scope == ScopeRedacted && len(req.Findings) > 0):
+		// Each caller of Gate.prompt reads the mode again after an Allow answer.
+		if ctx.Err() != nil || g.ModeOf(ctx, req.Scope) == ModeReadOnly {
+			return PromptDenied
+		}
+		return PromptAllowed
+	case scope == ScopeTimeout || errors.Is(err, context.DeadlineExceeded):
+		return PromptTimedOut
+	}
+	return PromptDenied
+}
+
 // Prompter asks the user about one dangerous command. It is the UI of a
 // channel. It must return when ctx ends.
 type Prompter interface {
@@ -662,6 +724,10 @@ func (g *Gate) ask(ctx context.Context, req ApprovalRequest, p Prompter, b *alwa
 		return blocked("BLOCKED: Command flagged as dangerous (%s), and no user is present to approve it. "+
 			"Find an alternative approach that avoids this command.", req.Description)
 	}
+	if text, ok := noPromptText(ctx); ok {
+		g.record(ctx, req, DecisionDenied, sourceScriptDenied, "")
+		return blocked("%s", text)
+	}
 	scope, err := g.prompt(ctx, req, p)
 	switch {
 	case ctx.Err() != nil:
@@ -728,7 +794,15 @@ func sessionKey(req ApprovalRequest) string {
 
 // prompt calls p under the gate timeout. It also stops at the timeout when
 // p does not obey its context.
-func (g *Gate) prompt(ctx context.Context, req ApprovalRequest, p Prompter) (Scope, error) {
+func (g *Gate) prompt(ctx context.Context, req ApprovalRequest, p Prompter) (scope Scope, err error) {
+	if w, _ := ctx.Value(promptWaitKey{}).(PromptWait); w.Start != nil || w.End != nil {
+		if w.Start != nil {
+			w.Start()
+		}
+		if w.End != nil {
+			defer func() { w.End(g.promptAnswer(ctx, req, scope, err)) }()
+		}
+	}
 	pctx, cancel := context.WithTimeout(ctx, g.timeout())
 	defer cancel()
 	type answer struct {

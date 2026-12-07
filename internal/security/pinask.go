@@ -34,6 +34,10 @@ func (g *Gate) AskPin(ctx context.Context, req ApprovalRequest, p Prompter) (boo
 		g.record(ctx, req, DecisionBlocked, sourceMember, "")
 		return false, nil
 	}
+	if text, ok := noPromptText(ctx); ok {
+		g.record(ctx, req, DecisionDenied, sourceScriptDenied, "")
+		return false, blocked("%s", text)
+	}
 	scope, err := g.prompt(ctx, req, p)
 	switch {
 	case ctx.Err() != nil:
