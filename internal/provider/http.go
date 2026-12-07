@@ -59,21 +59,15 @@ func userAgent() string {
 }
 
 // postJSON sends body as JSON to url and returns the response when the
-// status is 2xx. It sends the User-Agent of the package. These failures wrap ErrBeforeFirstByte, so that the
-// caller can try the next provider:
-//   - a connection error, which also wraps ErrConnection
-//   - an HTTP 5xx, 429, 401, 402, 403, or 408
-//   - an HTTP 400 whose body tells of a billing or quota failure
+// status is 2xx. It sends the User-Agent of the package. A connection error
+// wraps ErrBeforeFirstByte and ErrConnection. A transport error that is a
+// timeout of the response headers also wraps ErrHeaderTimeout. The raw
+// transport error is not wrapped, because its URL can hold a key.
 //
-// A transport error that is a timeout of the response headers also wraps
-// ErrHeaderTimeout. The raw transport error is not wrapped, because its URL
-// can hold a key.
-//
-// Another status gives an error with a short body, because a wrong request
-// fails on each provider. An error for a bad status also wraps an
-// HTTPStatusError that holds the short body, the wait of Retry-After, the
-// business code of the body, and the reset time of the message text. apiKey
-// is removed from the error text and from the body.
+// A bad status wraps only an HTTPStatusError, and Classify decides the
+// action. The HTTPStatusError holds the short body, the wait of Retry-After,
+// the business code of the body, the reset time of the message text, and the
+// billing flag. apiKey is removed from the error text and from the body.
 func postJSON(ctx context.Context, hc *http.Client, name, url string, header http.Header, body any, apiKey string) (*http.Response, error) {
 	if hc == nil {
 		hc = http.DefaultClient
@@ -116,9 +110,7 @@ func postJSON(ctx context.Context, hc *http.Client, name, url string, header htt
 		RetryAfter:   parseRetryAfter(resp.Header, now),
 		ProviderCode: parseProviderCode(b),
 		ResetAt:      parseResetAt(string(b), now),
-	}
-	if triggersFallback(resp.StatusCode, string(b)) {
-		return nil, fmt.Errorf("provider %s: %w: %w: %s", name, ErrBeforeFirstByte, status, msg)
+		Billing:      hasBillingText(string(b)),
 	}
 	return nil, fmt.Errorf("provider %s: %w: %s", name, status, msg)
 }
@@ -161,22 +153,13 @@ func getJSON(ctx context.Context, hc *http.Client, name, url string, header http
 	return nil
 }
 
-// triggersFallback returns true when an HTTP failure with code and body
-// can succeed on another provider.
-func triggersFallback(code int, body string) bool {
-	switch {
-	case code >= 500:
-		return true
-	case code == http.StatusTooManyRequests, code == http.StatusUnauthorized,
-		code == http.StatusPaymentRequired, code == http.StatusForbidden,
-		code == http.StatusRequestTimeout:
-		return true
-	case code == http.StatusBadRequest:
-		lower := strings.ToLower(body)
-		for _, t := range billingTexts {
-			if strings.Contains(lower, t) {
-				return true
-			}
+// hasBillingText returns true when body holds a text of billingTexts, without regard to
+// case.
+func hasBillingText(body string) bool {
+	lower := strings.ToLower(body)
+	for _, t := range billingTexts {
+		if strings.Contains(lower, t) {
+			return true
 		}
 	}
 	return false

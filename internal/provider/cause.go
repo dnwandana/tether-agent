@@ -23,6 +23,8 @@ type HTTPStatusError struct {
 	// ResetAt is the reset time from the message text. It is the zero time
 	// when the time is not known.
 	ResetAt time.Time
+	// Billing is true when the first 2048 bytes of the body tell of a billing or quota failure.
+	Billing bool
 }
 
 // Error returns the status as "HTTP <code>".

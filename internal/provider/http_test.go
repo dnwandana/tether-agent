@@ -28,25 +28,26 @@ func bodyServer(t *testing.T, code int, body string) *httptest.Server {
 	return srv
 }
 
-func TestTriggerCodes(t *testing.T) {
+// TestClassifyHTTPCodes pins the class of each status that postJSON returns.
+func TestClassifyHTTPCodes(t *testing.T) {
 	cases := []struct {
-		code    int
-		body    string
-		trigger bool
+		code int
+		body string
+		want Class
 	}{
-		{503, "", true}, {429, "", true}, {401, "bad key", true}, {402, "no credit", true},
-		{403, "plan denied", true}, {408, "timeout", true},
-		{400, `{"error":"Your credit balance is too low"}`, true},
-		{400, `{"code":"Arrearage"}`, true},
-		{400, "you hit your SPEND LIMIT", true},
-		{400, "insufficient balance", true}, {400, "insufficient_quota", true},
-		{400, "bad request", false}, {404, "", false}, {413, "", false}, {422, "", false},
+		{503, "", ClassRetry}, {429, "", ClassRetry}, {401, "bad key", ClassNextEntry}, {402, "no credit", ClassNextEntry},
+		{403, "plan denied", ClassNextEntry}, {408, "timeout", ClassRetry},
+		{400, `{"error":"Your credit balance is too low"}`, ClassNextEntry},
+		{400, `{"code":"Arrearage"}`, ClassNextEntry},
+		{400, "you hit your SPEND LIMIT", ClassNextEntry},
+		{400, "insufficient balance", ClassNextEntry}, {400, "insufficient_quota", ClassNextEntry},
+		{400, "bad request", ClassStop}, {404, "", ClassStop}, {413, "", ClassStop}, {422, "", ClassStop},
 	}
 	for _, c := range cases {
 		srv := bodyServer(t, c.code, c.body)
 		_, err := NewOpenAI("p", srv.URL, "k", "m", srv.Client()).Stream(ctx, Request{})
-		if got := errors.Is(err, ErrBeforeFirstByte); got != c.trigger {
-			t.Errorf("%d %q: trigger %v, err %v", c.code, c.body, got, err)
+		if got := Classify(err, false); got != c.want {
+			t.Errorf("%d %q: class %v, want %v, err %v", c.code, c.body, got, c.want, err)
 		}
 	}
 }
@@ -72,7 +73,7 @@ func TestHTTPStatusErrorBodyIsRedacted(t *testing.T) {
 func TestConnectionErrorIsErrConnection(t *testing.T) {
 	srv := bodyServer(t, 503, "down")
 	_, err := NewOpenAI("p", srv.URL, "k", "m", srv.Client()).Stream(ctx, Request{})
-	if !errors.Is(err, ErrBeforeFirstByte) || errors.Is(err, ErrConnection) {
+	if errors.Is(err, ErrBeforeFirstByte) || errors.Is(err, ErrConnection) {
 		t.Fatal(err)
 	}
 	url := srv.URL
@@ -212,7 +213,7 @@ func TestStatusErrorRetryFields(t *testing.T) {
 	t.Cleanup(srv.Close)
 	_, err := NewOpenAI("p", srv.URL, "k", "m", srv.Client()).Stream(ctx, Request{})
 	se, ok := errors.AsType[*HTTPStatusError](err)
-	if !ok || !errors.Is(err, ErrBeforeFirstByte) {
+	if !ok || errors.Is(err, ErrBeforeFirstByte) {
 		t.Fatal(err)
 	}
 	if se.Code != 429 || se.RetryAfter != 30*time.Second || se.ProviderCode != "1308" || se.ResetAt.Unix() != reset {

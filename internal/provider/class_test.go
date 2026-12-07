@@ -13,8 +13,8 @@ import (
 
 // apiErr is an error of postJSON for a status that starts the fallback.
 func apiErr(code int, body, providerCode string, retryAfter time.Duration) error {
-	se := &HTTPStatusError{Code: code, Body: body, ProviderCode: providerCode, RetryAfter: retryAfter}
-	return fmt.Errorf("provider p: %w: %w: %s", ErrBeforeFirstByte, se, body)
+	se := &HTTPStatusError{Code: code, Body: body, ProviderCode: providerCode, RetryAfter: retryAfter, Billing: hasBillingText(body)}
+	return fmt.Errorf("provider p: %w: %s", se, body)
 }
 
 func TestClassify(t *testing.T) {
@@ -83,7 +83,7 @@ func TestClassifyZAICodeOnRelay(t *testing.T) {
 func TestClassedError(t *testing.T) {
 	inner := apiErr(503, "down", "", 0)
 	ce := &ClassedError{Entry: "primary", Class: ClassRetry, Err: inner}
-	if ce.Error() != inner.Error() || !errors.Is(ce, ErrBeforeFirstByte) {
+	if ce.Error() != inner.Error() || !errors.Is(ce, inner) {
 		t.Fatal(ce)
 	}
 	if se, ok := errors.AsType[*HTTPStatusError](ce); !ok || se.Code != 503 {
@@ -238,5 +238,69 @@ func TestQuotaOf(t *testing.T) {
 		if entry != c.entry || !at.Equal(c.reset) || ok != c.ok {
 			t.Errorf("%s: got %q %v %v", c.name, entry, at, ok)
 		}
+	}
+}
+
+func TestClassifyStatusTable(t *testing.T) {
+	for _, c := range []struct {
+		se   HTTPStatusError
+		want Class
+	}{
+		{HTTPStatusError{Code: 400}, ClassStop},
+		{HTTPStatusError{Code: 400, Billing: true}, ClassNextEntry},
+		{HTTPStatusError{Code: 401}, ClassNextEntry},
+		{HTTPStatusError{Code: 402}, ClassNextEntry},
+		{HTTPStatusError{Code: 403}, ClassNextEntry},
+		{HTTPStatusError{Code: 404}, ClassStop},
+		{HTTPStatusError{Code: 408}, ClassRetry},
+		{HTTPStatusError{Code: 429}, ClassRetry},
+		{HTTPStatusError{Code: 429, Billing: true}, ClassRetry},
+		{HTTPStatusError{Code: 429, Body: "spend limit reached"}, ClassNextEntry},
+		{HTTPStatusError{Code: 500}, ClassRetry},
+		{HTTPStatusError{Code: 599}, ClassRetry},
+		{HTTPStatusError{Code: 600}, ClassNextEntry},
+	} {
+		se := c.se
+		if got := Classify(fmt.Errorf("provider p: %w", &se), false); got != c.want {
+			t.Errorf("%d billing=%v body=%q: got %v, want %v", se.Code, se.Billing, se.Body, got, c.want)
+		}
+	}
+}
+
+// A 400 with a billing text after byte 512 goes to the next entry, with no ErrBeforeFirstByte.
+func TestBillingAfterShortBody(t *testing.T) {
+	srv := bodyServer(t, 400, strings.Repeat("x", 600)+" insufficient_quota")
+	_, err := NewOpenAI("p", srv.URL, "k", "m", srv.Client()).Stream(ctx, Request{})
+	se, ok := errors.AsType[*HTTPStatusError](err)
+	if !ok || !se.Billing || errors.Is(err, ErrBeforeFirstByte) {
+		t.Fatal(err)
+	}
+	if c := Classify(err, false); c != ClassNextEntry {
+		t.Fatal(c)
+	}
+}
+
+// TestRetryableClasses pins the classes that the cron retry uses on errors of postJSON.
+func TestRetryableClasses(t *testing.T) {
+	for _, c := range []struct {
+		code int
+		body string
+		want bool
+	}{
+		{503, "", true}, {429, "", true}, {408, "", true},
+		{400, "insufficient_quota", false}, {401, "", false}, {404, "", false},
+	} {
+		srv := bodyServer(t, c.code, c.body)
+		_, err := NewOpenAI("p", srv.URL, "k", "m", srv.Client()).Stream(ctx, Request{})
+		if got := Retryable(err); got != c.want {
+			t.Errorf("%d %q: got %v, want %v, err %v", c.code, c.body, got, c.want, err)
+		}
+	}
+	srv := bodyServer(t, 200, "")
+	url := srv.URL
+	srv.Close()
+	_, err := NewOpenAI("p", url, "k", "m", srv.Client()).Stream(ctx, Request{})
+	if !Retryable(err) {
+		t.Errorf("a refused connection is not retryable: %v", err)
 	}
 }

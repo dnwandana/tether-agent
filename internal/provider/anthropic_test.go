@@ -342,7 +342,7 @@ func TestAnthropic429IsBeforeFirstByte(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(429) }))
 	defer srv.Close()
 	_, err := NewAnthropic("a", srv.URL, "k", "m", srv.Client()).Stream(ctx, Request{})
-	if !errors.Is(err, ErrBeforeFirstByte) {
+	if Classify(err, false) != ClassRetry {
 		t.Fatal(err)
 	}
 }

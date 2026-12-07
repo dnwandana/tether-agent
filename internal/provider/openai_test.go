@@ -117,7 +117,7 @@ func TestOpenAI5xxIsBeforeFirstByte(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }))
 	defer srv.Close()
 	_, err := NewOpenAI("p", srv.URL, "k", "m", srv.Client()).Stream(ctx, Request{})
-	if !errors.Is(err, ErrBeforeFirstByte) {
+	if Classify(err, false) != ClassRetry {
 		t.Fatal(err)
 	}
 }
@@ -125,7 +125,7 @@ func TestOpenAI5xxIsBeforeFirstByte(t *testing.T) {
 func TestOpenAI429AndConnectErrorAreBeforeFirstByte(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(429) }))
 	_, err := NewOpenAI("p", srv.URL, "k", "m", srv.Client()).Stream(ctx, Request{})
-	if !errors.Is(err, ErrBeforeFirstByte) {
+	if Classify(err, false) != ClassRetry {
 		t.Fatal(err)
 	}
 	url := srv.URL

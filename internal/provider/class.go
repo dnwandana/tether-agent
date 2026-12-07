@@ -96,12 +96,13 @@ func Classify(err error, zai bool) Class {
 		switch se.Code {
 		case 401, 402, 403:
 			return ClassNextEntry
-		case 400, 429:
-			low := strings.ToLower(se.Body)
-			for _, t := range billingTexts {
-				if strings.Contains(low, t) {
-					return ClassNextEntry
-				}
+		case 400:
+			if se.Billing {
+				return ClassNextEntry
+			}
+		case 429:
+			if hasBillingText(se.Body) {
+				return ClassNextEntry
 			}
 		}
 	}
@@ -111,8 +112,14 @@ func Classify(err error, zai bool) Class {
 	if errors.Is(err, ErrConnection) || zaiRetryCodes[code] {
 		return ClassRetry
 	}
-	if hasStatus && (se.Code == 408 || se.Code == 429 || (se.Code >= 500 && se.Code <= 599)) {
-		return ClassRetry
+	if hasStatus {
+		switch {
+		case se.Code == 408 || se.Code == 429 || (se.Code >= 500 && se.Code <= 599):
+			return ClassRetry
+		case se.Code >= 600:
+			return ClassNextEntry
+		}
+		return ClassStop
 	}
 	if errors.Is(err, ErrBeforeFirstByte) {
 		return ClassNextEntry

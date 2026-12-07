@@ -27,7 +27,7 @@ func TestShortCause(t *testing.T) {
 	if got := ShortCause(err); got != "HTTP 503" {
 		t.Fatal(got, err)
 	}
-	if !errors.Is(err, ErrBeforeFirstByte) {
+	if errors.Is(err, ErrBeforeFirstByte) {
 		t.Fatal(err)
 	}
 	// The full error text does not change.

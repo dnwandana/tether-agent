@@ -22,10 +22,9 @@ type Provider interface {
 	Model() string
 }
 
-// ErrBeforeFirstByte marks a failure before the first byte of the stream,
-// for example a connection error, an HTTP 5xx, or an HTTP 429. The chain
-// tries the same entry again or goes to the next entry only for this error.
-// Classify gives the action.
+// ErrBeforeFirstByte marks a failure before the first byte with no HTTP status, for example
+// a connection error, an unusable entry, or a chain with no vision entry. Classify gives the
+// action. A bad HTTP status wraps only an HTTPStatusError.
 var ErrBeforeFirstByte = errors.New("provider failed before the first byte")
 
 // ErrConnection marks a transport failure, for example a refused connection or a reset. It is
@@ -178,19 +177,7 @@ func FromConfig(cfg *config.Config, hc *http.Client, log *slog.Logger) (*Set, er
 	if _, ok := cfg.Providers["primary"]; !ok {
 		return nil, errors.New("provider: providers.primary is missing in the config. Add it to config.yaml, or run \"tether setup\"")
 	}
-	health := NewHealth(nil)
-	health.Skip = time.Duration(cfg.Provider.FailureSkipS) * time.Second
-	s := &Set{
-		Raw:        make(map[string]Provider, len(cfg.Providers)),
-		Health:     health,
-		log:        log,
-		fallback:   cfg.FallbackList(),
-		vision:     make(map[string]bool, len(cfg.Providers)),
-		effort:     make(map[string]string, len(cfg.Providers)),
-		zai:        make(map[string]bool, len(cfg.Providers)),
-		codingPlan: make(map[string]bool, len(cfg.Providers)),
-		routed:     make(map[string]bool, len(cfg.Providers)),
-	}
+	raw := make(map[string]Provider, len(cfg.Providers))
 	for name, pc := range cfg.Providers {
 		p, err := NewWithOptions(name, pc, hc, Options{
 			AnthropicMaxTokens: cfg.Provider.AnthropicMaxTokens,
@@ -199,7 +186,36 @@ func FromConfig(cfg *config.Config, hc *http.Client, log *slog.Logger) (*Set, er
 		if err != nil {
 			return nil, err
 		}
+		raw[name] = p
+	}
+	return newSet(cfg, raw, log), nil
+}
+
+// NewSet builds a set over the adapters of raw. It reads the flags of each
+// entry from cfg. FromConfig and the tests use it.
+func NewSet(cfg *config.Config, raw map[string]Provider) *Set {
+	return newSet(cfg, raw, nil)
+}
+
+// newSet builds the set and its default chain. The chains use log, or
+// slog.Default() when log is nil.
+func newSet(cfg *config.Config, raw map[string]Provider, log *slog.Logger) *Set {
+	health := NewHealth(nil)
+	health.Skip = time.Duration(cfg.Provider.FailureSkipS) * time.Second
+	s := &Set{
+		Raw:        make(map[string]Provider, len(raw)),
+		Health:     health,
+		log:        log,
+		fallback:   cfg.FallbackList(),
+		vision:     make(map[string]bool, len(raw)),
+		effort:     make(map[string]string, len(raw)),
+		zai:        make(map[string]bool, len(raw)),
+		codingPlan: make(map[string]bool, len(raw)),
+		routed:     make(map[string]bool, len(raw)),
+	}
+	for name, p := range raw {
 		s.Raw[name] = p
+		pc := cfg.Providers[name]
 		s.vision[name], s.effort[name] = pc.Vision, pc.Effort
 		s.zai[name], s.codingPlan[name] = ZAIFlags(pc)
 		s.routed[name] = len(config.RoutesOf(pc)) > 0
@@ -210,7 +226,7 @@ func FromConfig(cfg *config.Config, hc *http.Client, log *slog.Logger) (*Set, er
 		s.All[name] = p
 	}
 	s.All["primary"] = s.Default
-	return s, nil
+	return s
 }
 
 // ChainFor returns the chain [first, primary, FallbackList()...] with no
