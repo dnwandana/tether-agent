@@ -173,6 +173,7 @@ const (
 	notePDF     = "For a PDF, download it with curl and convert it with pdftotext."
 	noteBrowser = "If web_search or web_fetch fails, use the browser tools."
 	noteTodo    = "Track multi-step work with todo_list."
+	noteCode    = "Use execute_code when 3 or more related tool calls need logic between them: a loop, a filter of large output, or independent calls that can run in parallel. Use a direct call for one call, for a result that you must read in full, and for anything that needs the user. Print only the fields that you need."
 )
 
 // DefaultToolNotes returns the tool notes for the visible tools, in a fixed order.
@@ -189,6 +190,9 @@ func DefaultToolNotes(visible map[string]bool) []string {
 	}
 	if visible["todo_list"] {
 		out = append(out, noteTodo)
+	}
+	if visible["execute_code"] {
+		out = append(out, noteCode)
 	}
 	return out
 }

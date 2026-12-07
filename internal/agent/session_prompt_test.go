@@ -516,6 +516,26 @@ func TestReadOnlyPromptHidesDeniedToolNotes(t *testing.T) {
 	}
 }
 
+// Read-only mode hides execute_code, so the prompt drops its note.
+func TestReadOnlyPromptHidesCodeNote(t *testing.T) {
+	a, sess := newAgent(t, scripted(), newNamed("execute_code", tools.SetCodeExecution), newNamed("todo_list", tools.SetTodo))
+	a.Prompts = NewPromptCache(a.SessionPrompt)
+	guarded := keyFor(sess, 0)
+	ro := guarded
+	ro.Mode = security.ModeReadOnly
+	pg, _ := a.Prompts.Get(ctx, sess, guarded, "telegram")
+	pr, _ := a.Prompts.Get(ctx, sess, ro, "telegram")
+	if !strings.Contains(pg, "- "+noteCode) {
+		t.Fatal("the guarded prompt has the code note:", pg)
+	}
+	if strings.Contains(pr, noteCode) {
+		t.Fatal("the read-only prompt must drop the code note:", pr)
+	}
+	if !strings.Contains(pr, noteTodo) {
+		t.Fatal("the read-only prompt keeps the note of an allowed tool:", pr)
+	}
+}
+
 func TestTurnModeGoesToThePromptKey(t *testing.T) {
 	a, sess := newAgent(t, scripted(text("ok")))
 	var keys []PromptKey

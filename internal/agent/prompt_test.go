@@ -30,6 +30,28 @@ func TestToolNoteTodoOnlyWhenVisible(t *testing.T) {
 	}
 }
 
+func TestToolNoteCodeOnlyWhenVisible(t *testing.T) {
+	want := "Use execute_code when 3 or more related tool calls need logic between them: a loop, " +
+		"a filter of large output, or independent calls that can run in parallel. Use a direct call " +
+		"for one call, for a result that you must read in full, and for anything that needs the user. " +
+		"Print only the fields that you need."
+	if noteCode != want {
+		t.Fatalf("%q", noteCode)
+	}
+	n := DefaultToolNotes(map[string]bool{"execute_code": true})
+	if len(n) != 1 || n[0] != want {
+		t.Fatal(n)
+	}
+	n = DefaultToolNotes(map[string]bool{"terminal": true, "web_fetch": true, "browser_navigate": true,
+		"todo_list": true, "execute_code": true})
+	if len(n) != 5 || n[3] != noteTodo || n[4] != noteCode {
+		t.Fatal("the code note comes after the other notes:", n)
+	}
+	if containsAny(DefaultToolNotes(map[string]bool{"terminal": true, "todo_list": true}), "execute_code") {
+		t.Fatal("no execute_code → no code note")
+	}
+}
+
 func TestSectionOrderAndEmptySectionsOmitted(t *testing.T) {
 	s := BuildSystemPrompt(PromptInput{Base: "BASE", Memory: "m1", SkillsIndex: []SkillLine{{"deploy", "Deploy steps. Use when deploying."}},
 		Now: time.Date(2026, 10, 27, 9, 14, 0, 0, time.FixedZone("+07", 7*3600)), WorkDir: "/w", Channel: "cli"})
