@@ -31,7 +31,7 @@ limits. Read the limits before you give the agent access to a machine that holds
   cron scripts. The file tools cannot write in that folder, and a shell write to it needs an
   approval.
 - A goal gate runs before each judge call with no approval prompt. Tether Agent checks the
-  gate against the hardline list, the gateway self-stop check, and the sudo guard before
+  gate against the hardline list, the sudo guard, and the gateway self-stop check before
   each run.
 - In the default mode, the bot can send any local file that is not protected and not in a denied
   folder (see "Files that the bot sends"). Use strict mode for a bot that other people use.
@@ -566,22 +566,23 @@ A goal gate is a shell command that must pass before the goal judge runs. The ow
 gate with `/goal gate add <command>`. Tether Agent checks the command when the owner adds it.
 The checks are in this order:
 
-1. **Hardline list and gateway self-stop.** A command of the hardline list is refused. In the
-   gateway, a command that stops or restarts the gateway itself is also refused. The reply
-   gives the description of the pattern and "This command cannot be a gate."
+1. **Hardline list.** A command of the hardline list is refused. The reply gives the
+   description of the pattern and "This command cannot be a gate."
 2. **Sudo guard.** When no sudo password is set, a `sudo -S` command is refused with "sudo
    with a password on stdin cannot be a gate." When a sudo password is set, this check does
    not refuse the command, and the next check applies.
-3. **Human-only rules and unreadable commands.** A human-only command is refused with
+3. **Gateway self-stop.** In the gateway, a command that stops or restarts the gateway itself
+   is refused, with the same reply as the hardline list.
+4. **Human-only rules and unreadable commands.** A human-only command is refused with
    `BLOCKED (human-only): <description>. This command cannot be a gate.` A command that matches
    a rule of `approvals.human_only` is refused in the same way. A command that the gate cannot
    read is refused with `BLOCKED: could not read the command: <reason>. This command cannot be a gate.`
-4. **Dangerous rules.** A command that matches a dangerous rule needs a confirmation. An
+5. **Dangerous rules.** A command that matches a dangerous rule needs a confirmation. An
    example is `sudo -S`, which matches the rule "sudo with privilege flag". Telegram shows the
    **Add gate** and **Cancel** buttons. The buttons stop working after `approvals.timeout_s`,
    and then the gate is not added. The CLI asks with `[y/N]`. The add check does not read
    `approvals.mode`.
-5. **No match.** The gate is added at once.
+6. **No match.** The gate is added at once.
 
 Each add writes a row to the approval log, with the tool `goal_gate`. See
 [Approval log](#approval-log).
@@ -589,8 +590,8 @@ Each add writes a row to the approval log, with the tool `goal_gate`. See
 After the add check, these rules apply:
 
 - The gate runs before each judge call, with no approval prompt.
-- Before each run, Tether Agent checks the gate again with the hardline list, the gateway
-  self-stop check, the sudo guard, the human-only rules, and the read of the command. A refused
+- Before each run, Tether Agent checks the gate again with the hardline list, the sudo guard,
+  the gateway self-stop check, the human-only rules, and the read of the command. A refused
   gate does not run. The goal pauses at once with the reason, with no retries and no
   continuation turns. A saved gate that the update made human-only pauses its goal in this way.
 - A gate that matches a dangerous rule still runs. `state.db` keeps the gates, and no shell
@@ -751,7 +752,8 @@ rules apply to it:
 - An `execute_code` script and a `delegate_task` child of a member turn also get only the
   member tools.
 - An unknown name in `toolsets.member` stops the start with
-  `config: toolsets.member: unknown toolset "<name>"`.
+  `config: toolsets.member: unknown toolset "<name>"`. `tether doctor` and `/reload-mcp` report
+  it too.
 - A human-only request of a member turn blocks. A member cannot answer it, and no owner is
   asked. See [Human-only actions](#human-only-actions).
 
@@ -1442,6 +1444,8 @@ A private target is not scanned. These targets are private:
 - a private chat of an owner (a numeric `allowed_users` entry or a paired user)
 - each chat id in `outbound.private_chats`
 
+A delivery target with no known source is not private, so the scan covers it.
+
 With `allow_all_users: true`, a private chat is private only by these rules. The scan covers each
 other target: a group, a topic, and a private chat of a member.
 
@@ -1877,7 +1881,8 @@ anything that its server can do, so the class is a guess. See
 - The program removes credentials from MCP error text before the model sees it.
 - `/reload-mcp` reads the server list again, restarts the servers, and lists their tools again.
   It adds the tools of new servers, updates changed tools, and removes the tools of disabled or
-  removed servers. No restart is necessary.
+  removed servers. No restart is necessary. It refuses a config that the gateway refuses at
+  start, and keeps the old servers.
 - The changes apply from the next message. A turn that runs keeps its tool list until it ends.
   A call of that turn to a removed tool returns an error.
 - A server that does not start during `/reload-mcp` keeps its last known tools.

@@ -11,7 +11,7 @@ The benchmarks measure two groups:
   - the wall time and the CPU time of the test suite;
   - the binary size.
 
-`make bench-compare` runs the benchmarks on two versions of the code. The "before" side is `bfbab0e`. The "after" side is the working tree. `make bench-report` writes the report. The report is [docs/BENCHMARKS.md](https://github.com/dnwandana/tether-agent/blob/main/docs/BENCHMARKS.md).
+`make bench-compare` runs the benchmarks on two versions of the code. The "before" side is `d507ab8`. The "after" side is the working tree. The report of `bfbab0e` stays in docs/BENCHMARKS.md as a record. `make bench-report` writes the report. The report is [docs/BENCHMARKS.md](https://github.com/dnwandana/tether-agent/blob/main/docs/BENCHMARKS.md).
 
 A profile limits the cores and the RAM of the PC that runs the benchmarks. The numbers come from one PC, not from a VPS.
 
@@ -79,7 +79,7 @@ A small profile can slow a run by memory reclaim, with no OOM kill. So a slower 
 
 - `make bench-profiles` shows the profiles and the default.
 - `make bench BENCH_OUT=<dir>` runs the benchmarks of the working tree into `<dir>`.
-- `make bench-compare` runs the benchmarks on `bfbab0e` and on the working tree. It needs the snapshot that `make bench-harness` saved on this PC.
+- `make bench-compare` runs the benchmarks on `d507ab8` and on the working tree. It needs the snapshot that `make bench-harness` saved on this PC.
 - `make bench-report` writes `docs/BENCHMARKS.md` from the data of one profile. When the profile has no data, it stops and names the command to run.
 
 These variables change a run:

@@ -210,7 +210,8 @@ row pauses the goal.
 
 - `/stop` and `/stop keep` stop the running turn and pause the goal. They also pause a goal
   when no turn runs. The reply adds "⏸ Goal paused. Use /goal resume to continue."
-- `/now` runs your waiting message now. The goal stays active.
+- `/now` runs your waiting message now. A goal judge call that runs stops. The goal stays
+  active, and the next turn runs the judge again.
 - `/new`, `/reset`, `/resume`, `/fork`, and `/archive` pause the goal of the current session.
 - `/delete` deletes the goal with the session.
 

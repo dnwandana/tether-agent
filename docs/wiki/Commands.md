@@ -307,7 +307,7 @@ not work while a task runs gets the line "A goal runs. Send /goal pause first."
 |---|---|
 | `/stop` | Stops the task. Clears the queue and the waiting steer. Stops the background subagents. The reply is "⏹ Stopped. The session is safe. Send a message to continue." The steer reply and the queue replies change to "⏹ Not sent. The task stopped." An active goal pauses, also when no task runs. The reply adds "⏸ Goal paused. Use /goal resume to continue." With no task, the reply is only this line. |
 | `/stop keep` | Stops the task. Keeps the queue and the waiting steer. The waiting messages run one at a time. The steer reply changes to "↪️ The task ended first. Your note runs as a new message." An active goal pauses, also when no task runs. The reply adds "⏸ Goal paused. Use /goal resume to continue." With no task, the reply is only this line. |
-| `/now` | Stops the task. The waiting steer runs first, and then the queue. The reply is "⚡ Taking over. The current answer stopped." The steer reply changes to "↪️ The task ended first. Your note runs as a new message." An active goal stays active. |
+| `/now` | Stops the task. The waiting steer runs first, and then the queue. The reply is "⚡ Taking over. The current answer stopped." The steer reply changes to "↪️ The task ended first. Your note runs as a new message." An active goal stays active. A goal judge call that runs stops. |
 | `/steer <text>` | Adds the text to the running task, like a plain text. With no task, the text runs as a normal message. |
 
 `/now` does nothing when no message of yours waits. Then the task continues, and the reply is

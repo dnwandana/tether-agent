@@ -85,9 +85,9 @@ flowchart LR
 The dashboard gets the same turn as an event stream: text deltas, tool lines, cards, and the
 cost footer. A page that connects during a turn gets a snapshot first.
 
-`/now` or the **⚡ Do this now** button stops the running turn. The waiting steer then runs
-first, and then the queue. `/stop` drops the waiting steer and clears the queue. See
-[Commands](Commands#stop-or-take-over).
+`/now` or the **⚡ Do this now** button stops the running turn. It also stops a goal judge
+call that runs. The waiting steer then runs first, and then the queue. `/stop` drops the
+waiting steer and clears the queue. See [Commands](Commands#stop-or-take-over).
 
 When the session has an active goal, the goal step runs after each turn. It checks the wait,
 runs the gates, and calls the judge. On `continue`, a continuation turn goes to the end of

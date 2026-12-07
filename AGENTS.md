@@ -24,7 +24,7 @@ CGO_ENABLED=0 go test ./internal/agent/ -run '^TestName$' -v   # one test
 go test -short ./...                         # skips the startup test, which builds a binary
 make fuzz FUZZTIME=30s                       # the targets in FUZZ_TARGETS of the Makefile
 make bench BENCH_OUT=<dir>                   # runs the benchmarks of the working tree into <dir>
-make bench-compare                           # runs the benchmarks on bfbab0e and on the working tree
+make bench-compare                           # runs the benchmarks on d507ab8 and on the working tree
 make bench-report                            # writes docs/BENCHMARKS.md
 make bench-profiles                          # shows the benchmark profiles
 go run ./cmd/tether gen-tools-doc > docs/TOOLS.md
@@ -56,12 +56,13 @@ PC. A `vps-*` profile needs Linux with `taskset` and a running `systemd --user`.
   its own file in `cmd/tether`.
 - `internal/app` is the composition root. `app.New` builds config, DB, providers, tools, MCP,
   and the agent. When `acp.enabled` is true, it also builds the ACP manager (`acp.Manager`) and
-  its idle reaper, but it starts no adapter process. Only `Options.Gateway` builds the cron scheduler and the background
-  `delegate_task` batches. When `checkpoints.enabled` is true, `app.New` also builds the
+  its idle reaper, but it starts no adapter process. Only `Options.Role` `RoleGateway` builds the cron scheduler and the background
+  `delegate_task` batches, in the build step `gatewayParts`. When `checkpoints.enabled` is true, `app.New` also builds the
   checkpoint manager (`checkpoint.New`), but it starts no process and makes no folder. Only the
   gateway role runs the skill curator, the sweeps of held memory writes and old notice cards,
-  the weekly copy of `state.db`, and the prune of the file checkpoints. `App.sweepHeld` runs
-  them in the tick of `cron.Scheduler`. The curator check runs at most once an hour, and the
+  the weekly copy of `state.db`, and the prune of the file checkpoints. `App.tick` runs
+  them in the tick of `cron.Scheduler`, from a table of named tasks: `snapshot`, `learn`,
+  `curator`, `ckprune`, and `held`. A panic in one task does not stop the next task. The curator check runs at most once an hour, and the
   checkpoint prune at most once a day. `app.New` does no work for them. Only the gateway role
   polls Telegram.
 - `internal/dashboard` is one more gateway channel, `dashboard`. It has its own `net/http`
@@ -83,6 +84,9 @@ PC. A `vps-*` profile needs Linux with `taskset` and a running `systemd --user`.
   1. `telegram.Channel` or `gateway.CLI` receives the message.
   2. `gateway.Gateway` runs one turn per session key. On a busy key, a plain text goes into
      the running turn as a steer (`agent.SteerQueue`), and other messages wait in the queue.
+     Under `Gateway.mu`, one admission step (`admitLocked`) gives the key to a message, steers
+     it, merges it, or queues it. One halt step (`haltLocked`) serves `/stop`, `/stop keep`, and
+     `/now`.
      A slow command (`Command.Slow`: `/compact`, `/reload-mcp`, and the network forms of
      `/model`) takes its key and runs in its own goroutine. The poll worker of the chat is free
      at once. The key is busy until the command ends.
@@ -98,14 +102,14 @@ PC. A `vps-*` profile needs Linux with `taskset` and a running `systemd --user`.
      the end of the queue. The CLI runs it at once.
   5. `tools.Registry.Dispatch` runs the tool calls. The `terminal` tool goes through
      `security.Gate.Check` (the approval gate). The script text of `execute_code` goes through
-     `security.Gate.CheckScript` (through `tools.ScriptApprover`). The tool calls of the script
+     `security.Gate.CheckScript` (through `tools.Gate`). The tool calls of the script
      come back over a Unix socket to `tools.RPCServer`. It checks `tools.CodeCallable` and waits
      for a slot of `max(agent.tool_concurrency, 1)`. Then it takes a read/write lock: the read
      side for a parallel-safe tool, the write side for any other tool. Then it calls
      `Registry.Dispatch` and writes one `code_calls` row for each call. The permission requests
      of the coding agent of `acp_delegate` go through `security.Gate.AskACP`. An MCP tool call
      that is not `read` goes through `security.Gate.CheckMCP` (through
-     `tools.MCPApprover`). In read-only mode, `Registry.Dispatch` refuses each call that the
+     `tools.Gate`). In read-only mode, `Registry.Dispatch` refuses each call that the
      read-only allow list does not allow. After that check and before `Tool.Run`,
      `Registry.Dispatch` calls the `tools.Checkpointer` when `checkpoints.enabled` is true. It
      takes one checkpoint for each project in each turn (`tools.Env.CheckpointTurn`). A failed
@@ -114,7 +118,7 @@ PC. A `vps-*` profile needs Linux with `taskset` and a running `systemd --user`.
      OpenCode preset picks the wire format for each model (`provider.routed`). Each model
      call goes through a `provider.Chain` from `provider.Set.ChainFor`. The chain order
      is the pinned entry, `primary`, and then `agent.fallback`. The chain goes to the next
-     entry only on an error that wraps `provider.ErrBeforeFirstByte`. `provider.Health` keeps
+     entry when `provider.Classify` gives a class that allows it. `provider.Health` keeps
      the failures and skips a failed entry for `provider.failure_skip_s` (default 60 s). Before
      it goes to the next entry, the chain tries the same entry again on a Retry class error
      (`provider.Classify`). A used-up quota skips the entry until its reset time. All chains
@@ -144,19 +148,20 @@ PC. A `vps-*` profile needs Linux with `taskset` and a running `systemd --user`.
 - Import rules: `tools` cannot import `agent` (`tools.ChildSpecLite` mirrors
   `agent.ChildSpec`), and `gateway` cannot import `app` (`app` builds `gateway.Deps`).
   `goals` cannot import `gateway`, `agent`, or `app`. `app` gives it the provider, cost, and
-  batch functions. `internal/acp` imports only `config`, `security`, `db`, the SDK
+  batch functions. `internal/acp` imports only `config`, `security`, `db`, `fsutil`, `textutil`, the SDK
   `github.com/coder/acp-go-sdk`, and the standard library. `tools` reaches it through the
   `tools.ACPDelegator` interface. `internal/brief` imports only `cron`, `goals`, `obs`, `db`,
-  `sessions`, and the standard library. `cron` cannot import `brief`, `gateway`, or `app`. `internal/dashboard` cannot import `app`,
+  `sessions`, `textutil`, and the standard library. `cron` cannot import `brief`, `gateway`, or `app`. `internal/dashboard` cannot import `app`,
   `telegram`, or `setup`. `gateway` cannot import `dashboard`. `internal/media` cannot import
   `gateway`. `internal/memory` and `internal/skills` cannot import `db`, `learn`, `tools`, or
   `agent`. `app` gives them `memory.History`, `skills.CopyRecorder`, and `skills.CuratorStore`
   from `internal/learn`. `internal/learn` imports only `db`, `memory`, `skills`, `config`,
   `textmatch`, and the standard library. `tools` cannot import `learn`.
-  `internal/checkpoint` imports only `config`, `security`, and the standard library. `tools`
+  `internal/checkpoint` imports only `config`, `security`, `fsutil`, and the standard library. `tools`
   reaches it through `tools.Checkpointer`, `agent` through `agent.CheckpointTurns`, and
   `gateway` through `gateway.CheckpointSource`. `app` sets all three. `internal/issues`
-  imports only `db`, `sessions`, and the standard library. `TestImportRules` in
+  imports only `db`, `sessions`, `textutil`, and the standard library.
+  `internal/fsutil` and `internal/textutil` import only the standard library. `TestImportRules` in
   `internal/archtest` checks these rules. Only test files import `internal/dbtest`.
 - The browser, MCP servers, media programs, and ACP adapters (`claude-agent-acp`,
   `codex-acp`) start on the first call and stop when idle. `app.New` must not do network work, because `TestStartupUnder100ms` measures startup. For
@@ -181,17 +186,15 @@ PC. A `vps-*` profile needs Linux with `taskset` and a running `systemd --user`.
   `registerDelegation`). Then do these steps:
   1. Put the tool in a toolset from `internal/tools/toolsets.go`. A new set also goes into
      `AllToolsets()`.
-  2. Check the allow lists and block lists: `agent.ChildBlockedTools`,
-     `agent.ReviewAllowedTools`, the two allow lists of the code policy
-     (`tools.CoreCallableTools` and `tools.AllCallableTools`), and `toolNeeds` in
-     `internal/tools/doc.go`. A tool that is in neither code list is never callable from
-     a script.
-  3. Put the tool in the read-only allow list or the deny list of `internal/tools/readonly.go`,
-     or give it a `ReadOnlyCall` method. `TestEachToolIsInOneReadOnlyList` in `internal/tools`
-     fails until the tool is in one list.
+  2. Add a row to `builtinSpecs` in `internal/tools/spec.go`. Give a callable tool its slot in
+     `coreCallableOrder` or `allCallableOrder`. A tool with no callable tier is never callable
+     from a script. Then check the allow lists and block lists of `agent`:
+     `agent.ChildBlockedTools` and `agent.ReviewAllowedTools`.
+  3. Give a tool with the rule `ReadOnlyPerCall` a `ReadOnlyCall` method.
+     `TestEachToolHasSpec` in `internal/tools` fails until the tool has a complete row.
   4. Generate `docs/TOOLS.md` again. `TestGeneratedDocIsCurrent` fails when it is out of date.
-  5. Give the tool an icon in `tools` of `web/src/lib/glyphs.json` when it has a row in
-     `toolEmoji`. `TestGlyphsCover` in `internal/dashboard` fails until it has one.
+  5. Give the tool an icon in `tools` of `web/src/lib/glyphs.json` when its row has an
+     `Emoji` value. `TestGlyphsCover` in `internal/dashboard` fails until it has one.
 - A change to a struct in an `internal/dashboard/api*.go` file needs
   `go run ./cmd/tether gen-dashboard-types` and then `make web`. A named string type with a fixed
   set of values, for example `dashboard.SetupState`, registers its values with `registerEnum` in
@@ -222,11 +225,12 @@ PC. A `vps-*` profile needs Linux with `taskset` and a running `systemd --user`.
   fails on one.
 - The component and page tests of `web/` find elements by role, label, and text, with
   `@testing-library/vue`.
-- Each `DataTable` passes a `pageKey` and a `pageLabel`, and gives each column a `type`. The
-  pager and the fixed column widths come from `DataTable`. Do not write a pager in a page.
+- Each `DataTable` passes a `pageKey` and a `pageLabel`, and gives each column a `type`.
+  `DataTable` is generic. Give it typed rows, and do not cast a row. The pager and the fixed
+  column widths come from `DataTable`. Do not write a pager in a page.
 - `web/src/styles/app.css` keeps the classes `.scroll`, `.aside-slot`, `.announce`, and `.pulse`,
   because code outside the templates reads them.
-- A new config key goes into the structs and `Default()` in `internal/config/config.go`. Add
+- A new config key goes into the structs in `internal/config/config.go` and into `Default()` in `internal/config/defaults.go`. Add
   its row to `docs/CONFIG.md`. `internal/config/docs_test.go` compares each yaml key and its
   default with that table.
 - Each memory change goes through `memory.Store.ApplyContext` (or `Apply`), `Undo`, or `Redo`, so
@@ -268,8 +272,8 @@ PC. A `vps-*` profile needs Linux with `taskset` and a running `systemd --user`.
      waits for the group window.
   3. A status or preview message uses `queueClient` or `interimClient`. A full budget gives a
      `*paceHold` at once. A hold is not a flood and not a try.
-- Tests reset global state: `security.AddProtectedPathPatterns(nil)`, `security.SetHumanOnlyRules(nil)`,
-  `security.SetBoundSecretNames(nil)`, `provider.SetUserAgent("")`, the command table of
+- Reuse `fsutil.Lock`, `fsutil.WriteAtomic`, and `textutil`. Do not write a new copy.
+- Tests reset global state: `security.ResetPolicy()`, `provider.SetUserAgent("")`, the command table of
   `gateway.Register`, and `gateway.pickTip` and `gateway.nowFunc`.
 - `internal/skills/testdata/guard_golden.json` is the output of the Hermes threat patterns.
   No tool regenerates it.
@@ -301,7 +305,7 @@ place that changes: the file, the `path:line` or the heading, the text today, an
 | Tools | `docs/TOOLS.md` | A tool changes. Generate it with `go run ./cmd/tether gen-tools-doc`. |
 | Security | `docs/SECURITY.md` | The approval gate, a protected path, a secret, or a sandbox rule changes. |
 | Wiki | `docs/wiki/*.md` | The behavior that a page describes changes. A new page also goes into `_Sidebar.md`. |
-| Help text | `cmd/tether/help.go`, the command table of `gateway.Register`, `helpTelegram` and `helpCLI` in `internal/gateway/commands.go`, the Telegram `BotCommands` | A command, a flag, or its description changes. |
+| Help text | `cmd/tether/help.go`, the command table of `gateway.Register`, `helpTelegram` and `helpCLI` in `internal/gateway/helpcmd.go`, the Telegram `BotCommands` | A command, a flag, or its description changes. |
 | Web dashboard | `web/src/` | A command, a setting, or a behavior that the page shows changes. |
 | Text that the agent reads | `internal/agent/base_prompt.md`, `internal/skills/bootstrap/*/SKILL.md` | A tool, a command, or a behavior that the agent tells the user about changes. |
 | Credits | `NOTICE` | The change ports code from Hermes or from another project. |

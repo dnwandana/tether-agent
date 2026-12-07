@@ -212,7 +212,7 @@ toolset.
 `toolsets.member` is not a channel. It limits the turns of a member. A member turn gets the
 toolsets of its channel that `toolsets.member` also names. The default is `[web, ask, todo]`. An
 empty list gives no tools. A member never gets `cronjob` or `delegate_task`. An unknown toolset name
-stops the start.
+stops the start. `tether doctor` reports it.
 
 ```yaml
 toolsets:

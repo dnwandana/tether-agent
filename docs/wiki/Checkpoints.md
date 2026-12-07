@@ -51,7 +51,8 @@ These rules apply:
 The project of a file is the nearest folder above it with `.git`, `go.mod`, `package.json`,
 `pyproject.toml`, `Cargo.toml`, `Makefile`, `pom.xml`, `.hg`, or `Gemfile`. With no such
 folder, the project is the folder of the file. For a `terminal` call, the folder comes from
-`workdir`, then from a leading `cd <dir> &&`, then from the working folder of the session.
+`workdir`, then from the `cd` commands of the main shell before the change, then from the
+working folder of the session.
 
 Tether Agent takes no checkpoint of the home folder, `/`, the data dir, the temp folder, or a
 protected path.

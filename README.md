@@ -236,7 +236,7 @@ make test-release   # runs cross and the release checks
 make fuzz           # runs each fuzz target for FUZZTIME (default 30s)
 make startup-check  # checks that the startup takes less than 100 ms
 make soak           # runs the soak test for SOAK_MINUTES (default 5)
-make bench-compare  # runs the benchmarks on bfbab0e and on the working tree
+make bench-compare  # runs the benchmarks on d507ab8 and on the working tree
 make bench-report   # writes docs/BENCHMARKS.md
 make bench-profiles # shows the benchmark profiles
 make web            # rebuilds internal/dashboard/dist/ from web/ (needs Node)

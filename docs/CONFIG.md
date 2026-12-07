@@ -171,7 +171,7 @@ These keys apply to all entries of `providers`.
 | `context.protect_last_n` | `20` | Compaction keeps this number of messages at the end of the conversation. |
 | `context.summary_target_ratio` | `0.2` | The target size of the compaction summary, as a part of the trigger size. |
 | `context.tool_output_max_chars` | `50000` | A longer tool output keeps its head and its tail. The full output goes to a spill file in `cache/spill/`. |
-| `context.spill_retention_days` | `7` | The program deletes spill files that are older than this number of days. |
+| `context.spill_retention_days` | `7` | The program deletes spill files that are older than this number of days. A value of 0 or less uses the default. |
 | `context.summary_timeout_s` | `300` | The time limit of one compaction summary call, in seconds. The minimum is 1. The maximum is 2592000. |
 | `context.summary_min_tokens` | `2000` | The lowest token budget of a compaction summary. It must not be more than `context.summary_max_tokens`. The minimum is 100. |
 | `context.summary_max_tokens` | `12000` | The highest token budget of a compaction summary. The minimum is 100. |
@@ -389,7 +389,8 @@ A member is a sender that only `telegram.group_allowed_chats` admits. A member t
 toolsets of its channel that `toolsets.member` also names. An empty or null `toolsets.member`
 gives no tools. `all` gives the channel set. A member never gets `cronjob` or `delegate_task`,
 also when the list names `cron`, `delegation`, or `all`. An unknown name in a toolset list
-stops the start, for example `config: toolsets.member: unknown toolset "<name>"`. See
+stops the start, for example `config: toolsets.member: unknown toolset "<name>"`.
+`tether doctor` and `/reload-mcp` report it too. See
 "Toolsets" in [SECURITY.md](SECURITY.md#toolsets).
 
 ## cron
