@@ -113,6 +113,8 @@ the queue, so your waiting messages run first. See [Goals](Goals).
    5. When the answer has no tool calls, the text is the final answer and the turn ends.
    6. Else, run the tool calls. They run in parallel, up to `agent.tool_concurrency`, but only
       when each tool in the round is safe to run in parallel.
+      An `execute_code` script uses the same safety rule for its inner tool calls: a read call
+      runs in parallel with other read calls, and any other call runs alone.
    7. Redact secrets in each tool result, then cut a result that is too long.
 5. **Add a steer.** Steer text that arrives during a round goes to the end of the last tool
    result as `User guidance: …`. The model reads it in the next round. A steer that arrives in
@@ -811,6 +813,8 @@ in name order when the program opens the database:
 - `017_read_indexes.sql` adds an index on the time of the assistant rows and an index on
   `sessions.parent_id`.
 - `018_cache_write_tokens.sql` adds `messages.cache_write_tokens`.
+- `019_code_calls.sql` adds the `code_calls` table: one row for each inner tool call of an
+  `execute_code` script.
 
 Before it applies a migration to a database that has a schema, Tether Agent copies the file
 to `snapshots/pre-<NNN>-<time>.db` in the data dir.

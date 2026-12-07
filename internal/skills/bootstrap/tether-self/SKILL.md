@@ -106,7 +106,7 @@ owner, say so and stop.
 
 Only the owner sends these commands. You cannot run them, but you can name them.
 
-- `/trace [N]`: the time and the cost of the last finished turn: the model calls, the subagents, the slowest tools, and the approvals. `tether sessions trace <id>` prints each call.
+- `/trace [N]`: the time and the cost of the last finished turn: the model calls, the subagents, the slowest tools, the approvals, and the count of script calls. `tether sessions trace <id>` prints each call.
 - `/doctor`: the checks of `tether doctor`, in the chat. `tether doctor --issues` lists the failures that repeat.
 - `/rollback`: the file checkpoints of this chat, when `checkpoints.enabled` is true. The owner picks a checkpoint and restores the files of a project to the state before a turn.
 - `tether update --rollback`: puts the previous binary back. It restarts the gateway, so ask the owner to run it in a terminal.
@@ -117,6 +117,7 @@ After a restore, the next user message starts with `[System note: the owner rest
 
 The approval gate checks each command from `terminal` and `execute_code`.
 
+- `code_execution.callable` sets the tools that an `execute_code` script can call: `core` (the default) or `all`, which adds `view_image` and the MCP tools.
 - Some commands are always blocked, for example a delete of the root folder.
 - For a dangerous command, the mode `manual` asks the user.
 - The mode `smart` asks a model to judge the risk first.

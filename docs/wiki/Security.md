@@ -183,11 +183,22 @@ Each `execute_code` script needs an approval for the rule `execute_code`, with t
 - A script with a literal dangerous command or a protected path asks each time. The question
   names the rule, for example `run a Python script on the host (recursive delete)`.
 - A script has no `always` answer.
-- In smart mode, the judge gets at most the first 8000 characters (`approvals.smart_script_max_chars`). A longer script goes to you.
+- In smart mode, the judge reads the full script when it has at most
+  `approvals.smart_script_max_chars` characters (default 8000). A longer script goes to you
+  with no judge.
 - In a cron run, each script follows `approvals.cron_mode`, with or without a literal match. With
   `deny`, the gate refuses the script. The refusal says to move the code to a cron script, or to
   set `approvals.cron_mode: approve`. With `approve`, the script runs.
 - A script with a literal match of a protected path never goes to the judge. The gate asks you.
+- A script can call only the tools of `code_execution.callable`: `core` (the default) or
+  `all`. `all` adds `view_image` and the MCP tools of the session. See
+  [Tools](Tools#code-execution).
+- Each tool call of a script goes through the same checks as a call from the model. Only
+  one call that can ask you runs at a time, so you get at most one question at a time.
+- After you deny a question of a script, or after the question times out, each later call
+  of that script that would ask fails with no question.
+- After a tool call of a script reads outside content, the model gets the output of the
+  script as untrusted content. See [Untrusted content](#untrusted-content).
 
 ### Protected paths and the judge
 
@@ -639,8 +650,10 @@ call is blocked. The job delivers only to a private chat or `local`.
 The results of `web_fetch`, `web_search`, the browser tools, and the MCP tools go into an
 `untrusted_tool_result` block. The block tells the model to treat the content as data, not as
 instructions. A result under 32 characters is not wrapped. A forged tag in the content is
-changed. An `execute_code` script gets the raw data. The stdout of a cron data script uses the
-source `cron data script`. A `read_file` of its spill file `cache/spill/cron_data_script-<id>.txt`
+changed. An `execute_code` script gets the raw data. When a tool call of the script reads
+outside content, the model gets the output of the script in the block. A direct network read
+in plain Python is not detected. The stdout of a cron data script uses the source
+`cron data script`. A `read_file` of its spill file `cache/spill/cron_data_script-<id>.txt`
 is wrapped too.
 
 ## Provider keys
@@ -802,7 +815,8 @@ itself. Refer to [Skills](Skills#the-skill-guard).
   does not cover it.
 - **The scan does not cover each send.** It does not cover `curl -d` and other network commands,
   `execute_code` network calls, browser form posts, `web_fetch` URLs, `web_search` queries, an MCP
-  `write` call, and a binary file or a file over 1 MB.
+  `write` call, and a binary file or a file over 1 MB. With `code_execution.callable: all`, a
+  script also sees the raw MCP results.
 - **A network program that is not on the list does not mark a run.** For example, `python
   fetch.py` does not mark the run as a run with outside content, so `model_guard` does not
   check the later send.

@@ -2,8 +2,9 @@
 
 Tether Agent is a personal AI agent in one static Go binary. It works from the CLI, from
 Telegram, from an optional web dashboard, and from cron jobs. It has tools for the shell, files,
-the web, a browser, memory, skills, a task list, delegation, MCP servers, and media. It can give
-coding tasks to Claude Code and Codex over the Agent Client Protocol (ACP). With `/goal`, the
+the web, a browser, memory, skills, a task list, delegation, MCP servers, and media. An
+`execute_code` script can call these tools in a loop and in parallel. It can give coding tasks
+to Claude Code and Codex over the Agent Client Protocol (ACP). With `/goal`, the
 agent keeps working over several turns until a judge model says that the goal is done. With the optional file checkpoints, `/rollback`
 puts the files of a project back to the state before a turn. `/trace` shows the time and the cost
 of the last turn.

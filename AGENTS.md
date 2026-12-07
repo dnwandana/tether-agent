@@ -98,9 +98,13 @@ PC. A `vps-*` profile needs Linux with `taskset` and a running `systemd --user`.
      the end of the queue. The CLI runs it at once.
   5. `tools.Registry.Dispatch` runs the tool calls. The `terminal` tool goes through
      `security.Gate.Check` (the approval gate). The script text of `execute_code` goes through
-     `security.Gate.CheckScript` (through `tools.ScriptApprover`). The permission
-     requests of the coding agent of `acp_delegate` go through `security.Gate.AskACP`. An MCP tool
-     call that is not `read` goes through `security.Gate.CheckMCP` (through
+     `security.Gate.CheckScript` (through `tools.ScriptApprover`). The tool calls of the script
+     come back over a Unix socket to `tools.RPCServer`. It checks `tools.CodeCallable` and waits
+     for a slot of `max(agent.tool_concurrency, 1)`. Then it takes a read/write lock: the read
+     side for a parallel-safe tool, the write side for any other tool. Then it calls
+     `Registry.Dispatch` and writes one `code_calls` row for each call. The permission requests
+     of the coding agent of `acp_delegate` go through `security.Gate.AskACP`. An MCP tool call
+     that is not `read` goes through `security.Gate.CheckMCP` (through
      `tools.MCPApprover`). In read-only mode, `Registry.Dispatch` refuses each call that the
      read-only allow list does not allow. After that check and before `Tool.Run`,
      `Registry.Dispatch` calls the `tools.Checkpointer` when `checkpoints.enabled` is true. It
@@ -129,7 +133,10 @@ PC. A `vps-*` profile needs Linux with `taskset` and a running `systemd --user`.
   tool row. Older rows have NULL there, and each reader treats NULL as no data.
   `messages.cache_write_tokens` holds the cache writes. In an older Anthropic row, the writes
   are part of `input_tokens`.
-  `approval_log.tool_call_id` links a decision to its tool call. Before a migration of a file
+  `approval_log.tool_call_id` links a decision to its tool call.
+  `code_calls` holds one row for each inner tool call of an `execute_code` script. A
+  `tool_call_id` can repeat in a session, so each reader of `code_calls` limits `at` to the
+  time window of the call or of the turn. Before a migration of a file
   that has a schema, `db.migrate` copies `state.db` to `snapshots/pre-<NNN>-<time>.db`. The
   `kv` key `rollback_note:<session id>` holds the note of a `/rollback` restore until the
   next turn of that session.
@@ -175,8 +182,10 @@ PC. A `vps-*` profile needs Linux with `taskset` and a running `systemd --user`.
   1. Put the tool in a toolset from `internal/tools/toolsets.go`. A new set also goes into
      `AllToolsets()`.
   2. Check the allow lists and block lists: `agent.ChildBlockedTools`,
-     `agent.ReviewAllowedTools`, `tools.ScriptCallableTools`, and `toolNeeds` in
-     `internal/tools/doc.go`.
+     `agent.ReviewAllowedTools`, the two allow lists of the code policy
+     (`tools.CoreCallableTools` and `tools.AllCallableTools`), and `toolNeeds` in
+     `internal/tools/doc.go`. A tool that is in neither code list is never callable from
+     a script.
   3. Put the tool in the read-only allow list or the deny list of `internal/tools/readonly.go`,
      or give it a `ReadOnlyCall` method. `TestEachToolIsInOneReadOnlyList` in `internal/tools`
      fails until the tool is in one list.

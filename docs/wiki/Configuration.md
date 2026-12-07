@@ -74,7 +74,7 @@ To restart the gateway, send `/restart` in a chat, or run `systemctl --user relo
 | `browser` | The Chrome path, the idle stop time, the action timeout, the length of the page excerpt, and the settle wait. |
 | `terminal` | The command timeout and the secrets that child processes can see. |
 | `exec_secrets` | The secrets that go only to the commands that you name, for example `twine upload`. See [Security](Security#bound-secrets). |
-| `code_execution` | The limits of `execute_code`. |
+| `code_execution` | The limits and the callable tools of `execute_code`. |
 | `files` | The line limits of `read_file` and the context lines of `patch`. |
 | `checkpoints` | The file checkpoints of `/rollback`: on or off, the count for each project, the size limits, and the age limit. See [Checkpoints](Checkpoints). |
 | `todo` | The item count and the item length of the todo list. |
@@ -158,7 +158,7 @@ These keys are the ones that most users change. The full list is in
 | `providers.primary.*` | `""` | The main model endpoint. Necessary. |
 | `agent.fallback` | absent | The ordered list of entries for an outage of the primary provider. When the key is absent, the list is the entry `fallback`, if it exists. `[]` turns off the fallback chain. |
 | `agent.max_turns` | `90` | The maximum number of tool rounds in one turn. After the last round, the model writes a summary. |
-| `agent.tool_concurrency` | `4` | The maximum number of tool calls that run at the same time in one round. |
+| `agent.tool_concurrency` | `4` | The maximum number of tool calls that run at the same time in one round. It also limits the parallel tool calls of one `execute_code` script. |
 | `agent.delegation_provider` | `""` | The provider for child runs. `""` uses the provider of the parent. |
 | `agent.vision_provider` | `""` | The provider for `view_image`. `""` uses `primary` when it has `vision: true`. |
 | `agent.restart_drain_timeout_s` | `180` | The maximum time in seconds that a stop or a restart waits for the running turns. |
@@ -179,7 +179,7 @@ These keys are the ones that most users change. The full list is in
 | `approvals.mode` | `manual` | The approval mode for dangerous commands: `manual`, `smart`, or `off`. |
 | `approvals.cron_mode` | `deny` | The result for a dangerous command and for each `execute_code` script in a cron run: `deny` or `approve`. |
 | `approvals.human_only` | `[]` | More rules that need the owner to tap Approve each time. Each entry is a rule ID, for example `git_force_push`, or an MCP tool as `mcp:<server>.<tool>`. The list can only raise a rule. The built-in human-only rules always apply. |
-| `approvals.log_retention_days` | `180` | The gateway deletes an approval log row when it is older than this number of days. `0` keeps all rows. |
+| `approvals.log_retention_days` | `180` | The gateway deletes an approval log row when it is older than this number of days. It also clears the stored args of the inner calls of `execute_code` scripts. `0` keeps all rows and args. |
 | `cron.script_timeout_s` | `120` | The time limit of one cron script run, in seconds. It applies to a script job and to the data script of an agent job. At the limit, the program stops the script. A script job sends an alert. In an agent job, the failure goes into the prompt, and the model reports it. The minimum is 1. |
 | `cron.agent_timeout_s` | `0` | The time limit of the agent turn of one cron job, in seconds. `0` means no limit. At the limit, the program stops the turn and sends an alert. A partial answer follows the alert. The script of the job does not count. The maximum is 2592000. |
 | `cron.quiet_hours` | `""` | A window in the host time zone, `HH:MM-HH:MM`, for example `22:00-07:00`. In the window, cron sends go out with no sound. Nothing is held. The window can cross midnight. `""` turns it off. |

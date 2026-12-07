@@ -160,7 +160,9 @@ func TestSecurityDocCoversTopics(t *testing.T) {
 		"memory/rules.md", "held-memory", "❌ Drop", "quote", "skills.review_max_changes",
 		"skills/.hub/lock.json", "skills/.history/", "memory_edits", "This button is too old.",
 		"session_id", "prompt_cache_key", "provider.cache_ttl",
-		"https://platform.claude.com/docs/en/build-with-claude/prompt-caching"} {
+		"https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+		"code_execution.callable", "code_calls", "script-denied",
+		"BLOCKED: the owner denied an earlier call of this script; do not try it again."} {
 		if !strings.Contains(string(b), s) {
 			t.Fatal("SECURITY.md misses", s)
 		}

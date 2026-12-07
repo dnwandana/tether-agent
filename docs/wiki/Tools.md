@@ -436,15 +436,55 @@ The script can call some tools as Python functions:
 from tether_tools import web_fetch, ToolError
 ```
 
-A script can call only these tools: `web_search`, `web_fetch`, `read_file`, `write_file`,
-`patch`, and `terminal`. Each call goes through the same checks as a call from the model.
+The tools that a script can call depend on `code_execution.callable`:
+
+- `core` (the default): `web_search`, `web_fetch`, `read_file`, `write_file`, `patch`,
+  `terminal`, `session_search`, `skills_list`, and `skill_view`.
+- `all`: the `core` tools, `view_image`, and each MCP tool of the session. In a function
+  name, each character that Python does not accept becomes `_`.
+
+Each call goes through the same checks as a call from the model. The tools of the turn limit
+the set, so a member turn gets only the member tools.
+
+The module also has these helpers:
+
+- `call(tool, **args)` calls a tool by its real name. It returns the parsed JSON when the
+  result is a JSON object or array, and the text otherwise.
+- `attempt(tool, **args)` returns a `ToolResult` with `.ok`, `.text`, `.json`, and
+  `.error`. It never raises.
+- `parallel(calls, workers=None)` runs a list of `(tool, args)` pairs at the same time. It
+  returns a list of `(ok, text_or_error)` in the order of `calls`. It never raises.
+- A failed call of a tool function or of `call` raises `ToolError`. `ToolError.tool` names
+  the tool.
+
+```python
+from tether_tools import parallel
+
+paths = ["notes/a.md", "notes/b.md", "notes/c.md"]
+for ok, text in parallel([("read_file", {"path": p}) for p in paths]):
+    print(ok, text.splitlines()[0] if ok else text)
+```
+
+Read calls run at the same time, up to `agent.tool_concurrency`. A call of a tool that is
+not safe to run in parallel, for example `terminal` or `write_file`, runs alone.
+
+The agent uses `execute_code` when 3 or more related tool calls need logic between them: a
+loop, a filter of large output, or independent calls that can run in parallel. It uses a
+direct call for one call, for a result that it must read in full, and for anything that
+needs you.
+
+Each tool call of a script gets one row in the `code_calls` table. The dashboard shows the
+rows under the output of the script, in the table "Script calls". `tether sessions trace`
+prints one line for each call. `/trace` shows the count of the calls and of the failed
+calls. The model does not read the rows.
 
 | Key | Default | Effect |
 |---|---|---|
-| `code_execution.timeout_s` | `300` | The timeout of one script, in seconds. |
+| `code_execution.timeout_s` | `300` | The timeout of one script, in seconds. The time at an approval prompt does not count, up to `approvals.timeout_s` in total. |
 | `code_execution.max_tool_calls` | `50` | The maximum number of tool calls from one script. |
 | `code_execution.max_stdout_bytes` | `50000` | The maximum output that goes back to the model. |
 | `code_execution.max_stderr_chars` | `10000` | The maximum length of the stderr text that a failed script returns, in characters. |
+| `code_execution.callable` | `core` | The tools that a script can call: `core` or `all`. `all` adds `view_image` and the MCP tools. A change needs a restart. |
 
 - The script runs in a scratch folder.
 - The script gets an environment with no secrets. The only exception is the names in
