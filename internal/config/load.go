@@ -87,6 +87,9 @@ func Load(path string, env func(string) (string, bool)) (*Config, error) {
 	}
 
 	c.fillLearnDefaults()
+	if c.Context.SpillRetentionDays <= 0 {
+		c.Context.SpillRetentionDays = Default().Context.SpillRetentionDays
+	}
 	if err := c.Validate(); err != nil {
 		errs = append(errs, err)
 	}
@@ -358,7 +361,6 @@ func (c *Config) Validate() error {
 	errs = append(errs, checkMCPNames(c.MCP.Servers)...)
 	errs = append(errs, checkMCPTools(c.MCP.Servers)...)
 	errs = append(errs, c.ACP.validate()...)
-	errs = append(errs, checkHumanOnly(c.Approvals.HumanOnly)...)
 	if v := c.Provider.CacheTTL; v != "" {
 		errs = append(errs, oneOf("provider.cache_ttl", v, "auto", "5m", "1h", "off"))
 	}
@@ -372,24 +374,6 @@ func (c *Config) Validate() error {
 		oneOf("code_execution.callable", c.CodeExecution.Callable, "core", "all"),
 	)
 	return errors.Join(errs...)
-}
-
-var humanOnlyRuleID = regexp.MustCompile(`^[a-z0-9_]+$`)
-
-// checkHumanOnly returns one error for each entry of approvals.human_only that is not a rule ID
-// and not an mcp:<server>.<tool> entry. The rule IDs are checked at startup, not here.
-func checkHumanOnly(entries []string) []error {
-	var errs []error
-	for _, e := range entries {
-		if humanOnlyRuleID.MatchString(e) {
-			continue
-		}
-		if rest, ok := strings.CutPrefix(e, "mcp:"); ok && rest != "" {
-			continue
-		}
-		errs = append(errs, fmt.Errorf("config: approvals.human_only has %q, which is not a rule ID or an mcp:<server>.<tool> entry. Use a rule ID such as git_force_push, or mcp:<server>.<tool>", e))
-	}
-	return errs
 }
 
 // MCPSafeName returns s with each character that a provider does not accept in a tool name

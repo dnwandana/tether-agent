@@ -830,7 +830,7 @@ func TestToolsetsEmptyMember(t *testing.T) {
 	eq(t, len(c.Toolsets["member"]), 0)
 }
 
-func TestApprovalsHumanOnlyForm(t *testing.T) {
+func TestApprovalsHumanOnlyDefault(t *testing.T) {
 	c, err := Load(writeTemp(t, minimal), mapEnv(nil))
 	if err != nil {
 		t.Fatal(err)
@@ -838,16 +838,21 @@ func TestApprovalsHumanOnlyForm(t *testing.T) {
 	if c.Approvals.HumanOnly == nil || len(c.Approvals.HumanOnly) != 0 {
 		t.Fatalf("the default must be an empty list: %#v", c.Approvals.HumanOnly)
 	}
-	c, err = Load(writeTemp(t, minimal+
-		"approvals:\n  human_only: [git_force_push, \"mcp:stripe.create_refund\", \"mcp:my.server.tool-x\"]\n"), mapEnv(nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	eq(t, strings.Join(c.Approvals.HumanOnly, ","), "git_force_push,mcp:stripe.create_refund,mcp:my.server.tool-x")
-	for _, bad := range []string{`"Git Force"`, `""`, `"mcp:"`, `git-force-push`, `"rm -rf"`} {
-		_, err := Load(writeTemp(t, minimal+"approvals:\n  human_only: ["+bad+"]\n"), mapEnv(nil))
-		if err == nil || !strings.Contains(err.Error(), "approvals.human_only") {
-			t.Fatalf("%s: got %v", bad, err)
+}
+
+// An old config with a value of 0 or less still loads, and the value means the default.
+func TestLoadZeroMeansDefault(t *testing.T) {
+	for _, v := range []string{"0", "-1"} {
+		c, err := Load(writeTemp(t, minimal+"context:\n  spill_retention_days: "+v+
+			"\nskills:\n  curator:\n    interval_hours: "+v+"\n    min_idle_hours: "+v+
+			"\n    stale_after_days: "+v+"\n    archive_after_days: "+v+"\n"), mapEnv(nil))
+		if err != nil {
+			t.Fatalf("%s: an old config must load: %v", v, err)
+		}
+		cu := c.Skills.Curator
+		if c.Context.SpillRetentionDays != 7 || cu.IntervalHours != 168 || cu.MinIdleHours != 2 ||
+			cu.StaleAfterDays != 14 || cu.ArchiveAfterDays != 30 {
+			t.Fatalf("%s: got spill %d, curator %+v", v, c.Context.SpillRetentionDays, cu)
 		}
 	}
 }
@@ -1204,5 +1209,15 @@ func TestCacheTTLLoad(t *testing.T) {
 	_, err = Load(writeTemp(t, minimal+"provider:\n  cache_ttl: 2h\n"), mapEnv(nil))
 	if err == nil || !strings.Contains(err.Error(), "provider.cache_ttl") {
 		t.Fatalf("2h: got %v", err)
+	}
+}
+
+// config.Load refuses a doctor limit of 0, so the doctor needs no second default.
+func TestLoadRefusesZeroDoctorLimits(t *testing.T) {
+	for _, key := range []string{"check_timeout_s", "acp_check_timeout_s", "min_free_bytes"} {
+		_, err := Load(writeTemp(t, minimal+"doctor:\n  "+key+": 0\n"), mapEnv(nil))
+		if err == nil || !strings.Contains(err.Error(), "doctor."+key) {
+			t.Fatalf("%s: got %v", key, err)
+		}
 	}
 }

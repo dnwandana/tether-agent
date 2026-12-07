@@ -4,12 +4,12 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 
+	"github.com/dnwandana/tether-agent/internal/fsutil"
 	"gopkg.in/yaml.v3"
 )
 
@@ -184,16 +184,8 @@ func IsSecretEnvName(name string) bool {
 		strings.Contains(u, "PASSWORD")
 }
 
-// expandHome replaces "~" and a leading "~/" with the home folder of the user. It returns p
-// when the home folder is not known.
-func expandHome(p string) string {
-	if p == "~" || strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, strings.TrimPrefix(p, "~"))
-		}
-	}
-	return p
-}
+// expandHome is fsutil.ExpandHome. The callers of this package use the short name.
+var expandHome = fsutil.ExpandHome
 
 // nullACPAgents returns the names of the acp.agents entries that have no value in the file.
 // yaml.v3 does not call UnmarshalYAML for a null node, so such an entry decodes to the zero
