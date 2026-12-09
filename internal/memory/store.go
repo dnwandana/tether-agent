@@ -72,7 +72,8 @@ type Store struct {
 	// History gets one row for each change. It can be nil.
 	History History
 	// Threat returns the refusal text of the memory threat scan for a text, or "".
-	// Undo and Redo use it on the text that they put back. It can be nil.
+	// Undo and Redo use it on the text that they put back. A move into a tier-1 file
+	// uses it on the entry. It can be nil.
 	Threat func(text string) string
 	mu     sync.Mutex
 	// now gives the time of a note write. Tests set it.

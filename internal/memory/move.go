@@ -17,7 +17,8 @@ const errTidyTopic = "memory tidy removes only entries of memory, user, and rule
 // With op.To "note", the entry goes from the file to the note. With op.To
 // "file", the entry goes from the note to the file. The destination is
 // written first, so a failed write keeps two copies and never loses the
-// entry. Call it with the lock held.
+// entry. With op.To "file", the entry passes the threat scan and the block list
+// before the write. Call it with the lock held.
 func (s *Store) move(ctx context.Context, op Op, path string, limit int, entries []string, oldText, topic string) (Result, error) {
 	if op.To == "note" {
 		i, err := find(entries, oldText, op.Exact, op.Mask)
@@ -45,6 +46,9 @@ func (s *Store) move(ctx context.Context, op Op, path string, limit int, entries
 	next := entries
 	had := slices.Contains(entries, entry)
 	if !had {
+		if err := s.checkMoved(ctx, op, entry); err != nil {
+			return Result{}, err
+		}
 		next = append(slices.Clip(entries), entry)
 		if size(next) > limit {
 			if op.Target == TargetRule {
@@ -69,6 +73,29 @@ func (s *Store) move(ctx context.Context, op Op, path string, limit int, entries
 	}
 	ids := s.recordIDs(ctx, op, Edit{Target: noteTarget(topic), Idx: i, Action: ActionMove, Dest: op.Target, OldText: entry, NewText: entry})
 	return Result{Text: s.summary(op.Target, next, limit, "Entry moved from note "+topic+"."), Tier1Changed: true, Note: topic, EditIDs: ids}, nil
+}
+
+// threatError is ErrThreat with the text of the scan as its message.
+type threatError struct{ msg string }
+
+func (e *threatError) Error() string { return e.msg }
+
+func (e *threatError) Unwrap() error { return ErrThreat }
+
+// checkMoved runs the checks of an add on an entry that moves from a note into a tier-1
+// file. The memory tool cannot run them, because a move call has no content. The threat
+// scan applies to each source. The block list has the exceptions of an add: the owner, and
+// a chat write with a valid quote, pass.
+func (s *Store) checkMoved(ctx context.Context, op Op, entry string) error {
+	if s.Threat != nil {
+		if msg := s.Threat(entry); msg != "" {
+			return &threatError{msg: msg}
+		}
+	}
+	if RulesFor(op.Source, op.Target, ActionAdd, "", op.QuoteOK, op.Quote != "").SkipBlock {
+		return nil
+	}
+	return s.checkBlockedText(ctx, entry)
 }
 
 // moveToNote moves entry i of the tier-1 file to the note topic. The note

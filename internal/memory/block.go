@@ -80,7 +80,16 @@ func (s *Store) CheckBlocked(ctx context.Context, op Op) error {
 	if s.History == nil || RulesFor(op.Source, op.Target, op.Action, op.To, op.QuoteOK, op.Quote != "").SkipBlock {
 		return nil
 	}
-	norm := textmatch.Normalize(blockBody(op.Content))
+	return s.checkBlockedText(ctx, op.Content)
+}
+
+// checkBlockedText refuses a text that the owner deleted. It has no exception for a
+// source, so the caller applies the exceptions.
+func (s *Store) checkBlockedText(ctx context.Context, text string) error {
+	if s.History == nil {
+		return nil
+	}
+	norm := textmatch.Normalize(blockBody(text))
 	blocked, err := s.History.Blocked(ctx, norm)
 	if err != nil {
 		return fmt.Errorf("memory: cannot read the block list: %w", err)
