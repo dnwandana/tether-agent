@@ -20,6 +20,49 @@ var assignRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 // expanded name, for example "sudo" or $SHELL, does not tell what runs.
 var plainProgramRe = regexp.MustCompile(`^[A-Za-z0-9._+-]+$`)
 
+// classifyText returns the command text for the classification. A command list gives each
+// item as one quoted shell word, so the reader finds the inner command of a shell.
+func classifyText(in permissionInput) string {
+	if len(in.CommandWords) == 0 {
+		return in.Command
+	}
+	quoted := make([]string, len(in.CommandWords))
+	for i, w := range in.CommandWords {
+		quoted[i] = "'" + strings.ReplaceAll(w, "'", `'\''`) + "'"
+	}
+	return strings.Join(quoted, " ")
+}
+
+// humanOnly reports whether the command of the request is a human-only command.
+func humanOnly(in permissionInput, cwd string) bool {
+	if in.Command == "" {
+		return false
+	}
+	c := security.Classify(classifyText(in), security.ClassifyOpts{Workdir: cwd, RelativeUnknown: true})
+	return c.Stage == security.StageHumanOnly
+}
+
+// dangerousIn returns the first dangerous rule of the command of in, in the folder of the
+// bridge. The folder of a command of a coding agent can differ, so a relative word cannot be
+// resolved. A command list is read first in the quoted form, which is the command that runs.
+// Then the joined card text is read, so a rule that the card shows also counts.
+func dangerousIn(in permissionInput, cwd string) (security.Pattern, bool) {
+	if in.Command == "" {
+		return security.Pattern{}, false
+	}
+	texts := []string{classifyText(in)}
+	if len(in.CommandWords) > 0 {
+		texts = append(texts, in.Command)
+	}
+	for _, text := range texts {
+		pats := security.MatchAllDangerousIn(text, security.ReadCommand(text), security.TargetOpts{Workdir: cwd, RelativeUnknown: true})
+		if len(pats) > 0 {
+			return pats[0], true
+		}
+	}
+	return security.Pattern{}, false
+}
+
 // patternID returns the approval pattern id of a permission request. The id has the ACP
 // session id, so a new ACP session starts with no "this session" grants. For an execute
 // request, the id ends with the base name of the program. noSession is true when the id
@@ -30,8 +73,10 @@ var plainProgramRe = regexp.MustCompile(`^[A-Za-z0-9._+-]+$`)
 // A NAME=value word such as LD_PRELOAD or PATH can change what the program runs. A command
 // that matches a dangerous rule also sets noSession, so a grant never covers it. This holds
 // for a request of any kind that has such a command, so one "this session" answer to an
-// "other" request does not cover a later dangerous command.
-func patternID(agentID, acpSessionID, kind, command string) (id string, noSession bool) {
+// "other" request does not cover a later dangerous command. The dangerous rules read a
+// command list as dangerousIn does. The other checks read the card text.
+func patternID(agentID, acpSessionID string, in permissionInput, cwd string) (id string, noSession bool) {
+	kind, command := in.Kind, in.Command
 	if kind == "" {
 		kind = "other"
 	}
@@ -41,7 +86,7 @@ func patternID(agentID, acpSessionID, kind, command string) (id string, noSessio
 		return id, true
 	case "execute":
 	default:
-		if _, ok := security.MatchDangerous(command); ok && command != "" {
+		if _, ok := dangerousIn(in, cwd); ok {
 			return id, true
 		}
 		return id, false
@@ -52,7 +97,7 @@ func patternID(agentID, acpSessionID, kind, command string) (id string, noSessio
 			break
 		}
 	}
-	if _, ok := security.MatchDangerous(command); ok {
+	if _, ok := dangerousIn(in, cwd); ok {
 		noSession = true
 	}
 	if p := security.ReadCommand(command); !p.Read || len(p.Cmds) > 1 {
@@ -126,13 +171,13 @@ func notesFor(in permissionInput, paths []string, cwd string) pathNotes {
 
 // describe returns the "Flagged:" line of a permission request. It has the verb of the kind,
 // the danger note of the command, and the path notes.
-func describe(agentID string, in permissionInput, pn pathNotes) string {
+func describe(agentID string, in permissionInput, pn pathNotes, cwd string) string {
 	var desc strings.Builder
 	desc.WriteString(agentID)
 	desc.WriteString(" wants to ")
 	desc.WriteString(verbFor(in.Kind))
 	if in.Command != "" {
-		if p, hit := security.MatchDangerous(in.Command); hit {
+		if p, hit := dangerousIn(in, cwd); hit {
 			desc.WriteString(" (dangerous: ")
 			desc.WriteString(p.Description)
 			desc.WriteString(")")
@@ -149,7 +194,7 @@ func describe(agentID string, in permissionInput, pn pathNotes) string {
 // rejectID are the ids of the first allow_once and the first reject_once options. ok is
 // false when one of them is missing. An allow_always option is never selected, because
 // Tether Agent keeps the grants itself.
-func buildApproval(agentID, acpSessionID string, in permissionInput, pn pathNotes) (req security.ApprovalRequest, allowID, rejectID string, ok bool) {
+func buildApproval(agentID, acpSessionID string, in permissionInput, pn pathNotes, cwd string) (req security.ApprovalRequest, allowID, rejectID string, ok bool) {
 	for _, o := range in.Options {
 		switch o.Kind {
 		case "allow_once":
@@ -162,17 +207,30 @@ func buildApproval(agentID, acpSessionID string, in permissionInput, pn pathNote
 			}
 		}
 	}
-	if allowID == "" || rejectID == "" {
+	human := humanOnly(in, cwd)
+	if allowID == "" || (rejectID == "" && !human) {
 		return security.ApprovalRequest{}, "", "", false
 	}
-	id, noSession := patternID(agentID, acpSessionID, in.Kind, in.Command)
+	id, noSession := patternID(agentID, acpSessionID, in, cwd)
+	kind := in.Kind
+	if kind == "" {
+		kind = "other"
+	}
 	req = security.ApprovalRequest{
 		Summary:     security.CleanSummary(in.Title),
-		Description: describe(agentID, in, pn),
+		Description: describe(agentID, in, pn, cwd),
 		Command:     bodyFor(in),
 		PatternID:   id,
 		NoAlways:    true,
 		NoSession:   noSession || pn.NoSession,
+		Workdir:     cwd,
+		ACPKind:     kind,
+	}
+	if len(in.CommandWords) > 0 {
+		req.ClassifyText = classifyText(in)
+	}
+	if human {
+		req.HumanOnly, req.NoSession, req.NoAlways = true, true, true
 	}
 	return req, allowID, rejectID, true
 }

@@ -370,6 +370,27 @@ func TestTurnStateSendsTheHardlineEvent(t *testing.T) {
 	}
 }
 
+// A command list is refused at the floor in the form that runs, with each item as one word.
+func TestBridgeFloorCommandList(t *testing.T) {
+	g := &security.Gate{InGateway: true}
+	var approves int
+	b := newBridge(context.Background(), "claude-code", Hooks{
+		Floor: func(cmd string) (string, error) {
+			return g.FloorLabel(security.ApprovalRequest{Command: cmd, Kind: "chat"}, false)
+		},
+		Approve: func(context.Context, security.ApprovalRequest) (security.Scope, error) {
+			approves++
+			return security.ScopeOnce, nil
+		},
+	}, nil)
+	words := []string{"sh", "-c", "systemctl --user restart tether"}
+	in := cmdInput(strings.Join(words, " "))
+	in.CommandWords = words
+	if got := b.decide(context.Background(), "acp-1", in); got != (permissionOutcome{OptionID: "reject"}) || approves != 0 {
+		t.Fatal(got, approves)
+	}
+}
+
 func TestBridgeHardlineAnyKind(t *testing.T) {
 	for _, kind := range []string{"other", ""} {
 		var approves, asks int
@@ -673,5 +694,69 @@ func TestBridgeMemberFallbackRefused(t *testing.T) {
 func TestFenceBodyCutsAt1000Runes(t *testing.T) {
 	if got := fenceBody(strings.Repeat("é", 1100)); got != strings.Repeat("é", 1000) {
 		t.Fatalf("%d runes", utf8.RuneCountInString(got))
+	}
+}
+
+// A "this session" answer for a program does not cover a human-only command of that program.
+func TestBridgeSessionGrantDoesNotCoverHumanOnly(t *testing.T) {
+	g := &security.Gate{Timeout: time.Second}
+	p := &scopePrompter{answer: security.ScopeSession}
+	b := newBridge(context.Background(), "codex", Hooks{Approve: func(ctx context.Context, r security.ApprovalRequest) (security.Scope, error) {
+		r.SessionID = "s1"
+		return g.AskACP(ctx, r, p)
+	}}, nil)
+	ctx := context.Background()
+	for range 2 {
+		if got := b.decide(ctx, "acp-1", cmdInput("gh pr list")); got.OptionID != "allow-once" {
+			t.Fatal(got)
+		}
+	}
+	if p.n != 1 {
+		t.Fatal("the session answer must cover the same program", p.n)
+	}
+	for want := 2; want <= 3; want++ {
+		if got := b.decide(ctx, "acp-1", cmdInput("gh auth login")); got.OptionID != "allow-once" || p.n != want {
+			t.Fatalf("a human-only command must ask each time: %+v after %d prompts", got, p.n)
+		}
+	}
+}
+
+// A human-only request goes to Approve, also when an option of the agent is missing. The
+// choice question has no block for a cron run or a member turn.
+func TestBridgeHumanOnlyNeverUsesAskChoice(t *testing.T) {
+	var asks, approves int
+	var got security.ApprovalRequest
+	answer := security.ScopeOnce
+	b := newBridge(context.Background(), "codex", Hooks{
+		Ask: func(context.Context, string, []string, time.Duration) (string, error) {
+			asks++
+			return "Allow", nil
+		},
+		Approve: func(_ context.Context, r security.ApprovalRequest) (security.Scope, error) {
+			approves++
+			got = r
+			return answer, nil
+		},
+	}, nil)
+	ctx := context.Background()
+	// The request has an allow_once option and no reject_once option.
+	in := permissionInput{Kind: "execute", Command: "gh auth login", Options: []option{
+		{ID: "once", Name: "Allow", Kind: "allow_once"}, {ID: "never", Name: "Reject", Kind: "reject_always"}}}
+	if out := b.decide(ctx, "acp-1", in); out.OptionID != "once" || asks != 0 || approves != 1 || !got.HumanOnly {
+		t.Fatalf("%+v asks %d approves %d req %+v", out, asks, approves, got)
+	}
+	answer = security.ScopeDeny
+	if out := b.decide(ctx, "acp-1", in); out.OptionID != "never" || asks != 0 || approves != 2 {
+		t.Fatalf("%+v asks %d approves %d", out, asks, approves)
+	}
+	// With no allow_once option, the bridge has no safe allow answer. It rejects with no prompt.
+	in.Options = []option{{ID: "always", Name: "Allow", Kind: "allow_always"}, {ID: "never", Name: "Reject", Kind: "reject_always"}}
+	if out := b.decide(ctx, "acp-1", in); out.OptionID != "never" || asks != 0 || approves != 2 {
+		t.Fatalf("%+v asks %d approves %d", out, asks, approves)
+	}
+	// A normal request with the same options still uses the choice question.
+	in.Command = "gh pr list"
+	if out := b.decide(ctx, "acp-1", in); out.OptionID != "never" || asks != 1 || approves != 2 {
+		t.Fatalf("%+v asks %d approves %d", out, asks, approves)
 	}
 }

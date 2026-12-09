@@ -244,3 +244,30 @@ func TestPromptFloodDoesNotBlock(t *testing.T) {
 	default:
 	}
 }
+
+// TestPromptResultMasksAgentEnv: the result text of a run does not show an env value of the
+// agent, also when the value comes in two message parts.
+func TestPromptResultMasksAgentEnv(t *testing.T) {
+	a, _ := fakeAgentConfig(t, scriptFromJSON(t, `{"modes":["auto"],"turns":[{"steps":[
+	  {"message":"the key is sk-agent-"},
+	  {"message":"env-123456 now"}],"stop_reason":"end_turn"}]}`))
+	a.Env["AGENT_API_KEY"] = "sk-agent-env-123456"
+	dir := t.TempDir()
+	c, err := Start(context.Background(), StartOptions{AgentID: "claude-code", Agent: a, Dir: dir,
+		ClientVersion: "test", Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Stop() })
+	info, err := c.NewSession(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.Prompt(context.Background(), info.ID, "print the key", Hooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "the key is sk-age...3456 now"; res.Text != want {
+		t.Fatalf("text = %q, want %q", res.Text, want)
+	}
+}

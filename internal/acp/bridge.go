@@ -111,18 +111,29 @@ func (b *bridge) decide(ctx context.Context, acpSessionID string, in permissionI
 //  2. A request with a protected path is refused.
 //  3. A path outside the work folder, or an edit with no path, makes the request ask each
 //     time.
-//  4. The request goes to Approve, or to Ask when an option is missing.
+//  4. A request with a human-only command asks each time through Approve. It never uses
+//     Ask. With no allow_once option, it is rejected with no prompt.
+//  5. The request goes to Approve, or to Ask when an option is missing.
 func (b *bridge) ask(ctx context.Context, acpSessionID string, in permissionInput) permissionOutcome {
-	if in.Command != "" {
+	// A command list is checked in its joined form and in its quoted form, because the
+	// shell runs the quoted form and the card shows the joined form.
+	floorTexts := []string{in.Command}
+	if q := classifyText(in); q != in.Command {
+		floorTexts = append(floorTexts, q)
+	}
+	for _, text := range floorTexts {
+		if text == "" {
+			continue
+		}
 		if b.h.Floor != nil {
-			if label, err := b.h.Floor(in.Command); err != nil {
+			if label, err := b.h.Floor(text); err != nil {
 				b.log.Warn("acp: refused a command at the floor", "agent", b.agentID, "label", label)
 				if b.progress != nil {
 					b.progress("blocked", label)
 				}
 				return rejectOutcome(in.Options)
 			}
-		} else if p, hit := security.MatchHardline(in.Command); hit {
+		} else if p, hit := security.MatchHardline(text); hit {
 			b.log.Warn("acp: refused a hardline command", "agent", b.agentID, "pattern", p.ID)
 			if b.progress != nil {
 				b.progress("blocked", "hardline: "+p.Description)
@@ -143,8 +154,11 @@ func (b *bridge) ask(ctx context.Context, acpSessionID string, in permissionInpu
 		}
 	}
 	pn := notesFor(in, paths, b.h.CWD)
-	req, allowID, rejectID, ok := buildApproval(b.agentID, acpSessionID, in, pn)
+	req, allowID, rejectID, ok := buildApproval(b.agentID, acpSessionID, in, pn, b.h.CWD)
 	if !ok {
+		if humanOnly(in, b.h.CWD) {
+			return rejectOutcome(in.Options)
+		}
 		if b.h.Member {
 			// The question goes to the user of the turn, not to an owner.
 			return rejectOutcome(in.Options)
@@ -152,6 +166,9 @@ func (b *bridge) ask(ctx context.Context, acpSessionID string, in permissionInpu
 		return b.askChoice(ctx, in, pn)
 	}
 	reject := permissionOutcome{OptionID: rejectID}
+	if rejectID == "" {
+		reject = rejectOutcome(in.Options)
+	}
 	if b.h.Approve == nil {
 		return reject
 	}
@@ -222,7 +239,7 @@ func (b *bridge) askChoice(ctx context.Context, in permissionInput, pn pathNotes
 		return fallback
 	}
 	question := b.agentID + " asks for a permission: " + security.CleanSummary(in.Title) + "\n" +
-		describe(b.agentID, in, pn) + "\n```\n" + fenceBody(bodyFor(in)) + "\n```"
+		describe(b.agentID, in, pn, b.h.CWD) + "\n```\n" + fenceBody(bodyFor(in)) + "\n```"
 	answer, err := b.h.Ask(ctx, question, choices, b.h.ApprovalTimeout)
 	if ctx.Err() != nil {
 		return permissionOutcome{Cancelled: true}

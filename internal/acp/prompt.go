@@ -196,6 +196,8 @@ func (c *Client) Prompt(ctx context.Context, sessionID, text string, h Hooks) (r
 		ts.finish()
 		// After finish, the result has each update of the turn.
 		res = ts.result(stopReason)
+		// The shared Redactor does not have the env values of the agent, so mask them here.
+		res.Text = c.red.Redact(res.Text)
 	}()
 
 	// The SDK call gets its own ctx. When the ctx of the SDK call ends, the SDK returns at

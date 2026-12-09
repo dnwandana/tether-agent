@@ -69,6 +69,8 @@ type permissionInput struct {
 	// RawPaths holds the string values of rawInput.file_path and rawInput.notebook_path.
 	// An adapter can send such a path with kind other and no location.
 	RawPaths []string
+	// CommandWords holds the items of a rawInput "command" list. It is nil for a string.
+	CommandWords []string
 }
 
 // permissionOutcome is the answer to a permission request. An empty OptionID counts as
@@ -519,6 +521,24 @@ func commandText(v any) string {
 	return ""
 }
 
+// commandWords returns the items of a rawInput "command" list of strings. Each other value
+// gives nil.
+func commandWords(v any) []string {
+	c, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	words := make([]string, 0, len(c))
+	for _, it := range c {
+		s, ok := it.(string)
+		if !ok {
+			return nil
+		}
+		words = append(words, s)
+	}
+	return words
+}
+
 // RequestPermission gives a permission request to the handler of the running turn. With no
 // handler, or after a panic, the answer is cancelled.
 func (s sdkClient) RequestPermission(ctx context.Context, p acpsdk.RequestPermissionRequest) (resp acpsdk.RequestPermissionResponse, err error) {
@@ -536,6 +556,7 @@ func (s sdkClient) RequestPermission(ctx context.Context, p acpsdk.RequestPermis
 	}
 	if m, ok := tc.RawInput.(map[string]any); ok {
 		in.Command = commandText(m["command"])
+		in.CommandWords = commandWords(m["command"])
 		if v, ok := m["plan"].(string); ok {
 			in.Plan = v
 		}

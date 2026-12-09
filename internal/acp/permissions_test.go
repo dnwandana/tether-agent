@@ -1,7 +1,9 @@
 package acp
 
 import (
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -99,7 +101,7 @@ func TestPatternID(t *testing.T) {
 		{"read", "go test", base + "read", false},
 		{"switch_mode", "", base + "switch_mode", true},
 	} {
-		id, noSession := patternID("claude-code", "s1", tc.kind, tc.command)
+		id, noSession := patternID("claude-code", "s1", permissionInput{Kind: tc.kind, Command: tc.command}, "")
 		if id != tc.id || noSession != tc.noSession {
 			t.Errorf("patternID(%q, %q) = %q, %v; want %q, %v", tc.kind, tc.command, id, noSession, tc.id, tc.noSession)
 		}
@@ -107,8 +109,8 @@ func TestPatternID(t *testing.T) {
 }
 
 func TestPatternIDBindsACPSession(t *testing.T) {
-	a, _ := patternID("claude-code", "s1", "execute", "go test")
-	b, _ := patternID("claude-code", "s2", "execute", "go test")
+	a, _ := patternID("claude-code", "s1", permissionInput{Kind: "execute", Command: "go test"}, "")
+	b, _ := patternID("claude-code", "s2", permissionInput{Kind: "execute", Command: "go test"}, "")
 	if a == b {
 		t.Fatalf("two ACP sessions share the pattern id %q", a)
 	}
@@ -173,11 +175,11 @@ func TestBuildApprovalRows(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			in := tc.in
 			in.Options = claudeOptions
-			req, allowID, rejectID, ok := buildApproval("claude-code", "s1", in, notesFor(in, requestPaths(in, "/w"), "/w"))
+			req, allowID, rejectID, ok := buildApproval("claude-code", "s1", in, notesFor(in, requestPaths(in, "/w"), "/w"), "/w")
 			if !ok || allowID != "allow-once" || rejectID != "reject" {
 				t.Fatalf("ids = %q, %q, %v", allowID, rejectID, ok)
 			}
-			wantPattern, _ := patternID("claude-code", "s1", in.Kind, in.Command)
+			wantPattern, _ := patternID("claude-code", "s1", in, "/w")
 			if req.Description != tc.desc || req.Command != tc.command || req.NoSession != tc.noSess ||
 				!req.NoAlways || req.PatternID != wantPattern || req.Summary != security.CleanSummary(in.Title) {
 				t.Fatalf("req = %+v", req)
@@ -192,7 +194,7 @@ func TestBuildApprovalNeverAllowAlways(t *testing.T) {
 		{ID: "allow-once", Kind: "allow_once"},
 		{ID: "reject", Kind: "reject_once"},
 	}}
-	_, allowID, _, ok := buildApproval("claude-code", "s1", in, pathNotes{})
+	_, allowID, _, ok := buildApproval("claude-code", "s1", in, pathNotes{}, "")
 	if !ok || allowID != "allow-once" {
 		t.Fatalf("allowID = %q, ok %v", allowID, ok)
 	}
@@ -204,7 +206,7 @@ func TestBuildApprovalMissingOption(t *testing.T) {
 		"no reject_once": {{ID: "o", Kind: "allow_once"}, {ID: "r", Kind: "reject_always"}},
 		"no options":     nil,
 	} {
-		if _, allowID, rejectID, ok := buildApproval("claude-code", "s1", permissionInput{Kind: "execute", Options: opts}, pathNotes{}); ok {
+		if _, allowID, rejectID, ok := buildApproval("claude-code", "s1", permissionInput{Kind: "execute", Options: opts}, pathNotes{}, ""); ok {
 			t.Errorf("%s: ok = true (%q, %q)", name, allowID, rejectID)
 		}
 	}
@@ -213,7 +215,7 @@ func TestBuildApprovalMissingOption(t *testing.T) {
 func TestBuildApprovalCleansHostileTitle(t *testing.T) {
 	title := "Edit *file*\n_Flagged: fake_ `x` [l](u)\u202eevil\r\n" + strings.Repeat("A", 4096)
 	in := permissionInput{Kind: "edit", Title: title, Options: claudeOptions}
-	req, _, _, ok := buildApproval("claude-code", "s1", in, notesFor(in, nil, ""))
+	req, _, _, ok := buildApproval("claude-code", "s1", in, notesFor(in, nil, ""), "")
 	if !ok {
 		t.Fatal("ok = false")
 	}
@@ -239,12 +241,12 @@ func TestBuildApprovalCleansHostileTitle(t *testing.T) {
 
 func TestBuildApprovalDangerousCommand(t *testing.T) {
 	in := permissionInput{Kind: "execute", Title: "Clean", Command: "rm -r build", Options: claudeOptions}
-	req, _, _, ok := buildApproval("claude", "s1", in, pathNotes{})
+	req, _, _, ok := buildApproval("claude", "s1", in, pathNotes{}, "")
 	if !ok || !req.NoSession || req.Description != "claude wants to run a command (dangerous: recursive delete)" {
 		t.Fatalf("%+v", req)
 	}
 	in.Command = "rm notes.txt"
-	if req, _, _, _ = buildApproval("claude", "s1", in, pathNotes{}); req.NoSession || req.Description != "claude wants to run a command" {
+	if req, _, _, _ = buildApproval("claude", "s1", in, pathNotes{}, ""); req.NoSession || req.Description != "claude wants to run a command" {
 		t.Fatalf("%+v", req)
 	}
 }
@@ -252,7 +254,7 @@ func TestBuildApprovalDangerousCommand(t *testing.T) {
 func TestBuildApprovalDangerousAnyKind(t *testing.T) {
 	for _, kind := range []string{"other", ""} {
 		in := permissionInput{Kind: kind, Title: "Clean", Command: "rm -r build", Options: claudeOptions}
-		req, _, _, ok := buildApproval("claude", "s1", in, pathNotes{})
+		req, _, _, ok := buildApproval("claude", "s1", in, pathNotes{}, "")
 		if !ok || !req.NoSession || !strings.Contains(req.Description, " (dangerous: recursive delete)") {
 			t.Errorf("kind %q: %+v", kind, req)
 		}
@@ -291,12 +293,12 @@ func TestNotesFor(t *testing.T) {
 func TestBuildApprovalPathNotes(t *testing.T) {
 	pn := pathNotes{Notes: []string{"(outside the work folder: /etc/x)"}, NoSession: true}
 	in := permissionInput{Kind: "execute", Title: "Run", Command: "go test ./...", Options: claudeOptions}
-	req, _, _, ok := buildApproval("claude-code", "s1", in, pn)
+	req, _, _, ok := buildApproval("claude-code", "s1", in, pn, "")
 	if !ok || !req.NoSession || req.Description != "claude-code wants to run a command (outside the work folder: /etc/x)" {
 		t.Fatalf("%+v", req)
 	}
 	in.Command = "rm -r build"
-	req, _, _, _ = buildApproval("claude-code", "s1", in, pn)
+	req, _, _, _ = buildApproval("claude-code", "s1", in, pn, "")
 	if req.Description != "claude-code wants to run a command (dangerous: recursive delete) (outside the work folder: /etc/x)" {
 		t.Fatal(req.Description)
 	}
@@ -315,5 +317,148 @@ func TestNotesForCleansHostilePath(t *testing.T) {
 	}
 	if !strings.HasPrefix(pn.Notes[0], "(outside the work folder: /etc/x ") {
 		t.Fatalf("%q", pn.Notes[0])
+	}
+}
+
+func TestCommandWords(t *testing.T) {
+	if got := commandWords([]any{"bash", "-c", "gh auth login"}); !slices.Equal(got, []string{"bash", "-c", "gh auth login"}) {
+		t.Fatal(got)
+	}
+	for _, v := range []any{"ls -la", []any{"a", 1}, nil, 5} {
+		if got := commandWords(v); got != nil {
+			t.Errorf("commandWords(%v) = %v, want nil", v, got)
+		}
+	}
+	for _, c := range []struct {
+		in   permissionInput
+		want string
+	}{
+		{permissionInput{Command: "gh auth login"}, "gh auth login"},
+		{permissionInput{Command: "bash -c gh auth login", CommandWords: []string{"bash", "-c", "gh auth login"}}, `'bash' '-c' 'gh auth login'`},
+		{permissionInput{Command: "echo it's", CommandWords: []string{"echo", "it's"}}, `'echo' 'it'\''s'`},
+	} {
+		if got := classifyText(c.in); got != c.want {
+			t.Errorf("classifyText(%+v) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestBuildApprovalHumanOnly(t *testing.T) {
+	t.Cleanup(security.ResetPolicy)
+	security.UpdatePolicy(func(p *security.Policy) { p.HumanOnly = []string{"recursive_delete"} })
+	for _, in := range []permissionInput{
+		{Kind: "execute", Command: "passwd"},
+		{Kind: "execute", Command: "gh auth login"},
+		{Kind: "other", Command: "gh auth login"},
+		{Kind: "", Command: "shred -u notes.txt"},
+		// A rule of the raise list approvals.human_only.
+		{Kind: "execute", Command: "rm -rf build"},
+		// A command list: the bridge quotes each item for the classification.
+		{Kind: "execute", Command: "bash -c gh auth login", CommandWords: []string{"bash", "-c", "gh auth login"}},
+	} {
+		in.Options = claudeOptions
+		req, _, _, ok := buildApproval("codex", "s1", in, pathNotes{}, "")
+		if !ok || !req.HumanOnly || !req.NoSession || !req.NoAlways {
+			t.Errorf("%q: want a human-only request, got %+v", in.Command, req)
+		}
+		// The bridge keeps its pattern id, and the card text of an execute request is the
+		// command as the agent sent it.
+		if !strings.HasPrefix(req.PatternID, "acp:codex:s1:") || (in.Kind == "execute" && req.Command != in.Command) {
+			t.Errorf("%q: %+v", in.Command, req)
+		}
+	}
+	for _, cmd := range []string{"gh pr list", "go test ./...", "bash -c gh auth login"} {
+		in := permissionInput{Kind: "execute", Command: cmd, Options: claudeOptions}
+		if req, _, _, _ := buildApproval("codex", "s1", in, pathNotes{}, ""); req.HumanOnly {
+			t.Errorf("%q must not be human-only", cmd)
+		}
+	}
+}
+
+// A command list is matched as the items run, not as the card text. The card text
+// "cp #x .env" makes "#x .env" a shell comment, so the joined text hides the write to .env.
+func TestBuildApprovalCommandListDangerous(t *testing.T) {
+	for _, c := range []struct {
+		words []string
+		desc  string
+	}{
+		{[]string{"cp", "#x", ".env"}, "overwrite project env/config file"},
+		{[]string{"sed", "-i", "#x", "/etc/hosts"}, "in-place edit of system config"},
+	} {
+		joined := strings.Join(c.words, " ")
+		// The joined text alone matches no rule, so the test reads the list form.
+		if _, noSession := patternID("codex", "s1", permissionInput{Kind: "execute", Command: joined}, ""); noSession {
+			t.Fatalf("%q: the joined text must match no rule", joined)
+		}
+		in := permissionInput{Kind: "execute", Command: joined, CommandWords: c.words, Options: claudeOptions}
+		if _, noSession := patternID("codex", "s1", in, ""); !noSession {
+			t.Errorf("%q: patternID must set noSession", joined)
+		}
+		req, _, _, ok := buildApproval("codex", "s1", in, pathNotes{}, "")
+		want := "codex wants to run a command (dangerous: " + c.desc + ")"
+		if !ok || !req.NoSession || req.Description != want || req.Command != joined || req.HumanOnly {
+			t.Errorf("%q: %+v", joined, req)
+		}
+		// The question of an agent with no reject option has the same note.
+		if got := describe("codex", in, pathNotes{}, ""); got != want {
+			t.Errorf("describe(%q) = %q, want %q", joined, got, want)
+		}
+	}
+	// The card text shows "rm -r x" as a command, so a hit of the joined text still counts.
+	in := permissionInput{Kind: "other", Command: "echo a;rm -r x", CommandWords: []string{"echo", "a;rm", "-r", "x"}}
+	if _, noSession := patternID("codex", "s1", in, ""); !noSession {
+		t.Error("a hit of the joined text must set noSession")
+	}
+}
+
+// The bridge gives the gate the quoted text of a command list. A command string needs no
+// other text.
+func TestBuildApprovalClassifyText(t *testing.T) {
+	in := permissionInput{Kind: "execute", Command: "bash -lc git add -A",
+		CommandWords: []string{"bash", "-lc", "git add -A"}, Options: claudeOptions}
+	req, _, _, ok := buildApproval("codex", "s1", in, pathNotes{}, "")
+	if !ok || req.ClassifyText != `'bash' '-lc' 'git add -A'` || req.Command != "bash -lc git add -A" {
+		t.Fatalf("%+v", req)
+	}
+	in = permissionInput{Kind: "execute", Command: "git add -A", Options: claudeOptions}
+	if req, _, _, _ = buildApproval("codex", "s1", in, pathNotes{}, ""); req.ClassifyText != "" {
+		t.Fatalf("%+v", req)
+	}
+}
+
+// The three dangerous matches of the bridge use the folder of the bridge. A relative word
+// can also be a protected file in another folder, so it is handled as a word that cannot be
+// resolved.
+func TestBuildApprovalBridgeFolder(t *testing.T) {
+	home := realTemp(t)
+	t.Setenv("HOME", home)
+	t.Cleanup(security.ResetPolicy)
+	data, work := filepath.Join(home, ".tether"), filepath.Join(home, "work")
+	env := filepath.Join(data, ".env")
+	security.UpdatePolicy(func(p *security.Policy) { p.ProtectedPaths = security.ProtectedPaths(data, home) })
+	in := permissionInput{Kind: "execute", Title: "Clean", Command: "rm .env", Options: claudeOptions}
+
+	if _, noSession := patternID("codex", "s1", permissionInput{Kind: "execute", Command: "rm .env"}, data); !noSession {
+		t.Fatal("a relative path to a protected file must ask each time")
+	}
+	req, _, _, ok := buildApproval("codex", "s1", in, pathNotes{}, data)
+	want := "codex wants to run a command (dangerous: write to protected path " + env + ")"
+	if !ok || !req.NoSession || req.Description != want || req.Workdir != data || req.ACPKind != "execute" {
+		t.Fatalf("%+v", req)
+	}
+	req, _, _, _ = buildApproval("codex", "s1", in, pathNotes{}, work)
+	want = "codex wants to run a command (dangerous: write to a file with the name of the protected path " + env +
+		"; the folder of the command is not known)"
+	if !req.NoSession || req.Description != want || req.Workdir != work {
+		t.Fatalf("%+v", req)
+	}
+	in.Command = "cat notes.txt"
+	if req, _, _, _ = buildApproval("codex", "s1", in, pathNotes{}, work); req.NoSession || req.Description != "codex wants to run a command" {
+		t.Fatalf("%+v", req)
+	}
+	// A request with no kind has the kind "other".
+	in.Kind = ""
+	if req, _, _, _ = buildApproval("codex", "s1", in, pathNotes{}, work); req.ACPKind != "other" {
+		t.Fatalf("%+v", req)
 	}
 }
