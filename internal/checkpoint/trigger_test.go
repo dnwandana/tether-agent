@@ -147,3 +147,72 @@ func TestAbsFromHome(t *testing.T) {
 		t.Errorf("absFrom with no HOME = %q, want \"\"", got)
 	}
 }
+
+// TestDestructiveParsedCommands checks the second arm of the trigger: the verbs on each
+// parsed command, the three verbs that the regex does not have, and a command that the
+// reader cannot read.
+func TestDestructiveParsedCommands(t *testing.T) {
+	for cmd, want := range map[string]bool{
+		// The regex on the raw text misses these 13 forms.
+		"bash -c 'rm -rf build'":             true,
+		`sh -c "mv a b"`:                     true,
+		"echo $(rm -rf build)":               true,
+		"(rm -rf build)":                     true,
+		"true|rm a":                          true,
+		"cat list.txt | xargs -n1 shred":     true,
+		"timeout 30 bash -c 'git clean -fd'": true,
+		"find . -name '*.tmp' -delete":       true,
+		"git switch -f main":                 true,
+		"git restore .":                      true,
+		"git -C /p/app switch -f main":       true,
+		"git --work-tree /p reset --hard":    true,
+		"git --git-dir /p/.git clean -fd":    true,
+		"sed -ni 's/a/b/' main.go":           true,
+		"sed --in-place 's/a/b/' main.go":    true,
+		// A program path and a wrapper.
+		"/bin/rm -f a.txt":            true,
+		"env X=1 /usr/bin/mv a b":     true,
+		"sudo timeout 10 rm -rf dist": true,
+		// The first arm stays: the reader does not open these forms.
+		"echo rm -rf x":                 true,
+		"find . -exec rm {} +":          true,
+		"bash <<EOF\nrm -rf build\nEOF": true,
+		// A command that the reader cannot read takes a checkpoint.
+		`echo "unterminated`: true,
+		"$RM x":              true,
+		// No verb.
+		"cat a | tee b":             false,
+		"bash -c 'ls'":              false,
+		"find . -name x":            false,
+		"git log --grep switch":     false,
+		"git -c core.x=1 status":    false,
+		"git stash":                 false,
+		"git --work-tree=/p status": false,
+		"sed -n 's/a/b/p' main.go":  false,
+	} {
+		if got := destructive(cmd); got != want {
+			t.Errorf("destructive(%q) = %v, want %v", cmd, got, want)
+		}
+	}
+}
+
+// TestTargetsOfParsedCommands: a command that only the second arm finds gets its folders.
+func TestTargetsOfParsedCommands(t *testing.T) {
+	t.Setenv("HOME", "/h")
+	for _, c := range []struct {
+		args, workDir string
+		want          []string
+	}{
+		{`{"command":"bash -c 'rm -rf build'"}`, "/h", []string{"/h"}},
+		{`{"command":"cd /p/app && git switch -f main"}`, "/h", []string{"/p/app"}},
+		{`{"command":"find /p/app/tmp -name x -delete"}`, "/h", []string{"/h", "/p/app"}},
+		{`{"command":"$RM x"}`, "/h", []string{"/h"}},
+		{`{"command":"bash -c 'rm -rf build'","background":true}`, "/h", nil},
+		{`{"command":"bash -c 'ls'"}`, "/h", nil},
+	} {
+		got := Targets("terminal", json.RawMessage(c.args), c.workDir, nil)
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("Targets(terminal, %s, %q) = %v, want %v", c.args, c.workDir, got, c.want)
+		}
+	}
+}

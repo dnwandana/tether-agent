@@ -4,19 +4,77 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/dnwandana/tether-agent/internal/fsutil"
 	"github.com/dnwandana/tether-agent/internal/security"
 )
 
-// commandRE matches the terminal commands that can change or delete files. The list is the
-// Hermes list (agent/tool_dispatch_helpers.py _DESTRUCTIVE_PATTERNS).
+// commandRE matches the terminal commands that can change or delete files in the raw text.
+// The list is the Hermes list (agent/tool_dispatch_helpers.py _DESTRUCTIVE_PATTERNS). The
+// second arm of the trigger tests the same verbs and three more on each parsed command.
 var commandRE = regexp.MustCompile("(?:^|\\s|&&|\\|\\||;|`)(?:rm\\s|rmdir\\s|cp\\s|install\\s|mv\\s|sed\\s+-i|truncate\\s|dd\\s|shred\\s|git\\s+(?:reset|clean|checkout)\\s)")
 
-// destructive reports whether cmd matches commandRE or overwrites a file with ">".
+// destructive reports whether a terminal command takes a checkpoint. It reads cmd one time.
 func destructive(cmd string) bool {
-	return commandRE.MatchString(cmd) || overwrites(cmd)
+	return destructiveParsed(cmd, security.ReadCommand(cmd))
+}
+
+// destructiveParsed is the trigger with two arms, and one hit is sufficient. The first arm
+// is the Hermes rule on the raw text: commandRE, or a ">" overwrite. It stays, because the
+// reader does not open each form, for example the rm of "find . -exec rm {} +" and the body
+// of a here-document. The second arm tests the verbs on each command of p. A command that
+// the reader cannot read takes a checkpoint, because a missed checkpoint loses data.
+func destructiveParsed(cmd string, p security.Parsed) bool {
+	if commandRE.MatchString(cmd) || overwrites(cmd) || !p.Read {
+		return true
+	}
+	return slices.ContainsFunc(p.Cmds, verbHit)
+}
+
+// verbHit reports whether one parsed command has a verb that can change or delete files.
+// The verbs are the Hermes list and three more: git switch, git restore, and find -delete.
+func verbHit(c security.SimpleCmd) bool {
+	if len(c.Argv) == 0 {
+		return false
+	}
+	args := c.Argv[1:]
+	switch filepath.Base(c.Argv[0]) {
+	case "rm", "rmdir", "cp", "install", "mv", "truncate", "dd", "shred":
+		return true
+	case "sed":
+		for _, a := range args {
+			if a == "--in-place" || strings.HasPrefix(a, "--in-place=") {
+				return true
+			}
+			if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "i") {
+				return true
+			}
+		}
+	case "git":
+		// The subcommand is the first argument that is not an option. -C, -c, and these long
+		// options take the next argument as the value when they have no "=".
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			switch a {
+			case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env":
+				i++
+				continue
+			}
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			switch a {
+			case "reset", "clean", "checkout", "switch", "restore":
+				return true
+			}
+			return false
+		}
+	case "find":
+		return slices.Contains(args, "-delete")
+	}
+	return false
 }
 
 // overwrites reports whether cmd has a ">" that overwrites a file. It skips ">>", "N>&M",
@@ -53,7 +111,7 @@ func overwrites(cmd string) bool {
 // trigger. workDir is the working folder of the session. paths holds the resolved paths of a
 // write_file or patch call.
 //
-// For a terminal command, the regex is the trigger and the parse only finds the folders. A
+// For a terminal command, destructiveParsed is the trigger, and the same parse finds the folders. A
 // cd of the main shell moves the folder of the parts after it. A cd that can run outside the
 // main shell moves nothing. A pushd saves the folder, and a popd goes back to it.
 //
@@ -83,7 +141,11 @@ func Targets(tool string, args json.RawMessage, workDir string, paths []string) 
 			Workdir    string `json:"workdir"`
 			Background bool   `json:"background"`
 		}
-		if json.Unmarshal(args, &a) != nil || a.Background || !destructive(a.Command) {
+		if json.Unmarshal(args, &a) != nil || a.Background {
+			return nil
+		}
+		parsed := security.ReadCommand(a.Command)
+		if !destructiveParsed(a.Command, parsed) {
 			return nil
 		}
 		base := ""
@@ -93,7 +155,6 @@ func Targets(tool string, args json.RawMessage, workDir string, paths []string) 
 		if a.Workdir != "" {
 			base = absFrom(workDir, a.Workdir)
 		}
-		parsed := security.ReadCommand(a.Command)
 		if !parsed.Read {
 			// A missed checkpoint loses data, so the command still takes one.
 			rest := a.Command
