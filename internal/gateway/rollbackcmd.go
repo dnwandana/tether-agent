@@ -155,6 +155,22 @@ func rollbackClean(s string) string {
 	}, s)
 }
 
+// rollbackCleanLabel cleans a project name or a turn label for a note. The note puts these
+// texts between quotes and outside the untrusted block, so the text must not close the quote
+// or the note. It does the work of rollbackClean, replaces each `"` with `'`, and removes
+// "[" and "]". A file name keeps its brackets, so the file list uses rollbackClean.
+func rollbackCleanLabel(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '"':
+			return '\''
+		case r == '[' || r == ']' || unicode.IsControl(r):
+			return -1
+		}
+		return r
+	}, s)
+}
+
 // rollbackFiles returns "1 file" or "<n> files".
 func rollbackFiles(n int) string {
 	if n == 1 {
@@ -184,7 +200,7 @@ func rollbackNoteFiles(files []string) string {
 func rollbackNote(project, label string, files []string) string {
 	list := rollbackNoteFiles(files)
 	return agent.RollbackNotePrefix + "the owner restored " + rollbackFiles(len(files)) + ` in "` +
-		rollbackClean(project) + `" to the state before the turn "` + rollbackClean(label) +
+		rollbackCleanLabel(project) + `" to the state before the turn "` + rollbackCleanLabel(label) +
 		`". The changes of that turn are gone from these files: ` +
 		security.WrapUntrusted("restored file names", list) + "]"
 }
@@ -193,7 +209,7 @@ func rollbackNote(project, label string, files []string) string {
 // point. The next turn already read the note of the undone restore, so this note says that
 // the restore is gone.
 func rollbackUndoNote(project string, files []string) string {
-	return agent.RollbackNotePrefix + `the owner undid a restore in "` + rollbackClean(project) +
+	return agent.RollbackNotePrefix + `the owner undid a restore in "` + rollbackCleanLabel(project) +
 		`". The restore is gone, and these files are back to the state before the restore: ` +
 		security.WrapUntrusted("restored file names", rollbackNoteFiles(files)) + "]"
 }

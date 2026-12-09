@@ -65,6 +65,9 @@ func briefLine(l brief.Line) string {
 	case brief.KindFailing:
 		return fmt.Sprintf("⚠ %s failed %s%s", name, briefCount(l.Count, "run", "runs"), detail)
 	case brief.KindPausedJob:
+		if l.Detail != "" {
+			return "⏸ " + name + " · " + EscapeMarkdown(oneLine(l.Detail))
+		}
 		return fmt.Sprintf("⏸ %s paused after %s", name, briefCount(l.Count, "failure", "failures"))
 	case brief.KindBadSchedule:
 		return fmt.Sprintf("⏸ %s has a bad schedule", name)

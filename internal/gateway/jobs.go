@@ -139,6 +139,9 @@ func jobsList(ctx context.Context, c *CommandCtx, store *cron.Store, note string
 		} else {
 			line += " · no run history"
 		}
+		if t := cron.PauseText(j.PauseReason); t != "" && !j.Enabled {
+			line += " · " + t
+		}
 		b.WriteString(line)
 		btn := Button{Text: name, Data: "/jobs " + j.ID}
 		if len(btn.Data) > ActionMaxBytes {
@@ -159,6 +162,20 @@ func jobsList(ctx context.Context, c *CommandCtx, store *cron.Store, note string
 	}
 	c.send(Reply{Text: b.String(), Buttons: rows, Edit: true})
 	return nil
+}
+
+func jobResumeButton(id string) Button {
+	return Button{Text: "▶ Resume", Data: "/jobs resume " + id}
+}
+
+func jobDeleteButton(id string) Button {
+	return Button{Text: "🗑 Delete…", Data: "/jobs delete " + id}
+}
+
+// JobAlertButtons returns the Resume button and the delete button of /jobs for the job id,
+// one button in each row. The alert of a paused job uses them.
+func JobAlertButtons(id string) [][]Button {
+	return [][]Button{{jobResumeButton(id)}, {jobDeleteButton(id)}}
 }
 
 // jobsDetail sends the detail view of the job j. A note that is not empty is the first line.
@@ -239,7 +256,9 @@ func jobsDetail(ctx context.Context, c *CommandCtx, store *cron.Store, j cron.Jo
 	} else {
 		lines = append(lines, "no run history")
 	}
-	if j.LastError != "" && !group {
+	if t := cron.PauseText(j.PauseReason); t != "" && !j.Enabled {
+		lines = append(lines, t)
+	} else if j.LastError != "" && !group {
 		lines = append(lines, "Last error: "+EscapeMarkdown(textutil.TruncateMark(oneLine(cron.ErrorSummary(j.Name, j.LastError)), jobsErrorRunes)))
 	}
 	if j.Watch {
@@ -255,13 +274,13 @@ func jobsDetail(ctx context.Context, c *CommandCtx, store *cron.Store, j cron.Jo
 	toggle := Button{Text: "⏸ Pause", Data: "/jobs pause " + j.ID}
 	verb := "pause"
 	if !j.Enabled {
-		toggle = Button{Text: "▶ Resume", Data: "/jobs resume " + j.ID}
+		toggle = jobResumeButton(j.ID)
 		verb = "resume"
 	}
 	rows := [][]Button{
 		{toggle, {Text: "⚡ Run now", Data: "/jobs run " + j.ID}},
 		{{Text: "📜 Runs", Data: "/jobs runs " + j.ID}, {Text: "« Back", Data: "/jobs"}},
-		{{Text: "🗑 Delete…", Data: "/jobs delete " + j.ID}},
+		{jobDeleteButton(j.ID)},
 	}
 	if !c.interactive() {
 		lines = append(lines, fmt.Sprintf("Send /jobs %s %s, /jobs run %s, or /jobs delete %s.", verb, j.ID, j.ID, j.ID))
@@ -308,7 +327,13 @@ func jobsAction(ctx context.Context, c *CommandCtx, store *cron.Store,
 	}
 	switch verb {
 	case "pause", "resume":
-		if err := store.SetEnabled(ctx, j.ID, verb == "resume"); err != nil {
+		var err error
+		if verb == "resume" {
+			_, err = store.Resume(ctx, j.ID, "")
+		} else {
+			err = store.SetEnabled(ctx, j.ID, false)
+		}
+		if err != nil {
 			return failNote(err)
 		}
 		got, err := store.Get(ctx, j.ID)

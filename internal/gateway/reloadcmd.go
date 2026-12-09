@@ -70,6 +70,11 @@ func reloadMCPReply(res mcp.ReloadResult, err error) string {
 	for _, name := range slices.Sorted(maps.Keys(res.Hidden)) {
 		lines = append(lines, fmt.Sprintf("• %s: %s hidden by tools.include or tools.exclude", EscapeMarkdown(name), plural(res.Hidden[name], "tool")))
 	}
+	for _, name := range slices.Sorted(maps.Keys(res.HintTools)) {
+		if len(res.HintTools[name]) > 0 {
+			lines = append(lines, hintToolsLine(name, res.HintTools[name]))
+		}
+	}
 	for _, w := range res.Warnings {
 		lines = append(lines, "⚠️ "+EscapeMarkdown(w))
 	}
@@ -78,6 +83,31 @@ func reloadMCPReply(res mcp.ReloadResult, err error) string {
 	}
 	lines = append(lines, "_The changes apply from your next message. That message does not use the prompt cache._")
 	return strings.Join(lines, "\n")
+}
+
+// maxHintNames is the most tool names that the hint line of a server shows.
+const maxHintNames = 10
+
+// hintToolsLine returns the line of /reload-mcp for the tools of a server that are read-class
+// only from the read-only hint of the server. It shows at most maxHintNames names.
+func hintToolsLine(server string, names []string) string {
+	verb := "tools are"
+	if len(names) == 1 {
+		verb = "tool is"
+	}
+	shown := names
+	if len(shown) > maxHintNames {
+		shown = shown[:maxHintNames]
+	}
+	esc := make([]string, len(shown))
+	for i, n := range shown {
+		esc[i] = EscapeMarkdown(n)
+	}
+	list := strings.Join(esc, ", ")
+	if more := len(names) - len(shown); more > 0 {
+		list += fmt.Sprintf(", and %d more", more)
+	}
+	return fmt.Sprintf("• %s: %d %s read-class only from the hint of the server: %s", EscapeMarkdown(server), len(names), verb, list)
 }
 
 // escapeNames returns the names as a comma list. The Markdown markers in a name show

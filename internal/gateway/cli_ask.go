@@ -73,6 +73,14 @@ const (
 	cliRetryPin       = "Type p or d."
 )
 
+// The input prompts and the retry line of a job card. The answer is durable for the job, so
+// the prompts do not say "once".
+const (
+	approvalPromptScript = "[a] allow this script  [d] deny: "
+	approvalPromptDraft  = "[a] allow  [d] deny: "
+	cliRetryJob          = "Type a or d."
+)
+
 // CLIAsk asks the user on the terminal. It is the approval Prompter and the clarify
 // Asker of the CLI. It asks one question at a time. While CLI.Run runs, CLIAsk reads its
 // lines through the input of the REPL, so the two never read the same line.
@@ -101,7 +109,8 @@ var (
 )
 
 // PromptApproval shows the summary, the reason for the flag, and the dangerous command,
-// and reads the answer. The permitted answers follow NoAlways and NoSession of req. An
+// and reads the answer. A pin request and the two job cards (script and draft) have their
+// own prompts. The permitted answers follow NoAlways and NoSession of req. An
 // unknown or not permitted answer asks again. The end of the input denies the command.
 // When ctx ends first, it returns ScopeTimeout and ctx.Err().
 func (c *CLIAsk) PromptApproval(ctx context.Context, req security.ApprovalRequest) (security.Scope, error) {
@@ -110,15 +119,18 @@ func (c *CLIAsk) PromptApproval(ctx context.Context, req security.ApprovalReques
 	out := c.out()
 	pin := req.PinName != ""
 	prompt, retry, session, always, redacted := approvalChoices(req)
-	kind := "approval"
+	kind := CardKind(req)
 	result := func(scope string) string { return CardResultHeader(CardResult{Kind: kind, Scope: scope}) }
 	if pin {
 		// A terminal runs ANSI escapes and bidi controls, so clean each line.
-		fmt.Fprintf(out, "%s\n  %s\n  sha256 %s\n  Command: %s\n", security.CleanSummary(PinQuestion(req)),
-			security.CleanSummary(req.PinPath), security.CleanSummary(ShortHash(req.PinHash)),
-			security.CleanSummary(req.Command))
+		fmt.Fprintf(out, "%s\n  %s\n  sha256 %s\n", security.CleanSummary(PinQuestion(req)),
+			security.CleanSummary(req.PinPath), security.CleanSummary(ShortHash(req.PinHash)))
+		if req.PinPath2 != "" {
+			fmt.Fprintf(out, "  It runs with this interpreter:\n  %s\n  sha256 %s\n",
+				security.CleanSummary(req.PinPath2), security.CleanSummary(ShortHash(req.PinHash2)))
+		}
+		fmt.Fprintf(out, "  Command: %s\n", strings.ReplaceAll(security.ShowHidden(req.Command), "\n", "\n  "))
 		prompt, retry = approvalPromptPin, cliRetryPin
-		kind = "pin"
 	} else {
 		// A terminal runs ANSI escapes and bidi controls, so clean the flagged text too.
 		fmt.Fprintf(out, "%s\n  %s\n  Flagged: %s\n", cliHeader(req),
@@ -127,6 +139,13 @@ func (c *CLIAsk) PromptApproval(ctx context.Context, req security.ApprovalReques
 			fmt.Fprintf(out, "  %s\n", security.CleanSummary(l))
 		}
 		fmt.Fprintf(out, "  %s\n", strings.ReplaceAll(security.ShowHidden(req.Command), "\n", "\n  "))
+	}
+	job := kind == "script" || kind == "draft"
+	switch kind {
+	case "script":
+		prompt, retry = approvalPromptScript, cliRetryJob
+	case "draft":
+		prompt, retry = approvalPromptDraft, cliRetryJob
 	}
 	if req.ChildName != "" {
 		fmt.Fprintf(out, "  (from subagent %s)\n", req.ChildName)
@@ -151,16 +170,17 @@ func (c *CLIAsk) PromptApproval(ctx context.Context, req security.ApprovalReques
 			return security.ScopeDeny, err
 		}
 		switch ans := strings.ToLower(strings.TrimSpace(line)); {
-		case pin && (ans == "p" || ans == "allow"), !pin && (ans == "o" || ans == "once"):
+		case pin && (ans == "p" || ans == "allow"), job && (ans == "a" || ans == "allow"),
+			!pin && !job && (ans == "o" || ans == "once"):
 			fmt.Fprintln(out, result("once"))
 			return security.ScopeOnce, nil
-		case !pin && redacted && (ans == "r" || ans == "redacted"):
+		case !pin && !job && redacted && (ans == "r" || ans == "redacted"):
 			fmt.Fprintln(out, result("redacted"))
 			return security.ScopeRedacted, nil
-		case !pin && session && (ans == "s" || ans == "session"):
+		case !pin && !job && session && (ans == "s" || ans == "session"):
 			fmt.Fprintln(out, result("session"))
 			return security.ScopeSession, nil
-		case !pin && always && (ans == "a" || ans == "always"):
+		case !pin && !job && always && (ans == "a" || ans == "always"):
 			fmt.Fprintln(out, result("always"))
 			return security.ScopeAlways, nil
 		case ans == "d" || ans == "deny":

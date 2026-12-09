@@ -92,3 +92,80 @@ func TestShortHash(t *testing.T) {
 		}
 	}
 }
+
+// The pin question shows the interpreter of the program after the hash of the program.
+func TestCLIPinPromptTwoTargets(t *testing.T) {
+	req := pinRequest()
+	req.PinPath2 = "/usr/bin/python3"
+	req.PinHash2 = "aa110000000000000000000000000000000000000000000000000000000022bb"
+	want := "🔑 Give PYPI_TOKEN to this program?\n  /home/user/.local/bin/twine\n  sha256 3f2a…91c0\n" +
+		"  It runs with this interpreter:\n  /usr/bin/python3\n  sha256 aa11…22bb\n" +
+		"  Command: twine upload dist/*\n" +
+		"[p] allow this program  [d] deny: ✅ Program allowed\n"
+	var out bytes.Buffer
+	ask := &CLIAsk{In: bufio.NewReader(strings.NewReader("p\n")), Out: &out}
+	if got, err := ask.PromptApproval(context.Background(), req); got != security.ScopeOnce || err != nil || out.String() != want {
+		t.Fatalf("got %v %v\n%q\nwant %q", got, err, out.String(), want)
+	}
+}
+
+// The pin question prints each line of the command with no cut. A control rune shows as a mark.
+func TestCLIPinPromptFullCommand(t *testing.T) {
+	long := strings.Repeat("a", 300)
+	req := pinRequest()
+	req.Command = "twine upload \\\n  " + long + "\n\x1b[2Jecho done"
+	var out bytes.Buffer
+	ask := &CLIAsk{In: bufio.NewReader(strings.NewReader("p\n")), Out: &out}
+	if _, err := ask.PromptApproval(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	want := "  sha256 3f2a…91c0\n  Command: twine upload \\\n    " + long + "\n  <U+001B>[2Jecho done\n[p] allow this program  [d] deny: "
+	if !strings.Contains(out.String(), want) || strings.Contains(out.String(), "\x1b") {
+		t.Fatalf("%q", out.String())
+	}
+}
+
+func TestCLIJobCardPrompts(t *testing.T) {
+	script := security.ApprovalRequest{
+		Command:     "Job: backup · every 2h · no agent\nScript: scripts/backup.sh\nsha256 3f2a…91c0 · 1 lines\n\necho hi",
+		Description: "schedule a script that runs with no approval", JobCard: security.JobCardScript,
+		NoAlways: true, NoSession: true, TapOnly: true}
+	draft := security.ApprovalRequest{
+		Command:     "Job: mail · every 2h\nNow: draft-only (no terminal, no web_fetch, no send)\nAfter: all tools of a cron job",
+		Description: "remove the draft-only limit of a job", JobCard: security.JobCardDraft,
+		NoAlways: true, NoSession: true, TapOnly: true}
+	const ps, pd = "[a] allow this script  [d] deny: ", "[a] allow  [d] deny: "
+	for _, c := range []struct {
+		name   string
+		req    security.ApprovalRequest
+		in     string
+		want   security.Scope
+		flag   string
+		suffix string
+	}{
+		{"script allow", script, "a\n", security.ScopeOnce, "schedule a script that runs with no approval", "  echo hi\n" + ps + "✅ Script allowed\n"},
+		{"script word", script, "allow\n", security.ScopeOnce, "schedule a script that runs with no approval", ps + "✅ Script allowed\n"},
+		{"script deny", script, "d\n", security.ScopeDeny, "schedule a script that runs with no approval", ps + "❌ Script denied\n"},
+		// The answers of a normal approval are not answers of this card.
+		{"script retry", script, "o\ns\na\n", security.ScopeOnce, "schedule a script that runs with no approval",
+			ps + "Type a or d.\n" + ps + "Type a or d.\n" + ps + "✅ Script allowed\n"},
+		{"script end of input", script, "", security.ScopeDeny, "schedule a script that runs with no approval", ps + "\n❌ Script denied\n"},
+		{"draft allow", draft, "a\n", security.ScopeOnce, "remove the draft-only limit of a job",
+			"  After: all tools of a cron job\n" + pd + "✅ Change allowed\n"},
+		{"draft deny", draft, "d\n", security.ScopeDeny, "remove the draft-only limit of a job", pd + "❌ Change denied\n"},
+		{"draft retry", draft, "o\na\n", security.ScopeOnce, "remove the draft-only limit of a job",
+			pd + "Type a or d.\n" + pd + "✅ Change allowed\n"},
+	} {
+		var out bytes.Buffer
+		ask := &CLIAsk{In: bufio.NewReader(strings.NewReader(c.in)), Out: &out}
+		got, err := ask.PromptApproval(context.Background(), c.req)
+		if got != c.want || err != nil {
+			t.Fatalf("%s: got %v %v", c.name, got, err)
+		}
+		text := out.String()
+		if !strings.HasPrefix(text, "⚠ Approval needed\n") || !strings.Contains(text, "  Flagged: "+c.flag+"\n") ||
+			!strings.HasSuffix(text, c.suffix) {
+			t.Fatalf("%s: %q", c.name, text)
+		}
+	}
+}

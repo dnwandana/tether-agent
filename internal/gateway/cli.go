@@ -285,7 +285,7 @@ func (c *CLI) runTurn(ctx context.Context, turn cliTurnFunc, sess *sessions.Sess
 		if text, ok := agent.QuotaFailText(err, time.Now()); ok {
 			fmt.Fprintln(c.Out, text)
 		} else {
-			fmt.Fprintf(c.Out, "error: %v\n", err)
+			fmt.Fprintf(c.Out, "error: %s\n", termSafe(err.Error()))
 		}
 	}
 	return res, false, err
@@ -523,7 +523,7 @@ func (c *CLI) command(ctx context.Context, sess *sessions.Session, name, args, t
 	}
 	if err := cmd.Run(ctx, cc, args); err != nil {
 		c.logger().Error("command failed", "command", name, "err", err.Error())
-		fmt.Fprintf(c.Out, "error: %v\n", err)
+		fmt.Fprintf(c.Out, "error: %s\n", termSafe(err.Error()))
 	}
 	// A command can point the key at another session, or delete the current one.
 	next, err := c.Deps.Store.ActiveOrCreate(ctx, c.Key, sessions.Session{Source: "cli", Kind: "chat"})

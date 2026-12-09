@@ -636,3 +636,31 @@ func TestCLISinkToolLineUsesToolIcon(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+// TestCLITurnErrorIsClean: the text of a turn error can hold bytes of a remote body. The CLI
+// must not print an escape sequence or a control character of it.
+func TestCLITurnErrorIsClean(t *testing.T) {
+	st := sessions.New(openTestDB(t))
+	var out bytes.Buffer
+	c := &CLI{In: strings.NewReader("a\n"), Out: &out, Deps: &Deps{Store: st}, Key: "cli:test",
+		Turn: func(context.Context, *sessions.Session, string, io.Writer) (agent.TurnResult, error) {
+			return agent.TurnResult{}, errors.New("provider p: 400: \x1b]0;title\x07bad \x1b[2Jbody\x07")
+		}}
+	if err := c.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != "error: provider p: 400: bad body\n" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// TestCLICommandErrorIsClean: the same rule applies to the error of a slash command.
+func TestCLICommandErrorIsClean(t *testing.T) {
+	registerTestCommand(t, Command{Name: "t-err", Run: func(context.Context, *CommandCtx, string) error {
+		return errors.New("bad \x1b[2Jtext\x07")
+	}})
+	out := runCLI(t, testDeps(t, &fakeProv{}), "/t-err\n")
+	if !strings.Contains(out, "error: bad text\n") || strings.ContainsAny(out, "\x1b\x07") {
+		t.Fatalf("got %q", out)
+	}
+}

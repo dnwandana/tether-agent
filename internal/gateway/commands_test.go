@@ -597,6 +597,35 @@ func TestReloadMCPCommand(t *testing.T) {
 	}
 }
 
+func TestReloadMCPReplyHintTools(t *testing.T) {
+	const last = "_The changes apply from your next message. That message does not use the prompt cache._"
+	twelve := []string{"t01", "t02", "t03", "t04", "t05", "t06", "t07", "t08", "t09", "t10", "t11", "t12"}
+	res := mcp.ReloadResult{Reloaded: []string{"fs", "my_gh", "notes"}, Servers: 3, Tools: 20,
+		Hidden:    map[string]int{"fs": 1},
+		HintTools: map[string][]string{"notes": twelve, "fs": {"summarize"}, "my_gh": {"render_*page*", "sum_up"}},
+		Warnings:  []string{`fs: tools.exclude entry "old" matches no tool`}}
+	got := reloadMCPReply(res, nil)
+	want := "🔌 **MCP servers reloaded**\n" +
+		"• Reloaded: fs, my\\_gh, notes\n" +
+		"20 tools from 3 servers.\n" +
+		"• fs: 1 tool hidden by tools.include or tools.exclude\n" +
+		"• fs: 1 tool is read-class only from the hint of the server: summarize\n" +
+		"• my\\_gh: 2 tools are read-class only from the hint of the server: render\\_\\*page\\*, sum\\_up\n" +
+		"• notes: 12 tools are read-class only from the hint of the server: " +
+		"t01, t02, t03, t04, t05, t06, t07, t08, t09, t10, and 2 more\n" +
+		"⚠️ fs: tools.exclude entry \"old\" matches no tool\n" +
+		last
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	// A server with an empty list gets no line.
+	got = reloadMCPReply(mcp.ReloadResult{Reloaded: []string{"gh"}, Servers: 1, Tools: 1,
+		HintTools: map[string][]string{"gh": nil}}, nil)
+	if want := "🔌 **MCP servers reloaded**\n• Reloaded: gh\n1 tool from 1 server.\n" + last; got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 func TestReloadMCPReply(t *testing.T) {
 	const last = "_The changes apply from your next message. That message does not use the prompt cache._"
 	got := reloadMCPReply(mcp.ReloadResult{Reloaded: []string{"github"}, Added: []string{"notion"}, Servers: 2, Tools: 14}, nil)

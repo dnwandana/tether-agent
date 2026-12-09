@@ -3,11 +3,13 @@ package gateway
 import (
 	"strconv"
 	"time"
+
+	"github.com/dnwandana/tether-agent/internal/security"
 )
 
-// CardResult describes the answer of an approval card, a pin card, or a send card.
+// CardResult describes the answer of an approval card, a pin card, a send card, or a job card.
 type CardResult struct {
-	// Kind is "approval", "pin", or "send".
+	// Kind is "approval", "pin", "send", "script", or "draft".
 	Kind string
 	// Scope is "deny", "once", "session", "always", "redacted", or "timeout".
 	Scope string
@@ -23,14 +25,14 @@ func CardResultHeader(r CardResult) string {
 	if r.Stopped {
 		return "⏹ No answer · the turn stopped"
 	}
-	if r.Kind == "pin" {
+	if noun := cardNoun(r.Kind); noun != "" {
 		switch r.Scope {
 		case "once", "session", "always", "redacted":
-			return "✅ Program allowed"
+			return "✅ " + noun + " allowed"
 		case "timeout":
-			return "⌛ Program denied · no answer" + cardWait(r.Wait)
+			return "⌛ " + noun + " denied · no answer" + cardWait(r.Wait)
 		}
-		return "❌ Program denied"
+		return "❌ " + noun + " denied"
 	}
 	switch r.Scope {
 	case "once":
@@ -45,6 +47,34 @@ func CardResultHeader(r CardResult) string {
 		return "⌛ Approval denied · no answer" + cardWait(r.Wait)
 	}
 	return "❌ Approval denied"
+}
+
+// cardNoun returns the noun of the result header for a pin card, a script card, or a draft
+// card. Each other kind returns "".
+func cardNoun(kind string) string {
+	switch kind {
+	case "pin":
+		return "Program"
+	case "script":
+		return "Script"
+	case "draft":
+		return "Change"
+	}
+	return ""
+}
+
+// CardKind returns the kind of the card of req: "pin" for a pin request, "script" or "draft"
+// for a job card, and "approval" for each other request. Each renderer selects its texts with it.
+func CardKind(req security.ApprovalRequest) string {
+	switch {
+	case req.PinName != "":
+		return "pin"
+	case req.JobCard == security.JobCardScript:
+		return "script"
+	case req.JobCard == security.JobCardDraft:
+		return "draft"
+	}
+	return "approval"
 }
 
 // cardWait returns " in N min", or " in N s" under one minute. A wait of 0 or less gives "".
