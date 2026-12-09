@@ -155,3 +155,84 @@ func TestAskACPMember(t *testing.T) {
 		}
 	}
 }
+
+// A human-only request of a coding agent is blocked when no owner can answer. In each other
+// case it asks each time, with the rule of the command.
+func TestAskACPHumanOnly(t *testing.T) {
+	human := func() ApprovalRequest {
+		r := acpReq("acp:codex:a1:execute:gh")
+		r.Command = "gh auth login"
+		r.HumanOnly, r.NoSession, r.NoAlways = true, true, true
+		return r
+	}
+	for _, c := range []struct {
+		name   string
+		change func(*ApprovalRequest)
+		p      *countingPrompter
+		source string
+	}{
+		{"cron", func(r *ApprovalRequest) { r.Kind, r.RootKind = "cron", "cron" }, &countingPrompter{answer: ScopeOnce}, sourceHumanOnly},
+		{"member", func(r *ApprovalRequest) { r.Member = true }, &countingPrompter{answer: ScopeOnce}, sourceMember},
+		{"no prompter", func(*ApprovalRequest) {}, nil, sourceNoPrompter},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// approvals.cron_mode does not apply to a human-only request.
+			g := newGate(t, "manual", "approve")
+			r := human()
+			c.change(&r)
+			var p Prompter
+			if c.p != nil {
+				p = c.p
+			}
+			got, err := g.AskACP(ctx, r, p)
+			if got != ScopeDeny || err != nil {
+				t.Fatal(got, err)
+			}
+			if c.p != nil && c.p.n != 0 {
+				t.Fatal("a blocked request must not ask", c.p.n)
+			}
+			rows := logRows(t, g)
+			if len(rows) != 1 || rows[0].Decision != DecisionBlocked || rows[0].Source != c.source ||
+				rows[0].Rule != "human_only_credential_access" {
+				t.Fatalf("%+v", rows)
+			}
+		})
+	}
+	g := newGate(t, "manual", "deny")
+	p := &countingPrompter{answer: ScopeSession}
+	// An earlier "this session" answer for the same pattern id does not cover the request.
+	if got, _ := g.AskACP(ctx, acpReq("acp:codex:a1:execute:gh"), p); got != ScopeSession || p.n != 1 {
+		t.Fatal(got, p.n)
+	}
+	for want := 2; want <= 3; want++ {
+		got, err := g.AskACP(ctx, human(), p)
+		if got != ScopeOnce || err != nil || p.n != want {
+			t.Fatalf("a human-only request must ask each time: %v %v %d", got, err, p.n)
+		}
+	}
+	if r := p.last; !r.HumanOnly || !r.NoSession || !r.NoAlways ||
+		r.PatternID != "human_only_credential_access" || r.Description != "new credential access" {
+		t.Fatalf("%+v", r)
+	}
+	// The card text of a command list does not show the rule. The request keeps its id and
+	// its description, and it stays human-only.
+	list := human()
+	list.Command = "bash -c gh auth login"
+	if got, _ := g.AskACP(ctx, list, p); got != ScopeOnce || p.n != 4 {
+		t.Fatal(got, p.n)
+	}
+	if r := p.last; !r.HumanOnly || !r.NoSession || r.PatternID != "acp:codex:a1:execute:gh" ||
+		r.Description != "claude-code wants to run a command" {
+		t.Fatalf("%+v", r)
+	}
+	// With the quoted text of the bridge, the gate finds the rule of the inner command. The
+	// card text does not change.
+	list.ClassifyText = `'bash' '-c' 'gh auth login'`
+	if got, _ := g.AskACP(ctx, list, p); got != ScopeOnce || p.n != 5 {
+		t.Fatal(got, p.n)
+	}
+	if r := p.last; !r.HumanOnly || !r.NoSession || r.PatternID != "human_only_credential_access" ||
+		r.Description != "new credential access" || r.Command != "bash -c gh auth login" {
+		t.Fatalf("%+v", r)
+	}
+}

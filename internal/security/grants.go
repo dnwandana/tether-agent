@@ -391,15 +391,23 @@ func (g *Gate) RemoveAlways(ctx context.Context, id string) error {
 // mcpAlwaysGranted reports whether approval_grants has an Always row for the tool and the
 // config hash. An error that is not damage counts as "no grant", so the gate asks.
 func (g *Gate) mcpAlwaysGranted(ctx context.Context, call MCPCall) bool {
+	granted, _ := g.mcpAlwaysState(ctx, call)
+	return granted
+}
+
+// mcpAlwaysState reports whether approval_grants has an Always row for the tool and the config
+// hash. readable is false when the gate cannot read the saved approvals: the gate has no
+// database, the grant store is off, or the query failed.
+func (g *Gate) mcpAlwaysState(ctx context.Context, call MCPCall) (granted, readable bool) {
 	if g.DB == nil || g.grantsOff.Load() {
-		return false
+		return false, false
 	}
 	pattern := "mcp:" + call.Server + "." + call.Tool
 	var one int
 	err := g.DB.QueryRowContext(ctx, "SELECT 1 FROM approval_grants WHERE id=?",
 		grantID(pattern, call.ConfigHash, "", "")).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false
+		return false, true
 	}
 	if err != nil {
 		if grantStoreDamaged(err) {
@@ -407,9 +415,9 @@ func (g *Gate) mcpAlwaysGranted(ctx context.Context, call MCPCall) bool {
 		} else {
 			g.logf("approval: cannot read approval_grants", "pattern", pattern, "err", err)
 		}
-		return false
+		return false, false
 	}
-	return true
+	return true, true
 }
 
 // saveMCPAlways stores an Always answer for an MCP tool and the config hash of its server.

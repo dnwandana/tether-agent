@@ -19,9 +19,11 @@ const (
 // MCPCall is one MCP tool call that the gate checks. Class is the final class of the tool.
 // ConfigHash is the hash of the server entry, so a change of the entry ends the grants.
 // Summary is the untrusted description of the model. Args is the JSON object of the arguments.
+// URLRead is true for a read tool that takes a URL. A draft-only run refuses it.
 type MCPCall struct {
 	Server, Tool, Class, ConfigHash, Summary string
 	Args                                     json.RawMessage
+	URLRead                                  bool
 }
 
 // FormatMCPArgs returns the arguments of an MCP call for the approval prompt: one "key: value"
@@ -88,9 +90,11 @@ func mcpValueLine(v string, r *Redactor) string {
 // *BlockedError with the reason for the model otherwise. The first result is nil when the
 // call goes out as given. After a "send redacted" answer it holds the arguments to send. The
 // order is:
-//  1. A read call runs. It writes no log row.
-//  2. A draft-only run lets a draft tool run and refuses each other call. No mode, grant, or
-//     cron_mode lowers this step.
+//  1. A read call runs. It writes no log row. The one exception is a read tool that takes a
+//     URL, in a draft-only run: the gate refuses it and writes a blocked row.
+//  2. A draft-only run lets a draft tool run when the owner gave Always for the tool and the
+//     config, and refuses each other call. With approvals.mode off, the draft name is enough.
+//     No topic mode, session answer, or cron_mode lowers this step.
 //  3. A human-only call asks the owner each time. No mode, grant, or cron_mode lowers it.
 //  4. A send call with sensitive data in the arguments asks the owner each time, also in mode
 //     off. A cron run blocks it.
@@ -112,7 +116,8 @@ func (g *Gate) CheckMCP(ctx context.Context, req ApprovalRequest, call MCPCall, 
 	default:
 		class = "write"
 	}
-	if class == "read" {
+	urlRead := class == "read" && req.DraftOnly && call.URLRead
+	if class == "read" && !urlRead {
 		return nil, nil
 	}
 	name := "mcp:" + call.Server + "." + call.Tool
@@ -120,10 +125,30 @@ func (g *Gate) CheckMCP(ctx context.Context, req ApprovalRequest, call MCPCall, 
 	req.Server, req.ToolName, req.Class = call.Server, call.Tool, class
 	req.Description = fmt.Sprintf("MCP %s (%s · %s)", class, call.Server, call.Tool)
 	req.Command = FormatMCPArgs(call.Args, g.Redactor)
+	if urlRead {
+		g.record(ctx, req, DecisionBlocked, sourceDraftOnly, "")
+		return nil, blocked("BLOCKED: this job is draft-only, and %s.%s takes a URL. The owner can allow this tool with "+
+			"mcp.servers.%s.tools.class in config.yaml (the value read). Do not try another way.",
+			call.Server, call.Tool, call.Server)
+	}
 	if req.DraftOnly {
 		if class == "write" && IsDraftTool(call.Tool) {
-			g.record(ctx, req, DecisionAllowed, sourceDraftOnly, "")
-			return nil, nil
+			if g.Mode == "off" {
+				g.record(ctx, req, DecisionAllowed, sourceDraftOnly, "")
+				return nil, nil
+			}
+			granted, readable := g.mcpAlwaysState(ctx, call)
+			if granted {
+				g.record(ctx, req, DecisionAllowed, sourceDraftOnly, "")
+				return nil, nil
+			}
+			g.record(ctx, req, DecisionBlocked, sourceDraftOnly, "")
+			if !readable {
+				return nil, blocked("BLOCKED: this job is draft-only, and Tether Agent cannot read the saved approvals, "+
+					"so %s.%s cannot run. Tell the owner. Do not try another way.", call.Server, call.Tool)
+			}
+			return nil, blocked("BLOCKED: this job is draft-only, and the owner did not approve %s.%s for a job. "+
+				"Tell the owner to call this tool one time in a chat and to answer Always. Do not try another way.", call.Server, call.Tool)
 		}
 		g.record(ctx, req, DecisionBlocked, sourceDraftOnly, "")
 		return nil, blocked("BLOCKED: this job is draft-only. It can read and write drafts, but it cannot send. Do not try another way.")

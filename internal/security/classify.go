@@ -1,5 +1,7 @@
 package security
 
+import "slices"
+
 // Stage is the class of a command in the approval gate. The stages come in the order of the
 // checks of Gate.Check.
 type Stage int
@@ -26,6 +28,10 @@ type ClassifyOpts struct {
 	SudoSet bool
 	// Cron is true for a cron run or a child of a cron run.
 	Cron bool
+	// Workdir is the work folder of the command for the target rule. "" means not known.
+	Workdir string
+	// RelativeUnknown handles each relative word as a word that cannot be resolved.
+	RelativeUnknown bool
 }
 
 // Class is the result of Classify.
@@ -43,13 +49,13 @@ type Class struct {
 // Classify reads cmd one time and returns its stage. The order is the floor, the human-only
 // rules, the unread command, the dangerous rules, and safe.
 func Classify(cmd string, o ClassifyOpts) Class {
-	parsed := ReadCommand(cmd)
+	parsed := limitTargetWords(ReadCommand(cmd))
 	c := Class{Parsed: parsed}
 	if pat, _, err := floorBlock(cmd, parsed, o.SudoSet, o.InGateway && !o.Cron); err != nil {
 		c.Stage, c.Patterns, c.FloorErr = StageFloor, []Pattern{pat}, err
 		return c
 	}
-	pats := MatchAllDangerousParsed(cmd, parsed)
+	pats := MatchAllDangerousIn(cmd, parsed, TargetOpts{Workdir: o.Workdir, RelativeUnknown: o.RelativeUnknown})
 	if pat, ok := MatchHumanOnlyParsed(cmd, parsed); ok {
 		c.Stage, c.Patterns = StageHumanOnly, []Pattern{pat}
 		return c
@@ -65,6 +71,32 @@ func Classify(cmd string, o ClassifyOpts) Class {
 		c.Stage, c.Patterns = StageDangerous, pats
 	}
 	return c
+}
+
+// limitTargetWords marks a command with more than maxTargetWords words as not read, so the
+// gate asks. The target rule must not test a list of words with no limit.
+func limitTargetWords(p Parsed) Parsed {
+	if !p.Read {
+		return p
+	}
+	if targetWordCount(p) <= maxTargetWords {
+		return p
+	}
+	p.Read, p.Why, p.CdOutsideMain, p.text = false, whyTooManyWords, true, ""
+	p.Cmds = slices.Clone(p.Cmds)
+	for i := range p.Cmds {
+		p.Cmds[i].Data = false
+	}
+	return p
+}
+
+// targetWordCount returns the count of the words that the target rule tests in p.
+func targetWordCount(p Parsed) int {
+	n := 0
+	for _, c := range p.Cmds {
+		n += partWords(c)
+	}
+	return n
 }
 
 // floorBlock runs the floor in its order: the hardline list, the sudo guard, and the gateway

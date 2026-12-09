@@ -348,18 +348,39 @@ func cardCall() MCPCall {
 	return c
 }
 
+const (
+	draftNoGrant = "BLOCKED: this job is draft-only, and the owner did not approve gmail.create_draft for a job. " +
+		"Tell the owner to call this tool one time in a chat and to answer Always. Do not try another way."
+	draftNoStore = "BLOCKED: this job is draft-only, and Tether Agent cannot read the saved approvals, " +
+		"so gmail.create_draft cannot run. Tell the owner. Do not try another way."
+)
+
 func TestCheckMCPDraftOnly(t *testing.T) {
 	g := newGate(t, "manual", "deny")
 	p := mcpAnswer(ScopeOnce)
-	// An Always row for create_issue must not open a draft-only run.
-	if _, err := g.CheckMCP(ctx, ApprovalRequest{SessionID: "s"}, mcpCall("gh", "create_issue", "write"), mcpAnswer(ScopeAlways)); err != nil {
-		t.Fatal(err)
-	}
-	g.Mode = "off"
 	req := ApprovalRequest{SessionID: "c", Kind: "cron", DraftOnly: true}
-	if args, err := g.CheckMCP(ctx, req, mcpCall("gmail", "create_draft", "write"), p); err != nil || args != nil {
+	draft := mcpCall("gmail", "create_draft", "write")
+	// With no Always row, the draft tool is blocked.
+	if got := blockedReason(t, mcpErr(g.CheckMCP(ctx, req, draft, p))); got != draftNoGrant {
+		t.Fatalf("%q", got)
+	}
+	// The owner answers Always in a chat, for the draft tool and for two other tools.
+	for _, c := range []MCPCall{draft, mcpCall("gh", "create_issue", "write"), mcpCall("gmail", "send_draft", "write")} {
+		if _, err := g.CheckMCP(ctx, ApprovalRequest{SessionID: "s"}, c, mcpAnswer(ScopeAlways)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// With the row, the draft tool runs with no prompt.
+	if args, err := g.CheckMCP(ctx, req, draft, p); err != nil || args != nil {
 		t.Fatal(args, err)
 	}
+	// A row of an old config hash does not count.
+	changed := draft
+	changed.ConfigHash = "fedcba9876543210"
+	if got := blockedReason(t, mcpErr(g.CheckMCP(ctx, req, changed, p))); got != draftNoGrant {
+		t.Fatalf("%q", got)
+	}
+	// An Always row does not open a draft-only run for a tool with no draft name.
 	for _, c := range []MCPCall{mcpCall("gmail", "send_email", "send"), mcpCall("gh", "create_issue", "write"),
 		mcpCall("gmail", "send_draft", "write"), mcpCall("bank", "pay", "human-only")} {
 		if got := blockedReason(t, mcpErr(g.CheckMCP(ctx, req, c, p))); got != draftBlock {
@@ -371,6 +392,67 @@ func TestCheckMCPDraftOnly(t *testing.T) {
 	}
 	if len(p.reqs) != 0 || !hasRow(logRows(t, g), "draft-only", DecisionBlocked) || !hasRow(logRows(t, g), "draft-only", DecisionAllowed) {
 		t.Fatal(p.reqs)
+	}
+}
+
+// With approvals.mode off, a chat shows no card, so the Always answer cannot exist. The name
+// rule decides alone.
+func TestCheckMCPDraftOnlyModeOff(t *testing.T) {
+	g := newGate(t, "off", "deny")
+	p := mcpAnswer(ScopeOnce)
+	req := ApprovalRequest{SessionID: "c", Kind: "cron", DraftOnly: true}
+	if args, err := g.CheckMCP(ctx, req, mcpCall("gmail", "create_draft", "write"), p); err != nil || args != nil {
+		t.Fatal(args, err)
+	}
+	if got := blockedReason(t, mcpErr(g.CheckMCP(ctx, req, mcpCall("gmail", "send_email", "send"), p))); got != draftBlock {
+		t.Fatalf("%q", got)
+	}
+	if len(p.reqs) != 0 || !hasRow(logRows(t, g), "draft-only", DecisionAllowed) {
+		t.Fatal(p.reqs)
+	}
+}
+
+// A topic mode of full is not approvals.mode off. The owner can answer in another chat, so the
+// draft tool still needs the Always row.
+func TestCheckMCPDraftOnlyTopicFull(t *testing.T) {
+	g := newGate(t, "manual", "deny")
+	if err := g.SetMode(ctx, "telegram:5:0", ModeFull); err != nil {
+		t.Fatal(err)
+	}
+	req := ApprovalRequest{SessionID: "c", Kind: "cron", DraftOnly: true, Scope: "telegram:5:0"}
+	if got := blockedReason(t, mcpErr(g.CheckMCP(ctx, req, mcpCall("gmail", "create_draft", "write"), mcpAnswer(ScopeOnce)))); got != draftNoGrant {
+		t.Fatalf("%q", got)
+	}
+}
+
+// When the gate cannot read the saved approvals, the block text does not name the Always answer.
+func TestCheckMCPDraftOnlyGrantsUnreadable(t *testing.T) {
+	req := ApprovalRequest{SessionID: "c", Kind: "cron", DraftOnly: true}
+	draft := mcpCall("gmail", "create_draft", "write")
+	// The grant store is off. The Always row that exists does not count.
+	g := newGate(t, "manual", "deny")
+	if _, err := g.CheckMCP(ctx, ApprovalRequest{SessionID: "s"}, draft, mcpAnswer(ScopeAlways)); err != nil {
+		t.Fatal(err)
+	}
+	g.setGrantsOff("test: the grant store is damaged")
+	if got := blockedReason(t, mcpErr(g.CheckMCP(ctx, req, draft, mcpAnswer(ScopeOnce)))); got != draftNoStore {
+		t.Fatalf("%q", got)
+	}
+	if !hasRow(logRows(t, g), "draft-only", DecisionBlocked) {
+		t.Fatal("no blocked row")
+	}
+	// The query fails.
+	g = newGate(t, "manual", "deny")
+	if _, err := g.DB.ExecContext(ctx, "DROP TABLE approval_grants"); err != nil {
+		t.Fatal(err)
+	}
+	if got := blockedReason(t, mcpErr(g.CheckMCP(ctx, req, draft, mcpAnswer(ScopeOnce)))); got != draftNoStore {
+		t.Fatalf("%q", got)
+	}
+	// A gate with no database cannot read a grant.
+	g = &Gate{Mode: "manual", CronMode: "deny"}
+	if got := blockedReason(t, mcpErr(g.CheckMCP(ctx, req, draft, mcpAnswer(ScopeOnce)))); got != draftNoStore {
+		t.Fatalf("%q", got)
 	}
 }
 
@@ -518,5 +600,37 @@ func TestCheckMCPSendFindingLogPreview(t *testing.T) {
 	rows = logRows(t, g)
 	if p := rows[0].Preview; strings.Contains(p, "41") || strings.Contains(p, "11") {
 		t.Fatalf("the preview keeps a part of the card: %q", p)
+	}
+}
+
+const urlReadBlock = "BLOCKED: this job is draft-only, and web.fetch takes a URL. The owner can allow this tool with " +
+	"mcp.servers.web.tools.class in config.yaml (the value read). Do not try another way."
+
+func TestCheckMCPURLReadInDraftOnly(t *testing.T) {
+	// The mode off does not lower the rule.
+	g := newGate(t, "off", "deny")
+	p := mcpAnswer(ScopeOnce)
+	call := mcpCall("web", "fetch", "read")
+	call.URLRead = true
+	draft := ApprovalRequest{SessionID: "c", Kind: "cron", DraftOnly: true}
+	if got := blockedReason(t, mcpErr(g.CheckMCP(ctx, draft, call, p))); got != urlReadBlock {
+		t.Fatalf("%q", got)
+	}
+	rows := logRows(t, g)
+	if len(rows) != 1 || rows[0].Decision != DecisionBlocked || rows[0].Source != "draft-only" ||
+		rows[0].Tool != "mcp:web.fetch" || rows[0].Class != "read" {
+		t.Fatalf("%+v", rows)
+	}
+	// A run that is not draft-only does not use the rule.
+	if args, err := g.CheckMCP(ctx, ApprovalRequest{SessionID: "s"}, call, p); err != nil || args != nil {
+		t.Fatal(args, err)
+	}
+	// A read call with no mark runs in a draft-only run.
+	if args, err := g.CheckMCP(ctx, draft, mcpCall("gh", "search", "read"), p); err != nil || args != nil {
+		t.Fatal(args, err)
+	}
+	// The two calls that ran wrote no row and asked nothing.
+	if len(p.reqs) != 0 || len(logRows(t, g)) != 1 {
+		t.Fatal(len(p.reqs), logRows(t, g))
 	}
 }

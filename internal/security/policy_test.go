@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -62,5 +63,112 @@ func TestPolicyBoundSecrets(t *testing.T) {
 	ResetPolicy()
 	if BoundSecretNames() != nil {
 		t.Fatal("ResetPolicy kept the bound names")
+	}
+}
+
+func TestMentionHits(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Cleanup(ResetPolicy)
+	data := filepath.Join(home, ".tether")
+	UpdatePolicy(func(p *Policy) { p.ProtectedPaths = ProtectedPaths(data, home) })
+	st := currentPolicy()
+	env := filepath.Join(data, ".env")
+	for text, path := range map[string]string{
+		"open('" + env + "','a')":                  env,
+		"open('" + strings.ToUpper(env) + "')":     env,
+		"p = '~/.tether/config.yaml'":              filepath.Join(data, "config.yaml"),
+		"p = os.environ['HOME'] + '/.tether/.env'": env,
+		"open('.tether/.env').read()":              env,
+		"open('../../config.yaml','w')":            filepath.Join(data, "config.yaml"),
+		"open('../../memory/rules.md','a')":        filepath.Join(data, "memory", "rules.md"),
+		"os.listdir('../../skills')":               filepath.Join(data, "skills") + "/",
+		"open('../../skills/x/SKILL.md','w')":      filepath.Join(data, "skills") + "/",
+		"open('.profile')":                         filepath.Join(home, ".profile"),
+		"key = '~/.ssh/id_ed25519'":                filepath.Join(home, ".ssh") + "/",
+		"open('.ssh/authorized_keys','a')":         filepath.Join(home, ".ssh") + "/",
+		"subprocess.run(['cat', '$HOME/.bashrc'])": filepath.Join(home, ".bashrc"),
+	} {
+		hits := mentionHits(text, nil, st)
+		want := "protected_path_mention_" + protectedSlug(path)
+		if len(hits) != 1 || hits[0].ID != want || hits[0].Description != "the script names the protected path "+path {
+			t.Errorf("%q: got %+v, want %s", text, hits, want)
+		}
+	}
+	for _, text := range []string{
+		"user.profile = 1",
+		"open('my.env')",
+		"a.bashrc = 2",
+		"x = 'state_db'",
+		"import os\nprint(os.environ)",
+		"open('config.yaml')",
+		"open('.env','w')",
+		"open('../../config.yaml.bak')",
+		"open('../../skills-old/x')",
+		"print(1)",
+	} {
+		if hits := mentionHits(text, nil, st); len(hits) != 0 {
+			t.Errorf("%q matched %s", text, hits[0].ID)
+		}
+	}
+	// state.db has a use rule, so it gets no second rule ID.
+	hits := mentionHits("sqlite3.connect('../../state.db')", nil, st)
+	if len(hits) != 1 || hits[0].ID != "protected_path_use_"+protectedSlug(filepath.Join(data, "state.db")) ||
+		hits[0].Description != "use of the Tether Agent database" || IsMentionPatternID(hits[0].ID) {
+		t.Fatalf("%+v", hits)
+	}
+	// The folders of a caller replace the script folder form.
+	if hits := mentionHits("open('.env','w')", []string{data}, st); len(hits) != 1 || hits[0].ID != "protected_path_mention_"+protectedSlug(env) {
+		t.Fatalf("%+v", hits)
+	}
+	if hits := mentionHits("open('rules.md','a')", []string{filepath.Join(data, "memory")}, st); len(hits) != 1 ||
+		hits[0].ID != "protected_path_mention_"+protectedSlug(filepath.Join(data, "memory", "rules.md")) {
+		t.Fatalf("%+v", hits)
+	}
+	if hits := mentionHits("open('../../.env')", []string{}, st); len(hits) != 0 {
+		t.Fatalf("an empty folder list must give no relative form: %+v", hits)
+	}
+	if hits := mentionHits("open('.env','w')", []string{filepath.Join(home, "work")}, st); len(hits) != 0 {
+		t.Fatalf("%+v", hits)
+	}
+}
+
+func TestMentionPatternIDs(t *testing.T) {
+	for id, want := range map[string][3]bool{
+		"protected_path_mention_home_d_tether_env":  {true, true, false},
+		"protected_path_write_home_d_tether_env":    {false, true, false},
+		"protected_path_use_home_d_tether_state_db": {false, true, true},
+		"recursive_delete":                          {false, false, false},
+		"":                                          {false, false, false},
+	} {
+		if got := [3]bool{IsMentionPatternID(id), IsProtectedPatternID(id), IsStateDBPatternID(id)}; got != want {
+			t.Errorf("%q: got %v, want %v", id, got, want)
+		}
+	}
+}
+
+// hasForm matches as the regexp of the same forms does.
+func TestHasFormMatchesRegexp(t *testing.T) {
+	formSets := [][]string{
+		{".env"},
+		{"memory/rules.md", "../memory/rules.md"},
+		{"skills"},
+		{"a.b", "x-y_z"},
+	}
+	texts := []string{
+		"", ".env", "open('.env','w')", "my.env", ".env.bak", ".env/x", ".env-x", "x/.env", "(.env)",
+		"memory/rules.md", "../memory/rules.md;", "xmemory/rules.md", "memory/rules.mdx",
+		"skills", "skills/", "skills/x", "skills-old", "a_skills", "ls skills\n", "skills.",
+		"a.b a.bc", "x-y_z/", "Ä.env", ".envÄ", "é/skills/é", ".env.env .env",
+	}
+	for _, forms := range formSets {
+		for _, dir := range []bool{false, true} {
+			re := mentionRegexp(forms, dir)
+			for _, s := range texts {
+				if got, want := hasForm(s, forms, dir), re.MatchString(s); got != want {
+					t.Errorf("hasForm(%q, %q, %v) = %v, the regexp gives %v", s, forms, dir, got, want)
+				}
+			}
+		}
 	}
 }

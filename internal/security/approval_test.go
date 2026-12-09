@@ -719,7 +719,7 @@ func TestStateDBCommandAsksEachTime(t *testing.T) {
 		p := &countingPrompter{answer: answer}
 		for _, c := range []struct{ cmd, prefix string }{
 			{`sqlite3 ~/.tether/state.db "select 1"`, "protected_path_use_"},
-			{"cd ~/.tether && sqlite3 state.db .tables", "sqlite_client_state_db"},
+			{"cd ~/.tether && sqlite3 state.db .tables", "protected_path_use_"},
 		} {
 			start := p.n
 			for i := 1; i <= 2; i++ {
@@ -1144,5 +1144,120 @@ func TestListAlwaysViaPrograms(t *testing.T) {
 	if len(rows) != 2 || rows[0].Via != "bash -c" || !slices.Equal(rows[0].Programs, []string{"/usr/bin/rm", "/usr/bin/bash"}) ||
 		rows[1].Via != "" || len(rows[1].Programs) != 0 {
 		t.Fatalf("%+v", rows)
+	}
+}
+
+func TestCheckTargetRuleUsesWorkdir(t *testing.T) {
+	g := protectedGate(t, "smart")
+	var calls int
+	g.Judge = fixedJudge{risky: false, n: &calls}
+	home := os.Getenv("HOME")
+	data, work := filepath.Join(home, ".tether"), filepath.Join(home, "work")
+	env, cfg := filepath.Join(data, ".env"), filepath.Join(data, "config.yaml")
+	p := &countingPrompter{answer: ScopeOnce}
+	if err := g.Check(ctx, ApprovalRequest{SessionID: "s", Command: "rm .env", Workdir: work}, p); err != nil || p.n != 0 {
+		t.Fatal("a relative path in a work folder must not ask", err, p.n)
+	}
+	if err := g.Check(ctx, ApprovalRequest{SessionID: "s", Command: "rm .env", Workdir: data}, p); err != nil || p.n != 1 {
+		t.Fatal(err, p.n)
+	}
+	if r := p.last; r.PatternID != writeRuleID(env) || r.Description != "write to protected path "+env || !r.NoAlways {
+		t.Fatalf("%+v", r)
+	}
+	// With no work folder, the card says that the folder is not known.
+	if err := g.Check(ctx, ApprovalRequest{SessionID: "s", Command: "rm .env"}, p); err != nil || p.n != 2 {
+		t.Fatal(err, p.n)
+	}
+	if r := p.last; r.PatternID != writeRuleID(env) || r.Description != unresolvedDescription(env) || !r.NoAlways {
+		t.Fatalf("%+v", r)
+	}
+	if err := g.Check(ctx, ApprovalRequest{SessionID: "s", Command: "vim -es -c wq " + cfg, Workdir: work}, p); err != nil || p.n != 3 {
+		t.Fatal(err, p.n)
+	}
+	if calls != 0 {
+		t.Fatal("a protected rule must not go to the judge", calls)
+	}
+}
+
+func TestCheckWordLimitAsks(t *testing.T) {
+	g := newGate(t, "manual", "deny")
+	p := &countingPrompter{answer: ScopeOnce}
+	long := "echo " + strings.Repeat("a ", 513)
+	if err := g.Check(ctx, ApprovalRequest{SessionID: "s", Command: long, Workdir: "/w"}, p); err != nil || p.n != 1 {
+		t.Fatal(err, p.n)
+	}
+	want := "could not read the command: the command has more than 512 words"
+	if r := p.last; r.PatternID != CouldNotReadPatternID || r.Description != want || !r.Unread {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// A hit of the target rule is a protected rule, so a cron run blocks it.
+func TestCronBlocksDataDirCommand(t *testing.T) {
+	g := protectedGate(t, "manual")
+	home := os.Getenv("HOME")
+	data, work := filepath.Join(home, ".tether"), filepath.Join(home, "work")
+	cron := func(cmd string) ApprovalRequest {
+		return ApprovalRequest{SessionID: "c", Kind: "cron", Command: cmd, Workdir: work}
+	}
+	file := filepath.Join(data, "skills", "x", "data.json")
+	want := "Command flagged as dangerous (write to protected path " + filepath.Join(data, "skills") + "/)"
+	if reason := blockedReason(t, g.Check(ctx, cron("mytool "+file), nil)); !strings.Contains(reason, want) {
+		t.Fatal(reason)
+	}
+	for _, cmd := range []string{
+		"cat " + file,
+		"python3 " + filepath.Join(data, "scripts", "job.py"),
+		"python3 " + filepath.Join(data, "skills", "x", "scripts", "a.py") + " " + file,
+	} {
+		if err := g.Check(ctx, cron(cmd), nil); err != nil {
+			t.Errorf("%q: %v", cmd, err)
+		}
+	}
+	g.CronMode = "approve"
+	if err := g.Check(ctx, cron("mytool "+file), nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A script that names a protected path asks each time, names the path, and does not go to
+// the judge.
+func TestCheckScriptMention(t *testing.T) {
+	g := protectedGate(t, "smart")
+	var calls int
+	g.Judge = scriptJudge{n: &calls}
+	data := filepath.Join(os.Getenv("HOME"), ".tether")
+	env, cfg := filepath.Join(data, ".env"), filepath.Join(data, "config.yaml")
+	p := &countingPrompter{answer: ScopeSession}
+	n := 0
+	for _, c := range []struct{ script, path string }{
+		{"open('" + env + "','a').write('X=1')", env},
+		{"print(open('.tether/.env').read())", env},
+		{"open('../../config.yaml','w')", cfg},
+	} {
+		for range 2 {
+			n++
+			if err := g.CheckScript(ctx, scriptReq("s", c.script), p); err != nil || p.n != n || calls != 0 {
+				t.Fatal(c.script, err, p.n, calls)
+			}
+			want := "run a Python script on the host (the script names the protected path " + c.path + ")"
+			if r := p.last; r.PatternID != ScriptPatternID || r.Description != want || !r.NoSession || !r.NoAlways {
+				t.Fatalf("%+v", r)
+			}
+		}
+	}
+	// A script that names no protected path still goes to the judge.
+	if err := g.CheckScript(ctx, scriptReq("s", "user.profile = 1\nopen('my.env')"), p); err != nil || calls != 1 {
+		t.Fatal(err, calls)
+	}
+	// A cron run follows approvals.cron_mode, as for each literal match.
+	cron := ApprovalRequest{SessionID: "c", Kind: "cron", Command: "open('../../.env')"}
+	if reason := blockedReason(t, g.CheckScript(ctx, cron, nil)); !strings.Contains(reason,
+		"Command flagged as dangerous (the script names the protected path "+env+")") {
+		t.Fatal(reason)
+	}
+	g.CronMode = "approve"
+	if err := g.CheckScript(ctx, cron, nil); err != nil {
+		t.Fatal(err)
 	}
 }

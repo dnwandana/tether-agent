@@ -2,6 +2,7 @@ package security
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -220,4 +221,70 @@ func TestCheckScriptParity(t *testing.T) {
 			t.Errorf("row %+v", row)
 		}
 	})
+}
+
+func TestClassifyWorkdir(t *testing.T) {
+	_, data, work := targetSetup(t)
+	env := filepath.Join(data, ".env")
+	c := Classify("rm .env", ClassifyOpts{Workdir: data})
+	if c.Stage != StageDangerous || len(c.Patterns) == 0 || c.Patterns[0].ID != writeRuleID(env) {
+		t.Fatalf("%+v", c)
+	}
+	if c := Classify("rm .env", ClassifyOpts{Workdir: work}); c.Stage != StageSafe {
+		t.Fatalf("%+v", c)
+	}
+	c = Classify("rm .env", ClassifyOpts{Workdir: work, RelativeUnknown: true})
+	if c.Stage != StageDangerous || c.Patterns[0].Description != unresolvedDescription(env) {
+		t.Fatalf("%+v", c)
+	}
+}
+
+func TestClassifyWordLimit(t *testing.T) {
+	atLimit := "echo " + strings.Repeat("a ", 511) + "a"
+	if c := Classify(atLimit, ClassifyOpts{Workdir: "/w"}); c.Stage != StageSafe || !c.Parsed.Read {
+		t.Fatalf("512 words: stage %v, read %v", c.Stage, c.Parsed.Read)
+	}
+	c := Classify(atLimit+" a", ClassifyOpts{Workdir: "/w"})
+	if c.Stage != StageUnread || c.Parsed.Read || !c.Parsed.CdOutsideMain || c.Parsed.Why != "the command has more than 512 words" {
+		t.Fatalf("513 words: stage %v, read %v, why %q", c.Stage, c.Parsed.Read, c.Parsed.Why)
+	}
+	// The words of a wrapper are counted one time.
+	wrapped := "timeout 30 echo " + strings.Repeat("a ", 400)
+	if c := Classify(wrapped, ClassifyOpts{Workdir: "/w"}); c.Stage != StageSafe {
+		t.Fatalf("a wrapper with 400 words: stage %v, why %q", c.Stage, c.Parsed.Why)
+	}
+}
+
+// The limit counts each word that the target rule tests, also the redirects and the output
+// files of a wrapper part. So no protected word comes after the last word that the rule tests.
+func TestClassifyWordLimitWrapper(t *testing.T) {
+	_, data, work := targetSetup(t)
+	env := filepath.Join(data, ".env")
+	for _, cmd := range []string{
+		"sudo sort " + strings.Repeat("a ", 509) + "/tmp/k -o " + env + " > /dev/null",
+		"strace -o /tmp/s sort " + strings.Repeat("a ", 509) + "/tmp/k -o " + env,
+	} {
+		c := Classify(cmd, ClassifyOpts{Workdir: work})
+		if c.Stage == StageSafe {
+			t.Errorf("%.40q: stage safe", cmd)
+		}
+		if c.Parsed.Read || c.Parsed.Why != whyTooManyWords {
+			t.Errorf("%.40q: read %v, why %q", cmd, c.Parsed.Read, c.Parsed.Why)
+		}
+	}
+	// The count of the limit is the count of the words that the rule tests.
+	for _, cmd := range []string{
+		"sudo sort a b -o x > /dev/null 2>/tmp/e",
+		"strace -o /tmp/s -e trace=open sort a b",
+		"sed -n '1w /tmp/a' -e 'w /tmp/b' /tmp/p",
+		`awk '{print > "/tmp/a"}' /tmp/p`,
+		"cat /tmp/x | timeout 5 tee /tmp/y > /dev/null",
+	} {
+		p := ReadCommand(cmd)
+		tr := &targeter{st: currentPolicy(), p: p}
+		tr.walk(TargetOpts{Workdir: work})
+		if got, want := tr.words, targetWordCount(p); got != want {
+			t.Errorf("%q: the rule tested %d words, the limit counts %d", cmd, got, want)
+		}
+	}
 }

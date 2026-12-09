@@ -2,6 +2,7 @@ package security
 
 import (
 	"context"
+	"slices"
 	"unicode/utf8"
 )
 
@@ -10,14 +11,20 @@ import (
 // danger rule makes the gate ask each time. A human-only match asks each time in each mode. In a
 // cron run, each script follows approvals.cron_mode. A script never reads or writes
 // approval_grants. A member request reads no earlier answer and saves none. A script is Python,
-// so the gate does not read it as a shell command.
+// so the gate does not read it as a shell command. A script that names a protected path asks
+// each time, and the card names the path.
 func (g *Gate) CheckScript(ctx context.Context, req ApprovalRequest, p Prompter) error {
 	if rule, _, err := g.floorRule(req, g.SudoPasswordSet, Parsed{}); err != nil {
 		req.PatternID = rule
 		g.record(ctx, req, DecisionBlocked, sourceHardline, "")
 		return err
 	}
-	pats := MatchAllDangerousParsed(req.Command, Parsed{})
+	pats := mentionHits(req.Command, nil, currentPolicy())
+	for _, pat := range MatchAllDangerousParsed(req.Command, Parsed{}) {
+		if !slices.ContainsFunc(pats, func(p Pattern) bool { return p.ID == pat.ID }) {
+			pats = append(pats, pat)
+		}
+	}
 	req.PatternID, req.Description, req.NoAlways = ScriptPatternID, scriptDescription, true
 	if pat, ok := humanOnlyScript(req.Command, pats); ok {
 		req.PatternID = pat.ID

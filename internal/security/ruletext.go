@@ -32,5 +32,10 @@ func RuleText(id string) (string, bool) {
 			return p.Description, true
 		}
 	}
+	for _, m := range currentPolicy().mentions {
+		if m.result.ID == id && m.result.Description != "" {
+			return m.result.Description, true
+		}
+	}
 	return "", false
 }

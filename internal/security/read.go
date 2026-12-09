@@ -41,6 +41,9 @@ type Parsed struct {
 	// lookupChanged is true when the command changes how the shell finds a program: it sets
 	// PATH or BASH_CMDS, or runs hash or enable.
 	lookupChanged bool
+	// shadowed holds the names that a function or an alias of the command defines. Such a
+	// name does not run the program with that name.
+	shadowed map[string]bool
 	// text is the command text that the reader read to the end. It is empty when Read is
 	// false. BindSecrets parses it again to see the shape of the whole command.
 	text string
@@ -135,6 +138,7 @@ func ReadCommand(text string) (res Parsed) {
 		r.endData()
 		res.View = buildView(text, r.spans)
 		res.text = text
+		res.shadowed = r.shadow
 	} else {
 		res.View = text
 		for i := range res.Cmds {

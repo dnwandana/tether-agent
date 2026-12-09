@@ -264,13 +264,23 @@ func MatchAllDangerous(cmd string) []Pattern {
 	return MatchAllDangerousParsed(cmd, ReadCommand(cmd))
 }
 
-// MatchAllDangerousParsed returns each dangerous rule that matches, one time for each ID, in
+// MatchAllDangerousParsed is the form with no work folder. The folder list is then unknown.
+func MatchAllDangerousParsed(raw string, p Parsed) []Pattern {
+	return MatchAllDangerousIn(raw, p, TargetOpts{})
+}
+
+// MatchAllDangerousIn returns each dangerous rule that matches, one time for each ID, in
 // the order of MatchDangerous. A protected rule reads the raw text, its second form, and the
 // rule lines. Another rule reads the rule lines and the command view, and reads the raw
-// text only when the reader could not read the command.
-func MatchAllDangerousParsed(raw string, p Parsed) []Pattern {
+// text only when the reader could not read the command. It also returns each hit of the
+// target rule, with the folder facts of o.
+func MatchAllDangerousIn(raw string, p Parsed, o TargetOpts) []Pattern {
 	s := prepare(raw)
 	st := currentPolicy()
+	targets := map[string]Pattern{}
+	for _, t := range targetHits(p, o, st) {
+		targets[t.ID] = t
+	}
 	extra, paths := st.protected, st.protectedLower
 	s2 := secondForm(s, paths)
 	lines := make([]string, 0, len(p.Cmds))
@@ -294,9 +304,15 @@ func MatchAllDangerousParsed(raw string, p Parsed) []Pattern {
 	var out []Pattern
 	seen := map[string]bool{}
 	add := func(p Pattern) {
-		if !seen[p.ID] && hit(p) {
+		if seen[p.ID] {
+			return
+		}
+		if hit(p) {
 			seen[p.ID] = true
 			out = append(out, p)
+		} else if t, ok := targets[p.ID]; ok {
+			seen[p.ID] = true
+			out = append(out, t)
 		}
 	}
 	for _, list := range [][]Pattern{extra, TetherDangerousPatterns} {
@@ -332,6 +348,9 @@ func prepare(cmd string) string {
 // ex.
 const launcherWords = `(?:(?:sudo(?:\s+-\S+)*|setsid(?:\s+-\S+)*|stdbuf(?:\s+-\S+)*|busybox|env(?:\s+-\S+|\s+[a-z_][a-z0-9_]*=\S*)*|nohup|command|exec|time|nice(?:\s+-n\s*-?\d+|\s+-\d+)?|timeout\s+\S+)\s+)*`
 
+// The regex below still decides for a command that the reader cannot read and for inline
+// code. The target rule (targetHits) tests each path word of a parsed command.
+//
 // protectedOps finds a shell write to the path that follows it: a ">" or
 // ">>" redirection, or tee, cp, mv, install, ln, rm, truncate, chmod, chown,
 // dd, rsync, sqlite3, or sponge, or "sed -i" (also gsed and busybox sed), or

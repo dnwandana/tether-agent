@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -383,5 +384,151 @@ func TestDotDotAfterLinkRefused(t *testing.T) {
 	t.Chdir(work)
 	if err := CheckWritable("l/../config.yaml", []string{filepath.Join(data, "config.yaml")}, false); !errors.Is(err, ErrProtected) {
 		t.Errorf("a relative path: %v, want ErrProtected", err)
+	}
+}
+
+// protectedHome returns a new home, its data dir, and the resolved entries of the real
+// protected paths. The data dir does not exist on the disk.
+func protectedHome(t *testing.T) (home, data string, entries []ProtectedEntry) {
+	t.Helper()
+	home = t.TempDir()
+	data = filepath.Join(home, ".tether")
+	return home, data, ResolveProtected(ProtectedPaths(data, home))
+}
+
+func TestResolveProtected(t *testing.T) {
+	home, data, entries := protectedHome(t)
+	paths := ProtectedPaths(data, home)
+	if got := ResolveProtected(append([]string{""}, paths...)); len(got) != len(paths) {
+		t.Fatalf("got %d entries, want %d: an empty path gives no entry", len(got), len(paths))
+	}
+	byPath := map[string]ProtectedEntry{}
+	for _, e := range entries {
+		byPath[e.Path] = e
+	}
+	env := byPath[filepath.Join(data, ".env")]
+	if env.Dir || len(env.Bases) == 0 || env.Bases[0] != filepath.Join(data, ".env") {
+		t.Fatalf("%+v", env)
+	}
+	skills := byPath[filepath.Join(data, "skills")+"/"]
+	if !skills.Dir || len(skills.Bases) == 0 || skills.Bases[0] != filepath.Join(data, "skills") {
+		t.Fatalf("%+v", skills)
+	}
+}
+
+// A home folder that is a link gives the entry a second base: the real path.
+func TestResolveProtectedLinkedHome(t *testing.T) {
+	root := t.TempDir()
+	realHome := filepath.Join(root, "real")
+	if err := os.MkdirAll(filepath.Join(realHome, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "home")
+	if err := os.Symlink(realHome, link); err != nil {
+		t.Fatal(err)
+	}
+	entries := ResolveProtected([]string{filepath.Join(link, ".ssh") + "/"})
+	if len(entries) != 1 || len(entries[0].Bases) != 2 || entries[0].Bases[0] != filepath.Join(link, ".ssh") {
+		t.Fatalf("%+v", entries)
+	}
+	e, ok := MatchProtected(filepath.Join(realHome, ".ssh", "id_ed25519"), entries)
+	if !ok || e.Path != filepath.Join(link, ".ssh")+"/" {
+		t.Fatalf("%+v %v", e, ok)
+	}
+}
+
+// No protected path exists on the disk. MatchProtected still matches the clean form of
+// each path, and it returns the entry of the policy.
+func TestMatchProtectedMissingPath(t *testing.T) {
+	home, data, entries := protectedHome(t)
+	for path, want := range map[string]string{
+		filepath.Join(data, ".env"):                         filepath.Join(data, ".env"),
+		filepath.Join(data, "state.db-wal"):                 filepath.Join(data, "state.db"),
+		filepath.Join(data, "skills", "x", "SKILL.md"):      filepath.Join(data, "skills") + "/",
+		filepath.Join(data, "skills"):                       filepath.Join(data, "skills") + "/",
+		data + "/memory/../.env":                            filepath.Join(data, ".env"),
+		filepath.Join(home, ".ssh", "authorized_keys"):      filepath.Join(home, ".ssh") + "/",
+		filepath.Join(data, "cache", "mcp-tools", "a.json"): filepath.Join(data, "cache", "mcp-tools") + "/",
+	} {
+		e, ok := MatchProtected(path, entries)
+		if !ok || e.Path != want {
+			t.Errorf("%s: got %q, %v; want %q", path, e.Path, ok, want)
+		}
+	}
+	for _, path := range []string{
+		home,
+		data,
+		filepath.Join(data, "memory"),
+		filepath.Join(data, "config.yaml.bak"),
+		filepath.Join(data, "skills-old", "x"),
+		filepath.Join(data, "cache", "rs-1", "script.py"),
+	} {
+		if e, ok := MatchProtected(path, entries); ok {
+			t.Errorf("%s matched %q", path, e.Path)
+		}
+	}
+}
+
+// MatchProtected gives the same answer as CheckWritable, also for a link and for a
+// different case.
+func TestMatchProtectedSameAsCheckWritable(t *testing.T) {
+	home := t.TempDir()
+	data := filepath.Join(home, ".tether")
+	if err := os.MkdirAll(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(data, ".env"), []byte("A=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, "l")
+	if err := os.Symlink(data, link); err != nil {
+		t.Fatal(err)
+	}
+	protected := ProtectedPaths(data, home)
+	entries := ResolveProtected(protected)
+	for _, path := range []string{
+		filepath.Join(data, ".env"),
+		filepath.Join(data, ".ENV"),
+		filepath.Join(link, ".env"),
+		filepath.Join(link, "config.yaml"),
+		link + "/memory/../.env",
+		filepath.Join(home, ".SSH", "id"),
+		filepath.Join(home, "notes.txt"),
+		filepath.Join(link, "notes.txt"),
+		filepath.Join(data, "cache", "rs-1", "x.py"),
+	} {
+		_, got := MatchProtected(path, entries)
+		want := CheckWritable(path, protected, false) != nil
+		if got != want {
+			t.Errorf("%s: MatchProtected gave %v, CheckWritable gave %v", path, got, want)
+		}
+	}
+}
+
+func TestProtectedPathsMCPCache(t *testing.T) {
+	home := t.TempDir()
+	data := filepath.Join(home, ".tether")
+	p := ProtectedPaths(data, home)
+	if !slices.Contains(p, filepath.Join(data, "cache", "mcp-tools")+"/") {
+		t.Fatalf("the MCP tool cache is not a protected path: %v", p)
+	}
+	for _, f := range []string{
+		filepath.Join(data, "cache", "mcp-tools"),
+		filepath.Join(data, "cache", "mcp-tools", "github.json"),
+	} {
+		for _, allowSkills := range []bool{false, true} {
+			if err := CheckWritable(f, p, allowSkills); !errors.Is(err, ErrProtected) {
+				t.Fatalf("%s (allowSkills %v): %v", f, allowSkills, err)
+			}
+		}
+	}
+	for _, f := range []string{
+		filepath.Join(data, "cache", "rs-1", "script.py"),
+		filepath.Join(data, "cache", "mcp-tools-old", "x.json"),
+		filepath.Join(data, "cache", "x.json"),
+	} {
+		if err := CheckWritable(f, p, false); err != nil {
+			t.Fatalf("%s must be writable: %v", f, err)
+		}
 	}
 }

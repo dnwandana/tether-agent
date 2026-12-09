@@ -65,7 +65,7 @@ type LogRow struct {
 
 // record writes one decision row. It does nothing without a DB. An insert error only logs,
 // so a log failure never changes a decision. It ignores the cancel of ctx, so a stopped
-// request is also written.
+// request is also written. A pin request with a second target also gets a second row for it.
 func (g *Gate) record(ctx context.Context, req ApprovalRequest, decision, source, answer string) {
 	if g.DB == nil {
 		return
@@ -90,6 +90,13 @@ func (g *Gate) record(ctx context.Context, req ApprovalRequest, decision, source
 		req.PatternID, req.Class, decision, source, answer, sum, g.logPreview(req), req.ToolCallID)
 	if err != nil {
 		g.logf(logInsertFailedText, "rule", req.PatternID, "err", err)
+	}
+	// A pin request with two targets gets one row for each target, so the log names each
+	// path that the answer covers.
+	if req.PinName != "" && req.PinPath2 != "" {
+		second := req
+		second.PinPath, second.PinHash, second.PinPath2, second.PinHash2 = req.PinPath2, req.PinHash2, "", ""
+		g.record(ctx, second, decision, source, answer)
 	}
 }
 

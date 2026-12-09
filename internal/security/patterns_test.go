@@ -3,6 +3,7 @@ package security
 import (
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -652,9 +653,7 @@ func TestStateDBRules(t *testing.T) {
 		"rm " + db + "-wal":                            useID,
 		"ls -l ${HOME}/.tether/state.db.lock":          useID,
 		`rm -rf build; sqlite3 ~/.tether/state.db "x"`: useID,
-		`cd ~/.tether && sqlite3 state.db .tables`:     "sqlite_client_state_db",
-		"litecli state.db":                             "sqlite_client_state_db",
-		"sqlite-utils tables state.db":                 "sqlite_client_state_db",
+		`cd ~/.tether && sqlite3 state.db .tables`:     useID,
 	} {
 		p, ok := MatchDangerous(c)
 		if !ok || p.ID != want {
@@ -663,6 +662,12 @@ func TestStateDBRules(t *testing.T) {
 		}
 		if want == useID && p.Description != "use of the Tether Agent database" {
 			t.Errorf("%q: description %q", c, p.Description)
+		}
+	}
+	for _, c := range []string{"litecli state.db", "sqlite-utils tables state.db"} {
+		p, ok := MatchDangerous(c)
+		if !ok || p.ID != useID || p.Description != unresolvedDescription(db) {
+			t.Errorf("%q: got %q, %q, %v; want %q with the unresolved description", c, p.ID, p.Description, ok, useID)
 		}
 	}
 	for _, c := range []string{
@@ -690,8 +695,8 @@ func TestProtectedQuoteAndGlobForms(t *testing.T) {
 		`sqlite3 ~/.tether/state\.db .tables`: useID,
 		`sqlite3 ~/.tether/"state".db`:        useID,
 		`cp /tmp/x ~/.tether/stat?.db`:        useID,
-		`cd ~/.tether && sqlite3 "state".db`:  "sqlite_client_state_db",
-		`cd ~/.tether && sqlite3 state*`:      "sqlite_client_state_db",
+		`cd ~/.tether && sqlite3 "state".db`:  useID,
+		`cd ~/.tether && sqlite3 state*`:      useID,
 	} {
 		if p, ok := MatchDangerous(c); !ok || p.ID != want {
 			t.Errorf("%q: got %q, %v; want %q", c, p.ID, ok, want)
@@ -711,6 +716,79 @@ func TestProtectedQuoteAndGlobForms(t *testing.T) {
 		"[ -f x ]", "[", "a[", `\[`} {
 		if all := MatchAllDangerous(c); len(all) != 0 {
 			t.Errorf("%q matched %s", c, all[0].ID)
+		}
+	}
+}
+
+func TestMatchAllDangerousIn(t *testing.T) {
+	_, data, work := targetSetup(t)
+	env := filepath.Join(data, ".env")
+	ids := func(cmd string, o TargetOpts) []string {
+		return ruleIDs(MatchAllDangerousIn(cmd, ReadCommand(cmd), o))
+	}
+	if got := ids("rm .env", TargetOpts{Workdir: data}); !slices.Contains(got, writeRuleID(env)) {
+		t.Errorf("a relative path in the data dir: got %v", got)
+	}
+	if got := ids("rm .env", TargetOpts{Workdir: work}); len(got) != 0 {
+		t.Errorf("a relative path in a work folder matched %v", got)
+	}
+	if got := ids("cd "+data+" && rm .env", TargetOpts{Workdir: work}); !slices.Contains(got, writeRuleID(env)) {
+		t.Errorf("a cd, then a relative path: got %v", got)
+	}
+	// The form with no folder is the match with an unknown folder.
+	p := ReadCommand("rm .env")
+	if a, b := ruleIDs(MatchAllDangerousParsed("rm .env", p)), ids("rm .env", TargetOpts{}); !slices.Equal(a, b) || !slices.Contains(a, writeRuleID(env)) {
+		t.Errorf("no folder: got %v and %v", a, b)
+	}
+	if pats := MatchAllDangerous("rm .env"); len(pats) == 0 || pats[0].Description != unresolvedDescription(env) {
+		t.Errorf("no folder: %+v", pats)
+	}
+	// A rule that the regex rules and the target rule both give is in the result one time,
+	// with the present description.
+	n := 0
+	for _, pat := range MatchAllDangerousIn("cp /tmp/x "+env, ReadCommand("cp /tmp/x "+env), TargetOpts{Workdir: work}) {
+		if pat.ID == writeRuleID(env) {
+			n++
+			if pat.Description != "write to protected path "+env {
+				t.Errorf("description %q", pat.Description)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("the rule is in the result %d times", n)
+	}
+	// A use rule of the target rule comes first, as each state.db rule does.
+	cmd := "cd " + data + " && rm .env && sqlite3 state.db .tables"
+	if got := ids(cmd, TargetOpts{Workdir: work}); len(got) == 0 || got[0] != useRuleID(filepath.Join(data, "state.db")) || !slices.Contains(got, writeRuleID(env)) {
+		t.Errorf("order: got %v", got)
+	}
+	// A command that the reader could not read gets no hit of the target rule.
+	if got := ids("$c .env", TargetOpts{Workdir: data}); len(got) != 0 {
+		t.Errorf("an unread command matched %v", got)
+	}
+}
+
+// Each program that is not on the read list asks for a path of the data dir.
+func TestProtectedPathDataDirPrograms(t *testing.T) {
+	_, data, _ := targetSetup(t)
+	env, cfg := filepath.Join(data, ".env"), filepath.Join(data, "config.yaml")
+	for _, c := range []string{
+		"mytool " + env,
+		"vim -es -c '%s/manual/off/' -c wq " + cfg,
+		"touch " + env,
+		"sort -o " + cfg + " /tmp/k",
+		"tar czf /tmp/t.tgz " + data,
+		"rm -rf " + data,
+	} {
+		if p, ok := MatchDangerous(c); !ok || !strings.HasPrefix(p.ID, "protected_path_write_") {
+			t.Errorf("%q: got %q, %v; want a protected write rule", c, p.ID, ok)
+		}
+	}
+	for _, c := range []string{"cat " + env, "awk '{print}' " + env, "ls " + data, "rm ~/*", "ssh -i ~/.ssh/key host"} {
+		for _, p := range MatchAllDangerous(c) {
+			if IsProtectedPatternID(p.ID) {
+				t.Errorf("%q matched %s", c, p.ID)
+			}
 		}
 	}
 }
@@ -746,6 +824,16 @@ func TestProtectedPathMoreWriters(t *testing.T) {
 			`python -c "open('` + path + `','w').write('x')"`,
 			`python3.12 -u -c "open('` + path + `','w')"`,
 			`perl -e 'open(F,">` + path + `")'`,
+			"vim " + path,
+			"vi " + path,
+			"nvim -es -c wq " + path,
+			"nano " + path,
+			"emacs --batch " + path,
+			"patch " + path + " /tmp/p.diff",
+			"touch " + path,
+			"unlink " + path,
+			"sort -o " + path + " /tmp/k",
+			"curl -o " + path + " http://h/x",
 			`ruby -e "File.write('` + path + `','x')"`,
 			`node -e "require('fs').writeFileSync('` + path + `','x')"`,
 			`bun --eval "await Bun.write('` + path + `','x')"`,

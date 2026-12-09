@@ -103,6 +103,22 @@ type ApprovalRequest struct {
 	// PinName, PinPath, and PinHash make the request a pin prompt: the owner allows the
 	// program at PinPath with the sha256 PinHash to get the bound secret PinName.
 	PinName, PinPath, PinHash string
+	// PinPath2 and PinHash2 are the second target of a pin prompt: the interpreter of the
+	// program at PinPath and its sha256. Empty means that the prompt has one target.
+	PinPath2, PinHash2 string
+	// TapOnly is true for a request that only a tap on its card answers. No typed approve
+	// answers it. A deny still answers it.
+	TapOnly bool
+	// JobCard makes the request a card of the cronjob tool. The value is JobCardScript or
+	// JobCardDraft. "" means that the request is not such a card.
+	JobCard string
+	// ACPKind is the kind of a permission request of a coding agent, for example "execute".
+	// "" for each other request.
+	ACPKind string
+	// ClassifyText is the command text for the checks of the gate when it differs from
+	// Command: the bridge quotes each item of a command list as one shell word. "" means
+	// Command. The card shows Command.
+	ClassifyText string
 	// HandleNames holds the handles of printed credentials that the command names, for
 	// example TMP_SECRET_1. OutsideSources and OutsideHosts tell what outside content the
 	// run read. ToolCounts counts each tool name that the run called.
@@ -288,7 +304,7 @@ func (g *Gate) liveMode(ctx context.Context, scope string) (mode, source string)
 // no earlier answer and saves none. A protected rule never goes to the smart
 // judge. The gate asks the user.
 func (g *Gate) Check(ctx context.Context, req ApprovalRequest, p Prompter) error {
-	c := Classify(req.Command, ClassifyOpts{InGateway: g.InGateway, SudoSet: g.SudoPasswordSet, Cron: isCron(req)})
+	c := Classify(req.Command, ClassifyOpts{InGateway: g.InGateway, SudoSet: g.SudoPasswordSet, Cron: isCron(req), Workdir: req.Workdir})
 	parsed, pats := c.Parsed, c.Patterns
 	req.Via = parsed.ViaKey()
 	switch c.Stage {
@@ -494,7 +510,10 @@ func sessionKey(req ApprovalRequest) string {
 // does not use the danger patterns, approvals.mode, smart mode, the Judge, or
 // approvals.cron_mode. It asks each time, except when the session memory of
 // the gate has a "this session" answer for req.PatternID. It never reads or
-// writes approval_grants. The returns are:
+// writes approval_grants. A request with HumanOnly is blocked in a cron run,
+// in a member turn, and with no Prompter. In each other case it asks each time.
+// The gate puts the rule ID and the description of the human-only rule on it.
+// The returns are:
 //   - once or session: (ScopeOnce or ScopeSession, nil).
 //   - deny: (ScopeDeny, nil).
 //   - no answer in the gate timeout: (ScopeTimeout, nil).
@@ -509,6 +528,21 @@ func sessionKey(req ApprovalRequest) string {
 func (g *Gate) AskACP(ctx context.Context, req ApprovalRequest, p Prompter) (Scope, error) {
 	if staged, ok := stageStep(req); ok {
 		req = staged
+	} else if req.HumanOnly {
+		req.NoSession, req.NoAlways = true, true
+		// The card text of a command list can hide the rule, so the gate reads ClassifyText
+		// when it is set. With no rule, the request keeps the pattern id and the description
+		// of the bridge.
+		text := req.ClassifyText
+		if text == "" {
+			text = req.Command
+		}
+		c := Classify(text, ClassifyOpts{Cron: isCron(req), Workdir: req.Workdir, RelativeUnknown: true})
+		if c.Stage == StageHumanOnly {
+			req.PatternID, req.Description = c.Patterns[0].ID, c.Patterns[0].Description
+		}
+	}
+	if req.HumanOnly {
 		source := ""
 		switch {
 		case isCron(req):

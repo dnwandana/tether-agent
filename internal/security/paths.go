@@ -117,6 +117,9 @@ func ProtectedPaths(dataDir, home string) []string {
 			filepath.Join(dataDir, snapshotsDir)+"/",
 			filepath.Join(dataDir, checkpointsDir)+"/",
 			filepath.Join(dataDir, updateDir)+"/",
+			// The MCP manager reads the tool list and the class of each tool from this
+			// folder, so no tool can write in it.
+			filepath.Join(dataDir, "cache", "mcp-tools")+"/",
 		)
 	}
 	return out
@@ -160,6 +163,54 @@ func CheckWritable(path string, protected []string, allowSkills bool) error {
 		}
 	}
 	return nil
+}
+
+// ProtectedEntry is one protected path in its resolved form. Path is the entry of the
+// policy: a folder ends with "/". Bases holds the clean absolute form and, when it differs,
+// its real path.
+type ProtectedEntry struct {
+	Path  string
+	Dir   bool
+	Bases []string
+}
+
+// ResolveProtected resolves each protected path one time. An empty path gives no entry.
+func ResolveProtected(protected []string) []ProtectedEntry {
+	out := make([]ProtectedEntry, 0, len(protected))
+	for _, p := range protected {
+		if p == "" {
+			continue
+		}
+		base := absClean(strings.TrimSuffix(p, "/"))
+		bases := []string{base}
+		if real := RealPath(base); real != base {
+			bases = append(bases, real)
+		}
+		out = append(out, ProtectedEntry{Path: p, Dir: strings.HasSuffix(p, "/"), Bases: bases})
+	}
+	return out
+}
+
+// MatchProtected returns the first entry that covers path. It uses the cover rule, the case
+// rule, and the symlink rule of CheckWritable for path.
+func MatchProtected(path string, entries []ProtectedEntry) (ProtectedEntry, bool) {
+	clean := absClean(path)
+	cands := []string{clean}
+	for _, real := range []string{RealPath(rawAbs(path)), RealPath(clean)} {
+		if !slices.Contains(cands, real) {
+			cands = append(cands, real)
+		}
+	}
+	for _, e := range entries {
+		for _, c := range cands {
+			for _, b := range e.Bases {
+				if covered(c, b, e.Dir) {
+					return e, true
+				}
+			}
+		}
+	}
+	return ProtectedEntry{}, false
 }
 
 // pathFold is the Unicode case fold of the path check. It is stateless and

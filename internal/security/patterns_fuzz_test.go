@@ -1,7 +1,6 @@
 package security
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 )
@@ -9,10 +8,9 @@ import (
 // FuzzMatchAllDangerous checks that the matcher never panics, and that each protected rule
 // that matches the first form of the text is in the result.
 func FuzzMatchAllDangerous(f *testing.F) {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" || home == "/" {
-		home = "/home/d"
-	}
+	home := f.TempDir()
+	f.Setenv("HOME", home)
+	work := filepath.Join(home, "work")
 	UpdatePolicy(func(p *Policy) { p.ProtectedPaths = ProtectedPaths(filepath.Join(home, ".tether"), home) })
 	f.Cleanup(ResetPolicy)
 	for _, s := range []string{
@@ -27,6 +25,13 @@ func FuzzMatchAllDangerous(f *testing.F) {
 		"busybox ed ~/.tether/config.yaml",
 		`python3 -c "import os; open('~/.tether/.env','w')"`,
 		"tee ~/.tether/.env <<< x",
+		"cd ~/.tether && rm .env",
+		"vim config.yaml",
+		"rm $D/.env",
+		"env -C ~/.tether rm .env",
+		"sort -o ~/.ssh/authorized_keys /tmp/k",
+		"cat x >| ~/.tether/.env",
+		"rm ~/.tether/[.e]*",
 		"[", "[ -f x ]", "a[", `\[`, "~/[", "*/?/[a-", "rm ~/.*",
 	} {
 		f.Add(s)
@@ -44,6 +49,14 @@ func FuzzMatchAllDangerous(f *testing.F) {
 			for _, p := range list {
 				if IsProtectedPatternID(p.ID) && p.matches(s) && !got[p.ID] {
 					t.Fatalf("%q: the protected rule %s matches the first form, but the result lacks it", cmd, p.ID)
+				}
+			}
+		}
+		p := ReadCommand(cmd)
+		for _, o := range []TargetOpts{{}, {Workdir: work}, {Workdir: work, RelativeUnknown: true}} {
+			for _, pat := range MatchAllDangerousIn(cmd, p, o) {
+				if pat.ID == "" || pat.Description == "" {
+					t.Fatalf("%q: a rule with no ID or no description: %+v", cmd, pat)
 				}
 			}
 		}

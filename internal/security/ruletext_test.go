@@ -21,6 +21,7 @@ func TestRuleText(t *testing.T) {
 		{"gateway_self_kill", "kill own gateway process", true},
 		{"gateway_self_update_restart", "tether update --restart or --rollback inside the gateway", true},
 		{"protected_path_write_srv_x_env", "write to protected path /srv/x/.env", true},
+		{"protected_path_mention_srv_x_env", "the script names the protected path /srv/x/.env", true},
 		{"old_rule_x", "", false},
 		{"", "", false},
 	} {

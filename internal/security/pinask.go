@@ -16,7 +16,8 @@ const (
 
 // AskPin asks the owner to allow one program for a bound secret (req.PinName), or to allow the
 // printed credentials of req.HandleNames after the run read outside content. The answers are
-// allow and deny. It writes one log row. It never reads or writes a grant.
+// allow and deny. The request is tap-only: no typed approve answers it. It writes one log row for
+// each target of a pin request. It never reads or writes a grant.
 func (g *Gate) AskPin(ctx context.Context, req ApprovalRequest, p Prompter) (bool, error) {
 	if req.PinName != "" {
 		req.Tool, req.PatternID = toolSecretPin, toolSecretPin
@@ -25,7 +26,7 @@ func (g *Gate) AskPin(ctx context.Context, req ApprovalRequest, p Prompter) (boo
 		req.Tool, req.PatternID = toolSecretHandle, toolSecretHandle
 		req.Description = "a printed credential after outside content"
 	}
-	req.NoAlways, req.NoSession = true, true
+	req.NoAlways, req.NoSession, req.TapOnly = true, true, true
 	out := g.askOwner(ctx, req, p, askPolicy{maxScope: ScopeOnce, preCheck: func() (Scope, bool) {
 		if !req.Member {
 			return ScopeDeny, false
