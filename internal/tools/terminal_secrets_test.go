@@ -229,3 +229,61 @@ func TestBoundSecretBackground(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// A script program with no pin for the program and for its interpreter gives one request with
+// the two targets. An allow saves one row for each target.
+func TestBoundSecretPinShowsTheInterpreter(t *testing.T) {
+	tool, twine := boundFixture(t, echoScript)
+	sh := security.RealPath("/bin/sh")
+	g, _, asks := newPinGate(true, nil)
+	env := newEnv(t)
+	env.Gate = g
+	if out := runToolEnv(t, tool, `{"command":"twine upload dist/x"}`, env); out != "twine got "+boundValue+"\n" {
+		t.Fatalf("%q", out)
+	}
+	if len(*asks) != 1 {
+		t.Fatalf("%+v", *asks)
+	}
+	a := (*asks)[0]
+	if a.Path != twine || len(a.SHA256) != 64 || a.InterpPath != sh || len(a.InterpSHA256) != 64 || a.SHA256 == a.InterpSHA256 {
+		t.Fatalf("%+v", a)
+	}
+	pins, err := tool.Pins.List(ctx, "PYPI_TOKEN")
+	if err != nil || len(pins) != 2 {
+		t.Fatalf("%+v %v", pins, err)
+	}
+	for _, target := range []security.PinTarget{{Path: twine, SHA256: a.SHA256}, {Path: sh, SHA256: a.InterpSHA256}} {
+		if ok, err := tool.Pins.Allowed(ctx, "PYPI_TOKEN", target); !ok || err != nil {
+			t.Fatalf("%s has no pin: %v", target.Path, err)
+		}
+	}
+	// When only the program changes, the request has one target.
+	if err := os.WriteFile(twine, []byte("#!/bin/sh\n# changed\n"+echoScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runToolEnv(t, tool, `{"command":"twine upload dist/x"}`, env)
+	if len(*asks) != 2 {
+		t.Fatalf("a new hash must ask again: %d asks", len(*asks))
+	}
+	if b := (*asks)[1]; b.Path != twine || b.InterpPath != "" || b.InterpSHA256 != "" {
+		t.Fatalf("%+v", b)
+	}
+}
+
+// A deny saves no row, for the program and for its interpreter.
+func TestBoundSecretPinDenySavesNoRow(t *testing.T) {
+	tool, twine := boundFixture(t, echoScript)
+	g, _, asks := newPinGate(false, nil)
+	env := newEnv(t)
+	env.Gate = g
+	res := dispatch(t, tool, `{"command":"twine upload dist/x"}`, env)
+	if !strings.Contains(res.Text, "twine got nothing") || !strings.Contains(res.Text, "[PYPI_TOKEN was not given: ") {
+		t.Fatalf("%+v", res)
+	}
+	if len(*asks) != 1 || (*asks)[0].Path != twine || (*asks)[0].InterpPath == "" {
+		t.Fatalf("%+v", *asks)
+	}
+	if pins, err := tool.Pins.List(ctx, "PYPI_TOKEN"); err != nil || len(pins) != 0 {
+		t.Fatalf("%+v %v", pins, err)
+	}
+}

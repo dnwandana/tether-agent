@@ -154,35 +154,45 @@ func (t ExecuteCodeTool) timeout(requested int) time.Duration {
 	return time.Duration(requested) * time.Second
 }
 
-// RunOutside checks the script with the approval gate, runs it, and reports whether an inner
-// call read outside content.
+// RunOutside runs RunOutsideNote and joins the text and the note into one text.
 func (t ExecuteCodeTool) RunOutside(ctx context.Context, raw json.RawMessage, env *Env) (string, bool, error) {
+	text, note, outside, err := t.RunOutsideNote(ctx, raw, env)
+	if note != "" {
+		text += "\n" + note
+	}
+	return text, outside, err
+}
+
+// RunOutsideNote checks the script with the approval gate and runs it. outside is true when an
+// inner call read outside content, or when the script text names a network module. Then text
+// holds only what the script wrote, and note holds the lines of the host.
+func (t ExecuteCodeTool) RunOutsideNote(ctx context.Context, raw json.RawMessage, env *Env) (text, note string, outside bool, err error) {
 	var a executeCodeArgs
 	if err := decodeArgs(raw, &a); err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	if strings.TrimSpace(a.Code) == "" {
-		return "", false, toolErr("code is required")
+		return "", "", false, toolErr("code is required")
 	}
 	if t.Python == "" {
-		return "", false, toolErr("python3 is not installed, so execute_code cannot run. Use the tools directly")
+		return "", "", false, toolErr("python3 is not installed, so execute_code cannot run. Use the tools directly")
 	}
 	// A script can start processes without the terminal tool, so the gate checks the whole
 	// script text with one approval for each script. With no gate, the script does not run (fail closed). The script gate gets no workdir,
 	// because the run folder is made after the gate and has a random name.
 	if env == nil || env.Gate == nil {
-		return "", false, toolErr("approval gate missing: execute_code cannot run a script without the approval gate")
+		return "", "", false, toolErr("approval gate missing: execute_code cannot run a script without the approval gate")
 	}
 	if err := GateOf(env).CheckScript(ctx, env, a.Code, security.CleanSummary(a.Description)); err != nil {
-		return "", false, toolErr("%s", err.Error())
+		return "", "", false, toolErr("%s", err.Error())
 	}
 
 	if err := os.MkdirAll(t.ScratchRoot, 0o700); err != nil {
-		return "", false, toolErr("cannot create the scratch root %s: %v", t.ScratchRoot, err)
+		return "", "", false, toolErr("cannot create the scratch root %s: %v", t.ScratchRoot, err)
 	}
 	dir, err := os.MkdirTemp(t.ScratchRoot, "rs-")
 	if err != nil {
-		return "", false, toolErr("cannot create the scratch folder: %v", err)
+		return "", "", false, toolErr("cannot create the scratch folder: %v", err)
 	}
 	defer os.RemoveAll(dir)
 
@@ -190,18 +200,18 @@ func (t ExecuteCodeTool) RunOutside(ctx context.Context, raw json.RawMessage, en
 	allowed := CodeCallable(t.Callable, names)
 	stub, err := t.stubModule(allowed)
 	if err != nil {
-		return "", false, toolErr("cannot write the tether_tools module: %v", err)
+		return "", "", false, toolErr("cannot write the tether_tools module: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "tether_tools.py"), stub, 0o600); err != nil {
-		return "", false, toolErr("cannot write the tether_tools module: %v", err)
+		return "", "", false, toolErr("cannot write the tether_tools module: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "main.py"), []byte(a.Code), 0o600); err != nil {
-		return "", false, toolErr("cannot write the script: %v", err)
+		return "", "", false, toolErr("cannot write the script: %v", err)
 	}
 
 	sockDir, cleanup, err := socketDir(dir)
 	if err != nil {
-		return "", false, toolErr("cannot create the socket folder: %v", err)
+		return "", "", false, toolErr("cannot create the socket folder: %v", err)
 	}
 	defer cleanup()
 	sctx, cancel := context.WithCancel(ctx)
@@ -209,14 +219,19 @@ func (t ExecuteCodeTool) RunOutside(ctx context.Context, raw json.RawMessage, en
 	srv := &RPCServer{Reg: t.Reg, Env: env, Visible: names, Allowed: allowed, MaxCalls: t.MaxCalls, Concurrency: t.Concurrency, Ctx: sctx, CodeCalls: t.CodeCalls, Redactor: t.Redactor}
 	sock, stop, err := srv.Listen(sockDir)
 	if err != nil {
-		return "", false, toolErr("%v", err)
+		return "", "", false, toolErr("%v", err)
 	}
 	defer stop()
 
-	out, err := t.runPython(ctx, env, dir, sock, t.timeout(a.TimeoutS), srv, cancel)
+	out, err := t.runPython(ctx, env, dir, sock, t.timeout(a.TimeoutS), srv, cancel, scriptNetworkRe.MatchString(a.Code))
 	// Stop first, so that each inner call in progress ends before the flag is read.
 	stop()
-	return out, srv.outside.Load(), err
+	flag := srv.outside.Load()
+	if err != nil {
+		return "", "", flag, err
+	}
+	text, note = out.render(flag)
+	return text, note, flag, nil
 }
 
 // Run runs the script like RunOutside and drops the outside flag.
@@ -239,9 +254,61 @@ func socketDir(dir string) (string, func(), error) {
 	return short, func() { os.RemoveAll(short) }, nil
 }
 
-// runPython runs main.py in dir and returns the result text: the stdout, cut at MaxStdout,
-// and notes for a timeout or a failure.
-func (t ExecuteCodeTool) runPython(ctx context.Context, env *Env, dir, sock string, timeout time.Duration, srv *RPCServer, cancel context.CancelFunc) (string, error) {
+// scriptNetworkRe finds a script that names a network module or program in plain text. The
+// rule is advice for the owner, because a script can build an import at run time.
+var scriptNetworkRe = regexp.MustCompile(`\b(?:urllib3?|requests|httpx|aiohttp|http\.client|socket|websockets|ftplib|smtplib|curl|wget)\b`)
+
+// scriptOutput holds the parts of the result of one script run. stdout and stderr are text
+// that the script wrote. cut and status are lines that the host wrote.
+type scriptOutput struct {
+	stdout string   // the kept stdout
+	stderr string   // "--- stderr ---\n" and the stderr, or "" (only for an exit code that is not 0, with no timeout)
+	cut    string   // the "[stdout truncated at N bytes]" line, or ""
+	status []string // the timeout line or the exit code line, and then the tool calls line
+}
+
+// render returns the text and the note of the run. With outside false, the text holds all
+// parts in the present order and the note is empty. With outside true, the text holds only
+// what the script wrote and the note holds the lines of the host.
+func (o scriptOutput) render(outside bool) (text, note string) {
+	var b strings.Builder
+	if outside {
+		b.WriteString(o.stdout)
+		if o.stderr != "" {
+			appendNote(&b, o.stderr)
+		}
+		if b.Len() == 0 {
+			b.WriteString("[no output]")
+		}
+		var n strings.Builder
+		if o.cut != "" {
+			appendNote(&n, o.cut)
+		}
+		for _, l := range o.status {
+			appendNote(&n, l)
+		}
+		return b.String(), n.String()
+	}
+	b.WriteString(o.stdout)
+	if o.cut != "" {
+		appendNote(&b, o.cut)
+	}
+	if o.stderr != "" {
+		appendNote(&b, o.stderr)
+	}
+	for _, l := range o.status {
+		appendNote(&b, l)
+	}
+	if b.Len() == 0 {
+		b.WriteString("[no output]")
+	}
+	return b.String(), ""
+}
+
+// runPython runs main.py in dir and returns the parts of the result: the stdout, cut at
+// MaxStdout, and lines for a timeout or a failure. With network true, it marks the turn as
+// outside content after the script started.
+func (t ExecuteCodeTool) runPython(ctx context.Context, env *Env, dir, sock string, timeout time.Duration, srv *RPCServer, cancel context.CancelFunc, network bool) (scriptOutput, error) {
 	maxOut := positiveOr(t.MaxStdout, defaultScriptStdout)
 	stdout := &headBuffer{max: maxOut}
 	stderr := &headBuffer{max: positiveOr(t.MaxStderrChars, scriptStderrMax)}
@@ -259,7 +326,12 @@ func (t ExecuteCodeTool) runPython(ctx context.Context, env *Env, dir, sock stri
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = waitDelay
 	if err := cmd.Start(); err != nil {
-		return "", toolErr("cannot start %s: %v", t.Python, err)
+		return scriptOutput{}, toolErr("cannot start %s: %v", t.Python, err)
+	}
+	if network {
+		// The script started, so the turn read what the script can read from the network.
+		MarkOutside(env, "execute_code:network", "")
+		srv.outside.Store(true)
 	}
 	pgid := cmd.Process.Pid
 	done := make(chan error, 1)
@@ -289,14 +361,13 @@ wait:
 		case <-ctx.Done():
 			_ = syscall.Kill(-pgid, syscall.SIGKILL)
 			<-done
-			return "", fmt.Errorf("script stopped: %w", ctx.Err())
+			return scriptOutput{}, fmt.Errorf("script stopped: %w", ctx.Err())
 		}
 	}
 
-	var b strings.Builder
-	b.WriteString(stdout.String())
+	out := scriptOutput{stdout: stdout.String()}
 	if stdout.total > maxOut {
-		appendNote(&b, fmt.Sprintf("[stdout truncated at %d bytes]", maxOut))
+		out.cut = fmt.Sprintf("[stdout truncated at %d bytes]", maxOut)
 	}
 	exitCode := 0
 	if cmd.ProcessState != nil {
@@ -304,21 +375,18 @@ wait:
 	}
 	switch {
 	case timedOut:
-		appendNote(&b, fmt.Sprintf("[timed out after %s]", formatSeconds(timeout)))
+		out.status = append(out.status, fmt.Sprintf("[timed out after %s]", formatSeconds(timeout)))
 	case exitCode != 0:
 		if s := strings.TrimRight(stderr.String(), "\n"); s != "" {
-			appendNote(&b, "--- stderr ---\n"+s)
+			out.stderr = "--- stderr ---\n" + s
 		}
-		appendNote(&b, fmt.Sprintf("[exit code: %d]", exitCode))
+		out.status = append(out.status, fmt.Sprintf("[exit code: %d]", exitCode))
 	}
 	if timedOut || exitCode != 0 {
 		ran, failed := srv.Counts()
-		appendNote(&b, fmt.Sprintf("[%d tool calls ran, %d failed]", ran, failed))
+		out.status = append(out.status, fmt.Sprintf("[%d tool calls ran, %d failed]", ran, failed))
 	}
-	if b.Len() == 0 {
-		b.WriteString("[no output]")
-	}
-	return b.String(), nil
+	return out, nil
 }
 
 // childEnv returns the environment of the script, without secrets.

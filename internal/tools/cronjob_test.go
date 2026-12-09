@@ -2,6 +2,8 @@ package tools
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/cron"
 	"github.com/dnwandana/tether-agent/internal/dbtest"
+	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 	"github.com/dnwandana/tether-agent/internal/textutil"
 )
@@ -262,12 +265,8 @@ func TestValidationErrorsReachModel(t *testing.T) {
 }
 
 func TestScriptPathChecked(t *testing.T) {
-	tool := cronTool(t)
-	tool.ScriptsDir = t.TempDir()
-	if err := os.WriteFile(filepath.Join(tool.ScriptsDir, "check.sh"), []byte("echo hi\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	env := tgEnv("cli:user", "primary")
+	tool := cronScriptTool(t, "check.sh", "echo hi\n")
+	env, _ := cronScriptEnv(true)
 	runToolEnvErr(t, tool, `{"action":"create","schedule":"30m","no_agent":true,"script":"missing.sh"}`, env)
 	runToolEnv(t, tool, `{"action":"create","schedule":"30m","no_agent":true,"script":"check.sh"}`, env)
 	if j := onlyJob(t, tool); !j.NoAgent || j.Script != "check.sh" {
@@ -674,8 +673,8 @@ func TestRunWithoutGatewayRefusesPausedJob(t *testing.T) {
 
 // create and list carry watch, continuity, and effort. The job line shows watch and effort.
 func TestCronWatchFieldsCreateAndList(t *testing.T) {
-	tool := cronTool(t)
-	env := tgEnv("cli:user", "primary")
+	tool := cronScriptTool(t, "release.sh", "echo v1\n")
+	env, _ := cronScriptEnv(true)
 	out := runToolEnv(t, tool, `{"action":"create","name":"release","schedule":"every 1h","prompt":"Tell me what is new.",`+
 		`"script":"release.sh","watch":true,"continuity":true,"effort":"high","repeat":1}`, env)
 	j := onlyJob(t, tool)
@@ -694,8 +693,8 @@ func TestCronWatchFieldsCreateAndList(t *testing.T) {
 
 // update changes each field. An empty effort uses the config again.
 func TestCronUpdateWatchFields(t *testing.T) {
-	tool := cronTool(t)
-	env := tgEnv("cli:user", "primary")
+	tool := cronScriptTool(t, "a.sh", "echo a\n")
+	env, _ := cronScriptEnv(true)
 	runToolEnv(t, tool, `{"action":"create","schedule":"every 1h","prompt":"p","script":"a.sh","watch":true,"continuity":true}`, env)
 	id := onlyJob(t, tool).ID
 	runToolEnv(t, tool, fmt.Sprintf(`{"action":"update","job_id":%q,"effort":"low","continuity":false}`, id), env)
@@ -710,8 +709,8 @@ func TestCronUpdateWatchFields(t *testing.T) {
 
 // The store errors for watch and effort reach the model.
 func TestCronWatchValidationReachesModel(t *testing.T) {
-	tool := cronTool(t)
-	env := tgEnv("cli:user", "primary")
+	tool := cronScriptTool(t, "a.sh", "echo a\n")
+	env, _ := cronScriptEnv(true)
 	for args, want := range map[string]string{
 		`{"action":"create","schedule":"every 1h","prompt":"p","watch":true}`:                            "cron: watch needs a script",
 		`{"action":"create","schedule":"every 1h","script":"a.sh","no_agent":true,"watch":true}`:         "cron: watch cannot be used with no_agent",
@@ -817,6 +816,279 @@ func TestCheckDeliverUsesParseDeliver(t *testing.T) {
 		err := tool.checkDeliver(ctx, d, sessions.Scope{}, f.aliceEnv)
 		if err == nil || !strings.Contains(err.Error(), "is outside this chat") {
 			t.Errorf("%q: got %v", d, err)
+		}
+	}
+}
+
+// jobGate answers each job card with allow and err. It records each request.
+type jobGate struct {
+	NopGate
+	allow bool
+	err   error
+	asks  *[]JobChangeRequest
+}
+
+func (g jobGate) AskJobChange(_ context.Context, _ *Env, r JobChangeRequest) (bool, error) {
+	*g.asks = append(*g.asks, r)
+	return g.allow, g.err
+}
+
+// cronScriptEnv returns an Env whose gate answers each job card with allow, and the requests
+// that the gate got.
+func cronScriptEnv(allow bool) (*Env, *[]JobChangeRequest) {
+	asks := &[]JobChangeRequest{}
+	env := tgEnv("cli:user", "primary")
+	env.Gate = jobGate{allow: allow, asks: asks}
+	return env, asks
+}
+
+// cronScriptTool returns a cronjob tool with a scripts folder that holds the script name.
+func cronScriptTool(t *testing.T, name, body string) CronJobTool {
+	t.Helper()
+	tool := cronTool(t)
+	tool.ScriptsDir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(tool.ScriptsDir, name), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return tool
+}
+
+// cronSHA returns the SHA-256 of s as hex.
+func cronSHA(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// noJobs fails the test when the store of the tool has a job.
+func noJobs(t *testing.T, tool CronJobTool) {
+	t.Helper()
+	if jobs, err := tool.Store.List(context.Background()); err != nil || len(jobs) != 0 {
+		t.Fatalf("the store must have no job: %d jobs, %v", len(jobs), err)
+	}
+}
+
+func TestCreateWithScriptAsksTheOwner(t *testing.T) {
+	const body = "echo one\necho two\n"
+	tool := cronScriptTool(t, "check.sh", body)
+	env, asks := cronScriptEnv(true)
+	// The name has a line break. The card shows it as one line.
+	runToolEnv(t, tool, `{"action":"create","name":"nightly\n check","schedule":"every 1h","no_agent":true,"script":"check.sh"}`, env)
+	hash := cronSHA(body)
+	want := "Job: nightly check · every 1h · no agent\nScript: scripts/check.sh\nsha256 " + hash[:4] + "…" + hash[60:] +
+		" · 2 lines\n\n" + body
+	if len(*asks) != 1 || (*asks)[0].Card != security.JobCardScript || (*asks)[0].Body != want {
+		t.Fatalf("got  %+v\nwant %q", *asks, want)
+	}
+	if j := onlyJob(t, tool); j.ScriptSHA256 != hash || j.Script != "check.sh" {
+		t.Fatalf("the stored hash is the hash of the card: %+v", j)
+	}
+}
+
+func TestScriptCardOfAnAgentJob(t *testing.T) {
+	tool := cronScriptTool(t, "data.py", "print(1)\n")
+	env, asks := cronScriptEnv(true)
+	dir := t.TempDir()
+	long := strings.Repeat("x", 100)
+	runToolEnv(t, tool, fmt.Sprintf(`{"action":"create","name":%q,"schedule":"every 1h","prompt":"p","script":"data.py","workdir":%q}`, long, dir), env)
+	hash := cronSHA("print(1)\n")
+	want := "Job: " + strings.Repeat("x", 80) + " · every 1h · agent job\nScript: scripts/data.py\nFolder: " + dir +
+		"\nsha256 " + hash[:4] + "…" + hash[60:] + " · 1 lines\n\nprint(1)\n"
+	if len(*asks) != 1 || (*asks)[0].Body != want {
+		t.Fatalf("got  %+v\nwant %q", *asks, want)
+	}
+	// A job with no name shows the base name of its script.
+	runToolEnv(t, tool, `{"action":"create","schedule":"every 1h","prompt":"p","script":"data.py"}`, env)
+	if len(*asks) != 2 || !strings.HasPrefix((*asks)[1].Body, "Job: data.py · every 1h · agent job\nScript: scripts/data.py\nsha256 ") {
+		t.Fatalf("%+v", *asks)
+	}
+}
+
+func TestScriptCardDenyKeepsTheRows(t *testing.T) {
+	const args = `{"action":"create","schedule":"30m","no_agent":true,"script":"check.sh"}`
+	tool := cronScriptTool(t, "check.sh", "echo hi\n")
+	env, asks := cronScriptEnv(false)
+	if out := runToolEnvErr(t, tool, args, env); !strings.Contains(out, "the owner did not allow the script scripts/check.sh") || len(*asks) != 1 {
+		t.Fatal(out, *asks)
+	}
+	noJobs(t, tool)
+	// An error of the gate, for example no Prompter, is a refusal too.
+	env.Gate = jobGate{err: security.ErrNoPrompter, asks: asks}
+	if out := runToolEnvErr(t, tool, args, env); !strings.Contains(out, "the owner did not allow the script scripts/check.sh") {
+		t.Fatal(out)
+	}
+	// An Env with no gate is a refusal too.
+	if out := runToolEnvErr(t, tool, args, tgEnv("cli:user", "primary")); !strings.Contains(out, "the owner did not allow the script scripts/check.sh") {
+		t.Fatal(out)
+	}
+	noJobs(t, tool)
+	// A tool with no scripts folder cannot read a script.
+	bare := cronTool(t)
+	before := len(*asks)
+	runToolEnvErr(t, bare, args, env)
+	if len(*asks) != before {
+		t.Fatal("no card goes out for a script that the tool cannot read")
+	}
+	noJobs(t, bare)
+}
+
+func TestUpdateScriptCard(t *testing.T) {
+	tool := cronScriptTool(t, "a.sh", "echo a\n")
+	if err := os.WriteFile(filepath.Join(tool.ScriptsDir, "b.sh"), []byte("echo b\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env, asks := cronScriptEnv(true)
+	runToolEnv(t, tool, `{"action":"create","name":"n","schedule":"every 1h","prompt":"p","script":"a.sh"}`, env)
+	id := onlyJob(t, tool).ID
+	update := func(fields string) string { return fmt.Sprintf(`{"action":"update","job_id":%q,%s}`, id, fields) }
+	*asks = nil
+	// A change of other fields asks nothing and keeps the hash. An equal script value is no change.
+	for _, fields := range []string{`"schedule":"every 2h"`, `"prompt":"q"`, `"script":" a.sh "`, `"no_agent":false`} {
+		runToolEnv(t, tool, update(fields), env)
+	}
+	if j := onlyJob(t, tool); len(*asks) != 0 || j.ScriptSHA256 != cronSHA("echo a\n") {
+		t.Fatalf("%+v %+v", *asks, j)
+	}
+	// A change of script, no_agent, or workdir asks, and the allow stores the hash of the card.
+	dir := t.TempDir()
+	for i, fields := range []string{`"script":"b.sh"`, `"no_agent":true`, fmt.Sprintf(`"workdir":%q`, dir)} {
+		runToolEnv(t, tool, update(fields), env)
+		if len(*asks) != i+1 || (*asks)[i].Card != security.JobCardScript {
+			t.Fatalf("%s: %+v", fields, *asks)
+		}
+	}
+	last := (*asks)[2].Body
+	if !strings.HasPrefix(last, "Job: n · every 2h · no agent\nScript: scripts/b.sh\nFolder: "+dir+"\nsha256 ") ||
+		!strings.HasSuffix(last, "\n\necho b\n") {
+		t.Fatalf("%q", last)
+	}
+	if j := onlyJob(t, tool); j.Script != "b.sh" || j.ScriptSHA256 != cronSHA("echo b\n") || !j.NoAgent || j.Workdir != dir {
+		t.Fatalf("%+v", j)
+	}
+	// A deny keeps the row.
+	env.Gate = jobGate{allow: false, asks: asks}
+	if out := runToolEnvErr(t, tool, update(`"script":"a.sh"`), env); !strings.Contains(out, "the owner did not allow the script scripts/a.sh") {
+		t.Fatal(out)
+	}
+	if j := onlyJob(t, tool); j.Script != "b.sh" || j.ScriptSHA256 != cronSHA("echo b\n") {
+		t.Fatalf("a deny must keep the row: %+v", j)
+	}
+	// An update that removes the script asks nothing.
+	before := len(*asks)
+	runToolEnv(t, tool, update(`"script":"","no_agent":false,"prompt":"p"`), env)
+	if len(*asks) != before {
+		t.Fatal("a job with no script after the update gets no card")
+	}
+}
+
+func TestScriptAboveTheLimitGetsNoCard(t *testing.T) {
+	tool := cronScriptTool(t, "big.sh", strings.Repeat("#", 1<<20+1))
+	env, asks := cronScriptEnv(true)
+	out := runToolEnvErr(t, tool, `{"action":"create","schedule":"30m","no_agent":true,"script":"big.sh"}`, env)
+	if !strings.Contains(out, "the script scripts/big.sh is larger than 1 MB") || len(*asks) != 0 {
+		t.Fatal(out, len(*asks))
+	}
+	noJobs(t, tool)
+	// A script of exactly 1 MB gets its card.
+	if err := os.WriteFile(filepath.Join(tool.ScriptsDir, "big.sh"), []byte(strings.Repeat("#", 1<<20)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runToolEnv(t, tool, `{"action":"create","schedule":"30m","no_agent":true,"script":"big.sh"}`, env)
+	if len(*asks) != 1 {
+		t.Fatal(len(*asks))
+	}
+}
+
+// A script file that is deleted after the path check and before the read gives an error and
+// no job row.
+func TestScriptDeletedBeforeTheRead(t *testing.T) {
+	tool := cronScriptTool(t, "check.sh", "echo hi\n")
+	path := filepath.Join(tool.ScriptsDir, "check.sh")
+	tool.afterCheck = func() {
+		if err := os.Remove(path); err != nil {
+			t.Error(err)
+		}
+	}
+	env, asks := cronScriptEnv(true)
+	runToolEnvErr(t, tool, `{"action":"create","schedule":"30m","no_agent":true,"script":"check.sh"}`, env)
+	if len(*asks) != 0 {
+		t.Fatal("no card goes out for a file that is gone")
+	}
+	noJobs(t, tool)
+}
+
+// A job that the store refuses gets its error before the script card.
+func TestBadJobGetsNoScriptCard(t *testing.T) {
+	tool := cronScriptTool(t, "check.sh", "echo hi\n")
+	if err := os.WriteFile(filepath.Join(tool.ScriptsDir, "next.sh"), []byte("echo next\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env, asks := cronScriptEnv(true)
+	for _, args := range []string{
+		`{"action":"create","schedule":"not a schedule","no_agent":true,"script":"check.sh"}`,
+		`{"action":"create","schedule":"2026-10-27T09:00:00","no_agent":true,"script":"check.sh"}`,
+		`{"action":"create","schedule":"30m","no_agent":true,"script":"check.sh","effort":"huge"}`,
+	} {
+		out := runToolEnvErr(t, tool, args, env)
+		if !strings.Contains(out, "schedule") && !strings.Contains(out, "effort") {
+			t.Errorf("%s: %q", args, out)
+		}
+	}
+	if len(*asks) != 0 {
+		t.Fatalf("no card goes out for a job that the store refuses: %+v", *asks)
+	}
+	noJobs(t, tool)
+
+	draft := draftJob(t, tool, env, "mail", `,"script":"check.sh"`)
+	*asks = nil
+	for _, fields := range []string{
+		`"script":"next.sh","schedule":"not a schedule"`,
+		`"draft_only":false,"schedule":"not a schedule"`,
+		`"script":"next.sh","schedule":"2026-10-27T09:00:00"`,
+	} {
+		out := runToolEnvErr(t, tool, fmt.Sprintf(`{"action":"update","job_id":%q,%s}`, draft.ID, fields), env)
+		if !strings.Contains(out, "schedule") {
+			t.Errorf("%s: %q", fields, out)
+		}
+	}
+	if len(*asks) != 0 {
+		t.Fatalf("no card goes out for a change that the store refuses: %+v", *asks)
+	}
+	if j := onlyJob(t, tool); j.Script != "check.sh" || !j.DraftOnly || j.Schedule != draft.Schedule {
+		t.Fatalf("a refused change must keep the row: %+v", j)
+	}
+}
+
+// The dashboard form is an owner call: no card, and the hash of the present file.
+func TestOwnerFormStoresTheHashWithNoCard(t *testing.T) {
+	tool := cronScriptTool(t, "check.sh", "echo hi\n")
+	env, asks := cronScriptEnv(false)
+	env.OwnerForm = true
+	runToolEnv(t, tool, `{"action":"create","schedule":"30m","no_agent":true,"script":"check.sh"}`, env)
+	j := onlyJob(t, tool)
+	if len(*asks) != 0 || j.ScriptSHA256 != cronSHA("echo hi\n") {
+		t.Fatalf("%+v %+v", *asks, j)
+	}
+	if err := os.WriteFile(filepath.Join(tool.ScriptsDir, "check.sh"), []byte("echo new\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runToolEnv(t, tool, fmt.Sprintf(`{"action":"update","job_id":%q,"script":"check.sh","no_agent":false,"prompt":"p"}`, j.ID), env)
+	if j = onlyJob(t, tool); len(*asks) != 0 || j.ScriptSHA256 != cronSHA("echo new\n") {
+		t.Fatalf("%+v %+v", *asks, j)
+	}
+}
+
+func TestCreateStoresTheTelegramUser(t *testing.T) {
+	for _, c := range []struct{ channel, user, want string }{
+		{"telegram", "7", "7"},
+		{"telegram", "", ""},
+		{"cli", "7", ""},
+		{"dashboard", "7", ""},
+	} {
+		tool := cronTool(t)
+		env := &Env{SessionID: "sess1", SessionKey: "telegram:group:-100:9", Channel: c.channel, UserID: c.user}
+		runToolEnv(t, tool, `{"action":"create","schedule":"30m","prompt":"p"}`, env)
+		if j := onlyJob(t, tool); j.Origin.UserID != c.want || j.Origin.Kept {
+			t.Fatalf("%s %q: %+v", c.channel, c.user, j.Origin)
 		}
 	}
 }

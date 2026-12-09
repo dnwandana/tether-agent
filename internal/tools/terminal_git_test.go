@@ -61,11 +61,61 @@ func TestTerminalFillsStagedCredentials(t *testing.T) {
 	// The coding agent asks to run the same command.
 	p := &recPrompter{scope: security.ScopeDeny}
 	g := GateApprover{Gate: &security.Gate{Mode: "manual"}, Prompter: p}
-	req := security.ApprovalRequest{Command: "git add -A", PatternID: "acp:claude-code:a1:execute"}
+	req := security.ApprovalRequest{Command: "git add -A", PatternID: "acp:claude-code:a1:execute:git", ACPKind: "execute"}
 	if _, err := g.AskPermission(context.Background(), &Env{WorkDir: dir}, req); err != nil {
 		t.Fatal(err)
 	}
 	if len(p.reqs) != 1 || !slices.Equal(p.reqs[0].StagedCredentials, []string{".env"}) || !p.reqs[0].HumanOnly {
 		t.Fatalf("%+v", p.reqs)
+	}
+}
+
+// The staged-credential check runs for each execute request of a coding agent. The kind
+// comes from the request, not from the end of the pattern id.
+func TestAskPermissionStagedCheckByKind(t *testing.T) {
+	dir := gitRepo(t, map[string]string{".env": "A=1\n", "main.go": "package main\n"})
+	other := gitRepo(t, map[string]string{"main.go": "package main\n"})
+	ask := func(req security.ApprovalRequest) security.ApprovalRequest {
+		t.Helper()
+		p := &recPrompter{scope: security.ScopeDeny}
+		g := GateApprover{Gate: &security.Gate{Mode: "manual"}, Prompter: p}
+		if _, err := g.AskPermission(context.Background(), &Env{WorkDir: dir}, req); err != nil {
+			t.Fatal(err)
+		}
+		if len(p.reqs) != 1 {
+			t.Fatalf("got %d prompts, want 1", len(p.reqs))
+		}
+		return p.reqs[0]
+	}
+	// A real pattern id of the bridge ends with the program. The check covers a broad add only.
+	// A named credential file is a rule of Classify, which the bridge applies.
+	for _, cmd := range []string{"git add -A", "git add ."} {
+		got := ask(security.ApprovalRequest{Command: cmd, PatternID: "acp:codex:s1:execute:git", ACPKind: "execute"})
+		if !slices.Equal(got.StagedCredentials, []string{".env"}) || !got.HumanOnly || !got.NoSession ||
+			got.PatternID != security.HumanOnlyStageCredential || got.Tool != "acp:codex" {
+			t.Errorf("%q: %+v", cmd, got)
+		}
+	}
+	// The folder of the request comes before the folder of the turn.
+	got := ask(security.ApprovalRequest{Command: "git add -A", PatternID: "acp:codex:s1:execute:git", ACPKind: "execute", Workdir: other})
+	if len(got.StagedCredentials) != 0 || got.StageUnchecked || got.HumanOnly {
+		t.Errorf("a repository with no credential file: %+v", got)
+	}
+	// A request of another kind gets no check.
+	got = ask(security.ApprovalRequest{Command: "git add -A", PatternID: "acp:codex:s1:other", ACPKind: "other"})
+	if len(got.StagedCredentials) != 0 || got.StageUnchecked {
+		t.Errorf("kind other: %+v", got)
+	}
+	// A command list: the card text "bash -lc git add -A" gives git as the inline code of
+	// bash. The check reads the quoted text of the bridge, and the card text does not change.
+	got = ask(security.ApprovalRequest{Command: "bash -lc git add -A", ClassifyText: `'bash' '-lc' 'git add -A'`,
+		PatternID: "acp:codex:s1:execute:bash", ACPKind: "execute"})
+	if !slices.Equal(got.StagedCredentials, []string{".env"}) || !got.HumanOnly || got.Command != "bash -lc git add -A" {
+		t.Errorf("command list: %+v", got)
+	}
+	// The end of the pattern id does not select the check.
+	got = ask(security.ApprovalRequest{Command: "git add -A", PatternID: "acp:codex:s1:execute"})
+	if len(got.StagedCredentials) != 0 || got.StageUnchecked {
+		t.Errorf("no kind: %+v", got)
 	}
 }

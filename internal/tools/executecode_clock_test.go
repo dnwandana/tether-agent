@@ -181,15 +181,16 @@ func TestScriptNoteCountsTheCalls(t *testing.T) {
 	pythonOrSkip(t)
 	reg := regWith(fakeFetch(map[string]string{"a": "A"}))
 	failing := "from tether_tools import web_fetch, ToolError\nweb_fetch(['a'])\ntry:\n    web_fetch(['missing'])\nexcept ToolError:\n    pass\nraise SystemExit(3)"
-	if out := runToolEnv(t, scriptTool(t, reg), code(failing), visEnv("web_fetch")); !strings.HasSuffix(out, "[exit code: 3]\n[2 tool calls ran, 1 failed]") {
-		t.Fatalf("%q", out)
+	// A web_fetch call marks the run as outside, so the lines of the host go into the note.
+	if res := dispatch(t, scriptTool(t, reg), code(failing), visEnv("web_fetch")); !strings.HasPrefix(res.Note, "[exit code: 3]\n[2 tool calls ran, 1 failed]") {
+		t.Fatalf("%q %q", res.Text, res.Note)
 	}
 	hung := "from tether_tools import web_fetch\nimport time\nweb_fetch(['a'])\ntime.sleep(30)"
-	if out := runToolEnv(t, scriptTool(t, reg), mustJSON(map[string]any{"code": hung, "timeout_s": 1}), visEnv("web_fetch")); !strings.HasSuffix(out, "[timed out after 1s]\n[1 tool calls ran, 0 failed]") {
-		t.Fatalf("%q", out)
+	if res := dispatch(t, scriptTool(t, reg), mustJSON(map[string]any{"code": hung, "timeout_s": 1}), visEnv("web_fetch")); !strings.HasPrefix(res.Note, "[timed out after 1s]\n[1 tool calls ran, 0 failed]") {
+		t.Fatalf("%q %q", res.Text, res.Note)
 	}
-	if out := runToolEnv(t, scriptTool(t, reg), code("from tether_tools import web_fetch\nprint(web_fetch(['a']))"), visEnv("web_fetch")); strings.Contains(out, "tool calls ran") {
-		t.Fatalf("a script that ends with exit code 0 gets no note: %q", out)
+	if res := dispatch(t, scriptTool(t, reg), code("from tether_tools import web_fetch\nprint(web_fetch(['a']))"), visEnv("web_fetch")); strings.Contains(res.Text+res.Note, "tool calls ran") {
+		t.Fatalf("a script that ends with exit code 0 gets no note: %q %q", res.Text, res.Note)
 	}
 }
 

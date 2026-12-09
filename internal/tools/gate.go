@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 
 	"github.com/dnwandana/tether-agent/internal/security"
 )
@@ -16,6 +15,7 @@ type Gate interface {
 	AskPermission(ctx context.Context, env *Env, req security.ApprovalRequest) (security.Scope, error)
 	CheckMCP(ctx context.Context, env *Env, call security.MCPCall) (json.RawMessage, error)
 	AskPin(ctx context.Context, env *Env, r PinRequest) (bool, error)
+	AskJobChange(ctx context.Context, env *Env, r JobChangeRequest) (bool, error)
 	ACPFloor(env *Env, command string) (string, error)
 	ModeCheck(ctx context.Context, scope string) (string, error)
 	ResetSession(sessionID string)
@@ -42,6 +42,11 @@ func (NopGate) CheckMCP(context.Context, *Env, security.MCPCall) (json.RawMessag
 
 // AskPin returns security.ErrNoPrompter, because no one can answer.
 func (NopGate) AskPin(context.Context, *Env, PinRequest) (bool, error) {
+	return false, security.ErrNoPrompter
+}
+
+// AskJobChange returns security.ErrNoPrompter, because no one can answer.
+func (NopGate) AskJobChange(context.Context, *Env, JobChangeRequest) (bool, error) {
 	return false, security.ErrNoPrompter
 }
 
@@ -129,19 +134,25 @@ func (g GateApprover) CheckScript(ctx context.Context, env *Env, code, summary s
 
 // AskPermission asks the user about one permission request of a coding agent through
 // Gate.AskACP. It sets the session fields of req from env. It does not set ChildName,
-// because a coding agent is not a delegate_task child.
+// because a coding agent is not a delegate_task child. For a request of the kind execute, it
+// checks which credential files the command stages. The check reads ClassifyText when it is
+// set, because the card text of a command list can hide the inner command.
 func (g GateApprover) AskPermission(ctx context.Context, env *Env, req security.ApprovalRequest) (security.Scope, error) {
 	if g.Gate == nil {
 		return security.ScopeDeny, errors.New("approval gate missing: the coding agent cannot get an approval without the approval gate")
 	}
 	req.Tool = "acp:" + acpAgent(req.PatternID)
 	applyEnv(&req, env, false)
-	if strings.HasSuffix(req.PatternID, ":execute") {
+	if req.ACPKind == "execute" {
 		dir := req.Workdir
 		if dir == "" && env != nil {
 			dir = env.WorkDir
 		}
-		req.StagedCredentials, req.StageUnchecked = security.StagedCredentials(ctx, security.ReadCommand(req.Command), dir)
+		text := req.ClassifyText
+		if text == "" {
+			text = req.Command
+		}
+		req.StagedCredentials, req.StageUnchecked = security.StagedCredentials(ctx, security.ReadCommand(text), dir)
 	}
 	return g.Gate.AskACP(ctx, req, g.Prompter)
 }
@@ -182,10 +193,23 @@ func (g GateApprover) AskPin(ctx context.Context, env *Env, r PinRequest) (bool,
 	}
 	req := security.ApprovalRequest{
 		Command: r.Command, PinName: r.Name, PinPath: r.Path, PinHash: r.SHA256,
+		PinPath2: r.InterpPath, PinHash2: r.InterpSHA256,
 		HandleNames: r.Handles, OutsideSources: r.Sources,
 	}
 	applyEnv(&req, env, true)
 	return g.Gate.AskPin(ctx, req, g.ownerOr())
+}
+
+// AskJobChange builds the job card from env and r and asks through Gate.AskJobChange. The card
+// goes to the owner prompter. A nil Gate fails closed with an error. A nil Prompter gives
+// security.ErrNoPrompter.
+func (g GateApprover) AskJobChange(ctx context.Context, env *Env, r JobChangeRequest) (bool, error) {
+	if g.Gate == nil {
+		return false, errors.New("approval gate missing: the job change cannot go on without the approval gate")
+	}
+	req := security.ApprovalRequest{Command: r.Body, JobCard: r.Card}
+	applyEnv(&req, env, true)
+	return g.Gate.AskJobChange(ctx, req, g.ownerOr())
 }
 
 // mcpSummaryRunes is the longest summary of an MCP call, with the final "…".

@@ -28,6 +28,9 @@ func TestNopGateRefuses(t *testing.T) {
 	if ok, err := g.AskPin(ctx, nil, PinRequest{}); ok || !errors.Is(err, security.ErrNoPrompter) {
 		t.Fatalf("AskPin = %v, %v", ok, err)
 	}
+	if ok, err := g.AskJobChange(ctx, nil, JobChangeRequest{}); ok || !errors.Is(err, security.ErrNoPrompter) {
+		t.Fatalf("AskJobChange = %v, %v", ok, err)
+	}
 	if label, err := g.ACPFloor(nil, "ls"); label != "approval gate missing" || !errors.Is(err, errNoGate) {
 		t.Fatalf("ACPFloor = %q, %v", label, err)
 	}

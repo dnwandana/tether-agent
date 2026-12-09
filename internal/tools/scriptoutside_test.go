@@ -134,3 +134,35 @@ func TestReadOutsideSpillMarksTheRun(t *testing.T) {
 		t.Fatalf("the run is not marked: %+v", Outside(env))
 	}
 }
+
+// noteRunTool reports an outside flag and a note of the host through OutsideNoteRunner.
+type noteRunTool struct {
+	outsideRunTool
+	note string
+}
+
+func (n noteRunTool) RunOutsideNote(context.Context, json.RawMessage, *Env) (string, string, bool, error) {
+	return n.out, n.note, n.flag, n.err
+}
+
+func TestDispatchUsesOutsideNoteRunner(t *testing.T) {
+	env, _ := bufEnv()
+	tool := noteRunTool{outsideRunTool{fakeTool: fakeTool{name: "execute_code", out: "[exit code: 0]", params: abSchema}, flag: true},
+		"[exit code: 3]"}
+	// The note of the host comes first. The note about the arguments follows it.
+	res := dispatch(t, tool, `{"a":"x","x":"y"}`, env)
+	want := "[exit code: 3]\n\n" + unknownArgsNote([]string{"x"}, []string{"a", "b"})
+	if !res.Outside || res.Text != "[exit code: 0]" || res.Note != want {
+		t.Fatalf("%+v", res)
+	}
+	res = dispatch(t, tool, `{"a":"x"}`, env)
+	if !res.Outside || res.Text != "[exit code: 0]" || res.Note != "[exit code: 3]" {
+		t.Fatalf("%+v", res)
+	}
+	// A result with no flag keeps one text and has no note.
+	tool.flag, tool.note = false, ""
+	res = dispatch(t, tool, `{"a":"x"}`, env)
+	if res.Outside || res.Note != "" || res.Text != "[exit code: 0]" {
+		t.Fatalf("%+v", res)
+	}
+}

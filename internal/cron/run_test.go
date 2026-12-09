@@ -181,13 +181,18 @@ func newFixture(t *testing.T, script ...reply) *fixture {
 		Turn: func(ctx context.Context, ct cron.CronTurn) (cron.TurnOutput, error) {
 			env := &tools.Env{
 				SessionID: ct.Session.ID, SessionKey: ct.Session.Key, Kind: "cron", Channel: "cron",
-				WorkDir: ct.Workdir, DataDir: dir, Gate: gate,
+				WorkDir: ct.Workdir, DataDir: dir, Gate: gate, DraftOnly: ct.DraftOnly,
+			}
+			// The app adds the hidden tools of a draft-only turn. The fixture does the same.
+			removed := ct.RemoveTools
+			if ct.DraftOnly {
+				removed = append(slices.Clone(removed), tools.DraftOnlyHidden()...)
 			}
 			res, err := ag.RunTurn(ctx, agent.Turn{
 				Session:     ct.Session,
 				UserText:    ct.Text,
 				Toolsets:    tools.Resolve(cfg.Toolsets["cron"], ct.Toolsets, nil),
-				RemoveTools: ct.RemoveTools,
+				RemoveTools: removed,
 				Env:         env,
 			})
 			return cron.TurnOutput{Final: res.Final}, err
@@ -586,16 +591,9 @@ func TestDraftOnlyRunRemovesToolsAndAddsSentence(t *testing.T) {
 	if !o.Send || o.Text != "drafted" || !got.DraftOnly {
 		t.Fatal(o, got.DraftOnly)
 	}
-	for _, name := range []string{"cronjob", "clarify", "terminal", "execute_code", "delegate_task", "acp_delegate",
-		"browser_click", "browser_fill", "browser_run_js", "browser_cookies"} {
-		if !slices.Contains(got.RemoveTools, name) {
-			t.Errorf("%s is not removed: %v", name, got.RemoveTools)
-		}
-	}
-	for _, name := range []string{"web_fetch", "browser_navigate", "browser_read", "browser_take_screenshot", "write_file"} {
-		if slices.Contains(got.RemoveTools, name) {
-			t.Errorf("%s must stay: %v", name, got.RemoveTools)
-		}
+	// The cron package removes only its own two tools. The app adds the tools that a draft-only run hides.
+	if !slices.Equal(got.RemoveTools, []string{"cronjob", "clarify"}) {
+		t.Fatalf("%v", got.RemoveTools)
 	}
 	if !strings.HasSuffix(got.Text, cron.CronPreamble+"\n\n"+draftOnlySentence) {
 		t.Fatalf("%q", got.Text)
@@ -929,5 +927,89 @@ func TestCronSkillsRecordRead(t *testing.T) {
 	want := []string{"b|" + o.SessionID, "a|" + o.SessionID}
 	if o.SessionID == "" || !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestScriptHashEqualRuns(t *testing.T) {
+	r, _ := runner(t)
+	writeScript(t, r, "job.sh", "echo ran")
+	o := r.Run(bg, cron.Job{ID: "j1", Name: "nightly", NoAgent: true, Script: "job.sh", ScriptSHA256: sha("echo ran\n")}, false)
+	if o.Status != cron.StatusOK || o.Text != "ran\n" || !o.Send || o.PauseReason != "" {
+		t.Fatalf("%+v", o)
+	}
+}
+
+// A job from before the hash runs, and its outcome has the hash of the file.
+func TestScriptHashFirstRunGivesTheHash(t *testing.T) {
+	r, _ := runner(t)
+	writeScript(t, r, "job.sh", "echo ran")
+	o := r.Run(bg, cron.Job{ID: "j1", Name: "nightly", NoAgent: true, Script: "job.sh"}, false)
+	if o.Status != cron.StatusOK || o.Text != "ran\n" || o.PauseReason != "" || o.ScriptHash != sha("echo ran\n") {
+		t.Fatalf("script job: %+v", o)
+	}
+	f := newFixture(t, say("done"))
+	writeScript(t, f.r, "job.sh", "echo data")
+	o = f.r.Run(bg, cron.Job{ID: "j1", Name: "nightly", Prompt: "p", Script: "job.sh"}, false)
+	if o.Status != cron.StatusOK || o.Text != "done" || o.ScriptHash != sha("echo data\n") {
+		t.Fatalf("agent job: %+v", o)
+	}
+	f = newFixture(t, say("x"))
+	writeScript(t, f.r, "w.sh", "echo v1")
+	o = f.r.Run(bg, watchJob("", ""), false)
+	if !o.Skipped || o.ScriptHash != sha("echo v1\n") {
+		t.Fatalf("watch job: %+v", o)
+	}
+}
+
+func TestChangedScriptDoesNotRun(t *testing.T) {
+	const want = "⏸ The job nightly (j1) is paused: its script changed after you approved it. " +
+		"Read the script job.sh in the file below. Then resume the job, or delete it."
+	for _, c := range []struct {
+		name string
+		job  cron.Job
+	}{
+		{"script job", cron.Job{ID: "j1", Name: "nightly", NoAgent: true, Script: "job.sh"}},
+		{"agent job with a data script", cron.Job{ID: "j1", Name: "nightly", Prompt: "p", Script: "job.sh"}},
+		{"watch job", cron.Job{ID: "j1", Name: "nightly", Prompt: "p", Script: "job.sh", Watch: true}},
+	} {
+		f := newFixture(t, say("x"))
+		mark := filepath.Join(f.dir, "ran")
+		writeScript(t, f.r, "job.sh", "touch "+mark)
+		c.job.ScriptSHA256 = sha("echo approved\n")
+		o := f.r.Run(bg, c.job, false)
+		if o.PauseReason != cron.PauseScript || o.Status != cron.StatusError || o.Send || o.Text != want ||
+			o.ScriptPath != filepath.Join(f.r.ScriptsDir, "job.sh") || o.ScriptHash != "" {
+			t.Fatalf("%s: %+v", c.name, o)
+		}
+		if _, err := os.Stat(mark); err == nil {
+			t.Fatalf("%s: the changed script ran", c.name)
+		}
+		if len(f.fp.reqs()) != 0 || cronSessions(t, f) != 0 {
+			t.Fatalf("%s: a paused run makes no model call and no session", c.name)
+		}
+	}
+}
+
+// A changed script above 1 MB gets the text with no file, and the outcome has no path.
+func TestChangedScriptAboveTheFileLimit(t *testing.T) {
+	r, _ := runner(t)
+	writeScript(t, r, "big.sh", strings.Repeat("#", 1<<20))
+	o := r.Run(bg, cron.Job{ID: "j1", Name: "nightly", NoAgent: true, Script: "big.sh", ScriptSHA256: sha("echo approved\n")}, false)
+	want := "⏸ The job nightly (j1) is paused: its script changed after you approved it. " +
+		"Read the script big.sh on the machine. Then resume the job, or delete it."
+	if o.PauseReason != cron.PauseScript || o.Text != want || o.ScriptPath != "" {
+		t.Fatalf("%+v", o)
+	}
+}
+
+func TestScriptChangedAlert(t *testing.T) {
+	j := cron.Job{ID: "ab12cd34", Name: "nightly", Script: "job.sh"}
+	if got := cron.ScriptChangedAlert(j, true); got != "⏸ The job nightly (ab12cd34) is paused: its script changed after you approved it. "+
+		"Read the script job.sh in the file below. Then resume the job, or delete it." {
+		t.Fatalf("%q", got)
+	}
+	if got := cron.ScriptChangedAlert(j, false); got != "⏸ The job nightly (ab12cd34) is paused: its script changed after you approved it. "+
+		"Read the script job.sh on the machine. Then resume the job, or delete it." {
+		t.Fatalf("%q", got)
 	}
 }

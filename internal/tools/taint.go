@@ -144,7 +144,8 @@ func countTool(env *Env, name string) {
 }
 
 // noteOutside marks the run after a call of an outside tool. A terminal call marks the run
-// only when it had no error and a part of the command is a network program.
+// only when it had no error and a part of the command is a network program. web_fetch marks the
+// host of each URL of urls. browser_navigate marks the host of url.
 func noteOutside(name string, t Tool, args json.RawMessage, env *Env, runErr error) {
 	switch {
 	case name == "terminal":
@@ -162,7 +163,7 @@ func noteOutside(name string, t Tool, args json.RawMessage, env *Env, runErr err
 				MarkOutside(env, "terminal:"+prog, host)
 			}
 		}
-	case name == "web_fetch" || name == "browser_navigate":
+	case name == "browser_navigate":
 		var a struct {
 			URL string `json:"url"`
 		}
@@ -173,6 +174,21 @@ func noteOutside(name string, t Tool, args json.RawMessage, env *Env, runErr err
 			}
 		}
 		MarkOutside(env, name, host)
+	case name == "web_fetch":
+		var a struct {
+			URLs []string `json:"urls"`
+		}
+		if json.Unmarshal(args, &a) != nil || len(a.URLs) == 0 {
+			MarkOutside(env, name, "")
+			return
+		}
+		for _, raw := range a.URLs {
+			host := ""
+			if u, err := url.Parse(raw); err == nil {
+				host = u.Hostname()
+			}
+			MarkOutside(env, name, host)
+		}
 	case strings.HasPrefix(name, MCPPrefix):
 		MarkOutside(env, name, strings.TrimPrefix(t.Toolset(), MCPPrefix))
 	case IsOutsideTool(name):

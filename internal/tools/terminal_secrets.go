@@ -175,7 +175,8 @@ func (t *TerminalTool) giveHandles(ctx context.Context, env *Env, plan secretPla
 	return plan.handles, lines
 }
 
-// pinReason checks the pin rows of one binding. It returns "" when the secret may go to the
+// pinReason checks the pin rows of one binding. One request names the program and its
+// interpreter, and an allow saves a row for each target of the request. It returns "" when the secret may go to the
 // command, else the reason to withhold it.
 func (t *TerminalTool) pinReason(ctx context.Context, env *Env, plan secretPlan, b security.Binding, command, dir, path string) string {
 	targets, err := security.ResolvePinTargets(plan.parsed, b.Parts, dir, path)
@@ -202,14 +203,19 @@ func (t *TerminalTool) pinReason(ctx context.Context, env *Env, plan secretPlan,
 	if t.Pins == nil {
 		return fmt.Sprintf(reasonNotYet, first.Path)
 	}
-	allow, err := GateOf(env).AskPin(ctx, env, PinRequest{Name: b.Name, Path: first.Path, SHA256: first.SHA256, Command: command})
+	req := PinRequest{Name: b.Name, Path: first.Path, SHA256: first.SHA256, Command: command}
+	if len(missing) > 1 {
+		req.InterpPath, req.InterpSHA256 = missing[1].Path, missing[1].SHA256
+	}
+	allow, err := GateOf(env).AskPin(ctx, env, req)
 	if errors.Is(err, security.ErrNoPrompter) {
 		return fmt.Sprintf(reasonNotYet, first.Path)
 	}
 	if err != nil || !allow {
 		return fmt.Sprintf(reasonDenied, first.Path)
 	}
-	for _, target := range missing {
+	// The request carried at most two targets. Save a row only for those.
+	for _, target := range missing[:min(len(missing), 2)] {
 		if err := t.Pins.Allow(ctx, b.Name, target); err != nil {
 			logger := slog.Default()
 			if env != nil && env.Log != nil {

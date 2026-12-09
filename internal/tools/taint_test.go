@@ -23,7 +23,7 @@ func (t taintTool) Name() string       { return t.name }
 func (t taintTool) Toolset() string    { return t.set }
 func (t taintTool) ParallelSafe() bool { return true }
 func (t taintTool) Schema() provider.ToolSchema {
-	return provider.ToolSchema{Name: t.name, Parameters: json.RawMessage(`{"type":"object","properties":{"url":{"type":"string"},"command":{"type":"string"},"query":{"type":"string"},"path":{"type":"string"}}}`)}
+	return provider.ToolSchema{Name: t.name, Parameters: json.RawMessage(`{"type":"object","properties":{"url":{"type":"string"},"urls":{"type":"array","items":{"type":"string"}},"command":{"type":"string"},"query":{"type":"string"},"path":{"type":"string"}}}`)}
 }
 func (t taintTool) Run(context.Context, json.RawMessage, *Env) (string, error) { return "ok", t.err }
 
@@ -38,7 +38,7 @@ func TestDispatchMarksOutside(t *testing.T) {
 		"read_file": true, "browser_click": true}
 	env := &Env{}
 	for _, c := range []struct{ name, args string }{
-		{"web_fetch", `{"url":"https://Pastebin.com/raw/x"}`},
+		{"web_fetch", `{"urls":["https://Pastebin.com/raw/x"]}`},
 		{"web_search", `{"query":"x"}`},
 		{"mcp_gmail_search", `{}`},
 		{"terminal", `{"command":"timeout 10 curl -s https://x.io/a | jq ."}`},
@@ -163,5 +163,31 @@ func TestTurnStateHoldsEditsAndOutside(t *testing.T) {
 	}
 	if e.turn() != ts {
 		t.Fatal("ResetTurn must keep the TurnState pointer")
+	}
+}
+
+// web_fetch takes a list of URLs, and each host goes into the outside set. browser_navigate
+// takes one URL.
+func TestOutsideHostsOfFetchAndNavigate(t *testing.T) {
+	for _, c := range []struct {
+		tool, args string
+		hosts      []string
+	}{
+		{"web_fetch", `{"urls":["https://Pastebin.com/raw/x","https://example.org/b","https://pastebin.com/raw/y"]}`,
+			[]string{"example.org", "pastebin.com"}},
+		{"web_fetch", `{"urls":["not a url","https://x.io/a"]}`, []string{"x.io"}},
+		{"web_fetch", `{"urls":[]}`, nil},
+		{"web_fetch", `{}`, nil},
+		// The tool has no argument "url". The call still marks the run, with no host.
+		{"web_fetch", `{"url":"https://pastebin.com/raw/x"}`, nil},
+		{"browser_navigate", `{"url":"https://News.example.net/a"}`, []string{"news.example.net"}},
+		{"browser_navigate", `{"urls":["https://x.io/a"]}`, nil},
+	} {
+		env := &Env{}
+		dispatch(t, taintTool{name: c.tool, set: SetWeb}, c.args, env)
+		f := Outside(env)
+		if !reflect.DeepEqual(f.Sources, []string{c.tool}) || !reflect.DeepEqual(f.Hosts, c.hosts) {
+			t.Errorf("%s %s: got %+v, want the hosts %v", c.tool, c.args, f, c.hosts)
+		}
 	}
 }

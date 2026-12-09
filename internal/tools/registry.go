@@ -110,6 +110,9 @@ type Env struct {
 	JobName, JobPurpose string
 	// DraftOnly is true for the run of a draft-only cron job and for each of its children.
 	DraftOnly bool
+	// OwnerForm is true only for a call that the owner sent from the dashboard job form. The
+	// cronjob tool then asks nothing.
+	OwnerForm bool
 	// CheckpointTurn is the checkpoint turn of the run. A foreground child gets the turn of its
 	// parent. "" takes no checkpoint.
 	CheckpointTurn string
@@ -183,10 +186,21 @@ type CommandCheck struct {
 // PinRequest asks the owner to allow one program for a bound secret, or to allow the
 // printed credentials that a command names after the turn read outside content. Name, Path,
 // and SHA256 describe the program. Handles and Sources describe the credentials.
+// InterpPath and InterpSHA256 describe the "#!" interpreter of the program, when the
+// interpreter has no pin too. They are empty for a request with one target.
 type PinRequest struct {
 	Name, Path, SHA256, Command string
+	InterpPath, InterpSHA256    string
 	Handles                     []string
 	Sources                     []string
+}
+
+// JobChangeRequest asks the owner to allow a change of a cron job that needs a card.
+type JobChangeRequest struct {
+	// Card is security.JobCardScript or security.JobCardDraft.
+	Card string
+	// Body is the text of the code block of the card.
+	Body string
 }
 
 // SecretQuestion asks the owner for the value of one bound secret. Commands holds the
@@ -229,6 +243,14 @@ type Result struct {
 // result as outside, also an error result.
 type OutsideRunner interface {
 	RunOutside(ctx context.Context, args json.RawMessage, env *Env) (string, bool, error)
+}
+
+// OutsideNoteRunner is an OutsideRunner that also returns the lines of Tether Agent apart from
+// the text of the result. Dispatch calls RunOutsideNote in place of RunOutside. When outside
+// is true, text goes into the untrusted block and note follows the block. When outside is
+// false, note is empty and text is the full result.
+type OutsideNoteRunner interface {
+	RunOutsideNote(ctx context.Context, args json.RawMessage, env *Env) (text, note string, outside bool, err error)
 }
 
 // RemoteError is an error whose text comes from outside: an MCP error result, an HTTP error
@@ -415,6 +437,10 @@ func (r *Registry) Dispatch(ctx context.Context, name string, args json.RawMessa
 			return Result{Text: readOnlyRefusal(t, args), IsError: true}
 		}
 	}
+	// The run hides these tools. This check is a second barrier for a caller that did not hide them.
+	if env.DraftOnly && !DraftOnlyAllowed(t) {
+		return Result{Text: draftOnlyRefusal(name), IsError: true}
+	}
 	// The check runs under the recover. A panic result replaces the whole
 	// result, so it gets no note.
 	note := argsNote(name, t, args, env)
@@ -425,8 +451,12 @@ func (r *Registry) Dispatch(ctx context.Context, name string, args json.RawMessa
 		out     string
 		err     error
 		flagged bool
+		// hostNote holds the lines that the host wrote, apart from the text of the tool.
+		hostNote string
 	)
-	if or, ok := t.(OutsideRunner); ok {
+	if nr, ok := t.(OutsideNoteRunner); ok {
+		out, hostNote, flagged, err = nr.RunOutsideNote(ctx, args, env)
+	} else if or, ok := t.(OutsideRunner); ok {
 		out, flagged, err = or.RunOutside(ctx, args, env)
 	} else {
 		out, err = t.Run(ctx, args, env)
@@ -438,7 +468,7 @@ func (r *Registry) Dispatch(ctx context.Context, name string, args json.RawMessa
 	if err != nil {
 		text := errorText(name, err)
 		if outside {
-			return Result{Text: ctxmgr.SanitizeUTF8(text), IsError: true, Outside: true, Note: note}
+			return Result{Text: ctxmgr.SanitizeUTF8(text), IsError: true, Outside: true, Note: withNote(hostNote, note)}
 		}
 		return Result{Text: ctxmgr.SanitizeUTF8(withNote(text, note)), IsError: true}
 	}
@@ -446,9 +476,9 @@ func (r *Registry) Dispatch(ctx context.Context, name string, args json.RawMessa
 		note = ""
 	}
 	if outside {
-		return Result{Text: ctxmgr.SanitizeUTF8(out), Outside: true, Note: note}
+		return Result{Text: ctxmgr.SanitizeUTF8(out), Outside: true, Note: withNote(hostNote, note)}
 	}
-	return Result{Text: ctxmgr.SanitizeUTF8(withNote(out, note))}
+	return Result{Text: ctxmgr.SanitizeUTF8(withNote(withNote(out, hostNote), note))}
 }
 
 // argsNote checks the top-level keys of args against the schema of t. For

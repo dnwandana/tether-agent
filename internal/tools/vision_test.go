@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -364,5 +365,32 @@ func TestDescribeImageWithinSizeLimit(t *testing.T) {
 	out, err := DescribeImageWithin(ctx, recording("  A duck.  "), png, "q", nil, 0)
 	if err != nil || out != "A duck." {
 		t.Fatalf("%q %v", out, err)
+	}
+}
+
+// A draft-only run cannot load an image from a URL. A local file still works.
+func TestViewImageDraftOnly(t *testing.T) {
+	var hits atomic.Int32
+	data := pngBytes(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Write(data)
+	}))
+	defer srv.Close()
+	fp := recording("A red chart.")
+	tool := VisionTool{Prov: fp, MaxBytes: 10 << 20, Client: GuardedClient(false, 5*time.Second, 3)}
+	env := newEnv(t)
+	env.DraftOnly = true
+	got := runToolEnvErr(t, tool, fmt.Sprintf(`{"url":%q}`, srv.URL+"/x.png"), env)
+	const want = `This job is draft-only, so view_image cannot read a URL. Pass the path of a local file in "path".`
+	if got != want || hits.Load() != 0 || len(fp.requests) != 0 {
+		t.Fatalf("%q, %d hits, %d requests", got, hits.Load(), len(fp.requests))
+	}
+	if out := runToolEnv(t, tool, fmt.Sprintf(`{"path":%q}`, pngFile(t)), env); out != "A red chart." {
+		t.Fatalf("%q", out)
+	}
+	// A run that is not draft-only still loads the URL.
+	if out := runTool(t, tool, fmt.Sprintf(`{"url":%q}`, srv.URL+"/x.png")); out != "A red chart." || hits.Load() != 1 {
+		t.Fatalf("%q, %d hits", out, hits.Load())
 	}
 }

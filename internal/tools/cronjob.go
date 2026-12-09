@@ -2,14 +2,20 @@ package tools
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/cron"
 	"github.com/dnwandana/tether-agent/internal/provider"
+	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 	"github.com/dnwandana/tether-agent/internal/textutil"
 )
@@ -44,6 +50,9 @@ type CronJobTool struct {
 	// PrivateTarget reports whether the deliver value of a call stays with the owner. Nil
 	// skips this check of the tool. The check of the store still runs.
 	PrivateTarget func(ctx context.Context, env *Env, deliver string) bool
+	// afterCheck runs after the path check of a script and before the read of the file. Tests
+	// set it.
+	afterCheck func()
 }
 
 // cronSpan formats d as "2 h", "2 min", or "30 s".
@@ -151,7 +160,7 @@ Important safety rule: cron-run sessions should not recursively schedule more cr
     },
     "script": {"type": "string", "description": "Optional path to a script. A relative path resolves under ~/.tether/scripts/. .sh and .bash files run with bash, other files with python3. In an agent job, the script runs first and its stdout goes into the prompt as data. With no_agent=true, the script IS the job: empty stdout sends nothing; a failure sends an alert, and the next runs that fail with the same error send no new alert. On update, pass an empty string to clear."},
     "no_agent": {"type": "boolean", "description": "Default false: the agent runs the prompt each tick. Set true to skip the model: the scheduler runs the script and delivers its stdout word for word, with zero tokens. Requires script."},
-    "draft_only": {"type": "boolean", "description": "Default false. Set true to make the job draft-only: it can read the web and read MCP data, and it can write drafts, but it cannot send. The run has no terminal, execute_code, browser actions, or delegate_task, and only MCP read tools and draft tools. A draft-only job delivers only to a private chat or local, and it cannot use no_agent. On update, pass false to clear."},
+    "draft_only": {"type": "boolean", "description": "Default false. Set true to make the job draft-only: it can read MCP data and search the web, and it can write drafts, but it cannot send or fetch a URL. The run has no terminal, execute_code, web_fetch, browser tools, or delegate_task. It has MCP read tools, except a tool that takes a URL, and each MCP draft tool that the owner approved with Always. A draft-only job delivers only to a private chat or local, and it cannot use no_agent. On update, pass false to clear."},
     "toolsets": {"type": "array", "items": {"type": "string"}, "description": "Optional list of toolset names to restrict the job's agent to (e.g. [\"web\", \"terminal\", \"file\"]). On update, pass an empty array to clear."},
     "workdir": {"type": "string", "description": "Optional absolute path of an existing folder to run the job from. On update, pass an empty string to clear."},
     "watch": {"type": "boolean", "description": "Default false. Set true to wake the model only when the script output changes. The prompt gets the diff. The first run saves the baseline and sends nothing. Needs script and a recurring schedule. Cannot be used with no_agent. A last stdout line {\"wakeAgent\": false} skips the model; {\"wakeAgent\": true} wakes it. With repeat 1, the job waits until a change, runs one time, and ends. On update, pass false to clear."},
@@ -212,17 +221,15 @@ func (t CronJobTool) Run(ctx context.Context, raw json.RawMessage, env *Env) (st
 	switch a.Action {
 	case "update":
 		return t.update(ctx, a, env)
-	case "pause", "resume":
-		on := a.Action == "resume"
-		if err := t.Store.SetEnabled(ctx, a.JobID, on); err != nil {
+	case "resume":
+		return t.resume(ctx, a.JobID, env)
+	case "pause":
+		if err := t.Store.SetEnabled(ctx, a.JobID, false); err != nil {
 			return "", cronErr(err)
 		}
 		j, err := t.Store.Get(ctx, a.JobID)
 		if err != nil {
 			return "", cronErr(err)
-		}
-		if on {
-			return fmt.Sprintf("resumed job %s (%s); next run %s", j.ID, j.Name, t.timeText(j.NextRun)), nil
 		}
 		return fmt.Sprintf("paused job %s (%s)", j.ID, j.Name), nil
 	case "remove":
@@ -286,13 +293,56 @@ func (t CronJobTool) create(ctx context.Context, a cronArgs, env *Env) (string, 
 	}
 	if env != nil {
 		j.Origin = t.origin(ctx, env)
+		if env.Channel == "telegram" {
+			j.Origin.UserID = env.UserID
+		}
 		j.CreatedBySession = env.SessionID
+	}
+	if strings.TrimSpace(j.Script) != "" {
+		// The owner sees no card for a job that the store then refuses.
+		if err := t.Store.CheckCreate(ctx, j); err != nil {
+			return "", cronErr(err)
+		}
+		hash, err := t.bindScript(ctx, env, j)
+		if err != nil {
+			return "", err
+		}
+		j.ScriptSHA256 = hash
 	}
 	created, err := t.Store.Create(ctx, j)
 	if err != nil {
 		return "", cronErr(err)
 	}
 	return "created job " + created.ID + "\n" + t.jobLine(created) + t.continuityNote(created), nil
+}
+
+// resume enables the job again. A job that paused for its script asks the script card. A
+// job that paused for its user is refused, because only the owner can keep that job. The
+// store resumes the job only when its pause reason is still the reason that the tool saw.
+func (t CronJobTool) resume(ctx context.Context, id string, env *Env) (string, error) {
+	old, err := t.Store.Get(ctx, id)
+	if err != nil {
+		return "", cronErr(err)
+	}
+	hash := ""
+	switch old.PauseReason {
+	case cron.PauseOwner:
+		return "", toolErr("the job %s is paused, because the user who made it is no longer an owner. "+
+			"Only the owner can resume it. Tell the owner to send /jobs", id)
+	case cron.PauseScript:
+		// The owner sees no card for a resume that the store then refuses.
+		if err := t.Store.CheckResume(ctx, id); err != nil {
+			return "", cronErr(err)
+		}
+		if hash, err = t.bindScript(ctx, env, old); err != nil {
+			return "", err
+		}
+	}
+	j, err := t.Store.ResumeIfReason(ctx, id, old.PauseReason, hash)
+	if err != nil {
+		return "", cronErr(err)
+	}
+	return fmt.Sprintf("resumed job %s (%s); next run %s", j.ID, j.Name, t.timeText(j.NextRun)), nil
 }
 
 func (t CronJobTool) update(ctx context.Context, a cronArgs, env *Env) (string, error) {
@@ -316,11 +366,11 @@ func (t CronJobTool) update(ctx context.Context, a cronArgs, env *Env) (string, 
 			return "", err
 		}
 	}
+	old, err := t.Store.Get(ctx, a.JobID)
+	if err != nil {
+		return "", cronErr(err)
+	}
 	if a.DraftOnly != nil || a.Deliver != nil {
-		old, err := t.Store.Get(ctx, a.JobID)
-		if err != nil {
-			return "", cronErr(err)
-		}
 		draftOnly, deliver := old.DraftOnly, old.Deliver
 		if a.DraftOnly != nil {
 			draftOnly = *a.DraftOnly
@@ -332,11 +382,67 @@ func (t CronJobTool) update(ctx context.Context, a cronArgs, env *Env) (string, 
 			return "", err
 		}
 	}
+	clearsDraft := a.DraftOnly != nil && !*a.DraftOnly && old.DraftOnly && (env == nil || !env.OwnerForm)
+	next := old
+	if a.Script != nil {
+		next.Script = strings.TrimSpace(*a.Script)
+	}
+	if a.NoAgent != nil {
+		next.NoAgent = *a.NoAgent
+	}
+	if a.Workdir != nil {
+		next.Workdir = strings.TrimSpace(*a.Workdir)
+	}
+	if a.Name != nil {
+		next.Name = *a.Name
+	}
+	if a.Schedule != nil {
+		next.Schedule = *a.Schedule
+	}
+	changed := next.Script != strings.TrimSpace(old.Script) || next.NoAgent != old.NoAgent ||
+		next.Workdir != strings.TrimSpace(old.Workdir)
+	if (changed && next.Script != "") || clearsDraft {
+		// The owner sees no card for a change that the store then refuses.
+		if err := t.Store.CheckUpdate(ctx, a.JobID, p); err != nil {
+			return "", cronErr(err)
+		}
+	}
+	if changed && next.Script != "" {
+		extra := ""
+		if clearsDraft {
+			extra = draftNowLine + "\n" + draftAfterLine + "\n"
+		}
+		hash, err := t.bindScriptWith(ctx, env, next, extra)
+		if err != nil {
+			return "", err
+		}
+		p.ScriptSHA256 = &hash
+	} else if clearsDraft {
+		if err := t.askDraftClear(ctx, env, old.ID, next.Name, next.Schedule); err != nil {
+			return "", err
+		}
+	}
 	j, err := t.Store.Update(ctx, a.JobID, p)
 	if err != nil {
 		return "", cronErr(err)
 	}
 	return "updated job " + j.ID + "\n" + t.jobLine(j) + t.continuityNote(j), nil
+}
+
+// The two lines of a card that clears the draft-only limit.
+const (
+	draftNowLine   = "Now: draft-only (no terminal, no web_fetch, no send)"
+	draftAfterLine = "After: all tools of a cron job"
+)
+
+// askDraftClear asks the owner before an update removes the draft-only limit of the job.
+func (t CronJobTool) askDraftClear(ctx context.Context, env *Env, id, name, schedule string) error {
+	body := fmt.Sprintf("Job: %s · %s\n%s\n%s", cardName(name), foldSpaces(schedule), draftNowLine, draftAfterLine)
+	ok, err := GateOf(env).AskJobChange(ctx, env, JobChangeRequest{Card: security.JobCardDraft, Body: body})
+	if err != nil || !ok {
+		return toolErr("the owner did not allow the change of draft_only for the job %s", id)
+	}
+	return nil
 }
 
 // cronContinuityNote tells the model that continuity has no source.
@@ -561,6 +667,12 @@ func (t CronJobTool) jobLine(j cron.Job) string {
 		b.WriteString(" · effort ")
 		b.WriteString(j.Effort)
 	}
+	if !j.Enabled {
+		if text := cron.PauseText(j.PauseReason); text != "" {
+			b.WriteString(" · ")
+			b.WriteString(text)
+		}
+	}
 	b.WriteString("\n")
 	return b.String()
 }
@@ -602,6 +714,122 @@ func (t CronJobTool) checkScript(script string) error {
 		return toolErr("%v", err)
 	}
 	return nil
+}
+
+// maxCardScript is the largest script, in bytes, that an approval card can show.
+const maxCardScript = 1 << 20
+
+// readScript resolves the script in ScriptsDir and reads it one time. rel is the path for
+// the card: "scripts/" and the path relative to ScriptsDir.
+func (t CronJobTool) readScript(script string) (rel string, data []byte, err error) {
+	if t.ScriptsDir == "" {
+		return "", nil, toolErr("the tool has no scripts folder, so it cannot read the script %s", strings.TrimSpace(script))
+	}
+	path, err := cron.ResolveScript(script, t.ScriptsDir)
+	if err != nil {
+		return "", nil, toolErr("%v", err)
+	}
+	rel = "scripts/" + scriptRel(path, t.ScriptsDir)
+	f, err := os.Open(path)
+	if err != nil {
+		return "", nil, toolErr("cannot read the script %s: %v", rel, err)
+	}
+	defer f.Close()
+	data, err = io.ReadAll(io.LimitReader(f, maxCardScript+1))
+	if err != nil {
+		return "", nil, toolErr("cannot read the script %s: %v", rel, err)
+	}
+	if len(data) > maxCardScript {
+		return "", nil, toolErr("the script %s is larger than 1 MB, so it cannot go on an approval card", rel)
+	}
+	return rel, data, nil
+}
+
+// scriptRel returns path relative to dir with "/" as the separator. It tries the real path
+// of dir too, because ResolveScript returns a real path. It falls back to the base name.
+func scriptRel(path, dir string) string {
+	bases := []string{dir}
+	if abs, err := filepath.Abs(dir); err == nil {
+		bases = append(bases, abs)
+		if real, err := filepath.EvalSymlinks(abs); err == nil {
+			bases = append(bases, real)
+		}
+	}
+	for _, b := range bases {
+		if r, err := filepath.Rel(b, path); err == nil && r != "." && !strings.HasPrefix(r, "..") {
+			return filepath.ToSlash(r)
+		}
+	}
+	return filepath.Base(path)
+}
+
+// foldSpaces folds the white space of s into single spaces.
+func foldSpaces(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// cardName folds the white space of a job name and cuts it at 80 runes.
+func cardName(name string) string {
+	r := []rune(foldSpaces(name))
+	if len(r) > 80 {
+		r = r[:80]
+	}
+	return string(r)
+}
+
+// scriptCardBodyWith returns the text of the code block of a script card for the job j. The
+// lines of extra go after the sha256 line, and each line of extra ends with a newline.
+func scriptCardBodyWith(j cron.Job, rel string, data []byte, extra string) string {
+	title := cardName(j.Name)
+	if title == "" {
+		title = filepath.Base(rel)
+	}
+	kind := "agent job"
+	if j.NoAgent {
+		kind = "no agent"
+	}
+	sum := sha256.Sum256(data)
+	hash := hex.EncodeToString(sum[:])
+	lines := strings.Count(string(data), "\n")
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		lines++
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Job: %s · %s · %s\nScript: %s\n", title, foldSpaces(j.Schedule), kind, rel)
+	if w := foldSpaces(j.Workdir); w != "" {
+		fmt.Fprintf(&b, "Folder: %s\n", w)
+	}
+	fmt.Fprintf(&b, "sha256 %s…%s · %d lines\n", hash[:4], hash[len(hash)-4:], lines)
+	b.WriteString(extra)
+	b.WriteString("\n")
+	b.Write(data)
+	return b.String()
+}
+
+// bindScript asks the owner about the script of the job j and returns the hash to store.
+// With env.OwnerForm, it asks nothing.
+func (t CronJobTool) bindScript(ctx context.Context, env *Env, j cron.Job) (hash string, err error) {
+	return t.bindScriptWith(ctx, env, j, "")
+}
+
+// bindScriptWith is bindScript with extra lines in the body of the card. Each line of extra
+// ends with a newline.
+func (t CronJobTool) bindScriptWith(ctx context.Context, env *Env, j cron.Job, extra string) (hash string, err error) {
+	if t.afterCheck != nil {
+		t.afterCheck()
+	}
+	rel, data, err := t.readScript(j.Script)
+	if err != nil {
+		return "", err
+	}
+	if env == nil || !env.OwnerForm {
+		ok, err := GateOf(env).AskJobChange(ctx, env, JobChangeRequest{Card: security.JobCardScript, Body: scriptCardBodyWith(j, rel, data, extra)})
+		if err != nil || !ok {
+			return "", toolErr("the owner did not allow the script %s", rel)
+		}
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // origin returns the chat and the thread of the session of env. The session
