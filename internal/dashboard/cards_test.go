@@ -633,3 +633,138 @@ func TestBulkSkipsSendWithFindings(t *testing.T) {
 		t.Fatal("deny all still answers a send with findings")
 	}
 }
+
+func TestPinCardSecondTarget(t *testing.T) {
+	cards, _, ev := cardsFixture(t, nil, time.Now)
+	hash1 := "abcd" + strings.Repeat("0", 56) + "cdef"
+	hash2 := "77aa" + strings.Repeat("0", 56) + "0b1c"
+	req := security.ApprovalRequest{Command: "./deploy.py --prod", PinName: "GH_TOKEN", PinPath: "/home/user/app/deploy.py",
+		PinHash: hash1, PinPath2: "/usr/bin/python3", PinHash2: hash2, TapOnly: true, NoAlways: true, NoSession: true}
+	out := promptCard(cards, context.Background(), req)
+	card := cardOf(t, nextEvent(t, ev), "card")
+	if card.Kind != "pin" || !card.TapOnly || card.Description != "/home/user/app/deploy.py" || card.Rule != "sha256 abcd…cdef" ||
+		card.PinPath2 != "/usr/bin/python3" || card.PinHash2 != "sha256 77aa…0b1c" {
+		t.Fatalf("%+v", card)
+	}
+	if err := cards.Answer(context.Background(), card.ID, CardAnswer{Answer: "allow"}); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-out; r.s != security.ScopeOnce || r.err != nil {
+		t.Fatal(r)
+	}
+	nextEvent(t, ev) // card.done
+	// A pin card with one target has no second target.
+	req.PinPath2, req.PinHash2 = "", ""
+	promptCard(cards, context.Background(), req)
+	if card = cardOf(t, nextEvent(t, ev), "card"); card.PinPath2 != "" || card.PinHash2 != "" {
+		t.Fatalf("%+v", card)
+	}
+}
+
+func TestJobCards(t *testing.T) {
+	for _, c := range []struct{ card, kind, rule, allowed, denied string }{
+		{security.JobCardScript, "script", "schedule a script that runs with no approval", "✅ Script allowed", "❌ Script denied"},
+		{security.JobCardDraft, "draft", "remove the draft-only limit of a job", "✅ Change allowed", "❌ Change denied"},
+	} {
+		cards, _, ev := cardsFixture(t, nil, time.Now)
+		req := security.ApprovalRequest{JobCard: c.card, Description: c.rule, TapOnly: true, NoAlways: true, NoSession: true,
+			Command: "Job: nightly · every 1h · no agent\n\necho one\n"}
+		for _, a := range []struct {
+			answer string
+			scope  security.Scope
+			header string
+		}{
+			{"allow", security.ScopeOnce, c.allowed},
+			{"deny", security.ScopeDeny, c.denied},
+		} {
+			out := promptCard(cards, context.Background(), req)
+			card := cardOf(t, nextEvent(t, ev), "card")
+			if card.Kind != c.kind || card.Header != "🛡 Approval needed" || card.Rule != c.rule || !card.TapOnly ||
+				!reflect.DeepEqual(card.Answers, []string{"deny", "allow"}) || card.Command != security.ShowHidden(req.Command) {
+				t.Fatalf("%s: %+v", c.kind, card)
+			}
+			if err := cards.Answer(context.Background(), card.ID, CardAnswer{Answer: "once"}); err == nil {
+				t.Fatalf("%s: a job card has no once answer", c.kind)
+			}
+			if err := cards.Answer(context.Background(), card.ID, CardAnswer{Answer: a.answer}); err != nil {
+				t.Fatal(err)
+			}
+			if r := <-out; r.s != a.scope || r.err != nil {
+				t.Fatalf("%s %s: %+v", c.kind, a.answer, r)
+			}
+			var rec AnsweredCard
+			e := nextEvent(t, ev)
+			if e.Name != "card.done" || json.Unmarshal(e.Data, &rec) != nil || rec.Kind != c.kind || rec.Header != a.header ||
+				!strings.HasPrefix(rec.Preview, "Job: nightly") {
+				t.Fatalf("%s %s: %s %s", c.kind, a.answer, e.Name, e.Data)
+			}
+		}
+	}
+}
+
+// A typed approve and the bulk approve leave a tap-only card open. A deny closes it.
+func TestTapOnlyCardsNeedATap(t *testing.T) {
+	cards, _, ev := cardsFixture(t, nil, time.Now)
+	open := func(req security.ApprovalRequest) (string, chan scopeResult) {
+		out := promptCard(cards, context.Background(), req)
+		return cardOf(t, nextEvent(t, ev), "card").ID, out
+	}
+	a, aOut := open(security.ApprovalRequest{Command: "a"})
+	pin, pinOut := open(security.ApprovalRequest{Command: "gh pr list", PinName: "GH_TOKEN", PinPath: "/usr/bin/gh",
+		PinHash: "abcd", TapOnly: true, NoAlways: true, NoSession: true})
+	script, scriptOut := open(security.ApprovalRequest{JobCard: security.JobCardScript, Command: "Job: nightly",
+		Description: "schedule a script that runs with no approval", TapOnly: true, NoAlways: true, NoSession: true})
+
+	// The normal card is answered one time. The two tap-only cards stay open.
+	reply, ok := cards.Local("/approve all")
+	if !ok || reply != "✅ **Approval allowed** · once\nThe agent continues.\n2 requests still wait for a tap on their cards." {
+		t.Fatalf("%q", reply)
+	}
+	if (<-aOut).s != security.ScopeOnce {
+		t.Fatal("/approve all answers the normal card")
+	}
+	nextEvent(t, ev) // card.done of a
+	for _, text := range []string{"/approve", "/approve all", "/approve session"} {
+		if reply, _ = cards.Local(text); reply != "🔒 **No command was approved**\n2 requests still wait for a tap on their cards." {
+			t.Fatalf("%s: %q", text, reply)
+		}
+	}
+	// The bulk answer of the tray has the same rule, also for a page from before the update.
+	if n, err := cards.Bulk(context.Background(), []string{a, pin, script}, "once"); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	if open := cards.Open(); len(open) != 2 || !open[0].TapOnly || !open[1].TapOnly {
+		t.Fatalf("the tap-only cards stay open: %+v", open)
+	}
+	// A deny closes a tap-only card.
+	if reply, _ = cards.Local("/deny"); reply != "❌ **Approval denied**\nThe agent continues without the command." {
+		t.Fatalf("%q", reply)
+	}
+	if (<-pinOut).s != security.ScopeDeny {
+		t.Fatal("/deny answers the oldest tap-only card")
+	}
+	nextEvent(t, ev) // card.done of the pin card
+	if reply, _ = cards.Local("/approve"); reply != "🔒 **No command was approved**\n1 request still waits for a tap on its card." {
+		t.Fatalf("%q", reply)
+	}
+	if n, err := cards.Bulk(context.Background(), []string{script}, "deny"); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if (<-scriptOut).s != security.ScopeDeny {
+		t.Fatal("deny all answers a tap-only card")
+	}
+}
+
+// The line of the tap-only cards comes after the present lines.
+func TestTapOnlyLineIsLast(t *testing.T) {
+	cards, _, ev := cardsFixture(t, nil, time.Now)
+	promptCard(cards, context.Background(), security.ApprovalRequest{Command: "git push --force", HumanOnly: true})
+	nextEvent(t, ev)
+	promptCard(cards, context.Background(), security.ApprovalRequest{Command: "gh pr list", PinName: "GH_TOKEN",
+		PinPath: "/usr/bin/gh", PinHash: "abcd", TapOnly: true, NoAlways: true, NoSession: true})
+	nextEvent(t, ev)
+	want := "🔒 **No command was approved**\n1 human-only request still waits for a tap.\n1 request still waits for a tap on its card."
+	if reply, _ := cards.Local("/approve all"); reply != want {
+		t.Fatalf("%q", reply)
+	}
+}

@@ -121,6 +121,9 @@ export interface Card {
   secrets: string[];
   findings: string[];
   human_only: boolean;
+  tap_only: boolean;
+  pin_path2: string;
+  pin_hash2: string;
   answers: string[];
   choices: string[];
   multi: boolean;
@@ -456,6 +459,7 @@ export interface McpRow {
   connected: boolean;
   tools: number;
   tool_names: string[];
+  hint_tools: string[];
   always_on: boolean;
   idle_stop_minutes: number;
   include: string[];

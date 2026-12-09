@@ -406,7 +406,7 @@ func (a *JobsAPI) runs(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, out)
 }
 
-// form runs the cronjob tool for the job form. Only create and update pass.
+// form runs the cronjob tool for the job form as an owner call. Only create and update pass.
 func (a *JobsAPI) form(w http.ResponseWriter, r *http.Request) {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, jobsFormMax))
 	if err != nil {
@@ -425,7 +425,8 @@ func (a *JobsAPI) form(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := context.WithoutCancel(r.Context())
-	env := &tools.Env{SessionKey: SessionKey, Channel: ChannelName}
+	// The owner sends the form, so the cronjob tool asks no card for a script or for draft_only.
+	env := &tools.Env{SessionKey: SessionKey, Channel: ChannelName, OwnerForm: true}
 	s, err := a.d.Sessions.Active(ctx, SessionKey)
 	if err != nil {
 		fail(w, a.d.Log, a.d.Redact, err)

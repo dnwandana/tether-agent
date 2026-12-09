@@ -46,6 +46,7 @@ type McpRow struct {
 	Connected       bool           `json:"connected"`
 	Tools           int            `json:"tools"`
 	ToolNames       []string       `json:"tool_names"`
+	HintTools       []string       `json:"hint_tools"`
 	AlwaysOn        bool           `json:"always_on"`
 	IdleStopMinutes int            `json:"idle_stop_minutes"`
 	Include         []string       `json:"include"`
@@ -229,7 +230,7 @@ func (a *SystemAPI) getMCP(w http.ResponseWriter, _ *http.Request) {
 		for _, s := range a.src.MCP() {
 			listed[s.Name] = true
 			r := McpRow{Name: s.Name, Transport: s.Transport, Connected: s.Connected,
-				Tools: s.Tools, ToolNames: append([]string{}, s.ToolNames...), Classes: s.Classes,
+				Tools: s.Tools, ToolNames: append([]string{}, s.ToolNames...), HintTools: append([]string{}, s.HintTools...), Classes: s.Classes,
 				LastError: a.redact(s.LastError), LastErrorAt: s.LastErrorAt, Enabled: true}
 			if r.Classes == nil {
 				r.Classes = map[string]int{}
@@ -243,7 +244,7 @@ func (a *SystemAPI) getMCP(w http.ResponseWriter, _ *http.Request) {
 		if listed[name] || c.Enabled {
 			continue
 		}
-		r := McpRow{Name: name, ToolNames: []string{}, Classes: map[string]int{}}
+		r := McpRow{Name: name, ToolNames: []string{}, HintTools: []string{}, Classes: map[string]int{}}
 		switch {
 		case len(c.Command) > 0:
 			r.Transport = "stdio"

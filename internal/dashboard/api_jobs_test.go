@@ -2,10 +2,13 @@ package dashboard
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -21,13 +24,15 @@ import (
 
 // jobsFixture is a JobsAPI over a new state.db, with an active dashboard session.
 type jobsFixture struct {
-	d      *db.DB
-	mux    *http.ServeMux
-	jobs   *cron.Store
-	held   *cron.HeldStore
-	active *sessions.Session
-	events []Event
-	posted []cron.HeldSend
+	d       *db.DB
+	mux     *http.ServeMux
+	jobs    *cron.Store
+	held    *cron.HeldStore
+	active  *sessions.Session
+	events  []Event
+	posted  []cron.HeldSend
+	scripts string     // the scripts folder of the store and of the tool
+	env     *tools.Env // the Env of the last form call
 }
 
 func newJobsFixture(t *testing.T, telegramOn bool) *jobsFixture {
@@ -42,13 +47,17 @@ func newJobsFixture(t *testing.T, telegramOn bool) *jobsFixture {
 	if err := ss.SetActive(ctx, SessionKey, active.ID); err != nil {
 		t.Fatal(err)
 	}
-	jobs := &cron.Store{DB: d, Loc: time.UTC, RunHistory: 10, IsPrivate: cron.NeverPrivate}
-	f := &jobsFixture{d: d, jobs: jobs, held: &cron.HeldStore{DB: d}, active: active}
-	tool := tools.CronJobTool{Store: jobs, Sessions: ss,
+	scripts := t.TempDir()
+	jobs := &cron.Store{DB: d, Loc: time.UTC, RunHistory: 10, IsPrivate: cron.NeverPrivate, ScriptsDir: scripts}
+	f := &jobsFixture{d: d, jobs: jobs, held: &cron.HeldStore{DB: d}, active: active, scripts: scripts}
+	tool := tools.CronJobTool{Store: jobs, Sessions: ss, ScriptsDir: scripts,
 		PrivateTarget: func(_ context.Context, _ *tools.Env, deliver string) bool { return deliver == "local" }}
 	api := NewJobsAPI(JobsDeps{
 		Jobs: jobs, Held: f.held, Goals: &goals.Store{DB: d}, Sessions: ss, DB: d,
-		Tool:       tool.Run,
+		Tool: func(ctx context.Context, raw json.RawMessage, env *tools.Env) (string, error) {
+			f.env = env
+			return tool.Run(ctx, raw, env)
+		},
 		TelegramOn: telegramOn,
 		PostHeld: func(_ context.Context, h cron.HeldSend) error {
 			f.posted = append(f.posted, h)
@@ -462,5 +471,62 @@ func TestJobsRunsBadQueryInt(t *testing.T) {
 		if want := `the value of "` + name + `" is not a valid number`; e.Error != want {
 			t.Errorf("%s: %q, want %q", path, e.Error, want)
 		}
+	}
+}
+
+// The form is an owner call. Its Env has the form mark and no gate.
+func TestJobsFormSetsTheOwnerFormMark(t *testing.T) {
+	f := newJobsFixture(t, false)
+	jobsDecode[ReplyView](t, f.do(t, "POST", "/api/jobs",
+		`{"action":"create","name":"nightly","schedule":"0 3 * * *","prompt":"Back up the notes."}`), 200)
+	if f.env == nil || !f.env.OwnerForm || f.env.Gate != nil || f.env.SessionKey != SessionKey || f.env.Channel != ChannelName {
+		t.Fatalf("%+v", f.env)
+	}
+}
+
+// A form with a script stores the hash of the present file with no card.
+func TestJobsFormScriptStoresTheHashWithNoCard(t *testing.T) {
+	f := newJobsFixture(t, false)
+	ctx := context.Background()
+	write := func(name, text string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(f.scripts, name), []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
+	}
+	first := write("check.sh", "echo hi\n")
+	r := jobsDecode[ReplyView](t, f.do(t, "POST", "/api/jobs",
+		`{"action":"create","name":"disk","schedule":"every 1h","no_agent":true,"script":"check.sh"}`), 200)
+	if !strings.HasPrefix(r.Text, "created job ") {
+		t.Fatalf("%q", r.Text)
+	}
+	l, err := f.jobs.List(ctx)
+	if err != nil || len(l) != 1 || l[0].ScriptSHA256 != first {
+		t.Fatalf("%+v %v", l, err)
+	}
+	// An update of the script stores the hash of the new file.
+	next := write("next.sh", "echo next\n")
+	jobsDecode[ReplyView](t, f.do(t, "POST", "/api/jobs",
+		fmt.Sprintf(`{"action":"update","job_id":%q,"script":"next.sh"}`, l[0].ID)), 200)
+	if j, err := f.jobs.Get(ctx, l[0].ID); err != nil || j.Script != "next.sh" || j.ScriptSHA256 != next {
+		t.Fatalf("%+v %v", j, err)
+	}
+}
+
+// The form removes the draft-only limit of a job with no card.
+func TestJobsFormClearsDraftOnlyWithNoCard(t *testing.T) {
+	f := newJobsFixture(t, false)
+	ctx := context.Background()
+	jobsDecode[ReplyView](t, f.do(t, "POST", "/api/jobs",
+		`{"action":"create","schedule":"every 1h","prompt":"p","draft_only":true,"deliver":"local"}`), 200)
+	l, err := f.jobs.List(ctx)
+	if err != nil || len(l) != 1 || !l[0].DraftOnly {
+		t.Fatalf("%+v %v", l, err)
+	}
+	jobsDecode[ReplyView](t, f.do(t, "POST", "/api/jobs",
+		fmt.Sprintf(`{"action":"update","job_id":%q,"draft_only":false}`, l[0].ID)), 200)
+	if j, err := f.jobs.Get(ctx, l[0].ID); err != nil || j.DraftOnly {
+		t.Fatalf("%+v %v", j, err)
 	}
 }

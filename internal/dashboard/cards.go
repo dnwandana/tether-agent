@@ -111,6 +111,7 @@ func (c *Cards) add(ctx context.Context, view Card, setup func(*openCard)) *open
 		view.Summary = redact(view.Summary)
 		view.Command = redact(view.Command)
 		view.Description = redact(view.Description)
+		view.PinPath2 = redact(view.PinPath2)
 		view.Diff = redact(view.Diff)
 		view.Reason = redact(view.Reason)
 	}
@@ -158,7 +159,7 @@ func (c *Cards) record(card *openCard, header string) AnsweredCard {
 	v := card.view
 	var preview string
 	switch v.Kind {
-	case "approval":
+	case "approval", "script", "draft":
 		preview = v.Command
 		if preview == "" {
 			preview = v.Summary
@@ -246,23 +247,31 @@ func (c *Cards) PromptApproval(ctx context.Context, req security.ApprovalRequest
 		Via:         req.Via,
 		Child:       req.ChildName,
 		HumanOnly:   req.HumanOnly,
+		TapOnly:     req.TapOnly,
 	}
 	pin := req.PinName != ""
-	kind := "approval"
-	switch {
-	case pin:
-		kind = "pin"
-	case req.Class == "send":
+	kind := gateway.CardKind(req)
+	if kind == "approval" && req.Class == "send" {
 		kind = "send"
 	}
-	if pin {
+	switch {
+	case pin:
 		view.Kind = "pin"
 		view.Header = gateway.PinQuestion(req)
 		view.Answers = []string{"deny", "allow"}
 		view.SecretName = req.PinName
 		view.Description = req.PinPath
 		view.Rule = "sha256 " + gateway.ShortHash(req.PinHash)
-	} else {
+		if req.PinPath2 != "" {
+			view.PinPath2 = req.PinPath2
+			view.PinHash2 = "sha256 " + gateway.ShortHash(req.PinHash2)
+		}
+	case kind == "script" || kind == "draft":
+		view.Kind = kind
+		view.Header = headApproval
+		view.Rule = gateway.ApprovalFlagged(req)
+		view.Answers = []string{"deny", "allow"}
+	default:
 		view.Kind = "approval"
 		switch {
 		case req.HumanOnly:
@@ -292,7 +301,7 @@ func (c *Cards) PromptApproval(ctx context.Context, req security.ApprovalRequest
 	oc := c.add(ctx, view, func(oc *openCard) {
 		oc.noAlways, oc.noSession = req.NoAlways, req.NoSession
 		oc.sessionID = req.SessionID
-		if pin {
+		if pin || kind == "script" || kind == "draft" {
 			oc.noAlways, oc.noSession = true, true
 		}
 	})
@@ -402,7 +411,7 @@ func (c *Cards) Answer(ctx context.Context, id string, a CardAnswer) error {
 	}
 	kind, view := oc.view.Kind, oc.view
 	switch kind {
-	case "approval", "pin":
+	case "approval", "pin", "script", "draft":
 		scope, ok := answerScope(view.Answers, a.Answer)
 		if !ok {
 			c.mu.Unlock()
@@ -540,9 +549,9 @@ func clarifyAnswer(view Card, a CardAnswer) (tools.Answer, string, bool) {
 	return tools.Answer{Text: text}, text, true
 }
 
-// Bulk answers the open approval and pin cards in ids with deny or once. It skips a human-only
-// card and a send card with findings for once, and it skips every clarify, secret, and sign-in
-// card. It returns the count of answered cards.
+// Bulk answers the open approval, pin, script, and draft cards in ids with deny or once. For
+// once, it skips a card that TypedApproveAnswers refuses (a tap-only card and a human-only
+// card) and a send card with findings. It skips every clarify, secret, and sign-in card. It returns the count of answered cards.
 func (c *Cards) Bulk(ctx context.Context, ids []string, answer string) (int, error) {
 	if answer != "deny" && answer != "once" {
 		return 0, errBadAnswer
@@ -558,7 +567,8 @@ func (c *Cards) Bulk(ctx context.Context, ids []string, answer string) (int, err
 	c.mu.Lock()
 	for _, id := range ids {
 		oc := c.open[id]
-		if oc == nil || (oc.view.Kind != "approval" && oc.view.Kind != "pin") || (scope == security.ScopeOnce && (oc.view.HumanOnly || len(oc.view.Findings) > 0)) {
+		if oc == nil || !isApprovalKind(oc.view.Kind) || (scope == security.ScopeOnce &&
+			(!security.TypedApproveAnswers(oc.view.HumanOnly, oc.view.TapOnly, true) || len(oc.view.Findings) > 0)) {
 			continue
 		}
 		taken = append(taken, c.takeLocked(id))
@@ -570,8 +580,14 @@ func (c *Cards) Bulk(ctx context.Context, ids []string, answer string) (int, err
 	return len(taken), nil
 }
 
-// Local runs /approve [session|always] [all] and /deny [all] on the open approval and pin cards.
-// For other text, ok is false.
+// isApprovalKind reports whether kind is a card that has an approval answer.
+func isApprovalKind(kind string) bool {
+	return kind == "approval" || kind == "pin" || kind == "script" || kind == "draft"
+}
+
+// Local runs /approve [session|always] [all] and /deny [all] on the open approval, pin, script,
+// and draft cards. An approve leaves a card open when TypedApproveAnswers refuses it. For other
+// text, ok is false.
 func (c *Cards) Local(text string) (reply string, ok bool) {
 	name, args, isCmd := gateway.IsCommand(text)
 	if !isCmd || (name != "approve" && name != "deny") {
@@ -593,21 +609,25 @@ func (c *Cards) Local(text string) (reply string, ok bool) {
 		scope = security.ScopeDeny
 	}
 	var list []*openCard
-	waiting, sends := 0, 0
+	waiting, sends, taps := 0, 0, 0
 	c.mu.Lock()
 	for _, oc := range c.open {
-		if oc.view.Kind == "approval" || oc.view.Kind == "pin" {
+		if isApprovalKind(oc.view.Kind) {
 			list = append(list, oc)
 		}
 	}
-	if all && scope != security.ScopeDeny {
+	if scope != security.ScopeDeny {
 		kept := list[:0]
 		for _, oc := range list {
-			if oc.view.HumanOnly {
-				waiting++
+			if !security.TypedApproveAnswers(oc.view.HumanOnly, oc.view.TapOnly, all) {
+				if oc.view.TapOnly {
+					taps++
+				} else {
+					waiting++
+				}
 				continue
 			}
-			if len(oc.view.Findings) > 0 {
+			if all && len(oc.view.Findings) > 0 {
 				sends++
 				continue
 			}
@@ -628,12 +648,12 @@ func (c *Cards) Local(text string) (reply string, ok bool) {
 		applied = security.FitScope(scope, oc.noAlways, oc.noSession)
 		c.finish(oc, cardReply{scope: applied}, cardHeader(oc.view.Kind, applied))
 	}
-	return resolveReply(name, applied, len(list), waiting, sends), true
+	return resolveReply(name, applied, len(list), waiting, sends, taps), true
 }
 
 // resolveReply returns the reply to /approve or /deny that answered n cards. These are the
 // Telegram texts.
-func resolveReply(name string, scope security.Scope, n, waiting, sends int) string {
+func resolveReply(name string, scope security.Scope, n, waiting, sends, taps int) string {
 	line := "1 human-only request still waits for a tap."
 	if waiting > 1 {
 		line = fmt.Sprintf("%d human-only requests still wait for a tap.", waiting)
@@ -642,6 +662,10 @@ func resolveReply(name string, scope security.Scope, n, waiting, sends int) stri
 	if sends > 1 {
 		sendLine = fmt.Sprintf("%d sends with findings still wait for a tap.", sends)
 	}
+	tapLine := "1 request still waits for a tap on its card."
+	if taps > 1 {
+		tapLine = fmt.Sprintf("%d requests still wait for a tap on their cards.", taps)
+	}
 	lines := ""
 	if waiting > 0 {
 		lines += "\n" + line
@@ -649,7 +673,10 @@ func resolveReply(name string, scope security.Scope, n, waiting, sends int) stri
 	if sends > 0 {
 		lines += "\n" + sendLine
 	}
-	if n == 0 && waiting+sends > 0 {
+	if taps > 0 {
+		lines += "\n" + tapLine
+	}
+	if n == 0 && waiting+sends+taps > 0 {
 		return "🔒 **No command was approved**" + lines
 	}
 	var reply string

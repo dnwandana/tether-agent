@@ -91,7 +91,7 @@ type QueueItem struct {
 // Card is one open prompt: an approval, a pin, a question, a secret, or a sign-in request.
 type Card struct {
 	ID          string    `json:"id"`
-	Kind        string    `json:"kind"` // approval, pin, clarify, secret, signin
+	Kind        string    `json:"kind"` // approval, pin, script, draft, clarify, secret, signin
 	Header      string    `json:"header"`
 	Summary     string    `json:"summary"`
 	Command     string    `json:"command"`
@@ -104,6 +104,9 @@ type Card struct {
 	Secrets     []string  `json:"secrets"`
 	Findings    []string  `json:"findings"`
 	HumanOnly   bool      `json:"human_only"`
+	TapOnly     bool      `json:"tap_only"`
+	PinPath2    string    `json:"pin_path2"`
+	PinHash2    string    `json:"pin_hash2"`
 	Answers     []string  `json:"answers"`
 	Choices     []string  `json:"choices"`
 	Multi       bool      `json:"multi"`

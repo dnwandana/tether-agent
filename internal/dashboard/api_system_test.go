@@ -102,6 +102,31 @@ func TestSystemDoctorBusyAndOff(t *testing.T) {
 	}
 }
 
+func TestSystemMCPHintTools(t *testing.T) {
+	off := config.DefaultMCPServer()
+	off.Command, off.Enabled = []string{"off-mcp"}, false
+	src := SystemSources{
+		MCP: func() []mcp.ServerStatus {
+			return []mcp.ServerStatus{
+				{Name: "gh", Transport: "stdio", Tools: 2, ToolNames: []string{"search", "summarize"},
+					HintTools: []string{"summarize"}},
+				{Name: "notes", Transport: "http"},
+			}
+		},
+		MCPConfig: func() map[string]config.MCPServer { return map[string]config.MCPServer{"zoff": off} },
+	}
+	rec := systemDo(t, NewSystemAPI(src, systemTasks(t), systemRedact), "GET", "/api/mcp")
+	body := rec.Body.String()
+	got := systemDecode[[]McpRow](t, rec, 200)
+	if len(got) != 3 || got[0].Name != "gh" || !reflect.DeepEqual(got[0].HintTools, []string{"summarize"}) {
+		t.Fatalf("%+v", got)
+	}
+	// A server with no hint tool and a disabled server give an empty list, not null.
+	if strings.Count(body, `"hint_tools":[]`) != 2 || strings.Contains(body, `"hint_tools":null`) {
+		t.Fatal(body)
+	}
+}
+
 func TestSystemMCP(t *testing.T) {
 	src := SystemSources{MCP: func() []mcp.ServerStatus {
 		return []mcp.ServerStatus{{Name: "gh", Transport: "stdio", Connected: true, Tools: 2,
@@ -110,7 +135,7 @@ func TestSystemMCP(t *testing.T) {
 	got := systemDecode[[]McpRow](t, systemDo(t, NewSystemAPI(src, systemTasks(t), systemRedact), "GET", "/api/mcp"), 200)
 	want := []McpRow{{Name: "gh", Transport: "stdio", Connected: true, Tools: 2, Classes: map[string]int{"read": 1, "write": 1},
 		LastError: "dial https://x.io/?key=[REDACTED] failed", LastErrorAt: systemT0,
-		ToolNames: []string{}, Include: []string{}, Exclude: []string{}, Enabled: true}}
+		ToolNames: []string{}, HintTools: []string{}, Include: []string{}, Exclude: []string{}, Enabled: true}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v", got)
 	}
