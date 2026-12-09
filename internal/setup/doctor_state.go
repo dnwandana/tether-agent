@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/app"
+	"github.com/dnwandana/tether-agent/internal/cron"
 	"github.com/dnwandana/tether-agent/internal/db"
 	"github.com/dnwandana/tether-agent/internal/obs"
 	"github.com/dnwandana/tether-agent/internal/security"
@@ -193,12 +194,18 @@ func (d *Doctor) checkCron(ctx context.Context, sdb *db.DB) []Check {
 		text := cronErrorText(j.lastErr, j.lastOut)
 		c := Check{Name: "cron " + label, Status: StatusWarn}
 		switch {
-		case j.pause == "failures":
+		case j.pause == cron.PauseFailures:
 			c.Detail = fmt.Sprintf("paused after %d failed runs in a row: %s", j.streak, text)
 			c.Next = "fix the cause, then resume the job with /jobs"
-		case j.pause == "schedule":
+		case j.pause == cron.PauseSchedule:
 			c.Detail = "paused, because its stored schedule is not valid: " + text
 			c.Next = "change the schedule of the job with /jobs"
+		case j.pause == cron.PauseScript:
+			c.Detail = cron.PauseText(j.pause)
+			c.Next = "read the script, then resume the job with /jobs, or delete it"
+		case j.pause == cron.PauseOwner:
+			c.Detail = cron.PauseText(j.pause)
+			c.Next = "delete the job with /jobs, or resume it to keep it"
 		case j.pause != "":
 			c.Detail = "paused (" + j.pause + "): " + text
 			c.Next = "see the job with /jobs"

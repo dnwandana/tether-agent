@@ -143,6 +143,10 @@ func runRestore(args []string, stdout, stderr io.Writer) int {
 	if _, err := os.Stat(envPath); errors.Is(err, fs.ErrNotExist) {
 		fmt.Fprintln(stdout, "Create .env, or run tether setup.")
 	}
+	// The restore trusts its archive and runs no skill guard. The doctor has the scan.
+	if countItems(res.Manifest.Files).skillFiles > 0 {
+		fmt.Fprintln(stdout, `The restore did not scan the skills. Run "tether doctor" to scan them.`)
+	}
 	fmt.Fprintln(stdout, "Start the gateway: systemctl --user start tether")
 	return 0
 }

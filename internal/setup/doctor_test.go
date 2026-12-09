@@ -848,6 +848,30 @@ func TestCronCheckWarnings(t *testing.T) {
 	}
 }
 
+func TestCronCheckPauseReasons(t *testing.T) {
+	d := doctorWithFakes(t, okProvider(t), okTelegram(t), allPrograms)
+	sdb := cronDB(t, d)
+	addCronJob(t, sdb, "j1", "a-script", 0, 0, "script", "Paused: its script changed after you approved it.", "")
+	addCronJob(t, sdb, "j2", "b-owner", 0, 0, "owner", "Paused: the user who made it is no longer an owner.", "")
+	// A reason that this binary does not know gets the general arm.
+	addCronJob(t, sdb, "j3", "c-later", 0, 0, "future", "x went wrong", "")
+	got := d.checkCron(ctx, sdb)
+	want := []Check{
+		{Name: "cron a-script", Status: StatusWarn,
+			Detail: "Paused: its script changed after you approved it.",
+			Next:   "read the script, then resume the job with /jobs, or delete it"},
+		{Name: "cron b-owner", Status: StatusWarn,
+			Detail: "Paused: the user who made it is no longer an owner.",
+			Next:   "delete the job with /jobs, or resume it to keep it"},
+		{Name: "cron c-later", Status: StatusWarn,
+			Detail: "paused (future): x went wrong",
+			Next:   "see the job with /jobs"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got  %+v\nwant %+v", got, want)
+	}
+}
+
 func TestCronCheckOK(t *testing.T) {
 	d := doctorWithFakes(t, okProvider(t), okTelegram(t), allPrograms)
 	if got := d.checkCron(ctx, nil); got != nil {
@@ -1487,6 +1511,45 @@ func TestDoctorConfigChecksToolsets(t *testing.T) {
 	// The other checks still run.
 	if p := find(t, checks, "provider primary"); p.Status != StatusOK {
 		t.Fatalf("%+v", p)
+	}
+}
+
+func TestMCPListCheckHintTools(t *testing.T) {
+	check := func(s config.MCPServer, defs []mcp.ToolDef) Check {
+		return mcpListCheck(Check{Name: "mcp gh", Status: StatusOK}, "gh", s, defs)
+	}
+	const hint = " read-class only from the hint of the server: "
+	// The name of a tool comes from the server, so a format rune in it does not reach the line.
+	defs := []mcp.ToolDef{{Name: "search"}, {Name: "summarize", ReadOnly: true},
+		{Name: "render\u202e", ReadOnly: true}, {Name: "old_view", ReadOnly: true}}
+	c := check(config.DefaultMCPServer(), defs)
+	if c.Status != StatusOK || c.Next != "" || c.Detail != "starts and lists 4 tools; 3 tools are"+hint+"old_view, render, summarize" {
+		t.Fatalf("no filter: %+v", c)
+	}
+	// A tool that the filter hides is not in the list. The hint part is the last part.
+	s := config.DefaultMCPServer()
+	s.Tools.Exclude = []string{"old_*"}
+	c = check(s, defs)
+	want := "starts and lists 4 tools; 1 hidden by tools.include or tools.exclude; 2 tools are" + hint + "render, summarize"
+	if c.Status != StatusOK || c.Next != "" || c.Detail != want {
+		t.Fatalf("filter: %+v", c)
+	}
+	// A class from tools.class is not a class from the hint.
+	s = config.DefaultMCPServer()
+	s.Tools.Class = map[string]string{"old_view": "read", "render\u202e": "write"}
+	c = check(s, defs)
+	if c.Status != StatusOK || c.Detail != "starts and lists 4 tools; 1 tool is"+hint+"summarize" {
+		t.Fatalf("class: %+v", c)
+	}
+	// The line shows at most 10 names.
+	var many []mcp.ToolDef
+	for _, n := range []string{"t01", "t02", "t03", "t04", "t05", "t06", "t07", "t08", "t09", "t10", "t11", "t12"} {
+		many = append(many, mcp.ToolDef{Name: n, ReadOnly: true})
+	}
+	c = check(config.DefaultMCPServer(), many)
+	want = "starts and lists 12 tools; 12 tools are" + hint + "t01, t02, t03, t04, t05, t06, t07, t08, t09, t10, and 2 more"
+	if c.Status != StatusOK || c.Detail != want {
+		t.Fatalf("many: %+v", c)
 	}
 }
 

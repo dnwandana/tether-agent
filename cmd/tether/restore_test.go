@@ -313,3 +313,48 @@ func TestPrintRestoreVarsBound(t *testing.T) {
 		t.Fatalf("got %q", b.String())
 	}
 }
+
+const restoreSkillsLine = "The restore did not scan the skills. Run \"tether doctor\" to scan them.\n"
+
+// TestRestoreSkillsLine: a restore of an archive with a skills/ member prints the line that
+// names the doctor. The start line stays last.
+func TestRestoreSkillsLine(t *testing.T) {
+	dir := dataDirWithDB(t)
+	sd := filepath.Join(dir, "skills", "notes")
+	if err := os.MkdirAll(sd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sd, "SKILL.md"), []byte("---\nname: notes\ndescription: A test skill\n---\nWrite short notes.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "tether-backup-20261028-174210.tar.gz")
+	var out, errb bytes.Buffer
+	if code := run([]string{"backup", "--data-dir", dir, "--out", file}, &out, &errb); code != 0 {
+		t.Fatal(code, errb.String())
+	}
+	restoreHooks(t, strings.NewReader(""), false)
+	out.Reset()
+	if code := run([]string{"restore", "--yes", "--data-dir", t.TempDir(), file}, &out, &errb); code != 0 {
+		t.Fatal(code, errb.String())
+	}
+	s := out.String()
+	if strings.Count(s, restoreSkillsLine) != 1 {
+		t.Fatalf("missing the skills line in:\n%s", s)
+	}
+	if !strings.HasSuffix(s, "Start the gateway: systemctl --user start tether\n") {
+		t.Fatalf("the start line is not last:\n%s", s)
+	}
+}
+
+// TestRestoreNoSkillsLine: an archive with no skills/ member prints no skills line.
+func TestRestoreNoSkillsLine(t *testing.T) {
+	file := restoreArchiveFile(t)
+	restoreHooks(t, strings.NewReader(""), false)
+	var out, errb bytes.Buffer
+	if code := run([]string{"restore", "--yes", "--data-dir", t.TempDir(), file}, &out, &errb); code != 0 {
+		t.Fatal(code, errb.String())
+	}
+	if strings.Contains(out.String(), "did not scan the skills") {
+		t.Fatalf("unexpected skills line in:\n%s", out.String())
+	}
+}

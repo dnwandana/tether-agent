@@ -58,7 +58,7 @@ type Check = gateway.DoctorCheck
 
 // Doctor checks the install: the config, .env, the providers, Telegram, state.db, the host
 // programs, the pending Telegram updates, the systemd unit, the user of the gateway, the MCP servers, the disk, the data folder
-// mode, the blocked memory entries, the file checkpoints, and the newest release. It needs no user input, and it does
+// mode, the blocked memory entries, the file checkpoints, the local skills, and the newest release. It needs no user input, and it does
 // not take the gateway lock, so it can run next to a running gateway.
 type Doctor struct {
 	DataDir    string
@@ -151,6 +151,7 @@ func (d *Doctor) Run(ctx context.Context) []Check {
 		wg                          sync.WaitGroup
 		providers, telegramChecks   []Check
 		integrations, releaseChecks []Check
+		skillChecks                 []Check
 	)
 	if cfg != nil {
 		d.group(&wg, "providers", &providers, func() []Check { return d.checkProviders(ctx, cfg) })
@@ -175,6 +176,8 @@ func (d *Doctor) Run(ctx context.Context) []Check {
 	d.group(&wg, "release", &releaseChecks, func() []Check {
 		return []Check{d.checkRelease(ctx, time.Duration(hostCfg.Doctor.CheckTimeoutS)*time.Second)}
 	})
+	// The skills check reads the files of each skill and needs no config.
+	d.group(&wg, "skills", &skillChecks, func() []Check { return []Check{d.checkSkills()} })
 	// The slots go in at these places after the wait.
 	netAt := len(out)
 	if cfg != nil {
@@ -191,6 +194,7 @@ func (d *Doctor) Run(ctx context.Context) []Check {
 		out = append(out, d.checkSecrets(ctx, cfg, dotenv)...)
 	}
 	out = append(out, d.checkDataDir(), d.checkMemory(hostCfg.Memory.EntryMaxChars), d.checkCheckpoints(ctx, hostCfg))
+	skillsAt := len(out)
 	out = append(out, d.HostChecks(hostCfg)...)
 	if c, ok := d.checkUnit(hostCfg.Agent.RestartDrainTimeoutS); ok {
 		out = append(out, c)
@@ -204,6 +208,7 @@ func (d *Doctor) Run(ctx context.Context) []Check {
 	// Insert from the last place to the first, so the earlier places stay valid.
 	out = slices.Insert(out, releaseAt, releaseChecks...)
 	out = slices.Insert(out, integrationsAt, integrations...)
+	out = slices.Insert(out, skillsAt, skillChecks...)
 	out = slices.Insert(out, netAt, slices.Concat(providers, telegramChecks)...)
 
 	red := app.NewNamedRedactor(dotenv)

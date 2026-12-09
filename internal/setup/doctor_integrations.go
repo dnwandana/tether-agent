@@ -14,6 +14,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/acp"
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/mcp"
+	"github.com/dnwandana/tether-agent/internal/security"
 )
 
 // checkMCP starts each enabled MCP server and lists its tools. The servers stop again
@@ -67,18 +68,47 @@ func (d *Doctor) checkMCP(ctx context.Context, cfg *config.Config, dotenv map[st
 func mcpListCheck(c Check, name string, s config.MCPServer, defs []mcp.ToolDef) Check {
 	c.Detail = fmt.Sprintf("starts and lists %d tools", len(defs))
 	if len(s.Tools.Include) == 0 && len(s.Tools.Exclude) == 0 {
+		c.Detail += mcpHintDetail(name, s, defs)
 		return c
 	}
-	_, hidden, warnings := mcp.CheckFilter(s, defs)
+	kept, hidden, warnings := mcp.CheckFilter(s, defs)
 	c.Detail += fmt.Sprintf("; %d hidden by tools.include or tools.exclude", hidden)
 	for _, w := range warnings {
 		c.Detail += "; " + w
 	}
+	c.Detail += mcpHintDetail(name, s, kept)
 	if len(warnings) > 0 {
 		c.Status = StatusWarn
 		c.Next = fmt.Sprintf("check mcp.servers.%s.tools in config.yaml", name)
 	}
 	return c
+}
+
+// mcpHintDetail returns the part of the detail that names the tools that are read-class only
+// from the read-only hint of the server, or "" when the server has no such tool. Each name is
+// one line of safe text.
+func mcpHintDetail(name string, s config.MCPServer, defs []mcp.ToolDef) string {
+	names := mcp.HintTools(name, defs, s.Tools.Class)
+	if len(names) == 0 {
+		return ""
+	}
+	verb := "tools are"
+	if len(names) == 1 {
+		verb = "tool is"
+	}
+	shown := names
+	if len(shown) > 10 {
+		shown = shown[:10]
+	}
+	clean := make([]string, len(shown))
+	for i, n := range shown {
+		clean[i] = security.CleanSummary(n)
+	}
+	list := strings.Join(clean, ", ")
+	if more := len(names) - len(shown); more > 0 {
+		list += fmt.Sprintf(", and %d more", more)
+	}
+	return fmt.Sprintf("; %d %s read-class only from the hint of the server: %s", len(names), verb, list)
 }
 
 // checkACP probes each enabled coding agent and checks acp.workdir_allowlist. The
