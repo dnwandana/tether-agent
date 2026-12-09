@@ -174,6 +174,25 @@ func TestMaskDBKeepsStateColumns(t *testing.T) {
 	}
 }
 
+// A hash and a user id of a cron job are state. A mask of the user id would stop the owner
+// check of the job after a restore.
+func TestMaskDBKeepsCronBinding(t *testing.T) {
+	d := maskOpenDB(t)
+	hash := strings.Repeat("ab", 32)
+	maskExec(t, d, "INSERT INTO cron_jobs(id, schedule, script, script_sha256, origin_user_id, origin_kept) VALUES('j1', '@daily', 'job.sh', ?, ?, 1)",
+		hash, maskSecret)
+	n, err := maskDB(context.Background(), d, map[string]string{maskSecret: "TELEGRAM_USER"})
+	if err != nil || n != 0 { // no cell changes
+		t.Fatal(n, err)
+	}
+	var gotHash, gotUser string
+	var kept int
+	if err := d.QueryRowContext(context.Background(), "SELECT script_sha256, origin_user_id, origin_kept FROM cron_jobs WHERE id = 'j1'").
+		Scan(&gotHash, &gotUser, &kept); err != nil || gotHash != hash || gotUser != maskSecret || kept != 1 {
+		t.Fatalf("%q %q %d %v", gotHash, gotUser, kept, err)
+	}
+}
+
 func TestMaskDBLeavesNoOldBytes(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "copy.db")
 	d, err := db.Open(p)

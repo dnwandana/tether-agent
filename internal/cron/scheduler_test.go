@@ -1,11 +1,16 @@
 package cron
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -1019,14 +1024,19 @@ func TestSkippedRunNoDeliveryNoLine(t *testing.T) {
 	s, clk := scheduler(t)
 	s.Store.RunHistory, s.Store.FailStreakLimit = 50, 10
 	s.Runner.Jobs = s.Store
-	writeScript(t, s, "w.sh", "exit 3\n")
+	// The script text stays the same, so its stored hash matches. A marker file changes the
+	// result of the second run.
+	marker := filepath.Join(t.TempDir(), "ok")
+	writeScript(t, s, "w.sh", fmt.Sprintf("if [ -f %q ]; then echo v1; else exit 3; fi\n", marker))
 	id := mustCreate(t, s.Store, Job{Name: "a", Schedule: "30m", Prompt: "x", Script: "w.sh", Watch: true, Enabled: true})
 	failTicks(s, clk, 1)
 	rows := runRowCount(t, s.Store, id)
 	if j := mustGet(t, s.Store, id); j.FailStreak != 1 || len(s.sends()) != 1 || rows != 1 {
 		t.Fatalf("%+v %q %d", j, s.sends(), rows)
 	}
-	writeScript(t, s, "w.sh", "echo v1\n")
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	failTicks(s, clk, 1)
 	j := mustGet(t, s.Store, id)
 	if runs(t, s, id) != 0 || len(s.sends()) != 1 || j.FailStreak != 1 || runRowCount(t, s.Store, id) != rows ||
@@ -1335,4 +1345,224 @@ func TestRunEndTypedStatus(t *testing.T) {
 			t.Fatal(got)
 		}
 	})
+}
+
+// alertCall is one call of Scheduler.OwnerAlert.
+type alertCall struct{ id, reason, text, path string }
+
+// ownerSched returns a scheduler whose owner check answers ok and err. It records each
+// question of the check and each owner alert.
+func ownerSched(t *testing.T, ok bool, err error) (*schedFixture, *clock, *[]string, *[]alertCall) {
+	t.Helper()
+	s, clk := scheduler(t)
+	s.Store.RunHistory = 10
+	asked, alerts := &[]string{}, &[]alertCall{}
+	var mu sync.Mutex
+	s.IsOwner = func(_ context.Context, userID string, group bool) (bool, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		*asked = append(*asked, fmt.Sprintf("%s group=%v", userID, group))
+		return ok, err
+	}
+	s.OwnerAlert = func(_ context.Context, j Job, reason, text, scriptPath string) {
+		mu.Lock()
+		defer mu.Unlock()
+		*alerts = append(*alerts, alertCall{j.ID, reason, text, scriptPath})
+	}
+	return s, clk, asked, alerts
+}
+
+func TestOwnerGonePausesBeforeTheRun(t *testing.T) {
+	s, clk, asked, alerts := ownerSched(t, false, nil)
+	var ended []RunStatus
+	s.RunEnd = func(_ string, st RunStatus) { ended = append(ended, st) }
+	id := mustCreate(t, s.Store, Job{Name: "a", Schedule: "30m", Prompt: "x", Enabled: true,
+		Origin: Origin{Source: "telegram", ChatID: "-100", UserID: "7"}})
+	clk.t = clk.t.Add(31 * time.Minute)
+	s.TickOnce(ctx)
+	want := "⏸ The job a (" + id + ") is paused: the user who made it is no longer an owner. Delete the job, or resume it to keep it."
+	j := mustGet(t, s.Store, id)
+	if OwnerGoneAlert(j) != want {
+		t.Fatalf("%q", OwnerGoneAlert(j))
+	}
+	if runs(t, s, id) != 0 || len(s.sends()) != 0 {
+		t.Fatal("the job must not run, and no normal delivery goes out:", runs(t, s, id), s.sends())
+	}
+	if j.Enabled || !j.NextRun.IsZero() || j.PauseReason != PauseOwner || j.LastError != PauseText(PauseOwner) ||
+		j.LastStatus != StatusError || j.LastOutput != want || j.FailStreak != 0 {
+		t.Fatalf("%+v", j)
+	}
+	if !reflect.DeepEqual(*asked, []string{"7 group=true"}) {
+		t.Fatal(*asked)
+	}
+	if len(*alerts) != 1 || (*alerts)[0] != (alertCall{id, PauseOwner, want, ""}) {
+		t.Fatalf("%+v", *alerts)
+	}
+	rows := storedRuns(t, s.Store, id)
+	if len(rows) != 1 || rows[0].status != "error" || rows[0].delivery != DeliveryNone || rows[0].output != want {
+		t.Fatalf("%+v", rows)
+	}
+	if len(ended) != 1 || ended[0] != StatusError {
+		t.Fatal(ended)
+	}
+	// The paused job does not run at the next tick.
+	clk.t = clk.t.Add(31 * time.Minute)
+	s.TickOnce(ctx)
+	if runs(t, s, id) != 0 || len(*alerts) != 1 {
+		t.Fatal(runs(t, s, id), *alerts)
+	}
+}
+
+func TestOwnerCheckCases(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		origin Origin
+		ok     bool
+		err    error
+		asked  []string
+		runs   int
+	}{
+		{"an owner", Origin{Source: "telegram", ChatID: "-100", UserID: "7"}, true, nil, []string{"7 group=true"}, 1},
+		{"a private chat with no stored user", Origin{Source: "telegram", ChatID: "5"}, false, nil, []string{"5 group=false"}, 0},
+		{"a stored user in a private chat", Origin{Source: "telegram", ChatID: "5", UserID: "7"}, false, nil, []string{"7 group=false"}, 0},
+		{"an old group job with no user", Origin{Source: "telegram", ChatID: "-100"}, false, nil, []string{}, 1},
+		{"a kept job", Origin{Source: "telegram", ChatID: "-100", UserID: "7", Kept: true}, false, nil, []string{}, 1},
+		{"another source", Origin{Source: "cli", UserID: "7"}, false, nil, []string{}, 1},
+		{"a failed check", Origin{Source: "telegram", ChatID: "5", UserID: "7"}, false, errors.New("database is locked"), []string{"7 group=false"}, 1},
+	} {
+		s, clk, asked, alerts := ownerSched(t, c.ok, c.err)
+		id := mustCreate(t, s.Store, Job{Name: "a", Schedule: "30m", Prompt: "x", Enabled: true, Deliver: "local", Origin: c.origin})
+		clk.t = clk.t.Add(31 * time.Minute)
+		s.TickOnce(ctx)
+		j := mustGet(t, s.Store, id)
+		if runs(t, s, id) != c.runs || j.Enabled != (c.runs == 1) || len(*alerts) != 1-c.runs {
+			t.Fatalf("%s: %d runs, %d alerts, %+v", c.name, runs(t, s, id), len(*alerts), j)
+		}
+		if c.runs == 1 && j.PauseReason != "" {
+			t.Fatalf("%s: %+v", c.name, j)
+		}
+		if !reflect.DeepEqual(*asked, c.asked) {
+			t.Fatalf("%s: asked %v, want %v", c.name, *asked, c.asked)
+		}
+	}
+}
+
+func TestFailedOwnerCheckLogsAndRuns(t *testing.T) {
+	s, clk, _, _ := ownerSched(t, false, errors.New("database is locked"))
+	var buf bytes.Buffer
+	s.Log = slog.New(slog.NewTextHandler(&buf, nil))
+	id := mustCreate(t, s.Store, Job{Name: "a", Schedule: "30m", Prompt: "x", Enabled: true,
+		Origin: Origin{Source: "telegram", ChatID: "5", UserID: "7"}})
+	clk.t = clk.t.Add(31 * time.Minute)
+	s.TickOnce(ctx)
+	if runs(t, s, id) != 1 || !strings.Contains(buf.String(), "level=WARN") || !strings.Contains(buf.String(), "database is locked") {
+		t.Fatal(runs(t, s, id), buf.String())
+	}
+}
+
+// A nil IsOwner means no check.
+func TestNoOwnerCheckRuns(t *testing.T) {
+	s, clk := scheduler(t)
+	id := mustCreate(t, s.Store, Job{Name: "a", Schedule: "30m", Prompt: "x", Enabled: true,
+		Origin: Origin{Source: "telegram", ChatID: "5", UserID: "7"}})
+	clk.t = clk.t.Add(31 * time.Minute)
+	s.TickOnce(ctx)
+	if runs(t, s, id) != 1 || !mustGet(t, s.Store, id).Enabled {
+		t.Fatal(runs(t, s, id))
+	}
+}
+
+// The pause is in the job row before the alert, so it holds with no alert and with a failed alert.
+func TestPauseHoldsWithNoAlert(t *testing.T) {
+	for _, alert := range []func(context.Context, Job, string, string, string){
+		nil,
+		func(context.Context, Job, string, string, string) { panic("the alert failed") },
+	} {
+		s, clk, _, _ := ownerSched(t, false, nil)
+		s.OwnerAlert = alert
+		id := mustCreate(t, s.Store, Job{Name: "a", Schedule: "30m", Prompt: "x", Enabled: true,
+			Origin: Origin{Source: "telegram", ChatID: "5", UserID: "7"}})
+		clk.t = clk.t.Add(31 * time.Minute)
+		s.TickOnce(ctx)
+		if j := mustGet(t, s.Store, id); j.Enabled || j.PauseReason != PauseOwner || runs(t, s, id) != 0 {
+			t.Fatalf("%+v", j)
+		}
+	}
+}
+
+func TestChangedScriptPausesWithAnAlert(t *testing.T) {
+	s, clk, asked, alerts := ownerSched(t, true, nil)
+	writeScript(t, s, "job.sh", "echo ran\n")
+	id := mustCreate(t, s.Store, Job{Name: "a", Schedule: "30m", NoAgent: true, Script: "job.sh", Deliver: "local",
+		Enabled: true, ScriptSHA256: strings.Repeat("0", 64)})
+	clk.t = clk.t.Add(31 * time.Minute)
+	s.TickOnce(ctx)
+	j := mustGet(t, s.Store, id)
+	want := ScriptChangedAlert(j, true)
+	if j.Enabled || j.PauseReason != PauseScript || j.LastError != PauseText(PauseScript) || j.LastOutput != want ||
+		j.ScriptSHA256 != strings.Repeat("0", 64) || len(s.sends()) != 0 {
+		t.Fatalf("%+v %v", j, s.sends())
+	}
+	if len(*alerts) != 1 || (*alerts)[0] != (alertCall{id, PauseScript, want, filepath.Join(s.Runner.ScriptsDir, "job.sh")}) {
+		t.Fatalf("%+v", *alerts)
+	}
+	rows := storedRuns(t, s.Store, id)
+	if len(rows) != 1 || rows[0].status != "error" || rows[0].delivery != DeliveryNone || rows[0].output != want {
+		t.Fatalf("%+v", rows)
+	}
+	if len(*asked) != 0 {
+		t.Fatal("a job with no Telegram origin has no owner check:", *asked)
+	}
+}
+
+// A job with a removed user and a changed script pauses for the owner first.
+func TestOwnerCheckRunsBeforeTheScriptCheck(t *testing.T) {
+	s, clk, _, alerts := ownerSched(t, false, nil)
+	writeScript(t, s, "job.sh", "echo ran\n")
+	id := mustCreate(t, s.Store, Job{Name: "a", Schedule: "30m", NoAgent: true, Script: "job.sh", Deliver: "local",
+		Enabled: true, ScriptSHA256: strings.Repeat("0", 64), Origin: Origin{Source: "telegram", ChatID: "5", UserID: "7"}})
+	clk.t = clk.t.Add(31 * time.Minute)
+	s.TickOnce(ctx)
+	if j := mustGet(t, s.Store, id); j.PauseReason != PauseOwner {
+		t.Fatalf("%+v", j)
+	}
+	// The owner keeps the job. Then the script check pauses it.
+	if _, err := s.Store.Resume(ctx, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	clk.t = clk.t.Add(31 * time.Minute)
+	s.TickOnce(ctx)
+	if j := mustGet(t, s.Store, id); j.PauseReason != PauseScript || !j.Origin.Kept || j.Enabled {
+		t.Fatalf("%+v", j)
+	}
+	if len(*alerts) != 2 || (*alerts)[0].reason != PauseOwner || (*alerts)[1].reason != PauseScript {
+		t.Fatalf("%+v", *alerts)
+	}
+}
+
+// A manual run uses the same checks.
+func TestRunNowUsesTheOwnerCheck(t *testing.T) {
+	s, _, _, alerts := ownerSched(t, false, nil)
+	id := mustCreate(t, s.Store, Job{Name: "a", Schedule: "0 1 * * *", Prompt: "x", Enabled: true,
+		Origin: Origin{Source: "telegram", ChatID: "5", UserID: "7"}})
+	if err := s.RunNow(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	s.wg.Wait()
+	if j := mustGet(t, s.Store, id); j.Enabled || j.PauseReason != PauseOwner || runs(t, s, id) != 0 || len(*alerts) != 1 {
+		t.Fatalf("%+v %v", j, *alerts)
+	}
+}
+
+// The first run of a script job from before the hash stores the hash through the run record.
+func TestFirstRunStoresTheScriptHash(t *testing.T) {
+	s, clk := scheduler(t)
+	writeScript(t, s, "job.sh", "echo ran\n")
+	id := mustCreate(t, s.Store, Job{Name: "a", Schedule: "30m", NoAgent: true, Script: "job.sh", Deliver: "local", Enabled: true})
+	clk.t = clk.t.Add(31 * time.Minute)
+	s.TickOnce(ctx)
+	sum := sha256.Sum256([]byte("echo ran\n"))
+	if j := mustGet(t, s.Store, id); j.ScriptSHA256 != hex.EncodeToString(sum[:]) || !j.Enabled || j.LastStatus != StatusOK {
+		t.Fatalf("%+v", j)
+	}
 }

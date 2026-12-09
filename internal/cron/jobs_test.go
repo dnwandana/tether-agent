@@ -2,9 +2,12 @@ package cron
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -1702,5 +1705,420 @@ func TestRunStatusRoundTrip(t *testing.T) {
 		if err != nil || got.LastStatus != st {
 			t.Fatalf("%q: got %q %v", st, got.LastStatus, err)
 		}
+	}
+}
+
+// The binding fields go through the insert, the scan, and the full-row write. The two origin
+// fields are columns, not fields of the origin JSON.
+func TestBindingFieldsRoundTrip(t *testing.T) {
+	s := store(t, fixedNow(2026, 12, 9, 9, 0))
+	hash1, hash2 := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
+	j, err := s.Create(ctx, Job{Name: "n", Schedule: "every 1h", Script: "job.sh", NoAgent: true, Enabled: true,
+		ScriptSHA256: hash1, Origin: Origin{Source: "telegram", ChatID: "-100", UserID: "7", Kept: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.ScriptSHA256 != hash1 || j.Origin.UserID != "7" || !j.Origin.Kept || j.Origin.ChatID != "-100" {
+		t.Fatalf("%+v", j)
+	}
+	var origin, user string
+	var kept int
+	if err := s.DB.QueryRowContext(ctx, `SELECT origin, origin_user_id, origin_kept FROM cron_jobs WHERE id=?`, j.ID).
+		Scan(&origin, &user, &kept); err != nil || origin != `{"source":"telegram","chat_id":"-100"}` || user != "7" || kept != 1 {
+		t.Fatalf("%q %q %d %v", origin, user, kept, err)
+	}
+	// An update with a hash writes it. An update with no hash keeps it.
+	got, err := s.Update(ctx, j.ID, JobPatch{ScriptSHA256: &hash2})
+	if err != nil || got.ScriptSHA256 != hash2 || got.Origin.UserID != "7" || !got.Origin.Kept {
+		t.Fatalf("%+v %v", got, err)
+	}
+	name := "renamed"
+	if got, err = s.Update(ctx, j.ID, JobPatch{Name: &name}); err != nil || got.ScriptSHA256 != hash2 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	l, err := s.List(ctx)
+	if err != nil || len(l) != 1 || l[0].ScriptSHA256 != hash2 || l[0].Origin.UserID != "7" || !l[0].Origin.Kept {
+		t.Fatalf("%+v %v", l, err)
+	}
+	// A job with no binding data reads the three fields as no data.
+	plain, err := s.Create(ctx, Job{Name: "p", Schedule: "every 1h", Prompt: "x", Enabled: true})
+	if err != nil || plain.ScriptSHA256 != "" || plain.Origin.UserID != "" || plain.Origin.Kept {
+		t.Fatalf("%+v %v", plain, err)
+	}
+}
+
+func TestPauseText(t *testing.T) {
+	for reason, want := range map[string]string{
+		PauseScript:   "Paused: its script changed after you approved it.",
+		PauseOwner:    "Paused: the user who made it is no longer an owner.",
+		PauseFailures: "",
+		PauseSchedule: "",
+		"":            "",
+		"later":       "",
+	} {
+		if got := PauseText(reason); got != want {
+			t.Errorf("%q: got %q, want %q", reason, got, want)
+		}
+	}
+	if PauseScript != "script" || PauseOwner != "owner" {
+		t.Fatal(PauseScript, PauseOwner)
+	}
+}
+
+// pausedJob returns a script job that is paused with the reason, with the hash old.
+func pausedJob(t *testing.T, s *Store, reason, old string) Job {
+	t.Helper()
+	j, err := s.Create(ctx, Job{Name: "n", Schedule: "every 1h", Script: "job.sh", NoAgent: true, Enabled: true,
+		ScriptSHA256: old, Origin: Origin{Source: "telegram", ChatID: "5", UserID: "7"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setCols(t, s, j.ID, `enabled=0, next_run=NULL, fail_streak=3, pause_reason=?, last_error=?`, reason, PauseText(reason))
+	return j
+}
+
+// Only a resume clears the reasons script and owner.
+func TestScriptAndOwnerReasonsStay(t *testing.T) {
+	s := store(t, fixedNow(2026, 12, 9, 9, 0))
+	for _, reason := range []string{PauseScript, PauseOwner} {
+		j := pausedJob(t, s, reason, "")
+		name, off := "renamed", false
+		got, err := s.Update(ctx, j.ID, JobPatch{Name: &name, NoAgent: &off, Prompt: &name})
+		if err != nil || got.PauseReason != reason || got.LastError != PauseText(reason) || got.FailStreak != 0 {
+			t.Fatalf("%s: a task edit keeps the reason: %+v %v", reason, got, err)
+		}
+		if got, err = s.Update(ctx, j.ID, JobPatch{Enabled: &off}); err != nil || got.PauseReason != reason {
+			t.Fatalf("%s: a pause through Update keeps the reason: %+v %v", reason, got, err)
+		}
+		if err := s.SetEnabled(ctx, j.ID, false); err != nil {
+			t.Fatal(err)
+		}
+		if got := mustGet(t, s, j.ID); got.PauseReason != reason || got.LastError != PauseText(reason) || got.Enabled {
+			t.Fatalf("%s: a pause keeps the reason: %+v", reason, got)
+		}
+		// Only Resume enables such a job, and a refused enable does not change the row.
+		on := true
+		if _, err := s.Update(ctx, j.ID, JobPatch{Enabled: &on}); err == nil {
+			t.Fatalf("%s: Update with Enabled true must fail", reason)
+		}
+		if err := s.SetEnabled(ctx, j.ID, true); err == nil {
+			t.Fatalf("%s: SetEnabled(true) must fail", reason)
+		}
+		if got := mustGet(t, s, j.ID); got.Enabled || got.PauseReason != reason || got.LastError != PauseText(reason) {
+			t.Fatalf("%s: a refused enable changed the row: %+v", reason, got)
+		}
+	}
+}
+
+func TestResume(t *testing.T) {
+	s := store(t, fixedNow(2026, 12, 9, 9, 0))
+	s.ScriptsDir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(s.ScriptsDir, "job.sh"), []byte("echo new\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("echo new\n"))
+	fileHash := hex.EncodeToString(sum[:])
+	old, given := strings.Repeat("0", 64), strings.Repeat("ab", 32)
+
+	// The reason script with a hash of the caller: the store writes that hash.
+	j := pausedJob(t, s, PauseScript, old)
+	got, err := s.Resume(ctx, j.ID, given)
+	if err != nil || !got.Enabled || got.PauseReason != "" || got.LastError != "" || got.FailStreak != 0 ||
+		got.NextRun.IsZero() || got.ScriptSHA256 != given || got.Origin.Kept {
+		t.Fatalf("%+v %v", got, err)
+	}
+	// The reason script with no hash: the store computes the hash of the present file.
+	j = pausedJob(t, s, PauseScript, old)
+	if got, err = s.Resume(ctx, j.ID, ""); err != nil || !got.Enabled || got.PauseReason != "" || got.ScriptSHA256 != fileHash {
+		t.Fatalf("%+v %v", got, err)
+	}
+	// The reason owner: the store sets the keep mark and keeps the hash.
+	j = pausedJob(t, s, PauseOwner, old)
+	if got, err = s.Resume(ctx, j.ID, given); err != nil || !got.Enabled || got.PauseReason != "" || !got.Origin.Kept ||
+		got.ScriptSHA256 != old || got.Origin.UserID != "7" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	// Each other reason: the same result as SetEnabled(true).
+	j = pausedJob(t, s, PauseFailures, old)
+	if got, err = s.Resume(ctx, j.ID, given); err != nil || !got.Enabled || got.PauseReason != "" || got.FailStreak != 0 ||
+		got.Origin.Kept || got.ScriptSHA256 != old {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+func TestResumeErrorsKeepThePause(t *testing.T) {
+	c := fixedNow(2026, 12, 9, 9, 0)
+	s := store(t, c)
+	s.ScriptsDir = t.TempDir() // no script file
+	old := strings.Repeat("0", 64)
+	j := pausedJob(t, s, PauseScript, old)
+	if _, err := s.Resume(ctx, j.ID, ""); err == nil {
+		t.Fatal("a script that cannot be read must stop the resume")
+	}
+	if got := mustGet(t, s, j.ID); got.Enabled || got.PauseReason != PauseScript || got.ScriptSHA256 != old {
+		t.Fatalf("%+v", got)
+	}
+	if _, err := s.Resume(ctx, "nope", ""); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	// A one-shot job whose time is in the past cannot resume, and it gets no keep mark.
+	once, err := s.Create(ctx, Job{Name: "o", Schedule: "2026-12-09T10:00:00", Prompt: "x", Enabled: true,
+		Origin: Origin{Source: "telegram", ChatID: "5", UserID: "7"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setCols(t, s, once.ID, `enabled=0, next_run=NULL, pause_reason=?`, PauseOwner)
+	c.t = c.t.Add(2 * time.Hour)
+	if _, err := s.Resume(ctx, once.ID, ""); err == nil || !strings.Contains(err.Error(), "Update the schedule first") {
+		t.Fatal(err)
+	}
+	if got := mustGet(t, s, once.ID); got.Enabled || got.PauseReason != PauseOwner || got.Origin.Kept {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// ResumeIfReason acts only on the pause reason that the caller saw, and it never computes a hash.
+func TestResumeIfReasonNeedsTheSeenReason(t *testing.T) {
+	s := store(t, fixedNow(2026, 12, 9, 9, 0))
+	s.ScriptsDir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(s.ScriptsDir, "job.sh"), []byte("echo new\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old, given := strings.Repeat("0", 64), strings.Repeat("ab", 32)
+	for _, c := range []struct{ name, stored, seen, hash string }{
+		// The caller saw no reason, and the scheduler then paused the job for its script.
+		{"script after no reason", PauseScript, "", ""},
+		{"script after failures", PauseScript, PauseFailures, ""},
+		// The caller showed the script card, and the reason then became owner.
+		{"owner after script", PauseOwner, PauseScript, given},
+		{"failures after script", PauseFailures, PauseScript, given},
+		// The reason script needs the hash of the caller. The store computes none.
+		{"script with no hash", PauseScript, PauseScript, ""},
+	} {
+		j := pausedJob(t, s, c.stored, old)
+		_, err := s.ResumeIfReason(ctx, j.ID, c.seen, c.hash)
+		if err == nil {
+			t.Fatalf("%s: the resume must fail", c.name)
+		}
+		if c.seen != PauseScript || c.hash != "" {
+			if want := "cron: job " + j.ID + " changed while it resumed. Try again"; err.Error() != want {
+				t.Errorf("%s: %q", c.name, err)
+			}
+		}
+		if got := mustGet(t, s, j.ID); got.Enabled || got.PauseReason != c.stored || got.ScriptSHA256 != old ||
+			got.Origin.Kept || got.LastError != PauseText(c.stored) {
+			t.Fatalf("%s: a refused resume changed the row: %+v", c.name, got)
+		}
+	}
+	// The reason that the caller saw: the same result as Resume.
+	j := pausedJob(t, s, PauseScript, old)
+	got, err := s.ResumeIfReason(ctx, j.ID, PauseScript, given)
+	if err != nil || !got.Enabled || got.PauseReason != "" || got.ScriptSHA256 != given || got.Origin.Kept {
+		t.Fatalf("%+v %v", got, err)
+	}
+	for _, reason := range []string{PauseFailures, ""} {
+		j = pausedJob(t, s, reason, old)
+		if got, err = s.ResumeIfReason(ctx, j.ID, reason, ""); err != nil || !got.Enabled || got.PauseReason != "" ||
+			got.ScriptSHA256 != old || got.Origin.Kept {
+			t.Fatalf("%q: %+v %v", reason, got, err)
+		}
+	}
+	if _, err := s.ResumeIfReason(ctx, "nope", "", ""); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+}
+
+// An update that removes the script of a job that paused for its script clears that reason.
+// The job stays disabled, and a normal resume then starts it.
+func TestUpdateWithNoScriptClearsTheScriptPause(t *testing.T) {
+	s := store(t, fixedNow(2026, 12, 9, 9, 0))
+	s.ScriptsDir = t.TempDir() // job.sh does not exist
+	empty, off, prompt := "", false, "p"
+	patch := JobPatch{Script: &empty, NoAgent: &off, Prompt: &prompt}
+	j := pausedJob(t, s, PauseScript, strings.Repeat("0", 64))
+	got, err := s.Update(ctx, j.ID, patch)
+	if err != nil || got.Enabled || got.PauseReason != "" || got.LastError != "" || got.Script != "" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if got, err = s.Resume(ctx, j.ID, ""); err != nil || !got.Enabled {
+		t.Fatalf("%+v %v", got, err)
+	}
+	// The reason owner stays: only the owner keeps such a job.
+	j = pausedJob(t, s, PauseOwner, "")
+	if got, err = s.Update(ctx, j.ID, patch); err != nil || got.Enabled || got.PauseReason != PauseOwner ||
+		got.LastError != PauseText(PauseOwner) {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+// A row that paused for its script and has no script resumes with no hash.
+func TestResumeScriptPauseWithNoScript(t *testing.T) {
+	s := store(t, fixedNow(2026, 12, 9, 9, 0))
+	s.ScriptsDir = t.TempDir()
+	j, err := s.Create(ctx, Job{Name: "n", Schedule: "every 1h", Prompt: "p", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setCols(t, s, j.ID, `enabled=0, next_run=NULL, pause_reason=?, last_error=?`, PauseScript, PauseText(PauseScript))
+	got, err := s.Resume(ctx, j.ID, "")
+	if err != nil || !got.Enabled || got.PauseReason != "" || got.ScriptSHA256 != "" {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+// CheckCreate and CheckUpdate give the error of Create and Update, and they write nothing.
+func TestCheckCreateAndUpdate(t *testing.T) {
+	s := store(t, fixedNow(2026, 12, 9, 9, 0))
+	for _, sched := range []string{"not a schedule", "2026-12-09T08:00:00"} {
+		bad := Job{Name: "n", Schedule: sched, Prompt: "p", Enabled: true}
+		want, cerr := s.Create(ctx, bad)
+		if err := s.CheckCreate(ctx, bad); err == nil || cerr == nil || err.Error() != cerr.Error() {
+			t.Fatalf("%q: %v, Create gives %v (%+v)", sched, err, cerr, want)
+		}
+	}
+	good := Job{Name: "n", Schedule: "every 1h", Prompt: "p", Enabled: true}
+	if err := s.CheckCreate(ctx, good); err != nil {
+		t.Fatal(err)
+	}
+	if jobs, err := s.List(ctx); err != nil || len(jobs) != 0 {
+		t.Fatalf("CheckCreate must write nothing: %d %v", len(jobs), err)
+	}
+	j, err := s.Create(ctx, good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sched := range []string{"not a schedule", "2026-12-09T08:00:00"} {
+		_, uerr := s.Update(ctx, j.ID, JobPatch{Schedule: &sched})
+		if err := s.CheckUpdate(ctx, j.ID, JobPatch{Schedule: &sched}); err == nil || uerr == nil || err.Error() != uerr.Error() {
+			t.Fatalf("%q: %v, Update gives %v", sched, err, uerr)
+		}
+	}
+	next := "every 2h"
+	if err := s.CheckUpdate(ctx, j.ID, JobPatch{Schedule: &next}); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustGet(t, s, j.ID); got.Schedule != j.Schedule {
+		t.Fatalf("CheckUpdate must write nothing: %+v", got)
+	}
+	// An enable of a job that only Resume starts is refused, as in Update.
+	setCols(t, s, j.ID, `enabled=0, pause_reason=?`, PauseScript)
+	on := true
+	if err := s.CheckUpdate(ctx, j.ID, JobPatch{Enabled: &on}); err == nil {
+		t.Fatal("CheckUpdate must refuse the enable")
+	}
+	if err := s.CheckUpdate(ctx, "nope", JobPatch{Schedule: &next}); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+}
+
+// CheckResume gives the error of a resume that cannot work, and it writes nothing.
+func TestCheckResume(t *testing.T) {
+	c := fixedNow(2026, 12, 9, 9, 0)
+	s := store(t, c)
+	once, err := s.Create(ctx, Job{Name: "o", Schedule: "2026-12-09T10:00:00", Prompt: "x", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setCols(t, s, once.ID, `enabled=0, next_run=NULL, pause_reason=?`, PauseScript)
+	if err := s.CheckResume(ctx, once.ID); err != nil {
+		t.Fatal(err)
+	}
+	c.t = c.t.Add(2 * time.Hour)
+	if err := s.CheckResume(ctx, once.ID); err == nil || !strings.Contains(err.Error(), "Update the schedule first") {
+		t.Fatal(err)
+	}
+	if got := mustGet(t, s, once.ID); got.Enabled || got.PauseReason != PauseScript {
+		t.Fatalf("%+v", got)
+	}
+	if err := s.CheckResume(ctx, "nope"); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+}
+
+func TestNewStoreCopiesScriptsDir(t *testing.T) {
+	s, err := NewStore(StoreDeps{DB: dbtest.Open(t), IsPrivate: NeverPrivate, ScriptsDir: "/data/scripts"})
+	if err != nil || s.ScriptsDir != "/data/scripts" {
+		t.Fatal(s, err)
+	}
+}
+
+// A run record with a pause reason pauses the job and writes the run row in one transaction.
+func TestMarkRunPausesWithReason(t *testing.T) {
+	c := fixedNow(2026, 12, 9, 9, 0)
+	s := histStore(t, c, 50)
+	for _, reason := range []string{PauseScript, PauseOwner} {
+		j, err := s.Create(ctx, Job{Name: "a", Schedule: "every 1h", Prompt: "x", RepeatLeft: 3, Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		setCols(t, s, j.ID, `fail_streak=2`)
+		r := runRec(StatusError, "the alert text", c.t)
+		r.Delivery, r.PauseReason = DeliveryNone, reason
+		if err := s.MarkRun(ctx, j.ID, r); err != nil {
+			t.Fatal(err)
+		}
+		got := mustGet(t, s, j.ID)
+		if got.Enabled || !got.NextRun.IsZero() || got.PauseReason != reason || got.LastError != PauseText(reason) ||
+			got.FailStreak != 2 || got.RepeatLeft != 3 || got.LastStatus != StatusError || got.LastOutput != "the alert text" ||
+			!got.LastRun.Equal(c.t) {
+			t.Fatalf("%s: %+v", reason, got)
+		}
+		rows := storedRuns(t, s, j.ID)
+		if len(rows) != 1 || rows[0].status != "error" || rows[0].delivery != DeliveryNone || rows[0].output != "the alert text" {
+			t.Fatalf("%s: %+v", reason, rows)
+		}
+	}
+}
+
+// The first run of a job from before the hash stores its hash, in the form of the watch baseline.
+func TestMarkRunStoresFirstScriptHash(t *testing.T) {
+	c := fixedNow(2026, 12, 9, 9, 0)
+	s := histStore(t, c, 50)
+	hash1, hash2 := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
+	j, err := s.Create(ctx, Job{Name: "a", Schedule: "every 1h", Script: "a.sh", NoAgent: true, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runRec(StatusOK, "out", c.t)
+	r.RunScript, r.ScriptHash = "a.sh", hash1
+	if err := s.MarkRun(ctx, j.ID, r); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustGet(t, s, j.ID); got.ScriptSHA256 != hash1 {
+		t.Fatalf("the first run stores the hash: %+v", got)
+	}
+	// A row with a hash keeps it.
+	r.ScriptHash = hash2
+	if err := s.MarkRun(ctx, j.ID, r); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustGet(t, s, j.ID); got.ScriptSHA256 != hash1 {
+		t.Fatalf("a stored hash does not change at a run: %+v", got)
+	}
+	// A run that ends after an update of the script does not store its hash.
+	b, err := s.Create(ctx, Job{Name: "b", Schedule: "every 1h", Script: "new.sh", NoAgent: true, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = runRec(StatusOK, "out", c.t)
+	r.RunScript, r.ScriptHash = "old.sh", hash1
+	if err := s.MarkRun(ctx, b.ID, r); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustGet(t, s, b.ID); got.ScriptSHA256 != "" {
+		t.Fatalf("the hash of an old script must not be stored: %+v", got)
+	}
+	// A skipped run of a watch job stores the hash too.
+	w, err := s.Create(ctx, Job{Name: "w", Schedule: "every 1h", Prompt: "p", Script: "w.sh", Watch: true, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = runRec(StatusOK, "", c.t)
+	r.Skipped, r.Delivery, r.RunScript, r.ScriptHash = true, DeliveryNone, "w.sh", hash2
+	if err := s.MarkRun(ctx, w.ID, r); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustGet(t, s, w.ID); got.ScriptSHA256 != hash2 {
+		t.Fatalf("a skipped run stores the hash: %+v", got)
 	}
 }

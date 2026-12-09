@@ -43,6 +43,12 @@ type RunRecord struct {
 	CostUSD, CostMedian *float64
 	// CostFlag is true when the run cost more than 3 times the median of the job.
 	CostFlag bool
+	// PauseReason, when set (PauseScript or PauseOwner), makes MarkRun disable the job with this
+	// reason and write PauseText(PauseReason) into last_error. FailStreak and RepeatLeft stay.
+	PauseReason string
+	// ScriptHash is the hash of the script that the run used. MarkRun stores it only when the
+	// row has no hash and the job script is still RunScript.
+	ScriptHash string
 }
 
 // ErrRunNotFound is the error for a run id that is not in cron_runs for the job.
@@ -131,6 +137,10 @@ func (s *Store) Run(ctx context.Context, jobID string, id int64) (Run, error) {
 // writes no cron_runs row. An error with AlertSent writes last_error and last_error_key. An error
 // with no alert keeps them, and an ok run that is not skipped clears them. With rec.Pause, MarkRun
 // sets PauseReason to PauseFailures.
+//
+// With rec.PauseReason, MarkRun disables the job with that reason and changes no FailStreak and
+// no RepeatLeft. With rec.ScriptHash, it stores the hash when the row has none and the job
+// script is rec.RunScript.
 func (s *Store) MarkRun(ctx context.Context, id string, rec RunRecord) error {
 	return s.markRun(ctx, id, rec, false)
 }
@@ -158,7 +168,19 @@ func (s *Store) markRun(ctx context.Context, id string, rec RunRecord, stopped b
 		if newBaseline(j, rec) {
 			j.WatchHash, j.WatchOutput = rec.WatchHash, rec.WatchOutput
 		}
+		if rec.ScriptHash != "" && j.ScriptSHA256 == "" && j.Script == rec.RunScript {
+			j.ScriptSHA256 = rec.ScriptHash
+		}
 		j.LastRun = rec.RanAt
+		if rec.PauseReason != "" {
+			// A pause for the script or the owner changes no fail streak and no repeat count.
+			if !rec.Skipped {
+				j.LastStatus, j.LastOutput = rec.LastStatus, rec.Output
+			}
+			j.Enabled, j.NextRun = false, time.Time{}
+			j.PauseReason, j.LastError = rec.PauseReason, PauseText(rec.PauseReason)
+			return s.record(ctx, tx, j, rec)
+		}
 		if !rec.Skipped { // a skipped run keeps the output, the failure state, and (after a run) the status
 			j.LastStatus, j.LastOutput = rec.LastStatus, rec.Output
 			switch rec.Status { // the count uses only the run status

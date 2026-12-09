@@ -52,9 +52,11 @@ type Line struct {
 	Kind Kind
 	// Name is the job name, the job of a held send, or the goal text. It is not escaped.
 	Name string
-	// Count is the fail streak of a failing job or of a job that failures paused.
+	// Count is the fail streak of a failing job or of a job that failures paused. It is 0 for a
+	// job that paused for its script or for its user.
 	Count int
 	// Detail is the last error of a failing job, or the reason of a paused goal, cut at 80 runes.
+	// It is also the pause text of a job that paused for its script or for its user.
 	Detail string
 	// Age is the age of a held send, a paused goal, or a costly run. It is 0 for a job line.
 	Age time.Duration
@@ -100,6 +102,11 @@ func Build(ctx context.Context, d Deps, historyOff bool, now time.Time) (Status,
 	for _, j := range sorted {
 		if j.PauseReason == cron.PauseFailures {
 			st.Lines = append(st.Lines, Line{Kind: KindPausedJob, Name: j.Name, Count: j.FailStreak, JobID: j.ID})
+		}
+	}
+	for _, j := range sorted {
+		if t := cron.PauseText(j.PauseReason); t != "" {
+			st.Lines = append(st.Lines, Line{Kind: KindPausedJob, Name: j.Name, Detail: t, JobID: j.ID})
 		}
 	}
 	for _, j := range sorted {

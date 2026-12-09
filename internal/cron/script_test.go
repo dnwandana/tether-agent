@@ -325,3 +325,14 @@ func TestScriptHashIgnoresCutMarker(t *testing.T) {
 		t.Fatalf("%q %q %q", r1.RawSHA256, r2.RawSHA256, r1.LastLine)
 	}
 }
+
+func TestHashScript(t *testing.T) {
+	p := script(t, "h.sh", "echo hi") // the helper adds a line break
+	sum := sha256.Sum256([]byte("echo hi\n"))
+	if got, err := HashScript(p); err != nil || got != hex.EncodeToString(sum[:]) {
+		t.Fatal(got, err)
+	}
+	if _, err := HashScript(filepath.Join(t.TempDir(), "missing.sh")); err == nil {
+		t.Fatal("a file that does not exist must give an error")
+	}
+}

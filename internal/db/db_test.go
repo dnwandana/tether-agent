@@ -989,3 +989,41 @@ func TestMigrationCodeCallsFrom018(t *testing.T) {
 		t.Fatal("want one pre-019 copy:", files, err)
 	}
 }
+
+// A database at schema version 19 gains the three binding columns of migration 020. An old
+// job reads each one as no data, and the open copies the file first.
+func TestMigrationCronBindingFrom019(t *testing.T) {
+	ctx := context.Background()
+	p := oldDB(t, 19)
+	sdb, err := sql.Open("sqlite", p+dsnParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sdb.ExecContext(ctx, `INSERT INTO cron_jobs (id, schedule) VALUES ('j1', 'every 1h')`); err != nil {
+		t.Fatal(err)
+	}
+	sdb.Close()
+	d, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	var hash, user string
+	var kept int
+	if err := d.QueryRowContext(ctx, `SELECT script_sha256, origin_user_id, origin_kept FROM cron_jobs WHERE id = 'j1'`).
+		Scan(&hash, &user, &kept); err != nil || hash != "" || user != "" || kept != 0 {
+		t.Fatalf("an old job must read the columns as no data: %q %q %d %v", hash, user, kept, err)
+	}
+	var notNull int
+	if err := d.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('cron_jobs')
+		WHERE name IN ('script_sha256', 'origin_user_id', 'origin_kept') AND "notnull" = 1`).Scan(&notNull); err != nil || notNull != 3 {
+		t.Fatal("the three columns must be NOT NULL:", notNull, err)
+	}
+	if v, err := d.SchemaVersion(ctx); err != nil || v != LatestVersion() || LatestVersion() < 20 {
+		t.Fatal(v, LatestVersion(), err)
+	}
+	files, err := ListSnapshots(SnapshotsDir(filepath.Dir(p)))
+	if err != nil || len(files) != 1 || !strings.HasPrefix(files[0].Name, "pre-020-") {
+		t.Fatal("want one pre-020 copy:", files, err)
+	}
+}

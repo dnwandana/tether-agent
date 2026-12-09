@@ -105,6 +105,13 @@ type RunOutcome struct {
 	CostLine string
 	// NoSound is true in the cron.quiet_hours window. The send makes no sound.
 	NoSound bool
+	// PauseReason is the reason that this run pauses the job. The store writes it with the run row.
+	PauseReason string
+	// ScriptHash is the hash of the script file of a job that has no stored hash.
+	ScriptHash string
+	// ScriptPath is the resolved path of a changed script. It is set only when the file is a
+	// regular file of at most 1 MB.
+	ScriptPath string
 }
 
 // Deliverer sends the outcome of a job run. internal/app sets the function fields, so cron

@@ -22,7 +22,21 @@ var ErrNotFound = errors.New("cron: job not found. Use list to see the job ids")
 const (
 	PauseFailures = "failures" // the fail streak reached cron.fail_streak_limit
 	PauseSchedule = "schedule" // the stored schedule is not valid
+	PauseScript   = "script"   // the script file changed after the owner approved it
+	PauseOwner    = "owner"    // the user who made the job is no longer an owner
 )
+
+// PauseText returns the text for a pause reason that needs an owner action. It returns "" for
+// each other value, so each reader can show its general text.
+func PauseText(reason string) string {
+	switch reason {
+	case PauseScript:
+		return "Paused: its script changed after you approved it."
+	case PauseOwner:
+		return "Paused: the user who made it is no longer an owner."
+	}
+	return ""
+}
 
 // ErrDraftDeliver is the error for a draft-only job whose delivery target is not private.
 //
@@ -52,6 +66,11 @@ type Origin struct {
 	ChatID     string `json:"chat_id,omitempty"`
 	ThreadID   string `json:"thread_id,omitempty"`
 	SessionKey string `json:"session_key,omitempty"`
+	// UserID is the Telegram user who made the job. Kept is true when the owner kept the job of a
+	// user who is no longer an owner. Both are columns. The tag json:"-" keeps them out of the
+	// JSON, because an older binary writes the JSON again from its own struct and drops a new field.
+	UserID string `json:"-"`
+	Kept   bool   `json:"-"`
 }
 
 // Job is one row of cron_jobs.
@@ -79,8 +98,11 @@ type Job struct {
 	// LastError is the redacted text of the last failure alert that went out. LastErrorKey is
 	// its key. A failure with the same key sends no new alert.
 	LastError, LastErrorKey string
-	// PauseReason is "", PauseFailures, or PauseSchedule.
+	// PauseReason is "", PauseFailures, PauseSchedule, PauseScript, or PauseOwner.
 	PauseReason string
+	// ScriptSHA256 is the lower-case hex SHA-256 of the script file that the owner approved.
+	// "" means no hash.
+	ScriptSHA256 string
 	// Watch is true for a job that wakes the model only when the script output changes.
 	Watch bool
 	// WatchHash and WatchOutput are the baseline of a watch job. "" means no baseline (NULL).
@@ -109,6 +131,8 @@ type JobPatch struct {
 	DraftOnly         *bool
 	Watch, Continuity *bool
 	Effort            *string
+	// ScriptSHA256 replaces the stored script hash. A nil value keeps it.
+	ScriptSHA256 *string
 }
 
 // Store reads and writes cron_jobs. It does no I/O except the database and the workdir
@@ -132,6 +156,8 @@ type Store struct {
 	// IsPrivate reports whether a target stays with the owner. Required. NewStore refuses a
 	// nil value.
 	IsPrivate func(ctx context.Context, t Target) bool
+	// ScriptsDir is the folder of the job scripts. Resume reads it to compute a script hash.
+	ScriptsDir string
 }
 
 // StoreDeps holds the fields of a Store. The fields have the meaning that they have in Store.
@@ -145,6 +171,7 @@ type StoreDeps struct {
 	FailStreakLimit int
 	Redact          func(string) string
 	IsPrivate       func(ctx context.Context, t Target) bool
+	ScriptsDir      string
 }
 
 // NewStore builds a Store from d. It returns ErrIsPrivateRequired when d.IsPrivate is nil.
@@ -153,7 +180,7 @@ func NewStore(d StoreDeps) (*Store, error) {
 		return nil, ErrIsPrivateRequired
 	}
 	return &Store{DB: d.DB, Loc: d.Loc, Now: d.Now, ValidToolset: d.ValidToolset, RunHistory: d.RunHistory,
-		FailStreakLimit: d.FailStreakLimit, Redact: d.Redact, IsPrivate: d.IsPrivate}, nil
+		FailStreakLimit: d.FailStreakLimit, Redact: d.Redact, IsPrivate: d.IsPrivate, ScriptsDir: d.ScriptsDir}, nil
 }
 
 // jobColumnList holds the columns of cron_jobs in the order of rowArgs and scan. The SELECT, the
@@ -161,7 +188,7 @@ func NewStore(d StoreDeps) (*Store, error) {
 var jobColumnList = []string{"id", "name", "schedule", "prompt", "script", "no_agent", "deliver", "skills",
 	"model", "toolsets", "workdir", "repeat_left", "enabled", "origin", "created_by_session", "last_run",
 	"next_run", "last_status", "last_output", "fail_streak", "draft_only", "last_error", "last_error_key",
-	"pause_reason", "watch", "watch_hash", "watch_output", "continuity", "effort"}
+	"pause_reason", "watch", "watch_hash", "watch_output", "continuity", "effort", "script_sha256", "origin_user_id", "origin_kept"}
 
 var (
 	jobColumns   = strings.Join(jobColumnList, ", ")
@@ -200,15 +227,10 @@ func (s *Store) loc() *time.Location {
 // other jobs.
 func (s *Store) Create(ctx context.Context, j Job) (Job, error) {
 	now := s.now()
-	j = normalize(j)
-	if err := s.validate(ctx, j); err != nil {
-		return Job{}, err
-	}
-	sched, err := Parse(j.Schedule, now, s.loc())
+	j, sched, err := s.checkCreate(ctx, j, now)
 	if err != nil {
 		return Job{}, err
 	}
-	j.Schedule = sched.String()
 	if j.RepeatLeft <= 0 {
 		j.RepeatLeft = defaultRepeat(sched)
 	}
@@ -233,6 +255,28 @@ func (s *Store) Create(ctx context.Context, j Job) (Job, error) {
 		}
 	}
 	return Job{}, fmt.Errorf("cron: create job: %w", err)
+}
+
+// CheckCreate returns the error that Create returns for j, and it writes nothing. A caller
+// uses it to refuse a bad job before it asks the owner about the job.
+func (s *Store) CheckCreate(ctx context.Context, j Job) error {
+	_, _, err := s.checkCreate(ctx, j, s.now())
+	return err
+}
+
+// checkCreate validates j for Create. It returns the normalized job, with the normalized
+// schedule text, and the parsed schedule.
+func (s *Store) checkCreate(ctx context.Context, j Job, now time.Time) (Job, Schedule, error) {
+	j = normalize(j)
+	if err := s.validate(ctx, j); err != nil {
+		return Job{}, nil, err
+	}
+	sched, err := Parse(j.Schedule, now, s.loc())
+	if err != nil {
+		return Job{}, nil, err
+	}
+	j.Schedule = sched.String()
+	return j, sched, nil
 }
 
 func (s *Store) insert(ctx context.Context, j Job, now time.Time) error {
@@ -291,65 +335,96 @@ func (s *Store) Update(ctx context.Context, id string, patch JobPatch) (Job, err
 	return Job{}, fmt.Errorf("%w: job %s, try again", errDraftTargetChanged, id)
 }
 
+// CheckUpdate returns the error that Update returns for patch, and it writes nothing. A caller
+// uses it to refuse a bad change before it asks the owner about the change.
+func (s *Store) CheckUpdate(ctx context.Context, id string, patch JobPatch) error {
+	old, err := s.get(ctx, s.DB, id)
+	if err != nil {
+		return err
+	}
+	j, err := s.patched(old, patch, s.now())
+	if err != nil {
+		return err
+	}
+	return s.validate(ctx, j)
+}
+
 // update writes patch to the job id in one transaction. checked is the draft key of the job
 // that Update validated before the transaction.
 func (s *Store) update(ctx context.Context, id string, patch JobPatch, checked draftKey) error {
 	now := s.now()
 	return s.inTx(ctx, func(tx *sql.Tx) error {
-		j, err := s.get(ctx, tx, id)
+		old, err := s.get(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		old := j
-		applyPatch(&j, patch)
-		j = normalize(j)
-		if err := s.validateFields(j); err != nil {
+		j, err := s.patched(old, patch, now)
+		if err != nil {
 			return err
 		}
 		if j.DraftOnly && draftKeyOf(j) != checked {
 			return errDraftTargetChanged
 		}
-		if j.Schedule != old.Schedule {
-			sched, err := Parse(j.Schedule, now, s.loc())
-			if err != nil {
-				return err
-			}
-			j.Schedule = sched.String()
-			j.NextRun = sched.Next(now)
-			oldSched, oerr := parse(old.Schedule, s.loc())
-			if patch.RepeatLeft == nil && (oerr != nil || oldSched.OneShot() != sched.OneShot()) {
-				j.RepeatLeft = defaultRepeat(sched)
-			}
-		}
-		if taskChanged(old, j) {
-			j.FailStreak = 0
-			j.LastError, j.LastErrorKey, j.PauseReason = "", "", ""
-		}
-		// A new script, workdir, watch flag, or no_agent flag makes the old baseline wrong.
-		if j.Script != old.Script || j.Workdir != old.Workdir || j.Watch != old.Watch || j.NoAgent != old.NoAgent {
-			j.WatchHash, j.WatchOutput = "", ""
-		}
-		// An owner pause is not a pause of the scheduler.
-		if patch.Enabled != nil && !*patch.Enabled {
-			j.PauseReason = ""
-		}
-		if patch.RepeatLeft != nil && j.RepeatLeft <= 0 {
-			j.RepeatLeft = -1
-		}
-		if j.Enabled && !old.Enabled {
-			if err := s.prepareResume(&j, now); err != nil {
-				return err
-			}
-		}
-		if patch.NextRun != nil {
-			j.NextRun = *patch.NextRun
-		}
-		// An owner who edits the job gets the full one rerun after a stop again.
-		if j.LastStatus == StatusStopped {
-			j.LastStatus = StatusNone
-		}
 		return s.write(ctx, tx, j)
 	})
+}
+
+// patched returns the job old with patch applied, in the form that update writes. It runs the
+// checks of validateFields, but not the draft target check, so it does no database query.
+func (s *Store) patched(old Job, patch JobPatch, now time.Time) (Job, error) {
+	j := old
+	applyPatch(&j, patch)
+	j = normalize(j)
+	if err := s.validateFields(j); err != nil {
+		return Job{}, err
+	}
+	if j.Schedule != old.Schedule {
+		sched, err := Parse(j.Schedule, now, s.loc())
+		if err != nil {
+			return Job{}, err
+		}
+		j.Schedule = sched.String()
+		j.NextRun = sched.Next(now)
+		oldSched, oerr := parse(old.Schedule, s.loc())
+		if patch.RepeatLeft == nil && (oerr != nil || oldSched.OneShot() != sched.OneShot()) {
+			j.RepeatLeft = defaultRepeat(sched)
+		}
+	}
+	if j.Enabled && !old.Enabled && ownerResumeOnly(old.PauseReason) {
+		return Job{}, errResumeOnly(old.ID)
+	}
+	if taskChanged(old, j) {
+		j.FailStreak = 0
+		// A job with no script has no script to approve, so the pause for its script ends. The
+		// job stays disabled, and the owner resumes it.
+		if !ownerResumeOnly(old.PauseReason) || (old.PauseReason == PauseScript && j.Script == "") {
+			j.LastError, j.LastErrorKey, j.PauseReason = "", "", ""
+		}
+	}
+	// A new script, workdir, watch flag, or no_agent flag makes the old baseline wrong.
+	if j.Script != old.Script || j.Workdir != old.Workdir || j.Watch != old.Watch || j.NoAgent != old.NoAgent {
+		j.WatchHash, j.WatchOutput = "", ""
+	}
+	// An owner pause is not a pause of the scheduler.
+	if patch.Enabled != nil && !*patch.Enabled && !ownerResumeOnly(old.PauseReason) {
+		j.PauseReason = ""
+	}
+	if patch.RepeatLeft != nil && j.RepeatLeft <= 0 {
+		j.RepeatLeft = -1
+	}
+	if j.Enabled && !old.Enabled {
+		if err := s.prepareResume(&j, now); err != nil {
+			return Job{}, err
+		}
+	}
+	if patch.NextRun != nil {
+		j.NextRun = *patch.NextRun
+	}
+	// An owner who edits the job gets the full one rerun after a stop again.
+	if j.LastStatus == StatusStopped {
+		j.LastStatus = StatusNone
+	}
+	return j, nil
 }
 
 // Get returns the job id, or an error that wraps ErrNotFound.
@@ -372,16 +447,121 @@ func (s *Store) SetEnabled(ctx context.Context, id string, on bool) error {
 			return err
 		}
 		if on && !j.Enabled {
+			if ownerResumeOnly(j.PauseReason) {
+				return errResumeOnly(id)
+			}
 			if err := s.prepareResume(&j, now); err != nil {
 				return err
 			}
 		}
-		if !on {
+		if !on && !ownerResumeOnly(j.PauseReason) {
 			j.PauseReason = ""
 		}
 		j.Enabled = on
 		return s.write(ctx, tx, j)
 	})
+}
+
+// ownerResumeOnly reports whether reason is a pause that only Resume clears.
+func ownerResumeOnly(reason string) bool {
+	return reason == PauseScript || reason == PauseOwner
+}
+
+// errResumeOnly is the error for an enable of a job that only Resume starts again.
+func errResumeOnly(id string) error {
+	return fmt.Errorf("cron: job %s is paused for its script or its owner. Only a resume by the owner starts it again", id)
+}
+
+// Resume enables the job id after a pause. For the reason script, it stores scriptHash as the
+// approved hash. An empty scriptHash makes Resume compute the hash of the present script file
+// before the transaction. A job with no script needs no hash. For the reason owner, it sets
+// Origin.Kept. For each other reason, it changes no hash and no keep mark. Then it enables the
+// job as SetEnabled(true) does. Only an owner path calls Resume.
+func (s *Store) Resume(ctx context.Context, id, scriptHash string) (Job, error) {
+	j, err := s.get(ctx, s.DB, id)
+	if err != nil {
+		return Job{}, err
+	}
+	if j.PauseReason == PauseScript && scriptHash == "" && j.Script != "" {
+		path, err := ResolveScript(j.Script, s.ScriptsDir)
+		if err != nil {
+			return Job{}, err
+		}
+		if scriptHash, err = HashScript(path); err != nil {
+			return Job{}, err
+		}
+	}
+	return s.resume(ctx, id, nil, scriptHash)
+}
+
+// ResumeIfReason enables the job id only when its pause reason in the transaction is reason,
+// the reason that the caller saw. Else it returns an error and changes nothing. So the reason
+// cannot change between the check of the caller and the resume. For the reason script, it
+// stores scriptHash, the hash of the file that the owner approved. It never computes a hash, so
+// an empty scriptHash with the reason script is an error. The cronjob tool, a model call, uses
+// it. It does not pass the reason owner, because only the owner keeps such a job.
+func (s *Store) ResumeIfReason(ctx context.Context, id, reason, scriptHash string) (Job, error) {
+	if reason == PauseScript && scriptHash == "" {
+		return Job{}, fmt.Errorf("cron: job %s is paused for its script, and the resume has no approved script hash. "+
+			"Approve the script, then resume the job", id)
+	}
+	return s.resume(ctx, id, &reason, scriptHash)
+}
+
+// errResumeChanged is the error for a job whose pause reason changed while it resumed.
+func errResumeChanged(id string) error {
+	return fmt.Errorf("cron: job %s changed while it resumed. Try again", id)
+}
+
+// resume enables the job id in one transaction. A non-nil want is the pause reason that the
+// job must have. scriptHash is the approved hash for the reason script.
+func (s *Store) resume(ctx context.Context, id string, want *string, scriptHash string) (Job, error) {
+	now := s.now()
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		j, err := s.get(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if want != nil && j.PauseReason != *want {
+			return errResumeChanged(id)
+		}
+		switch j.PauseReason {
+		case PauseScript:
+			if j.Script == "" {
+				break
+			}
+			if scriptHash == "" {
+				return errResumeChanged(id)
+			}
+			j.ScriptSHA256 = scriptHash
+		case PauseOwner:
+			j.Origin.Kept = true
+		}
+		if !j.Enabled {
+			if err := s.prepareResume(&j, now); err != nil {
+				return err
+			}
+		}
+		j.Enabled = true
+		return s.write(ctx, tx, j)
+	})
+	if err != nil {
+		return Job{}, err
+	}
+	return s.Get(ctx, id)
+}
+
+// CheckResume returns the error that a resume of the job id returns for its schedule, and it
+// writes nothing. A caller uses it to refuse a resume before it asks the owner about the script.
+func (s *Store) CheckResume(ctx context.Context, id string) error {
+	j, err := s.get(ctx, s.DB, id)
+	if err != nil {
+		return err
+	}
+	if j.Enabled {
+		return nil
+	}
+	return s.prepareResume(&j, s.now())
 }
 
 // prepareResume makes a disabled job ready to run again.

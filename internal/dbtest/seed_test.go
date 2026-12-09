@@ -38,6 +38,7 @@ func TestSeedShape(t *testing.T) {
 		{`SELECT count(*) FROM compactions`, nil, 2},
 		{`SELECT count(*) FROM compactions WHERE session_id = ?`, []any{SeedBigSessionID}, 2},
 		{`SELECT count(*) FROM cron_jobs`, nil, SeedJobs},
+		{`SELECT count(*) FROM cron_jobs WHERE script_sha256 = '' AND origin_user_id = '' AND origin_kept = 0`, nil, SeedJobs},
 		{`SELECT count(*) FROM cron_runs`, nil, 500},
 		{`SELECT count(*) FROM (SELECT job_id FROM cron_runs GROUP BY job_id HAVING count(*) = 50)`, nil, SeedJobs},
 		{`SELECT count(*) FROM goals`, nil, 8},

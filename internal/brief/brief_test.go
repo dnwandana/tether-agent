@@ -207,3 +207,23 @@ func TestBuildCutsLongDetail(t *testing.T) {
 		t.Fatalf("%+v", st.Lines)
 	}
 }
+
+// A job that paused for its script or for its user gives a paused line with the reason text.
+// A reason that this binary does not know gives no line.
+func TestBuildPauseReasonLines(t *testing.T) {
+	d := testDeps(t)
+	script := addJob(t, d, "scripted", jobState{reason: cron.PauseScript, lastRun: 2 * time.Hour})
+	owner := addJob(t, d, "left", jobState{reason: cron.PauseOwner, lastRun: time.Hour})
+	addJob(t, d, "later", jobState{reason: "future"})
+	got, err := Build(ctx, d, false, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Line{
+		{Kind: KindPausedJob, Name: "left", Detail: "Paused: the user who made it is no longer an owner.", JobID: owner},
+		{Kind: KindPausedJob, Name: "scripted", Detail: "Paused: its script changed after you approved it.", JobID: script},
+	}
+	if !reflect.DeepEqual(got.Lines, want) {
+		t.Fatalf("got  %+v\nwant %+v", got.Lines, want)
+	}
+}

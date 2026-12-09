@@ -114,7 +114,7 @@ func rowArgs(j Job) ([]any, error) {
 		j.Workdir, j.RepeatLeft, boolInt(j.Enabled), string(origin), j.CreatedBySession,
 		msOrNil(j.LastRun), msOrNil(j.NextRun), j.LastStatus, j.LastOutput, j.FailStreak, boolInt(j.DraftOnly),
 		j.LastError, j.LastErrorKey, j.PauseReason, boolInt(j.Watch), strOrNil(j.WatchHash), strOrNil(j.WatchOutput),
-		boolInt(j.Continuity), j.Effort}, nil
+		boolInt(j.Continuity), j.Effort, j.ScriptSHA256, j.Origin.UserID, boolInt(j.Origin.Kept)}, nil
 }
 
 type scanner interface{ Scan(dest ...any) error }
@@ -127,11 +127,14 @@ func (s *Store) scan(r scanner) (Job, error) {
 		lastRun, nextRun                sql.NullInt64
 		watch, continuity               int
 		watchHash, watchOutput          sql.NullString
+		originKept                      int
+		userID                          string
 	)
 	if err := r.Scan(&j.ID, &j.Name, &j.Schedule, &j.Prompt, &j.Script, &noAgent, &j.Deliver, &skills, &model,
 		&toolsets, &j.Workdir, &j.RepeatLeft, &enabled, &origin, &j.CreatedBySession, &lastRun, &nextRun,
 		&j.LastStatus, &j.LastOutput, &j.FailStreak, &draftOnly,
-		&j.LastError, &j.LastErrorKey, &j.PauseReason, &watch, &watchHash, &watchOutput, &continuity, &j.Effort); err != nil {
+		&j.LastError, &j.LastErrorKey, &j.PauseReason, &watch, &watchHash, &watchOutput, &continuity, &j.Effort,
+		&j.ScriptSHA256, &userID, &originKept); err != nil {
 		return Job{}, err
 	}
 	j.NoAgent, j.Enabled, j.DraftOnly = noAgent != 0, enabled != 0, draftOnly != 0
@@ -146,6 +149,7 @@ func (s *Store) scan(r scanner) (Job, error) {
 	if err := unmarshalNull(origin, &j.Origin); err != nil {
 		return Job{}, fmt.Errorf("origin: %w", err)
 	}
+	j.Origin.UserID, j.Origin.Kept = userID, originKept != 0
 	if model.Valid && model.String != "" {
 		var m ModelPin
 		if err := json.Unmarshal([]byte(model.String), &m); err != nil {

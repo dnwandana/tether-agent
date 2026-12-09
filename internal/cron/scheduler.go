@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -77,6 +78,12 @@ type Scheduler struct {
 	// RunEnd runs after the record of each run, on each exit path, with the recorded status.
 	// The app sets it to send the dashboard event. Nil does nothing.
 	RunEnd func(jobID string, status RunStatus)
+	// IsOwner reports whether the Telegram user is still an owner. group is true when the job
+	// was made in a group chat. Nil means no check. An error does not pause a job.
+	IsOwner func(ctx context.Context, userID string, group bool) (bool, error)
+	// OwnerAlert tells the owner that the job j paused with reason. The app sets it. Nil sends
+	// no alert. scriptPath is the changed script file, or empty when there is no file.
+	OwnerAlert func(ctx context.Context, j Job, reason, text, scriptPath string)
 
 	initOnce sync.Once
 	sem      chan struct{}
@@ -412,17 +419,36 @@ func (s *Scheduler) runJob(ctx context.Context, j Job) {
 	manual := s.manual[j.ID]
 	delete(s.manual, j.ID)
 	s.mu.Unlock()
-	o := s.run(ctx, j, manual)
 	var status RunStatus
 	defer func() {
 		if s.RunEnd != nil {
 			s.RunEnd(j.ID, status)
 		}
 	}()
+	// The owner check runs with no open rows and no transaction.
+	if userID, group, ok := jobUser(j); ok && s.IsOwner != nil {
+		owner, err := s.IsOwner(ctx, userID, group)
+		switch {
+		case err != nil:
+			s.log().Warn("cron: the owner check failed; the job runs", "job", j.ID, "err", err)
+		case !owner:
+			status = StatusError
+			o := RunOutcome{Text: OwnerGoneAlert(j), Status: StatusError, PauseReason: PauseOwner, Manual: manual}
+			now := s.now()
+			s.pauseRun(ctx, j, o, ranAt, now, manual)
+			return
+		}
+	}
+	o := s.run(ctx, j, manual)
 	// The duration ends before the delivery, so the wait of the Telegram pace budget is not in it.
 	finishedAt := s.now()
 	// The writes use a context without cancel, so a shutdown still records the run.
 	wctx := context.WithoutCancel(ctx)
+	if o.PauseReason != "" {
+		status = StatusError
+		s.pauseRun(ctx, j, o, ranAt, finishedAt, manual)
+		return
+	}
 	if ctx.Err() != nil {
 		// The process stops before the run ends. The outcome is not complete, so it is not
 		// delivered. MarkStopped records the status stopped, and the cronjob list shows it.
@@ -496,6 +522,49 @@ func (s *Scheduler) runJob(ctx context.Context, j Job) {
 		s.log().Warn("cron job paused after failed runs in a row", "job", j.ID, "name", j.Name, "failures", n)
 	}
 	s.noteMark(j.ID, s.Store.MarkRun(wctx, j.ID, rec))
+}
+
+// pauseRun records the run o that paused the job j with o.PauseReason, and then tells the owner.
+// It makes no delivery. The pause is in the job row before the alert goes out.
+func (s *Scheduler) pauseRun(ctx context.Context, j Job, o RunOutcome, ranAt, finishedAt time.Time, manual bool) {
+	rec := o.record(j, ranAt, finishedAt)
+	rec.Status, rec.LastStatus, rec.Delivery, rec.Manual = StatusError, StatusError, DeliveryNone, manual
+	rec.Output = o.Text
+	err := s.Store.MarkRun(context.WithoutCancel(ctx), j.ID, rec)
+	s.noteMark(j.ID, err)
+	s.log().Warn("cron job paused", "job", j.ID, "name", j.Name, "reason", o.PauseReason)
+	if err != nil || s.OwnerAlert == nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			s.log().Error("cron: the owner alert failed", "job", j.ID, "panic", r)
+		}
+	}()
+	s.OwnerAlert(ctx, j, o.PauseReason, o.Text, o.ScriptPath)
+}
+
+// jobUser returns the Telegram user of the job j for the owner check. group is true when
+// the origin chat is a group. ok is false for a job that has no check.
+func jobUser(j Job) (userID string, group, ok bool) {
+	if j.Origin.Source != "telegram" || j.Origin.Kept {
+		return "", false, false
+	}
+	chat, err := strconv.ParseInt(j.Origin.ChatID, 10, 64)
+	group = err == nil && chat < 0
+	if j.Origin.UserID != "" {
+		return j.Origin.UserID, group, true
+	}
+	if err == nil && chat > 0 {
+		return j.Origin.ChatID, false, true
+	}
+	return "", false, false
+}
+
+// OwnerGoneAlert returns the alert for a job that paused because its user is no longer an owner.
+func OwnerGoneAlert(j Job) string {
+	return fmt.Sprintf("⏸ The job %s (%s) is paused: the user who made it is no longer an owner. Delete the job, or resume it to keep it.",
+		j.Name, j.ID)
 }
 
 // stoppedRecord returns the record of a run that the shutdown stopped. It has no watch and no cost.

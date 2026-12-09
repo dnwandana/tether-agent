@@ -377,8 +377,9 @@ func seedCron(ctx context.Context, tx seedExec, r *rand.Rand, endMS int64) error
 	created := endMS - seedSpanMS
 	for n := range SeedJobs {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO cron_jobs
-			(id, name, schedule, deliver, enabled, created_at, last_run, next_run, last_status)
-			VALUES (?, ?, 'every 1h', 'local', 1, ?, ?, ?, 'ok')`,
+			(id, name, schedule, deliver, enabled, created_at, last_run, next_run, last_status,
+			 script_sha256, origin_user_id, origin_kept)
+			VALUES (?, ?, 'every 1h', 'local', 1, ?, ?, ?, 'ok', '', '', 0)`,
 			fmt.Sprintf("seed-job-%d", n), fmt.Sprintf("Seed job %d", n), created,
 			endMS-30*60_000, endMS+30*60_000); err != nil {
 			return fmt.Errorf("dbtest: seed cron_jobs: %w", err)

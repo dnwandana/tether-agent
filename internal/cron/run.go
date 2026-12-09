@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
@@ -34,11 +35,6 @@ var cronRemovedTools = []string{"cronjob", "clarify"}
 // draftOnlyPreamble is the sentence that CronPreamble gets for a draft-only run.
 const draftOnlyPreamble = "DRAFT-ONLY: This job can read and write drafts. It cannot send, post, or change " +
 	"anything outside this machine. Put what it would send into a draft or into your final response."
-
-// draftOnlyRemovedTools are the tools that can send or change things outside this machine. A
-// draft-only run cannot see them.
-var draftOnlyRemovedTools = []string{"terminal", "execute_code", "delegate_task", "acp_delegate",
-	"browser_click", "browser_fill", "browser_run_js", "browser_cookies"}
 
 // errAgentTimeout is the cause of the context of an agent turn that reached AgentTimeout.
 // It tells a time-out from a stop of the gateway.
@@ -129,7 +125,49 @@ const (
 func (o RunOutcome) record(j Job, ranAt, finishedAt time.Time) RunRecord {
 	return RunRecord{Status: o.Status, LastStatus: o.Status, Output: o.Text, SessionID: o.SessionID,
 		RanAt: ranAt, FinishedAt: finishedAt, WatchHash: o.WatchHash, WatchOutput: o.WatchOutput,
-		RunScript: j.Script, RunWorkdir: j.Workdir, CostUSD: o.CostUSD}
+		RunScript: j.Script, RunWorkdir: j.Workdir, CostUSD: o.CostUSD,
+		PauseReason: o.PauseReason, ScriptHash: o.ScriptHash}
+}
+
+// maxAlertFileBytes is the largest script that the alert of a changed script sends as a file.
+const maxAlertFileBytes = 1 << 20
+
+// ScriptChangedAlert returns the alert for a job that paused because its script changed.
+// withFile is true when the alert goes with the script as a file.
+func ScriptChangedAlert(j Job, withFile bool) string {
+	where := "on the machine"
+	if withFile {
+		where = "in the file below"
+	}
+	return fmt.Sprintf("⏸ The job %s (%s) is paused: its script changed after you approved it. "+
+		"Read the script %s %s. Then resume the job, or delete it.", j.Name, j.ID, j.Script, where)
+}
+
+// checkScriptHash compares the script at path with the stored hash of j. hash is the hash
+// of the file for a job with no stored hash. changed is true when the script must not run.
+func checkScriptHash(j Job, path string) (hash string, changed bool) {
+	got, err := HashScript(path)
+	if j.ScriptSHA256 == "" {
+		if err != nil {
+			return "", false
+		}
+		return got, false
+	}
+	return "", err != nil || got != j.ScriptSHA256
+}
+
+// changedScriptOutcome returns the outcome of a run that did not start because the script
+// at path changed. The run makes no session and no model call.
+func changedScriptOutcome(j Job, path string) RunOutcome {
+	withFile := false
+	if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() && fi.Size() <= maxAlertFileBytes {
+		withFile = true
+	}
+	o := RunOutcome{Text: ScriptChangedAlert(j, withFile), Status: StatusError, PauseReason: PauseScript}
+	if withFile {
+		o.ScriptPath = path
+	}
+	return o
 }
 
 // errKey returns the key of a failed run for the quiet repeat. It has no provider body and
@@ -212,13 +250,17 @@ func (r *Runner) runScriptJob(ctx context.Context, j Job) RunOutcome {
 		text := fmt.Sprintf("⚠ Cron job %s failed: %v", j.Name, err)
 		return RunOutcome{Text: text, Send: true, Status: StatusError, ErrKey: textKey(text)}
 	}
+	hash, changed := checkScriptHash(j, path)
+	if changed {
+		return changedScriptOutcome(j, path)
+	}
 	res := RunScriptSpill(ctx, path, j.Workdir, r.Env, r.Script, r.SpillDir)
 	text, send := ScriptJobMessage(j, res, r.Script)
 	status, key := StatusOK, ""
 	if res.TimedOut || res.ExitCode != 0 {
 		status, key = StatusError, scriptErrKey(res)
 	}
-	return RunOutcome{Text: text, Send: send, Status: status, ErrKey: key}
+	return RunOutcome{Text: text, Send: send, Status: status, ErrKey: key, ScriptHash: hash}
 }
 
 // watchCapText is the run output of a watch run that the limit of model runs skipped.
@@ -243,16 +285,24 @@ func (r *Runner) runAgentJob(ctx context.Context, j Job, manual bool) (RunOutcom
 		return RunOutcome{}, errors.New("cron: no session store is set")
 	}
 	var sr *scriptRun
+	var scriptHash string
 	if j.Script != "" {
 		sr = &scriptRun{}
 		path, err := ResolveScript(j.Script, r.ScriptsDir)
 		if err != nil {
 			sr.err = err
 		} else {
+			hash, changed := checkScriptHash(j, path)
+			if changed {
+				o := changedScriptOutcome(j, path)
+				o.Manual = manual
+				return o, nil
+			}
+			scriptHash = hash
 			sr.res = RunScriptSpill(ctx, path, j.Workdir, r.Env, r.Script, r.SpillDir)
 		}
 	}
-	o := RunOutcome{Manual: manual}
+	o := RunOutcome{Manual: manual, ScriptHash: scriptHash}
 	if j.Watch && sr != nil {
 		if sr.failed() {
 			o.Text, o.Send, o.Status = r.scriptAlert(j, *sr), true, StatusError
@@ -299,9 +349,6 @@ func (r *Runner) runAgentJob(ctx context.Context, j Job, manual bool) (RunOutcom
 		defer cancel()
 	}
 	removed := append([]string(nil), cronRemovedTools...)
-	if j.DraftOnly {
-		removed = append(removed, draftOnlyRemovedTools...)
-	}
 	turn := func(sess *sessions.Session, text string) (TurnOutput, error) {
 		return r.Turn(tctx, CronTurn{
 			Session:     sess,

@@ -185,6 +185,7 @@ func applyPatch(j *Job, p JobPatch) {
 		j.Continuity = *p.Continuity
 	}
 	set(&j.Effort, p.Effort)
+	set(&j.ScriptSHA256, p.ScriptSHA256)
 }
 
 // taskChanged reports whether the edit changes what the job does. Such an edit starts a new

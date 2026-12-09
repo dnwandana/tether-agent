@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -133,6 +134,21 @@ func ResolveScript(path, scriptsDir string) (string, error) {
 		return "", fmt.Errorf("cron: script %s is outside the scripts folder %s. Put the script in that folder", p, dir)
 	}
 	return p, nil
+}
+
+// HashScript returns the lower-case hex SHA-256 of the file at path. It reads the file as a
+// stream, so a large file does not fill the memory.
+func HashScript(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("cron: hash script: %w", err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", fmt.Errorf("cron: hash script %s: %w", path, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // RunScriptSpill runs the script at path. A .sh or .bash file runs with bash, and other files

@@ -47,7 +47,7 @@ var stateColumns = map[string][]string{
 	"compactions": {"session_id"},
 	"cron_jobs": {"id", "name", "schedule", "script", "deliver", "skills", "model", "toolsets",
 		"workdir", "origin", "created_by_session", "last_status", "last_error_key", "pause_reason",
-		"watch_hash", "effort"},
+		"watch_hash", "effort", "script_sha256", "origin_user_id"},
 	"cron_runs": {"job_id", "status", "delivery", "session_id"},
 	"approval_grants": {"id", "pattern_id", "content_sha256", "workdir", "via", "programs", "server",
 		"tool_name"},
