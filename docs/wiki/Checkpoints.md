@@ -33,7 +33,10 @@ Tether Agent takes a checkpoint before these tool calls:
 - `write_file` and `patch`;
 - a `terminal` call that is not `background`, with a command such as `rm`, `rmdir`, `cp`,
   `install`, `mv`, `sed -i`, `truncate`, `dd`, `shred`, `git reset`, `git clean`,
-  `git checkout`, or an overwrite with `>`.
+  `git checkout`, `git switch`, `git restore`, `find` with `-delete`, or an overwrite with `>`.
+  Tether Agent reads the command and tests each part, so a verb inside `bash -c '…'`, `$( … )`, a
+  subshell, a pipe, `xargs`, or `sudo` also gives a checkpoint. A command that Tether Agent
+  cannot read also gets a checkpoint.
 
 These rules apply:
 
@@ -137,6 +140,10 @@ These rules apply:
 
 - A script of `execute_code` that writes a file with its own code is not covered.
 - `acp_delegate` is not covered.
+- A script file that a `terminal` command runs, for example `python3 x.py` or `make`, is covered
+  only when the command also has one of the verbs.
+- A word such as `rm` in the text of a command gives a checkpoint also when it is only an
+  argument, for example `echo rm -rf x`. The cost is one unused checkpoint.
 - A checkpoint before a `terminal` command runs before the approval. A denied command leaves
   one unused checkpoint.
 

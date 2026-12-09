@@ -129,10 +129,14 @@ The bot replies:
 - A gate that is refused at run time does not run. The goal pauses at once, and you get a
   notice.
 - The gate then runs before each judge call, with no approval prompt.
+- A gate runs the present content of the files that its command names. A change of such a file
+  changes what the gate runs.
 - It runs in the folder where Tether Agent started, with no secrets in its environment.
   Write `cd /path && <command>` for another folder.
 - The timeout is 300 seconds (`goals.gate_timeout_s`). A timeout counts as a failure.
-- When a gate fails, the judge does not run. The next turn gets the output of the gate.
+- When a gate fails, the judge does not run. The next turn gets the end of the output of the gate.
+  Tether Agent masks the secrets in the output and marks it as data, so the agent does not follow
+  an instruction in it.
 - When a gate fails a fourth time before it passes, the goal pauses
   (`goals.gate_max_retries`, default 3 retries).
 
@@ -146,7 +150,10 @@ example on a background command or for some seconds.
 
 - A wait on a process ends when the process ends, or after 30 minutes
   (`goals.max_barrier_wait_s`).
-- A wait for some seconds ends when the time ends. When `delegate_task` batches run, it also
+- A wait for some seconds ends when the time ends, and at most after 24 hours. When the judge
+  asks for a longer wait, the goal parks for 24 hours, and the notice shows that value. A goal
+  that an earlier release parked for a longer time wakes 24 hours after the start of its wait.
+  When `delegate_task` batches run, it also
   ends when one batch returns.
 - `/goal unwait` removes the wait at once.
 - When the wait ends, the next goal turn starts. It shows "▶ Goal barrier lifted — resuming."

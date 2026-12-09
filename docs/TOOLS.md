@@ -368,7 +368,7 @@ Important safety rule: cron-run sessions should not recursively schedule more cr
     },
     "draft_only": {
       "type": "boolean",
-      "description": "Default false. Set true to make the job draft-only: it can read the web and read MCP data, and it can write drafts, but it cannot send. The run has no terminal, execute_code, browser actions, or delegate_task, and only MCP read tools and draft tools. A draft-only job delivers only to a private chat or local, and it cannot use no_agent. On update, pass false to clear."
+      "description": "Default false. Set true to make the job draft-only: it can read MCP data and search the web, and it can write drafts, but it cannot send or fetch a URL. The run has no terminal, execute_code, web_fetch, browser tools, or delegate_task. It has MCP read tools, except a tool that takes a URL, and each MCP draft tool that the owner approved with Always. A draft-only job delivers only to a private chat or local, and it cannot use no_agent. On update, pass false to clear."
     },
     "toolsets": {
       "type": "array",

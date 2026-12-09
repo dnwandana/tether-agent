@@ -80,7 +80,10 @@ The `make bench*` targets and `BENCH_PROFILE` are in `docs/wiki/Benchmarks.md`.
   `registerDelegation`). Then do these steps:
   1. Put the tool in a toolset from `internal/tools/toolsets.go`.
   2. Add a row to `builtinSpecs` in `internal/tools/spec.go`. Give a callable tool its slot in
-     `coreCallableOrder` or `allCallableOrder`.
+     `coreCallableOrder` or `allCallableOrder`. Give the row its draft-only rule (`Draft`):
+     `DraftAllow` only when the tool cannot send data to a destination that the model selects,
+     else `DraftDeny`. A row with no rule fails a test, and a draft-only cron run refuses the
+     tool.
   3. Check `agent.ChildBlockedTools` and `agent.ReviewAllowedTools`.
   4. Generate `docs/TOOLS.md` again.
   5. Give the tool an icon in `tools` of `web/src/lib/glyphs.json` when its row has an `Emoji`

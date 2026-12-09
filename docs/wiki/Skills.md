@@ -253,8 +253,9 @@ the curator.
 
 ## The skill guard
 
-The skill guard scans a skill for dangerous content before the agent uses it. The guard has the 121
-threat rules of Hermes Agent, in 12 groups:
+The skill guard scans a skill for dangerous content at the install and at each write of
+`skill_manage`. It scans the skills of an external folder at each load. The loader does not scan
+a local skill again. The guard has the 121 threat rules of Hermes Agent, in 12 groups:
 
 | Group | Rules |
 |---|---|
@@ -320,8 +321,15 @@ The report lists a file that it did not scan.
 | A skill that the agent writes | Refused. The findings go back to the agent, so it can write the skill again. | Saved. The findings go into the tool result. |
 | A skill in an external folder | Skipped. The program logs a warning. | Loaded. |
 | A bootstrap skill | Not scanned. These skills are trusted. | Not scanned. |
+| A local skill at the load | Not scanned. `tether doctor` gives a warning. | Not scanned. |
 
 `skills.guard: false` turns off these scans. It does not turn off the scan of an install.
+
+The check `skills` of `tether doctor` scans each local skill, also when `skills.guard` is `false`.
+It gives a warning for a skill with the verdict `dangerous`, unless the lockfile has an owner
+override for the present content of the skill. A skill that you or the agent wrote by hand has no
+lockfile entry, so the warning stays until you remove the dangerous content or the skill.
+`tether restore` does not scan the skills of an archive. Run `tether doctor` after a restore.
 
 ### Install policy
 

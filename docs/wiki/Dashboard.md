@@ -113,16 +113,16 @@ tabs open. Or use a TLS proxy with HTTP/2.
 | Page | What it does |
 |---|---|
 | Chat | Talk to the agent, stream the answer, and attach files or voice notes. |
-| Waiting for you | A tray with the open cards. The oldest card shows in full. Deny all, or approve all once. On a phone, the Waiting tab opens it. |
+| Waiting for you | A tray with the open cards. The oldest card shows in full. Deny all, or approve all once. "Approve all once" skips each card that needs a tap. Such a card shows `This request needs your answer on its card. “Approve all” never answers it.` On a phone, the Waiting tab opens it. |
 | Sessions | List the sessions of all channels. Read the transcript. Open, rename, fork, archive, unarchive, or export one. Child sessions fold under their parent. |
-| Jobs | Show the brief, the cron jobs, their runs, and the held sends. |
+| Jobs | Show the brief, the cron jobs, their runs, and the held sends. The page of a paused job shows the reason of the pause. |
 | Goals | Show the goals of all sessions with their state and gates. |
 | Approvals and security | Show the mode of each scope, the Always answers, the approval log, and the signed-in devices. |
 | Skills | Show the installed skills and the catalog. Install, update, or remove a skill. Read the files of a skill. A dangerous skill installs only from a terminal. See the last read of each skill and a "kept" chip. Keep or unkeep a skill. List the archived skills, and restore one. |
 | Memory | Read, add, edit, and remove the rules, the memory, and the user profile. Undo a change on the server, so the entry keeps its place. Search the notes. The note `held-memory` shows the label "held, not used by the agent". |
 | Usage | Show the cost and the tokens by day and by model. Point at a bar, or tap it, to see the cost of that day. |
 | Models | Show the provider entries, their health, and the role table. |
-| System | Run the doctor. Show the MCP servers and the running work. |
+| System | Run the doctor. Show the MCP servers and the running work. For each MCP server, the page shows the tools that are read-class only from the hint of the server. |
 | System operations | Show the masked config, make and list backups, show the restore steps, update, restart, and read the log. |
 | Access | Approve a pairing code. Revoke an approved person. Deny a request. See the revoked people. |
 | Getting started | Show each setup step with its next command. |

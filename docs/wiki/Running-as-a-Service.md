@@ -390,6 +390,9 @@ The restore does these steps:
    `config.yaml`. It also has the key variable of each preset entry with no `api_key`, for
    example `OPENROUTER_API_KEY`. If a variable is missing, the list starts with
    `config.yaml needs these variables in .env:`.
+6. When the archive has skills, it prints
+   `The restore did not scan the skills. Run "tether doctor" to scan them.` The restore trusts
+   its archive and runs no skill guard.
 
 ### Restore a snapshot
 

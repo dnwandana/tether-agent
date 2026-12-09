@@ -542,7 +542,7 @@ example, `a b` and `a_b`, or `GitHub` and `github`, are not valid together.
 | `mcp.servers.<name>.enabled` | `true` | When `false`, the program ignores the server. |
 | `mcp.servers.<name>.tools.include` | `[]` | The tools of the server that the model sees. A raw MCP tool name or a pattern with `*`. An empty list means all tools. |
 | `mcp.servers.<name>.tools.exclude` | `[]` | The tools of the server that the model does not see. An exclude wins over an include. |
-| `mcp.servers.<name>.tools.class` | `{}` | Sets the class of a tool: `read`, `write`, or `send`. It replaces the guess from the tool name. It cannot change a human-only tool. |
+| `mcp.servers.<name>.tools.class` | `{}` | Sets the class of a tool: `read`, `write`, or `send`. It replaces the guess from the tool name. It cannot change a human-only tool. The value `read` also allows a tool with a URL parameter in a draft-only cron job. |
 
 ## acp
 

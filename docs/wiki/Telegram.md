@@ -118,6 +118,9 @@ restart it.
 You can also approve a code on the Access page of the dashboard. The page asks for a confirm first,
 because the person becomes an owner. The same lockout applies.
 
+The cron jobs of a user who is no longer an owner pause before their next run. See
+[Cron](Cron#delivery).
+
 ## Who can talk to the bot
 
 The bot checks a sender in this order:
@@ -478,6 +481,12 @@ agent gives one, the reason for the flag, the command, and these buttons:
 
 ❌ Deny is alone on the first row. The allow buttons share the second row.
 
+A card shows at most 3800 characters of the command. When the card cuts the text, the bot first
+sends the full text as the file `script.txt` or `command.txt`, with the caption `The full script of
+the next request.` or `The full command of the next request.` The card then has the line `The card
+shows a part. The full text is in the file above.` The file has no mask, and it stays in the chat.
+When the bot cannot send the file, it sends no card, and the request is blocked.
+
 No answer in 10 minutes counts as a denial. `approvals.timeout_s` sets this time. After the answer
 or the timeout, the message shows the result, the summary, and the command in a closed quote. A timeout shows ⌛ Approval denied · no answer in N min.
 A stopped turn shows ⏹ No answer · the turn stopped.
@@ -498,7 +507,16 @@ You can also answer with a command:
 - Add `all` to answer all the waiting approvals.
 
 On a coding agent request, `/approve always` gives `session`, or `once` when the request has no
-session answer.
+session answer. A human-only command of a coding agent gets the card **🔒 Human-only action** each
+time, with ❌ Deny and ✅ Once.
+
+Some cards need a tap on the card, and `/approve` and `/approve all` do not answer them. These are
+the pin card of a secret (`🔑 Give <NAME> to this program?`), the card of a command with a handle,
+the script card of a cron job (✅ Allow this script), and the card that removes the draft-only
+limit of a job. The reply to `/approve` then ends with `1 request still waits for a tap on its
+card.` or `<n> requests still wait for a tap on their cards.` `/deny` and `/deny all` still close
+such a card. A pin card shows the program and, after the line `It runs with this interpreter:`, its
+interpreter when both have no pin. One tap pins both paths.
 
 These commands do not go through the gateway queue, so they work also while a task waits for
 the approval. See [Security](Security) for the approval rules.

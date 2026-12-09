@@ -171,7 +171,8 @@ A cron run also blocks these sends, also with `approve`:
 
 - An MCP `send` call with a scan finding. See [Outbound scan](#outbound-scan).
 - A send that `model_guard` holds. See [model_guard and draft-only jobs](#model_guard-and-draft-only-jobs).
-- Each MCP write and send of a job with `draft_only`, except a draft tool.
+- Each MCP write and send of a job with `draft_only`. A draft tool runs only after you gave
+  ✅ Always for it.
 
 ### Scripts of execute_code
 
@@ -182,6 +183,10 @@ Each `execute_code` script needs an approval for the rule `execute_code`, with t
   Use smart mode to let the judge review a new script first.
 - A script with a literal dangerous command or a protected path asks each time. The question
   names the rule, for example `run a Python script on the host (recursive delete)`.
+- A script that names a protected path in plain text, also in a comment, asks each time. It has
+  no `session` answer, and it never goes to the judge. The question says
+  `run a Python script on the host (the script names the protected path <path>)`.
+- The rules on the text of a script are advice, because a script can build a path while it runs.
 - A script has no `always` answer.
 - In smart mode, the judge reads the full script when it has at most
   `approvals.smart_script_max_chars` characters (default 8000). A longer script goes to you
@@ -197,8 +202,10 @@ Each `execute_code` script needs an approval for the rule `execute_code`, with t
   one call that can ask you runs at a time, so you get at most one question at a time.
 - After you deny a question of a script, or after the question times out, each later call
   of that script that would ask fails with no question.
-- After a tool call of a script reads outside content, the model gets the output of the
-  script as untrusted content. See [Untrusted content](#untrusted-content).
+- After a tool call of a script reads outside content, or when the text of the script names a
+  network module such as `requests`, the model gets the output of the script as untrusted
+  content. The memory writes of the turn then wait for you. See
+  [Untrusted content](#untrusted-content).
 
 ### Protected paths and the judge
 
@@ -286,6 +293,15 @@ A permission request of a coding agent has no `always` answer. The prompt is
 `[o]nce / [s]ession / [d]eny:`. A request with no session answer shows `[o]nce / [d]eny:`.
 See [Coding agents](#coding-agents).
 
+Some prompts have their own choices:
+
+- A pin prompt shows `[p] allow this program  [d] deny: `.
+- The script card of a cron job shows `[a] allow this script  [d] deny: `.
+- The card that removes the draft-only limit of a job shows `[a] allow  [d] deny: `.
+
+When a pin prompt has two paths, the second path comes after the line
+`It runs with this interpreter:`. Its sha256 follows on the next line.
+
 The command shows each control or format character as a mark, for example `<U+202E>`. A line
 break and a tab stay. Such a character can hide a part of the command or change its order on the
 screen.
@@ -320,12 +336,21 @@ example "✅ **Approval allowed** · this session", the summary, and the command
 Tap the quote to see the full command. Like the CLI, the message shows each control or format
 character of the command as a mark. A link in the message gets no preview.
 
+When Telegram cuts the text, the bot first sends the full text as the file `script.txt` or
+`command.txt`. The card then has the line `The card shows a part. The full text is in the file above.`
+The file has no mask and stays in the chat. When the bot cannot send the file, the gate blocks
+the request.
+
 You can also answer with a typed command:
 
 - `/approve` permits the oldest pending command once.
 - `/approve session` or `/approve always` gives a wider scope.
 - `/deny` refuses the oldest pending command.
 - Add `all` to answer all pending commands, for example `/approve all` or `/deny all`.
+- A pin prompt, a prompt of a command with a handle, a script card of a cron job, and the card
+  that removes the draft-only limit of a job need a tap on the card. `/approve` and
+  `/approve all` leave them open, and the reply ends with
+  `1 request still waits for a tap on its card.` `/deny` still closes them.
 - `/approve` and `/deny` answer only the approvals of the same topic.
 
 These commands also work while a turn waits for the answer.
@@ -350,6 +375,11 @@ server.
 - `tools.class` sets the class of one tool to `read`, `write`, or `send`. It cannot change a
   human-only tool.
 - `approvals.human_only` can raise a tool with the entry `mcp:<server>.<tool>`.
+- `/reload-mcp`, `tether doctor`, and the System page of the dashboard list each tool that has
+  the class `read` only from the hint of its server. Set `write` or `send` for a tool in
+  `tools.class` to change it.
+- In a draft-only job, a `read` tool that takes a URL is blocked, unless `tools.class` gives it
+  the value `read`.
 - The gate has no smart judge for MCP calls. A call that is not `read` fails when no gate is
   present.
 - A `write`, `send`, or `human-only` call is never sent again after a broken connection. The model
@@ -368,14 +398,23 @@ it. Refer to [Tools](Tools#coding-agents).
 
 Each permission request of the coding agent comes to you as an approval message.
 `approvals.mode`, smart mode, and `approvals.cron_mode` do not apply. Also with
-`approvals.mode: off`, Tether Agent asks you. Two rules of the approval gate apply to a
+`approvals.mode: off`, Tether Agent asks you. Three rules of the approval gate apply to a
 request of any kind that has a command:
 
 - A command of the hardline list is refused with no question. The progress line shows
   `hardline: <description>`. An earlier `session` answer cannot permit it.
+- A human-only command, for example `gh auth login` or `passwd`, gets the card
+  **🔒 Human-only action**. It asks each time, has no session answer, and is blocked in a cron
+  run and in a member turn.
 - A command that matches a dangerous rule asks each time and has no session answer. The
   message names the rule,
   for example `claude wants to run a command (dangerous: recursive delete)`.
+
+A coding agent can send its command as a list of words. The card shows the words joined with
+spaces. The checks read each word as one shell word, because that is the form that runs. The
+dangerous rules and the hardline list also read the joined text. For example, the list
+`["bash","-lc","git add -A"]` in a repository with an untracked `.env` gets the human-only card
+for a staged credential file.
 
 | Answer | Effect |
 |---|---|
@@ -396,6 +435,7 @@ These rules apply to `session`:
 
 These requests have no session answer. They ask each time:
 
+- a human-only command
 - a compound command: a command with `&`, `|`, `;`, `$(`, a backtick, `<`, `>`, or a new line
 - a wrapper program, for example `sudo`, `env`, `bash`, `xargs`, `nohup`, or `timeout`
 - a program name with shell syntax, for example a quoted name or `$SHELL`
@@ -438,9 +478,10 @@ approval gate treats a shell write to them as dangerous.
 - `~/.tether/memory/rules.md`, `~/.tether/memory/memory.md`, and `~/.tether/memory/user_profile.md`
   (only the `memory` tool writes them)
 - `~/.tether/skills/` (only `skill_manage` can write there)
-- `~/.tether/scripts/` (only you put cron scripts there)
+- `~/.tether/scripts/` (the file tools cannot write there; a shell write asks you)
 - `~/.tether/backups/`
-- `~/.tether/snapshots/`, `~/.tether/checkpoints/`, and `~/.tether/update/`
+- `~/.tether/snapshots/`, `~/.tether/checkpoints/`, `~/.tether/update/`, and
+  `~/.tether/cache/mcp-tools/`
 - the shell start files, the tool credential files, and the credential folders in the home
   folder, for example `~/.bashrc`, `~/.bash_aliases`, `~/.gitconfig`, `~/.aws/`, and `~/.gnupg/`
 
@@ -450,9 +491,19 @@ gives the full list.
 The file tools resolve `..` and symbolic links before the check. A link that points to a protected
 path is refused. The check ignores case. For example, `~/.SSH/authorized_keys` is refused.
 
-The shell check reads the text of the command only. It does not resolve a relative path or a
-symbolic link. A shell write is a redirection or a write command, for example `cp`, `rm`,
-`sed -i`, `perl -i`, `sponge`, or `sqlite3`.
+Each command that names `~/.tether/snapshots/` asks, also a read.
+
+The gate resolves each path word of a command that it can read, also a relative path after a
+`cd` and a symbolic link. In the data folder, each program asks unless it only reads, for
+example `cat`, `grep`, or `ls`. A run of a script file of `skills/` or `scripts/` does not ask.
+For a home path, a writer program asks, for example `cp`, `rm`, `sed -i`, `vim`, `patch`,
+`touch`, or `sort -o`. A file that a command writes asks for each protected path, for example
+the output file of `strace -o` or a file that a `sed` or `awk` script writes. A relative word
+with an unknown folder asks when it has the name of a protected file of the data folder. The
+folder is not known, for example, behind `env -C`, `sudo -D`, `su -`, `chroot`, or
+`docker exec -w`. In a cron run, a hit blocks the command unless
+`approvals.cron_mode` is `approve`. See the
+[lists](https://github.com/dnwandana/tether-agent/blob/main/docs/SECURITY.md#shell-commands).
 
 Each command that names `state.db` is dangerous, also a read. Its description is
 `use of the Tether Agent database`. Such a command asks each time.
@@ -550,9 +601,10 @@ run the script by that path. The script needs a `#!` line and the exec bit (`chm
 [reasons](https://github.com/dnwandana/tether-agent/blob/main/docs/SECURITY.md#the-match-rule).
 
 The first use of a secret with a program asks `🔑 Give PYPI_TOKEN to this program?` The prompt
-shows the real path and the hash of the program. Tap ✅ Allow this program to save the pin. A new
-path or a new hash asks again. A cron run with no pin gets no secret. In a group, the prompt goes
-to your private chat.
+shows the real path and the hash of the program, and of its `#!` interpreter when the interpreter
+has no pin. One answer pins each path that the prompt shows. The prompt needs a tap: `/approve`
+does not answer it. Tap ✅ Allow this program to save the pin. A new path or a new hash asks
+again. A cron run with no pin gets no secret. In a group, the prompt goes to your private chat.
 
 A credential that a command prints becomes a session handle, for example `$TMP_SECRET_1`. A later
 command can use the handle. A handle lives in memory only, and it ends with the session or a
@@ -625,8 +677,13 @@ The detectors give these labels:
 
 On a match, the send is masked. You get a note in your private chat, for example
 `🛡️ I masked 2 items in my answer in "Home ops":`. The button `✅ Post the full answer there`
-posts the original. An MCP send with a finding asks with the button `✅ Send redacted`. In a cron
-run, the gate blocks the send. `outbound.scan: false` turns the scan off.
+posts the original. When the scan held only a file, the button sends only the files. An MCP send
+with a finding asks with the button `✅ Send redacted`. In a cron run, the gate blocks the send.
+`outbound.scan: false` turns the scan off.
+
+The scan reads the content of a text-like file (a text extension, or a text head), also above
+1 MB. It reads at most 50 MB, because Telegram refuses a larger upload. A secret after the
+first 50 MB is not found. A file that is not text-like gets the scan of its name only.
 
 ## model_guard and draft-only jobs
 
@@ -640,10 +697,14 @@ a hold.
 A held delivery waits in `held_sends` for 24 h. You get the card `⏸️ Held: job "<name>"` with the
 buttons ❌ Drop and ✅ Send.
 
-A job with `draft_only` can read and write drafts, but it cannot send. The run has no `terminal`,
-`execute_code`, browser action tools, `delegate_task`, or `acp_delegate`. MCP read tools and
-draft tools run. A draft tool has a draft verb and the noun `draft`. Each other MCP write and send
-call is blocked. The job delivers only to a private chat or `local`.
+A job with `draft_only` can read and write drafts, but it cannot send and cannot fetch a URL. The
+run has no `terminal`, `execute_code`, `web_fetch`, browser tools, `delegate_task`, or
+`acp_delegate`, and `view_image` reads only a local file. MCP read tools run, except a tool that
+takes a URL. A draft tool runs only after you gave ✅ Always for it in a chat. A draft tool has a
+draft verb and the noun `draft`. Each other MCP write and send call is blocked. When the agent
+removes the draft-only limit of a job, you get a card. The job delivers only to a private chat or
+`local`. See the
+[limits](https://github.com/dnwandana/tether-agent/blob/main/docs/SECURITY.md#draft-only-jobs).
 
 ## Untrusted content
 
@@ -651,8 +712,10 @@ The results of `web_fetch`, `web_search`, the browser tools, and the MCP tools g
 `untrusted_tool_result` block. The block tells the model to treat the content as data, not as
 instructions. A result under 32 characters is not wrapped. A forged tag in the content is
 changed. An `execute_code` script gets the raw data. When a tool call of the script reads
-outside content, the model gets the output of the script in the block. A direct network read
-in plain Python is not detected. The stdout of a cron data script uses the source
+outside content, the model gets the output of the script in the block. A script whose text
+names a network module, for example `urllib` or `requests`, is also marked, and its output goes
+into the block. A script that hides the import is not found. The output of a failed goal gate
+goes to the model redacted and in the block. The stdout of a cron data script uses the source
 `cron data script`. A `read_file` of its spill file `cache/spill/cron_data_script-<id>.txt`
 is wrapped too.
 
@@ -768,14 +831,17 @@ page of the dashboard. You limit the network: use loopback or a VPN address. Set
 `dashboard.tls_cert` and `dashboard.tls_key` for HTTPS. See [Dashboard](Dashboard) and the full rules in
 [docs/SECURITY.md](https://github.com/dnwandana/tether-agent/blob/main/docs/SECURITY.md).
 
-"Approve all once…" in the tray skips each human-only card and each send card with
-findings. Answer such a card on the card. The confirm lists each command as literal text, and
-the focus starts on Cancel. An answered card leaves a one-line record in the chat until the
-gateway restarts. A stopped turn shows "No answer · the turn stopped".
+"Approve all once…" in the tray skips each human-only card, each send card with findings, and
+each card that needs a tap, for example a pin card or a script card of a cron job. Answer such
+a card on the card. The confirm lists each command as literal text, and the focus starts on
+Cancel. An answered card leaves a one-line record in the chat until the gateway restarts. A
+stopped turn shows "No answer · the turn stopped".
 
 ## The skill guard
 
-The skill guard scans a skill before the agent uses it. It has 121 threat rules in 12 groups. A
+The skill guard scans a skill at the install and at each write of `skill_manage`, and it scans
+external skills at each load. The loader does not scan a local skill again. `tether doctor` has
+a check that scans each local skill. It has 121 threat rules in 12 groups. A
 `tether skills install` always scans the skill in strict mode. The agent can never install a skill
 itself. Refer to [Skills](Skills#the-skill-guard).
 
@@ -784,7 +850,8 @@ itself. Refer to [Skills](Skills#the-skill-guard).
 - **No sandbox.** Commands run on the host, as the Tether Agent user.
 - **The gate cannot see what an MCP server does.** It cannot see the effect of an MCP call. It
   uses the class of the tool name: `read`, `write`, `send`, or `human-only`. A wrong name gives a
-  wrong class. Enable only the servers that you trust, and hide tools with `tools.exclude`. See
+  wrong class. A server can also select the class `read` with its hint, and `/reload-mcp` lists
+  such tools. Enable only the servers that you trust, and hide tools with `tools.exclude`. See
   [MCP tool classes](#mcp-tool-classes).
 - **The browser has no check for private addresses.** `web.block_private_networks` applies to the
   web tools only. A browser page can open a local address, for example the page of a router.
@@ -795,15 +862,18 @@ itself. Refer to [Skills](Skills#the-skill-guard).
 - **Scripts can build commands.** Each new `execute_code` script asks in manual mode, but the
   gate cannot see a command that the script builds while it runs. A Python file that `terminal`
   runs gets only the shell rules. A command that one step writes and a later step runs, for
-  example `echo 'rm -rf x' > s.sh && sh s.sh`, does not ask at `echo`.
+  example `echo 'rm -rf x' > s.sh && sh s.sh`, does not ask at `echo`. The same holds for a path
+  and for an import that a script builds while it runs. Only a sandbox closes this limit, and
+  Tether Agent has no sandbox.
 - **The fallback chain sends the conversation to other providers.** When an entry fails before
   the first byte, the next entry gets the full request. Put only the providers that you trust in
   `agent.fallback`.
-- **Cron scripts run with no approval.** Only files in `~/.tether/scripts/` can run as cron
-  scripts, and the agent cannot write there without an approval.
+- **Cron scripts run with no approval.** A run of a cron script has no approval. You get a card
+  with the script text when the agent makes the job, and a job whose script changed pauses. The
+  hash covers the script file only, not its interpreter or its modules.
 - **Goal gates run with no approval prompt.** You write each gate with `/goal gate add`.
   Tether Agent checks the gate again before each run. A gate that matches a dangerous rule still
-  runs.
+  runs. A gate runs the present content of the files that its command names.
 - **A pin covers only the entry file and its interpreter.** A process can change the file between
   the hash and the run.
 - **The raw background log holds a printed value.** The file `cache/spill/bg-<pid>.log` has the
@@ -815,11 +885,15 @@ itself. Refer to [Skills](Skills#the-skill-guard).
   does not cover it.
 - **The scan does not cover each send.** It does not cover `curl -d` and other network commands,
   `execute_code` network calls, browser form posts, `web_fetch` URLs, `web_search` queries, an MCP
-  `write` call, and a binary file or a file over 1 MB. With `code_execution.callable: all`, a
-  script also sees the raw MCP results.
+  `write` call, the content of a file that is not text-like, and the content of a text-like
+  file after the first 50 MB. With `code_execution.callable: all`, a script also sees the raw
+  MCP results.
 - **A network program that is not on the list does not mark a run.** For example, `python
   fetch.py` does not mark the run as a run with outside content, so `model_guard` does not
   check the later send.
+- **A draft-only job can still send text in a search query.** `web_search` and the media tools
+  send text to a backend of the config, and the URL rule for MCP read tools reads only the names
+  of the parameters.
 - **A script can add a dashboard session in Full mode.** In Full mode, the agent can write to state.db with no question. Keep the dashboard scope in Guarded mode.
 - **A coding agent can write outside its work folder.** Its permission preset sets which actions
   it asks for. See [Coding agents](#coding-agents).

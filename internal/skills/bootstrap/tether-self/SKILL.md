@@ -78,10 +78,16 @@ Use the `cronjob` tool. Always list the jobs first. Never guess a job ID.
 - A script job with a non-zero exit sends an error alert.
 - A script has a time limit of `cron.script_timeout_s` (120 s by default). At the limit, a script job sends an alert. In an agent job, the failure goes into the prompt. An agent turn has no limit unless `cron.agent_timeout_s` is set.
 - A relative script path is under `~/.tether/scripts/`.
+- The owner gets a card with the text of the script when you create a job with a `script`. The owner also gets the card when you change `script`, `no_agent`, or `workdir` of a job that has a script. The owner must tap the card. No typed command answers it.
+- After a deny or with no answer, the tool returns `the owner did not allow the script <path>`, and the job does not change. Tell the owner. Do not try another way.
+- Tether Agent stores the sha256 of the script. When the script file changes, the job pauses before its next run, and the owner gets an alert. Tell the owner after you change a script of a job. When you resume such a job, the owner gets the card again.
+- A job of a Telegram user who is no longer an owner pauses. You cannot resume it. Tell the owner to send `/jobs`.
 - An agent job delivers its final answer. When a run finds nothing new, it answers `[SILENT]`, and nothing is sent. A failed run always sends an alert, except with `deliver: local`. With `deliver: local`, it saves the answer only.
 - Use `action='runs'` with a `job_id` to see the last runs of a job.
 - A job pauses itself after `cron.fail_streak_limit` (10) failed runs in a row. Find and fix the cause before you resume it. An edit of the task sets the count to 0.
+- The job list shows the cause of a pause: `Paused: its script changed after you approved it.` or `Paused: the user who made it is no longer an owner.`
 - A cron run cannot use `clarify` and cannot make cron jobs.
+- A job with `draft_only` has no `terminal`, `execute_code`, `web_fetch`, browser tools, or `delegate_task`. It calls an MCP draft tool only after the owner answered Always for that tool in a chat, and it cannot call an MCP read tool that takes a URL. An update that sets `draft_only` to false asks the owner with a card.
 - In a cron run, a dangerous command follows `approvals.cron_mode`.
 
 ## Delegation
@@ -118,6 +124,8 @@ After a restore, the next user message starts with `[System note: the owner rest
 The approval gate checks each command from `terminal` and `execute_code`.
 
 - `code_execution.callable` sets the tools that an `execute_code` script can call: `core` (the default) or `all`, which adds `view_image` and the MCP tools.
+- An `execute_code` script that names a protected path, for example `~/.tether/.env` or the SSH key folder of the user, asks the owner each time, also when the path is in a comment. Do not name a protected path in a script that does not need it.
+- A shell command that names a file of `~/.tether` asks the owner, unless its program only reads (for example `cat`, `grep`, or `ls`). In a cron run, such a command is blocked.
 - Some commands are always blocked, for example a delete of the root folder.
 - For a dangerous command, the mode `manual` asks the user.
 - The mode `smart` asks a model to judge the risk first.

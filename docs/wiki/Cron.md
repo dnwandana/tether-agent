@@ -55,9 +55,9 @@ that contains all the information that the job needs.
 | `deliver` | The target of the result. See [Delivery](#delivery). |
 | `skills` | Skills that the job loads in order before the prompt. |
 | `model` | A `provider` and a `model` for this job. See [Provider and reasoning effort](#provider-and-reasoning-effort). |
-| `script` | A script in the `scripts/` folder. See [Script jobs](#script-jobs). |
+| `script` | A script in the `scripts/` folder. See [Script jobs](#script-jobs). When the agent sets it, you get a card with the script text. |
 | `no_agent` | `true` runs only the script, with no model call. |
-| `draft_only` | `true` makes the job draft-only: it can read and write drafts, but it cannot send. See [Draft-only jobs](#draft-only-jobs). |
+| `draft_only` | `true` makes the job draft-only: it can read and write drafts, but it cannot send or fetch a URL. See [Draft-only jobs](#draft-only-jobs). |
 | `toolsets` | A smaller list of toolsets for this job. |
 | `workdir` | An absolute path of a folder to run the job from. |
 | `watch` | `true` makes a watch job. The model runs only when the output of the script changes. See [Watch jobs](#watch-jobs). |
@@ -103,6 +103,13 @@ A delivery to a group, a topic, or a private chat of a member is scanned. The sc
 a card number, an IBAN, and a phone number. The owner gets a note with the button
 `✅ Post the full text there` for 24 h. See [Security](Security#outbound-scan) for the scan.
 
+A job stores the Telegram user who made it. When that user is no longer an owner, the job pauses
+before its next run. You get `⏸ The job <name> (<id>) is paused: the user who made it is no longer
+an owner. Delete the job, or resume it to keep it.` in your private chat, with the buttons
+▶ Resume and 🗑 Delete…. Only `/jobs resume` or the dashboard resumes such a job. The agent cannot
+resume it. A resume keeps the job and its target. A job that a user made in a group before this
+rule has no stored user and no check.
+
 ## Held deliveries
 
 When a run read outside content (web, browser, MCP, or a network command) and delivers to a target
@@ -113,14 +120,24 @@ for 24 h. A local-only job makes no extra model call. `outbound.guard` and
 
 ## Draft-only jobs
 
-A draft-only job can read and write drafts, but it cannot send. These rules apply to the run:
+A draft-only job can read and write drafts, but it cannot send, and it cannot fetch a URL. These
+rules apply to the run:
 
-- The run has no `terminal`, `execute_code`, `browser_click`, `browser_fill`, `browser_run_js`,
-  `browser_cookies`, `delegate_task`, or `acp_delegate`.
-- The run can call only MCP read tools and draft tools.
+- The run has no `terminal`, `execute_code`, `web_fetch`, browser tools, `delegate_task`, or
+  `acp_delegate`. `web_search` stays.
+- `view_image` reads only a local file.
+- The run can call MCP read tools, except a tool that takes a URL (a parameter `url`, `urls`,
+  `uri`, `link`, or `href`). To allow such a tool, set the class `read` for the tool in
+  `mcp.servers.<name>.tools.class` of `config.yaml`.
+- The run calls an MCP draft tool only after you gave ✅ Always for that tool. Let the agent call
+  the tool one time in a chat, and tap ✅ Always. Until then, the job reports a block.
 - The job delivers only to a private chat or to `local`.
 - An alert of the job goes to your private chat.
 - The job cannot use `no_agent`.
+
+A job that must read a web page must be a normal job with `deliver: local`. When the agent
+removes the draft-only limit of a job, you get a card with ❌ Deny and ✅ Allow, and the card needs a
+tap. See [Security](Security#model_guard-and-draft-only-jobs) for the limits.
 
 Example prompt: "Every morning at 8, read new mail and write draft replies. Make it draft-only."
 
@@ -207,7 +224,10 @@ zero tokens. Use it for checks that run often.
 The script has these rules:
 
 - The script must be in the `scripts/` folder of the data dir. A relative path starts in that
-  folder. A path outside that folder is refused, because a script job runs with no approval. Tether Agent resolves each symlink first. A script path that is a symlink, or under one, is refused when its real target is outside the folder. It is allowed when the target is inside the folder.
+  folder. A path outside that folder is refused, because a run of a script job has no
+  approval. Tether Agent resolves each symlink first. A script path that is a symlink, or under
+  one, is refused when its real target is outside the folder. It is allowed when the target is
+  inside the folder.
 - `.sh` and `.bash` files run with `bash`. Other files run with `python3`.
 - The timeout is 120 seconds. `cron.script_timeout_s` changes it.
 - The bot sends stdout word for word, up to 50,000 characters (`cron.script_output_max_chars`). A longer output is cut, and
@@ -216,7 +236,32 @@ The script has these rules:
 - A failure sends an alert. A failure is a non-zero exit code or a timeout. The next runs that fail
   with the same error send no new alert.
 
-The agent cannot write to `scripts/`, because it is a protected path. You put the script there.
+The file tools of the agent cannot write to `scripts/`, because it is a protected path. You put
+the script there, or the agent writes it with a shell command that you approve.
+
+When the agent makes a job for a script, these rules apply:
+
+- You get a card with the job name, the schedule, the script path, the sha256, and the full text
+  of the script. The buttons are ❌ Deny and ✅ Allow this script. The card needs a tap: `/approve`
+  does not answer it. An update of the script, of `no_agent`, or of `workdir` gives the card
+  again. A change of the schedule or of the prompt gives no card.
+- The agent checks the job before it shows the card. A job with a bad schedule or a bad field
+  gets the error and no card.
+- When the agent resumes a job that paused for its script, you get the card again. The resume
+  fails with `changed while it resumed. Try again` when the pause reason changed while the card
+  waited. The job then stays paused.
+- Tether Agent stores the sha256 of the script. Before each run, it computes the value again.
+  When the script changed, the script does not run, and the job pauses.
+- You then get this alert in your private chat:
+  `⏸ The job <name> (<id>) is paused: its script changed after you approved it. Read the script <path> in the file below. Then resume the job, or delete it.`
+  The alert has the buttons ▶ Resume and 🗑 Delete…. It has the script as a file when the file
+  has at most 1 MB. Read the script. Then resume the job, or delete it.
+- When you edit a script by hand, the next run pauses the job. Resume it with `/jobs resume <id>`.
+- An update that removes the script of a job that paused for its script clears that pause
+  reason. The job stays off until you resume it in the normal way. A job of a user who is no
+  longer an owner keeps its pause reason after each update.
+- A job from an earlier release stores its hash at the first run after the update.
+- The job form of the dashboard asks nothing, because you send it.
 
 ### Example
 
@@ -415,9 +460,9 @@ A one-shot job that is late always runs one time.
 
 | Form | Effect |
 |---|---|
-| `/jobs` | Lists the jobs, at most 30: a state icon, the name, the schedule, the next run, "<k>/7 ok", and the cost of the last run. Each job has a button. |
-| `/jobs <id or name>` | Shows one job: the schedule, the delivery, the model, the effort, `watch`, `continuity`, the last check, the last 7 results as ✓ and ✗, "<k> of <n> runs OK this week", the cost of the week, and the last error. The buttons are Pause or Resume, Run now, Runs, « Back, and 🗑 Delete…. |
-| `/jobs pause <id>`, `/jobs resume <id>` | Pauses or resumes the job. |
+| `/jobs` | Lists the jobs, at most 30: a state icon, the name, the schedule, the next run, "<k>/7 ok", and the cost of the last run. The line of a job that paused for its script or for its user ends with ` · ` and the pause text. Each job has a button. |
+| `/jobs <id or name>` | Shows one job: the schedule, the delivery, the model, the effort, `watch`, `continuity`, the last check, the last 7 results as ✓ and ✗, "<k> of <n> runs OK this week", the cost of the week, and the last error. A paused job shows its reason: `Paused: its script changed after you approved it.` or `Paused: the user who made it is no longer an owner.` The buttons are Pause or Resume, Run now, Runs, « Back, and 🗑 Delete…. |
+| `/jobs pause <id>`, `/jobs resume <id>` | Pauses or resumes the job. A resume of a job that paused for a changed script stores the hash of the present script. A resume of a job of a removed user keeps the job. |
 | `/jobs run <id>` | Runs the job now. In `tether chat`, the job becomes due, and the gateway runs it at its next tick. |
 | `/jobs runs <id>` | Shows the last 7 runs: the time, the status, the delivery, the duration, and the cost. |
 | `/jobs delete <id>` | Asks "Delete <name>? This removes the job and its run history." Then it deletes the job. |
@@ -438,8 +483,10 @@ Jobs: 41 of 44 runs OK in 24 h
 Spend in 24 h: $1.84 (all chats)
 ```
 
-The lines are failing jobs, jobs paused after failures, jobs with a bad schedule, held sends
-of the last 24 h, paused goals, and costly runs of the last 24 h. At most 6 lines show, then
+The lines are failing jobs, jobs paused after failures, jobs paused for a changed script or for
+a user who is no longer an owner, jobs with a bad schedule, held sends of the last 24 h, paused
+goals, and costly runs of the last 24 h. A job that paused for its script or for its user shows
+`⏸ <name> · Paused: …` with the pause text. At most 6 lines show, then
 "and N more". With no line, the reply is "Nothing needs you." In a group, `/brief` replies
 "Send /brief in a private chat."
 

@@ -63,14 +63,23 @@ The doctor runs the checks in this order:
 10. **memory**: the entries of `rules.md`, `memory.md`, and `user_profile.md` that the memory threat scan
     blocks. A warning lists each blocked entry. Ask the agent to remove each entry with the
     memory tool.
-11. **host programs**: Chrome, `python3`, `pdftotext`, `git`, `ffmpeg`, and the programs of the
+11. **skills**: the doctor scans each local skill with the skill guard, also when `skills.guard`
+    is `false`. A warning lists each skill with dangerous content and no owner override, with the
+    first rule that matched:
+    `<n> skills have content that the guard rates dangerous, with no owner override: <name> (<rule>), ….`
+    Read the files, or remove the skill. The loader does not scan a local skill, so run the
+    doctor after a `tether restore` and after an edit of a skill by hand.
+12. **host programs**: Chrome, `python3`, `pdftotext`, `git`, `ffmpeg`, and the programs of the
     text to speech and speech to text commands. A missing program is a warning, and the line
     names the feature that is lost. A missing `ffmpeg` is OK when no feature needs it, for
     example when Telegram voice is off.
-12. **systemd unit**: a warning when the unit file is from an older release, or when it has no rollback guard or an old one. The doctor
-    shows this line only when a unit file exists.
-13. **mcp** (one line for each server): the server starts and lists its tools.
-14. **acp** (only when `acp.enabled` is `true`): the doctor starts each enabled coding agent
+13. **systemd unit**: a warning when the unit file is from an older release, or when it has no
+    rollback guard or an old one. The doctor shows this line only when a unit file exists.
+14. **mcp** (one line for each server): the server starts and lists its tools.
+    The line also lists each tool that is read-class only from the hint of the server. This is
+    information, not a warning. To change the class of a tool, set `tools.class`. See
+    [Tools](Tools#tool-classes).
+15. **acp** (only when `acp.enabled` is `true`): the doctor starts each enabled coding agent
     and stops it again. These lines show for each agent, for example `acp claude-code command`:
     - **command**: the adapter program exists.
     - **path**: a warning when the program comes from the `PATH` of your shell. The service does
@@ -83,8 +92,8 @@ The doctor runs the checks in this order:
     The lines of an agent stop at the first failure. The **acp allowlist** line gives a warning
     when `acp.workdir_allowlist` is empty. The **acp agents** line gives a warning when no agent
     is enabled.
-15. **disk**: a warning when less than 1 GiB is free (`doctor.min_free_bytes`).
-16. **release**: a warning when a newer release exists or when the check cannot go online.
+16. **disk**: a warning when less than 1 GiB is free (`doctor.min_free_bytes`).
+17. **release**: a warning when a newer release exists or when the check cannot go online.
 
 The doctor also shows these lines:
 
@@ -98,7 +107,10 @@ The doctor also shows these lines:
   24 hours before the next try. The gateway writes a copy as `<name>.part` and then renames
   it. After a crash, only a `.part` file stays, and the doctor does not count it.
 - **cron <job>**: a warning for each paused job and for each enabled job whose last runs
-  failed. The line has the last error. Send `/jobs` to see the job.
+  failed. The line has the last error. Send `/jobs` to see the job. A job that paused for a
+  changed script shows "Paused: its script changed after you approved it." A job of a user who is
+  no longer an owner shows "Paused: the user who made it is no longer an owner." Send `/jobs` to
+  resume or delete the job.
 - **last stop**: `⚠ last stop: the last run did not stop cleanly (<time>)`. The gateway stopped with
   no clean stop, for example after a crash or a kill, in the last 7 days. Look at the log
   of that time. The first start after a run of an older binary does not give this warning.

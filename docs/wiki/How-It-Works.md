@@ -663,6 +663,10 @@ thing, moves old facts and snapshots to notes, and moves a standing rule from an
 to `archive-<target>`. One card lists each change and the fill of each file, for example
 "User profile 1363 → 712 of 1375".
 
+Each move of an entry from a note into `rules.md`, `memory.md`, or `user_profile.md` runs the
+memory threat scan and the block list on the entry, in a tidy run and in a chat turn. A refused
+entry stays in the note.
+
 The `session_search` tool searches the past sessions with SQLite full text search. The agent uses
 it to find an old conversation. It skips the goal judge sessions and the review sessions,
 because their messages repeat the chat. It finds the cron and subagent sessions. The CLI
@@ -815,6 +819,8 @@ in name order when the program opens the database:
 - `018_cache_write_tokens.sql` adds `messages.cache_write_tokens`.
 - `019_code_calls.sql` adds the `code_calls` table: one row for each inner tool call of an
   `execute_code` script.
+- `020_cron_binding.sql` adds `cron_jobs.script_sha256` (the hash of the script that the owner
+  approved), `cron_jobs.origin_user_id`, and `cron_jobs.origin_kept`.
 
 Before it applies a migration to a database that has a schema, Tether Agent copies the file
 to `snapshots/pre-<NNN>-<time>.db` in the data dir.

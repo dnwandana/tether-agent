@@ -238,6 +238,11 @@ The gate gives each MCP tool one class. It reads the tool name and the hints of 
 | `human-only` | `create_payment` | Asks the owner each time. No Always answer covers it. |
 
 - A `read` tool runs with no question. The other classes follow the approval gate.
+- In a draft-only cron job, a `read` tool that takes a URL is blocked. Set `tools.class` to `read`
+  for the tool to allow it. A draft tool runs in such a job only after you gave ✅ Always for it.
+- A server can select the class `read` for a tool with its hint. `/reload-mcp`, `tether doctor`,
+  and the System page of the dashboard list each tool that is `read` only from the hint. Read the
+  list after you add a server. Set `write` or `send` in `tools.class` for a tool that changes data.
 - Set `tools.class` to give a tool the class `read`, `write`, or `send`. It cannot change a human-only
   tool.
 - In `/mode read-only`, only `read` tools run.
@@ -256,7 +261,8 @@ See [Security](Security#mcp-tool-classes).
 
 Send `/reload-mcp` to read the server list again. In the Telegram menu, the command is
 `/reload_mcp`. The program restarts the servers and lists their tools again. You do not have to
-restart the gateway. The changes apply from the next message.
+restart the gateway. The changes apply from the next message. The reply has one line for each
+server with hint tools: `• <server>: <n> tools are read-class only from the hint of the server: <names>`.
 
 > [!WARNING]
 > Enable only MCP servers that you trust. The approval gate uses the class of the tool name. It
@@ -491,6 +497,10 @@ calls. The model does not read the rows.
   `terminal.env_passthrough`.
 - A bound secret of `exec_secrets` never reaches a script.
 - Each script needs an approval for the rule `execute_code` (`run a Python script on the
-  host`). A clean script needs one approval for each session. A script with a literal
-  dangerous command asks each time. Refer to
+  host`). Each new script text needs one approval. A ✅ Session answer covers only the same
+  script text. A script with a literal dangerous command, or with the name of a protected path,
+  asks each time. Refer to
   [Security](Security#scripts-of-execute_code).
+- When the text of a script names a network module, for example `requests` or `urllib`, the model
+  gets the output of the script as untrusted content, and the memory writes of the turn wait for
+  you.
