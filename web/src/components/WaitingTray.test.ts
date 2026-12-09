@@ -68,6 +68,35 @@ const send = (id: string, command: string) => ({
   answers: ["deny", "redacted", "once"],
 })
 
+// A script card or a draft card of a cron job.
+const job = (id: string, kind: "script" | "draft", command: string) => ({
+  ...base,
+  id,
+  kind,
+  header: "🛡 Approval needed",
+  command,
+  human_only: false,
+  tap_only: true,
+  answers: ["deny", "allow"],
+})
+const pin = (id: string) => ({
+  ...base,
+  id,
+  kind: "pin",
+  header: "🔑 Give GH_TOKEN to this program?",
+  command: "gh pr list",
+  secret_name: "GH_TOKEN",
+  human_only: false,
+  tap_only: true,
+  answers: ["deny", "allow"],
+})
+// A printed-credential request: an approval card with the tap-only mark.
+const printed = (id: string) => ({
+  ...approval(id, "cat .netrc"),
+  tap_only: true,
+  answers: ["deny", "once"],
+})
+
 afterEach(() => {
   vi.unstubAllGlobals()
   document
@@ -403,5 +432,86 @@ describe("WaitingTray", () => {
     await flushPromises()
     expect(tray().textContent).toContain("Nothing waits.")
     expect(act("approve-all")).toBeNull()
+  })
+
+  it("keeps Approve all once away from each tap-only card and counts them", async () => {
+    const user = setup()
+    anchor()
+    cards.open = [
+      approval("a1", "rm -rf build/"),
+      printed("a6"),
+      pin("p1"),
+      job("j1", "script", "Job: disk · every 1h · no agent"),
+    ] as never
+    render(WaitingTray)
+    await flushPromises()
+    await user.click(act("approve-all")!)
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Approve 1 command once?",
+        items: ["rm -rf build/"],
+        body:
+          "Each answer is “once”. Human-only actions stay open.\n" +
+          "3 requests still wait for a tap on their cards.",
+      }),
+    )
+    expect(api).toHaveBeenCalledWith("POST", "/api/cards/bulk", { answer: "once", ids: ["a1"] })
+  })
+
+  it("uses the singular line for one tap-only card", async () => {
+    const user = setup()
+    anchor()
+    cards.open = [approval("a1", "rm -rf build/"), pin("p1")] as never
+    render(WaitingTray)
+    await flushPromises()
+    await user.click(act("approve-all")!)
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body:
+          "Each answer is “once”. Human-only actions stay open.\n" +
+          "1 request still waits for a tap on its card.",
+      }),
+    )
+  })
+
+  it("answers nothing with Approve all once when only tap-only cards wait", async () => {
+    const user = setup()
+    anchor()
+    cards.open = [pin("p1"), job("j1", "draft", "Job: mail · 0 9 * * *")] as never
+    render(WaitingTray)
+    await flushPromises()
+    await user.click(act("approve-all")!)
+    await flushPromises()
+    expect(confirm).not.toHaveBeenCalled()
+    expect(toast).toHaveBeenCalledWith(
+      "No approval can be answered with “Approve all”. Human-only actions need their own answer. " +
+        "2 requests still wait for a tap on their cards.",
+    )
+    expect(api).not.toHaveBeenCalledWith("POST", "/api/cards/bulk", expect.anything())
+  })
+
+  it("shows a job card in full, gives its row the approval icon, and denies it with Deny all", async () => {
+    const user = setup()
+    anchor()
+    cards.open = [
+      job("j1", "script", "Job: disk · every 1h · no agent\n\necho hi"),
+      job("j2", "draft", "Job: mail · 0 9 * * *"),
+      pin("p1"),
+      approval("a1", "ls"),
+    ] as never
+    render(WaitingTray)
+    await flushPromises()
+    const full = document.getElementById("tray-card-j1")!
+    expect(within(full).getByRole("button", { name: "Allow this script" })).toBeTruthy()
+    expect(cls(rows()[0])).toContain("lucide-shield")
+    expect(rowIcon(rows()[0]).querySelector(".sr-only")!.textContent).toBe("approval")
+    await user.click(act("deny-all")!)
+    await flushPromises()
+    expect(api).toHaveBeenCalledWith("POST", "/api/cards/bulk", {
+      answer: "deny",
+      ids: ["j1", "j2", "p1", "a1"],
+    })
   })
 })

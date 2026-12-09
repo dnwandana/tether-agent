@@ -77,12 +77,22 @@ const columns: Column[] = [
 const j = computed(() => detail.value?.job)
 const done = computed(() => j.value?.state === "done")
 const bars = computed(() => (detail.value ? lastSeven(detail.value.last7 ?? []) : []))
+// Returns the text of a pause that needs an owner step, or "" for each other reason.
+const reasonText = computed(() =>
+  j.value?.pause_reason === "script"
+    ? "Paused: its script changed after you approved it."
+    : j.value?.pause_reason === "owner"
+      ? "Paused: the user who made it is no longer an owner."
+      : "",
+)
 const pauseText = computed(() =>
-  j.value?.pause_reason === "failures"
-    ? `Paused after ${j.value.fail_streak} failures`
-    : j.value?.pause_reason === "schedule"
-      ? "The schedule is not valid"
-      : "—",
+  reasonText.value
+    ? reasonText.value
+    : j.value?.pause_reason === "failures"
+      ? `Paused after ${j.value.fail_streak} failures`
+      : j.value?.pause_reason === "schedule"
+        ? "The schedule is not valid"
+        : "—",
 )
 
 // Returns the color class of a bar of the last 7 runs.
@@ -251,10 +261,14 @@ function closeForm(): void {
         <Button variant="destructive" type="button" @click="del()">Delete…</Button>
       </div>
 
-      <Alert v-if="detail.last_error" variant="destructive">
+      <Alert v-if="detail.last_error && !reasonText" variant="destructive">
         <TriangleAlertIcon />
         <AlertTitle>Failing · {{ j.fail_streak }} in a row.</AlertTitle>
         <AlertDescription class="font-mono">{{ plain(detail.last_error) }}</AlertDescription>
+      </Alert>
+      <Alert v-if="reasonText" class="text-warning">
+        <PauseIcon />
+        <AlertDescription>{{ reasonText }}</AlertDescription>
       </Alert>
       <Alert v-if="j.pause_reason === 'schedule'" class="text-warning">
         <PauseIcon />

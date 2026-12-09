@@ -161,6 +161,28 @@ describe("App", () => {
     vi.useRealTimers()
   })
 
+  it("announces a job card with the first line of its text", async () => {
+    vi.useFakeTimers()
+    cards.open = []
+    mountApp("jobs")
+    const region = document.querySelector<HTMLElement>(".announce")!
+    cards.open = [
+      {
+        id: "j1",
+        kind: "script",
+        command: "Job: disk · every 1h · no agent\nScript: scripts/check.sh\n\necho hi",
+        summary: "",
+      },
+      { id: "d1", kind: "draft", command: "Job: mail · 0 9 * * *\nNow: draft-only", summary: "" },
+    ] as never
+    await nextTick()
+    vi.advanceTimersByTime(50)
+    expect(region.textContent).toBe(
+      "Approval needed: Job: disk · every 1h · no agent. Approval needed: Job: mail · 0 9 * * *",
+    )
+    vi.useRealTimers()
+  })
+
   it("shows the update banner from the store flag and reloads on Reload", async () => {
     const user = userEvent.setup()
     mountApp("jobs")

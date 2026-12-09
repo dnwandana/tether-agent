@@ -28,6 +28,7 @@ import {
 import { useRouter } from "vue-router"
 import type { Card, CardAnswer } from "../api/types.gen"
 import { splitGlyph } from "../lib/glyphs"
+import { isApprovalKind } from "../lib/cardkind"
 import { guardOutside } from "../lib/layer"
 import { answerCard, bulkAnswer, cards } from "../stores/cards"
 import { confirm, toast, ui } from "../stores/ui"
@@ -104,7 +105,7 @@ watch(
 const list = computed(() => cards.open)
 const first = computed(() => list.value[0])
 const rest = computed(() => list.value.slice(1))
-const bulkable = computed(() => list.value.some((c) => c.kind === "approval" || c.kind === "pin"))
+const bulkable = computed(() => list.value.some((c) => isApprovalKind(c.kind)))
 
 // Holds the ids of the rows that show their full card.
 const opened = reactive(new Set<string>())
@@ -127,14 +128,14 @@ const humanOnlyCount = computed(() => list.value.filter(isHumanOnly).length)
 
 // Tells whether a card is a human-only approval of a command or of a program pin.
 function isHumanOnly(c: Card): boolean {
-  return (c.kind === "approval" || c.kind === "pin") && c.human_only
+  return isApprovalKind(c.kind) && c.human_only
 }
 
 // Returns the row icon of the card kind.
 function icon(c: Card): Component {
   if (isHumanOnly(c)) return LockIcon
   if (isSend(c)) return SendIcon
-  if (c.kind === "approval") return ShieldIcon
+  if (c.kind === "approval" || c.kind === "script" || c.kind === "draft") return ShieldIcon
   if (c.kind === "clarify") return CircleHelpIcon
   return KeyRoundIcon
 }
@@ -143,7 +144,7 @@ function icon(c: Card): Component {
 function kindWord(c: Card): string {
   if (isHumanOnly(c)) return "human-only approval"
   if (isSend(c)) return "send"
-  if (c.kind === "approval") return "approval"
+  if (c.kind === "approval" || c.kind === "script" || c.kind === "draft") return "approval"
   if (c.kind === "clarify") return "question"
   if (c.kind === "signin") return "sign-in"
   if (c.kind === "pin") return "program secret"
@@ -199,7 +200,7 @@ const TrayCard = defineComponent({
     return () => {
       const c = p.card
       const id = "tray-card-" + c.id
-      if (c.kind === "approval" || c.kind === "pin") return h(ApprovalCard, { card: c, id })
+      if (isApprovalKind(c.kind)) return h(ApprovalCard, { card: c, id })
       if (c.kind === "clarify") return h(ClarifyCard, { card: c, id })
       if (c.kind === "secret") return h(SecretCard, { card: c, id })
       return h("div", { class: "flex flex-col gap-2 py-2", id }, [
@@ -244,9 +245,7 @@ function plural(n: number, one: string, many: string): string {
 
 // Denies each open approval and pin card that is not human-only.
 async function denyAll(): Promise<void> {
-  const ids = list.value
-    .filter((c) => (c.kind === "approval" || c.kind === "pin") && !c.human_only)
-    .map((c) => c.id)
+  const ids = list.value.filter((c) => isApprovalKind(c.kind) && !c.human_only).map((c) => c.id)
   if (ids.length === 0) {
     toast("No approval can be denied with “Deny all”. Human-only actions need their own answer.")
     return
@@ -262,12 +261,20 @@ async function denyAll(): Promise<void> {
 // Approves the shown approval cards once, after a confirm that lists each command as text.
 async function approveAll(): Promise<void> {
   const shown = list.value.filter(
-    (c) => c.kind === "approval" && !c.human_only && !isSendWithFindings(c),
+    (c) => c.kind === "approval" && !c.human_only && !c.tap_only && !isSendWithFindings(c),
   )
   const sends = list.value.filter((c) => c.kind === "approval" && isSendWithFindings(c)).length
+  const taps = list.value.filter((c) => isApprovalKind(c.kind) && c.tap_only).length
+  const tapLine =
+    taps === 0
+      ? ""
+      : taps === 1
+        ? "1 request still waits for a tap on its card."
+        : `${taps} requests still wait for a tap on their cards.`
   if (shown.length === 0) {
     toast(
-      "No approval can be answered with “Approve all”. Human-only actions need their own answer.",
+      "No approval can be answered with “Approve all”. Human-only actions need their own answer." +
+        (tapLine ? " " + tapLine : ""),
     )
     return
   }
@@ -276,6 +283,7 @@ async function approveAll(): Promise<void> {
   if (sends === 1) sendLine = "\n1 send with findings stays open. Answer it on its card."
   else if (sends > 1)
     sendLine = `\n${sends} sends with findings stay open. Answer them on their cards.`
+  if (tapLine) sendLine += "\n" + tapLine
   const ok = await confirm({
     title: `Approve ${plural(ids.length, "command", "commands")} once?`,
     body: "Each answer is “once”. Human-only actions stay open." + sendLine,

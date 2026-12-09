@@ -334,6 +334,35 @@ describe("SystemPage", () => {
     expect(cell3("linear").textContent?.trim()).toBe("0 tools")
   })
 
+  it("lists the tools that are read-class only from the hint of the server", async () => {
+    const many = Array.from({ length: 12 }, (_, i) => `t${i + 1}`)
+    ;(data["/api/mcp"] as any[]).push(
+      mcpRow({
+        name: "mailsrv",
+        connected: true,
+        tools: 2,
+        tool_names: ["inbox", "peek"],
+        hint_tools: ["peek"],
+      }),
+      mcpRow({ name: "docsrv", connected: true, tools: 12, tool_names: many, hint_tools: many }),
+    )
+    await mk()
+    expect(
+      within(cell3("mailsrv")).getByText(
+        "1 tool is read-class only from the hint of the server: peek",
+      ),
+    ).toBeTruthy()
+    expect(
+      within(cell3("docsrv")).getByText(
+        "12 tools are read-class only from the hint of the server: " +
+          "t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, and 2 more",
+      ),
+    ).toBeTruthy()
+    // A row with no hint tools, and a row of a server with no such field, show no line.
+    expect(cell3("github").textContent).not.toContain("read-class only")
+    expect(cell3("linear").textContent?.trim()).toBe("0 tools")
+  })
+
   it("shows the batch id apart from its state, the duration, and the Markdown summary", async () => {
     const b = (data["/api/runtime"] as any).batches[0]
     b.results[0].duration_s = 125.4

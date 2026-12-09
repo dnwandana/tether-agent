@@ -248,6 +248,16 @@ describe("ChatPage", () => {
     ])
   })
 
+  it("shows a script card and a draft card of a job as approval cards", () => {
+    session.messages = [{ id: 1, role: "user", text: "hi" } as any]
+    cards.open = [
+      { id: "j", kind: "script" },
+      { id: "d", kind: "draft" },
+    ] as any
+    const { container } = mk()
+    expect(container.querySelectorAll("approval-card-stub")).toHaveLength(2)
+  })
+
   it("removes the pending bubble when the send fails", async () => {
     session.messages = [{ id: 1, role: "assistant", text: "hi" } as any]
     const Composer = defineComponent({

@@ -255,6 +255,43 @@ describe("JobDetailPage", () => {
     expect(screen.getByText("Resume the job first.")).toBeTruthy()
   })
 
+  it("shows the pause reason of a changed script and of a removed user", async () => {
+    for (const [reason, text] of [
+      ["script", "Paused: its script changed after you approved it."],
+      ["owner", "Paused: the user who made it is no longer an owner."],
+    ]) {
+      withDetail({
+        last_error: text,
+        job: {
+          ...detail.job,
+          enabled: false,
+          fail_streak: 0,
+          state: "paused",
+          pause_reason: reason,
+        },
+      })
+      await mk()
+      const paused = alertWith(text)
+      expect(paused.textContent!.trim()).toBe(text)
+      expect(paused.textContent).not.toContain("⏸")
+      expect(paused.querySelector("svg.lucide-pause")).not.toBeNull()
+      expect(screen.queryByText(/Failing/)).toBeNull()
+      expect(screen.getByText(text, { selector: "dd" })).toBeTruthy()
+      expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy()
+      cleanup()
+    }
+  })
+
+  it("keeps the general text for a pause reason that the page does not know", async () => {
+    withDetail({
+      last_error: "x went wrong",
+      job: { ...detail.job, enabled: false, state: "paused", pause_reason: "future" },
+    })
+    await mk()
+    expect(alertWith("x went wrong").textContent).toContain("Failing")
+    expect(screen.queryByText(/^Paused:/)).toBeNull()
+  })
+
   it("shows the script of a no-agent job and the deliver label", async () => {
     withDetail({ no_agent: true, script: "disk.sh", deliver_label: "Ops chat" })
     await mk()

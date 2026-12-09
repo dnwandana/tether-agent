@@ -268,3 +268,90 @@ describe("approval card fields and deadline", () => {
     expect(r.container.innerHTML).not.toContain("icard")
   })
 })
+
+describe("the second pin target, the job cards, and the tap-only mark", () => {
+  it("shows the interpreter of a pin card after the program", () => {
+    mk({
+      kind: "pin",
+      header: "🔑 Give PYPI_TOKEN to this program?",
+      description: "/home/me/bin/upload",
+      rule: "sha256 3f1a9c",
+      pin_path2: "/usr/bin/python3",
+      pin_hash2: "sha256 9be4d1",
+      command: "upload dist/x",
+      tap_only: true,
+      answers: ["deny", "allow"],
+    })
+    expect(screen.getAllByRole("term").map((d) => d.textContent!.trim())).toEqual([
+      "Program",
+      "SHA-256",
+      "Interpreter",
+      "SHA-256",
+      "Command",
+    ])
+    expect(screen.getAllByRole("definition").map((d) => d.textContent!.trim())).toEqual([
+      "/home/me/bin/upload",
+      "sha256 3f1a9c",
+      "/usr/bin/python3",
+      "sha256 9be4d1",
+      "upload dist/x",
+    ])
+  })
+
+  it("keeps the pin card with one target as it is", () => {
+    mk({
+      kind: "pin",
+      description: "/usr/bin/gh",
+      rule: "sha256 3f1a9c",
+      command: "gh pr list",
+      pin_path2: "",
+      pin_hash2: "",
+      answers: ["deny", "allow"],
+    })
+    expect(screen.queryByText("Interpreter")).toBeNull()
+    expect(screen.getAllByRole("definition")).toHaveLength(3)
+  })
+
+  it("labels the allow answer by the card kind", () => {
+    const script = mk({
+      kind: "script",
+      command:
+        "Job: disk · every 1h · no agent\nScript: scripts/check.sh\nsha256 3f1a9c0d · 1 lines\n\necho hi",
+      rule: "schedule a script that runs with no approval",
+      tap_only: true,
+      answers: ["deny", "allow"],
+    })
+    expect(rows(script)).toEqual([["Deny"], ["Allow this script"]])
+    expect(script.container.querySelector("code")!.textContent).toContain("echo hi")
+    expect(script.container.textContent).toContain("schedule a script that runs with no approval")
+    const draft = mk({
+      kind: "draft",
+      command:
+        "Job: mail · 0 9 * * *\nNow: draft-only (no terminal, no web_fetch, no send)\nAfter: all tools of a cron job",
+      rule: "remove the draft-only limit of a job",
+      tap_only: true,
+      answers: ["deny", "allow"],
+    })
+    expect(rows(draft)).toEqual([["Deny"], ["Allow"]])
+    expect(rows(mk({ kind: "pin", answers: ["deny", "allow"] }))).toEqual([
+      ["Deny"],
+      ["Allow this program"],
+    ])
+  })
+
+  it("marks a tap-only card", () => {
+    mk({ kind: "pin", tap_only: true, answers: ["deny", "allow"] })
+    expect(screen.getByRole("group").getAttribute("data-tap-only")).toBe("true")
+    expect(
+      screen.getByText(
+        "This request needs your answer on its card. “Approve all” never answers it.",
+      ),
+    ).toBeTruthy()
+  })
+
+  it("shows no tap-only mark for a card with no such field", () => {
+    mk({ answers: ["deny", "once"] })
+    expect(screen.getByRole("group").getAttribute("data-tap-only")).toBeNull()
+    expect(screen.queryByText(/needs your answer on its card/)).toBeNull()
+  })
+})

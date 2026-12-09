@@ -130,9 +130,18 @@ const mcpRows = computed(() =>
     classes: classes(m),
     settings: settings(m),
     names: m.tool_names ?? [],
+    hints: m.hint_tools ?? [],
     last: m.last_error ? `${m.last_error} (${date(m.last_error_at)})` : "—",
   })),
 )
+
+// Returns the line for the tools that are read-class only from the hint of their server.
+function hintLine(names: string[]): string {
+  const shown = names.slice(0, 10).join(", ")
+  const more = names.length > 10 ? `, and ${names.length - 10} more` : ""
+  const lead = names.length === 1 ? "1 tool is" : `${names.length} tools are`
+  return `${lead} read-class only from the hint of the server: ${shown}${more}`
+}
 
 // Returns the class counts of a server, for example "8 read · 3 write".
 function classes(m: McpRow): string {
@@ -444,6 +453,9 @@ const { stale, updatedAt, refresh } = useLiveData(load, {
             </CollapsibleContent>
           </Collapsible>
           <template v-else>{{ count(row.tools as number, "tool", "tools") }}</template>
+          <p v-if="(row.hints as string[]).length" class="text-left text-xs text-muted-foreground">
+            {{ hintLine(row.hints as string[]) }}
+          </p>
         </template>
         <template #cell-settings="{ row }">{{ (row.settings as string[]).join(" · ") }}</template>
       </DataTable>

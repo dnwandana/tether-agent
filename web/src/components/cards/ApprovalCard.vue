@@ -59,7 +59,14 @@ const LABELS: Record<string, string> = {
   once: "Once",
   session: "Session",
   always: "Always",
-  allow: "Allow this program",
+  allow: "Allow",
+}
+
+// Gives the label of the answer "allow" for the card kind.
+function labelOf(a: string): string {
+  if (a === "allow" && props.card.kind === "pin") return "Allow this program"
+  if (a === "allow" && props.card.kind === "script") return "Allow this script"
+  return LABELS[a]
 }
 
 const cd = useCountdown(() => props.card.deadline)
@@ -95,6 +102,7 @@ async function send(answer: string): Promise<void> {
     role="group"
     :aria-label="title"
     :data-human-only="card.human_only || undefined"
+    :data-tap-only="card.tap_only || undefined"
     class="min-w-0 bg-card data-[human-only=true]:border-warning"
   >
     <ItemHeader>
@@ -116,6 +124,12 @@ async function send(answer: string): Promise<void> {
           <dd class="min-w-0 break-all">{{ card.description }}</dd>
           <dt class="text-muted-foreground">SHA-256</dt>
           <dd class="min-w-0 break-all">{{ card.rule }}</dd>
+          <template v-if="card.pin_path2">
+            <dt class="text-muted-foreground">Interpreter</dt>
+            <dd class="min-w-0 break-all">{{ card.pin_path2 }}</dd>
+            <dt class="text-muted-foreground">SHA-256</dt>
+            <dd class="min-w-0 break-all">{{ card.pin_hash2 }}</dd>
+          </template>
           <dt class="text-muted-foreground">Command</dt>
           <dd class="min-w-0 break-all">{{ card.command }}</dd>
         </dl>
@@ -168,6 +182,9 @@ async function send(answer: string): Promise<void> {
       <p v-if="card.human_only" class="text-xs text-muted-foreground">
         A human-only action needs your answer each time. “Approve all” never answers it.
       </p>
+      <p v-if="card.tap_only && !card.human_only" class="text-xs text-muted-foreground">
+        This request needs your answer on its card. “Approve all” never answers it.
+      </p>
     </ItemContent>
     <ItemFooter class="flex-col items-stretch gap-2">
       <div v-if="hasDeny" data-row class="flex">
@@ -191,7 +208,7 @@ async function send(answer: string): Promise<void> {
           class="max-tab:h-11"
           @click="send(a)"
         >
-          {{ LABELS[a] }}
+          {{ labelOf(a) }}
         </Button>
       </div>
       <p v-if="hasAlways" data-always-hint class="text-xs text-muted-foreground">

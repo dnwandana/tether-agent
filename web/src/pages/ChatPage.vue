@@ -18,6 +18,7 @@ import PlanCard from "../components/chat/PlanCard.vue"
 import Composer from "../components/chat/Composer.vue"
 import ChatHeader from "../components/chat/ChatHeader.vue"
 import TurnDrawer from "../components/chat/TurnDrawer.vue"
+import { isApprovalKind } from "../lib/cardkind"
 import ApprovalCard from "../components/cards/ApprovalCard.vue"
 import ClarifyCard from "../components/cards/ClarifyCard.vue"
 import SecretCard from "../components/cards/SecretCard.vue"
@@ -259,7 +260,7 @@ onMounted(() => {
                   :key="'card-' + c.id"
                   :message-id="'card-' + c.id"
                 >
-                  <ApprovalCard v-if="c.kind === 'approval' || c.kind === 'pin'" :card="c" />
+                  <ApprovalCard v-if="isApprovalKind(c.kind)" :card="c" />
                   <ClarifyCard v-else-if="c.kind === 'clarify'" :card="c" />
                   <SecretCard v-else-if="c.kind === 'secret'" :card="c" />
                 </MessageScrollerItem>

@@ -53,6 +53,9 @@ function cardText(c: Card): string {
     case "approval":
     case "pin":
       return `Approval needed: ${c.command || c.summary}`
+    case "script":
+    case "draft":
+      return `Approval needed: ${c.command.split("\n")[0]}`
     case "clarify":
       return `Question: ${c.summary}`
     case "secret":
