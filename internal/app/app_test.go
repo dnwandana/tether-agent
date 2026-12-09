@@ -2493,3 +2493,11 @@ func TestAddTelegramSetsMoveModes(t *testing.T) {
 		t.Fatal("the channel has no MoveModes hook")
 	}
 }
+
+// The cron store gets the scripts folder, so a resume can compute the hash of a script.
+func TestAppSetsCronScriptsDir(t *testing.T) {
+	a := newApp(t)
+	if want := filepath.Join(a.DataDir, "scripts"); a.Cron.ScriptsDir != want {
+		t.Fatalf("got %q, want %q", a.Cron.ScriptsDir, want)
+	}
+}

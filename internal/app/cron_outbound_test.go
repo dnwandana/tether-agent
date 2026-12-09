@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -259,6 +260,25 @@ func TestDraftOnlyAppWiring(t *testing.T) {
 	// A cronjob call with no channel counts as local, as before.
 	if !pt(ctx, a.NewEnv(nil, ""), "") {
 		t.Fatal("an empty channel is local for the draft-only check")
+	}
+	// A draft-only turn hides each built-in tool that is not allowed in such a run.
+	removed := cronRemoved(cron.CronTurn{RemoveTools: []string{"cronjob", "clarify"}, DraftOnly: true})
+	for _, name := range []string{"cronjob", "clarify", "acp_delegate", "terminal", "execute_code", "delegate_task",
+		"web_fetch", "browser_navigate", "browser_read", "browser_take_screenshot", "browser_click", "browser_fill",
+		"browser_run_js", "browser_cookies", "request_secret"} {
+		if !slices.Contains(removed, name) {
+			t.Errorf("%s is not removed: %v", name, removed)
+		}
+	}
+	for _, name := range []string{"read_file", "write_file", "patch", "memory", "web_search", "view_image", "skill_manage"} {
+		if slices.Contains(removed, name) {
+			t.Errorf("%s must stay: %v", name, removed)
+		}
+	}
+	// A normal turn removes only the tools of the run and acp_delegate.
+	normal := cronRemoved(cron.CronTurn{RemoveTools: []string{"cronjob", "clarify"}})
+	if !slices.Equal(normal, []string{"cronjob", "clarify", "acp_delegate"}) {
+		t.Fatalf("%v", normal)
 	}
 }
 

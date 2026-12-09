@@ -438,7 +438,7 @@ func (a *App) cronTurn(ctx context.Context, t cron.CronTurn) (cron.TurnOutput, e
 		UserText: t.Text,
 		Toolsets: tools.Resolve(a.Cfg.Toolsets["cron"], t.Toolsets, nil),
 		// The default toolsets.cron is [all], so remove acp_delegate. The tool also refuses a cron run.
-		RemoveTools: append(slices.Clone(t.RemoveTools), "acp_delegate"),
+		RemoveTools: cronRemoved(t),
 		Env:         env,
 		Outside:     t.Outside,
 	})
@@ -453,6 +453,17 @@ func (a *App) cronTurn(ctx context.Context, t cron.CronTurn) (cron.TurnOutput, e
 	}
 	return cron.TurnOutput{Final: res.Final, Sources: sources, Hosts: facts.Hosts,
 		ToolCounts: facts.ToolCounts, Handles: handles}, err
+}
+
+// cronRemoved returns the tools that the turn of a cron run hides: the tools that the run
+// removes, acp_delegate, and, for a draft-only run, each built-in tool that the draft-only rule
+// does not allow.
+func cronRemoved(t cron.CronTurn) []string {
+	removed := append(slices.Clone(t.RemoveTools), "acp_delegate")
+	if t.DraftOnly {
+		removed = append(removed, tools.DraftOnlyHidden()...)
+	}
+	return removed
 }
 
 // openLog opens the rotating log file, or LogWriter with LogStderr.

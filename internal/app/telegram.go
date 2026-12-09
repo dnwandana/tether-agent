@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +20,9 @@ import (
 	"github.com/dnwandana/tether-agent/internal/telegram"
 	"github.com/dnwandana/tether-agent/internal/tools"
 )
+
+// alertScriptMax is the largest script file that the alert of a changed script sends.
+const alertScriptMax = 1 << 20
 
 // AddTelegram checks the bot token with getMe, builds the Telegram channel, and adds it to
 // the gateway. A network error or a 5xx answer of getMe gets a retry with no limit. Only a
@@ -145,9 +151,63 @@ func (a *App) AddTelegram(ctx context.Context) (*telegram.Channel, error) {
 			t, ok := telegram.HomeTarget(ctx, a.DB, a.Cfg.Telegram, forCron)
 			return cron.Target(t), ok
 		}
+		a.Sched.IsOwner = func(ctx context.Context, userID string, group bool) (bool, error) {
+			kind := telegram.KindDM
+			if group {
+				kind = telegram.KindGroup
+			}
+			var qerr error
+			ok := telegram.IsOwner(cfg, telegram.Normalized{UserID: userID, Kind: kind}, func(id string) bool {
+				approved, err := ch.Pair.Approved(ctx, "telegram", id)
+				qerr = err
+				return approved
+			})
+			if qerr != nil {
+				return false, qerr
+			}
+			return ok, nil
+		}
+		a.Sched.OwnerAlert = func(ctx context.Context, j cron.Job, reason, text, scriptPath string) {
+			err := ch.SendOwnerReply(ctx, gateway.Reply{Text: gateway.EscapeMarkdown(text), Buttons: gateway.JobAlertButtons(j.ID)})
+			if err != nil {
+				a.Log.Warn("cron: owner alert not sent", "job", j.ID, "reason", reason, "err", err)
+				return
+			}
+			if reason != cron.PauseScript || scriptPath == "" {
+				return
+			}
+			data, ok := readAlertScript(scriptPath)
+			if !ok {
+				return
+			}
+			if err := ch.SendOwnerDocument(ctx, filepath.Base(scriptPath), data, ""); err != nil {
+				a.Log.Warn("cron: owner alert file not sent", "job", j.ID, "reason", reason, "err", err)
+			}
+		}
 	}
 	a.Log.Info("telegram bot checked", "bot", me.Username)
 	return ch, nil
+}
+
+// readAlertScript reads the script file for the alert of a changed script. It returns false
+// for a file that it cannot read and for a file above alertScriptMax. The read has a limit,
+// because the file can grow after the size check.
+func readAlertScript(path string) ([]byte, bool) {
+	// A fast path: a file that is already too large is not opened.
+	info, err := os.Stat(path)
+	if err != nil || info.Size() > alertScriptMax {
+		return nil, false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, alertScriptMax+1))
+	if err != nil || len(data) > alertScriptMax {
+		return nil, false
+	}
+	return data, true
 }
 
 // stickerDescriber returns the function that describes a static sticker with the vision

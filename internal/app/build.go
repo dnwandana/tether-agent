@@ -227,6 +227,7 @@ func (b *builder) cronStore(_ context.Context) error {
 	a.Cron, err = cron.NewStore(cron.StoreDeps{DB: a.DB, Loc: time.Local,
 		RunHistory: a.Cfg.Cron.RunHistory, FailStreakLimit: a.Cfg.Cron.FailStreakLimit, Redact: a.Redactor.Redact,
 		IsPrivate:    a.isPrivateTarget,
+		ScriptsDir:   filepath.Join(a.DataDir, "scripts"),
 		ValidToolset: func(s string) bool { return tools.ValidToolset(s, mcpServers) }})
 	return err
 }
