@@ -1,6 +1,11 @@
 package mcp
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+
+	"github.com/dnwandana/tether-agent/internal/security"
+)
 
 func TestClassValues(t *testing.T) {
 	if ClassRead != "read" || ClassWrite != "write" || ClassSend != "send" || ClassHumanOnly != "human-only" {
@@ -71,5 +76,63 @@ func TestClassify(t *testing.T) {
 			}
 			t.Errorf("Classify(%q, %q, %v, %s) = %q, want %q", c.name, c.server, c.readOnly, d, got, c.want)
 		}
+	}
+}
+
+func TestClassSourceValues(t *testing.T) {
+	if SourceName != "name" || SourceHint != "hint" || SourceConfig != "config" ||
+		SourceHumanOnly != "human-only" || SourceDefault != "default" {
+		t.Fatal(SourceName, SourceHint, SourceConfig, SourceHumanOnly, SourceDefault)
+	}
+}
+
+func TestClassOfSource(t *testing.T) {
+	security.UpdatePolicy(func(p *security.Policy) { p.HumanOnly = []string{"mcp:gh.search_issues"} })
+	t.Cleanup(security.ResetPolicy)
+	yes := true
+	for _, c := range []struct {
+		def      ToolDef
+		override map[string]string
+		class    Class
+		src      ClassSource
+		ignored  bool
+	}{
+		{ToolDef{Name: "list_issues"}, nil, ClassRead, SourceName, false},
+		// A read verb as the first word is the source, also when the server gives the hint.
+		{ToolDef{Name: "list_issues", ReadOnly: true}, nil, ClassRead, SourceName, false},
+		{ToolDef{Name: "summarize", ReadOnly: true}, nil, ClassRead, SourceHint, false},
+		{ToolDef{Name: "summarize"}, nil, ClassWrite, SourceDefault, false},
+		{ToolDef{Name: "summarize", ReadOnly: true, Destructive: &yes}, nil, ClassWrite, SourceDefault, false},
+		{ToolDef{Name: "update_page", ReadOnly: true}, nil, ClassWrite, SourceDefault, false},
+		{ToolDef{Name: "send_email"}, nil, ClassSend, SourceName, false},
+		{ToolDef{Name: "create_draft"}, nil, ClassWrite, SourceName, false},
+		{ToolDef{Name: "create_comment"}, nil, ClassSend, SourceName, false},
+		{ToolDef{Name: "create_refund"}, map[string]string{"create_refund": "read"}, ClassHumanOnly, SourceHumanOnly, true},
+		// The raise list wins over the read verb.
+		{ToolDef{Name: "search_issues"}, nil, ClassHumanOnly, SourceHumanOnly, false},
+		{ToolDef{Name: "summarize", ReadOnly: true}, map[string]string{"summarize": "read"}, ClassRead, SourceConfig, false},
+		{ToolDef{Name: "summarize", ReadOnly: true}, map[string]string{"summarize": "write"}, ClassWrite, SourceConfig, false},
+	} {
+		class, src, ignored := ClassOf("gh", c.def, c.override)
+		if class != c.class || src != c.src || ignored != c.ignored {
+			t.Errorf("%+v %v: got %s %s %v, want %s %s %v", c.def, c.override, class, src, ignored, c.class, c.src, c.ignored)
+		}
+		// finalClass gives the same class and the same ignored value.
+		if fc, fi := finalClass("gh", c.def, c.override); fc != class || fi != ignored {
+			t.Errorf("%+v: finalClass gives %s %v", c.def, fc, fi)
+		}
+	}
+}
+
+func TestHintTools(t *testing.T) {
+	defs := []ToolDef{{Name: "summarize", ReadOnly: true}, {Name: "list_issues", ReadOnly: true},
+		{Name: "render", ReadOnly: true}, {Name: "export", ReadOnly: true}, {Name: "create_issue"}}
+	got := HintTools("gh", defs, map[string]string{"export": "read"})
+	if want := []string{"render", "summarize"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
+	}
+	// With no hint tool, the result is nil.
+	if got := HintTools("gh", []ToolDef{{Name: "list_issues"}, {Name: "create_issue"}}, nil); got != nil {
+		t.Fatalf("got %v", got)
 	}
 }

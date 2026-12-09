@@ -15,7 +15,8 @@ import (
 // mcpTool is one tool of an MCP server in the registry. A read call runs with no gate.
 // Each other call goes through the approval gate. An owner answer can replace the arguments with a
 // redacted copy. apply sets class
-// (the final class) and hash (the ConfigHash of the server entry).
+// (the final class) and hash (the ConfigHash of the server entry). A read tool that takes a URL
+// goes to the gate in a draft-only run.
 type mcpTool struct {
 	m                  *Manager
 	server, tool, name string
@@ -23,6 +24,7 @@ type mcpTool struct {
 	parallel           bool
 	class              Class
 	hash               string
+	urlRead            bool
 }
 
 func (t *mcpTool) Name() string       { return t.name }
@@ -31,6 +33,24 @@ func (t *mcpTool) ParallelSafe() bool { return t.parallel && t.class == ClassRea
 
 // MCPClass returns the final class of the tool.
 func (t *mcpTool) MCPClass() string { return string(t.class) }
+
+// hasURLParam reports whether the top level of an input schema has a property with the name
+// url, urls, uri, link, or href, in any case. A schema that is not a JSON object gives false.
+func hasURLParam(schema json.RawMessage) bool {
+	var s struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	if json.Unmarshal(schema, &s) != nil {
+		return false
+	}
+	for name := range s.Properties {
+		switch strings.ToLower(name) {
+		case "url", "urls", "uri", "link", "href":
+			return true
+		}
+	}
+	return false
+}
 
 // firstSentence returns the first line of s, cut after the first ". ".
 func firstSentence(s string) string {
@@ -52,12 +72,12 @@ func (t *mcpTool) Schema() provider.ToolSchema {
 }
 
 func (t *mcpTool) Run(ctx context.Context, args json.RawMessage, env *tools.Env) (string, error) {
-	if t.class != ClassRead {
+	if t.class != ClassRead || (t.urlRead && env != nil && env.DraftOnly) {
 		if env == nil || env.Gate == nil {
 			return "", fmt.Errorf("%w: approval gate missing: the MCP call %s cannot run without a gate", tools.ErrToolError, t.name)
 		}
 		call := security.MCPCall{Server: t.server, Tool: t.tool, Class: string(t.class), ConfigHash: t.hash,
-			Summary: firstSentence(t.def.Description), Args: args}
+			Summary: firstSentence(t.def.Description), Args: args, URLRead: t.urlRead}
 		sendArgs, err := tools.GateOf(env).CheckMCP(ctx, env, call)
 		if err != nil {
 			return "", fmt.Errorf("%w: %s", tools.ErrToolError, err.Error())

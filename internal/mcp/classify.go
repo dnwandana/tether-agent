@@ -19,6 +19,23 @@ const (
 	ClassHumanOnly Class = "human-only"
 )
 
+// ClassSource tells which rule gave an MCP tool its class.
+type ClassSource string
+
+const (
+	// SourceName is a name rule of Classify: a read verb as the first word, a send word, the
+	// word draft, or a create word with a sent noun.
+	SourceName ClassSource = "name"
+	// SourceHint is the read-only hint of the server, with no name rule that matched.
+	SourceHint ClassSource = "hint"
+	// SourceConfig is an entry of tools.class of the server, for a tool that is not human-only.
+	SourceConfig ClassSource = "config"
+	// SourceHumanOnly is the raise list or the human-only word sets of Classify.
+	SourceHumanOnly ClassSource = "human-only"
+	// SourceDefault means no rule matched. The class is write.
+	SourceDefault ClassSource = "default"
+)
+
 // The word lists below are new text of this project. They do not copy another agent.
 var (
 	readVerbs = wordSet("get list fetch search read find retrieve lookup view check count query describe show download")
@@ -107,6 +124,12 @@ func humanOnlyWords(words []string) bool {
 // Classify gives an MCP tool one class. It takes the raw tool name, the server
 // name, and the hints of the server.
 func Classify(rawName, server string, readOnly bool, destructive *bool) Class {
+	c, _ := classify(rawName, server, readOnly, destructive)
+	return c
+}
+
+// classify gives an MCP tool one class and the rule that gave it.
+func classify(rawName, server string, readOnly bool, destructive *bool) (Class, ClassSource) {
 	words := splitWords(rawName)
 	prefix := map[string]bool{"api": true, "mcp": true}
 	for _, w := range splitWords(server) {
@@ -123,17 +146,17 @@ func Classify(rawName, server string, readOnly bool, destructive *bool) Class {
 
 	switch {
 	case humanOnlyWords(words):
-		return ClassHumanOnly
+		return ClassHumanOnly, SourceHumanOnly
 	case len(words) > 0 && readVerbs[words[0]] && !destructiveTrue:
-		return ClassRead
+		return ClassRead, SourceName
 	case hasAny(words, sendWords):
-		return ClassSend
+		return ClassSend, SourceName
 	case hasAny(words, map[string]bool{"draft": true}):
-		return ClassWrite
+		return ClassWrite, SourceName
 	case hasAny(words, createWds) && hasAny(words, sentNouns):
-		return ClassSend
+		return ClassSend, SourceName
 	case readOnly && !destructiveTrue && !hasAny(words, writeWds):
-		return ClassRead
+		return ClassRead, SourceHint
 	}
-	return ClassWrite
+	return ClassWrite, SourceDefault
 }

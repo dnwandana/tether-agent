@@ -227,13 +227,20 @@ func (m *Manager) apply(reg *tools.Registry) applyResult {
 					continue
 				}
 				owner[name] = st
-				class, ignored := finalClass(st.name, d, st.cfg.Tools.Class)
+				class, src, ignored := ClassOf(st.name, d, st.cfg.Tools.Class)
 				if ignored {
 					w := fmt.Sprintf("tools.class entry %q is ignored, because the tool is human-only", d.Name)
 					m.logger().Warn("mcp: tools config", "server", st.name, "warning", w)
 					res.warnings = append(res.warnings, st.name+": "+w)
 				}
-				add = append(add, &mcpTool{m: m, server: st.name, tool: d.Name, name: name, def: d, parallel: st.cfg.SupportsParallelToolCalls, class: class, hash: hash})
+				add = append(add, &mcpTool{m: m, server: st.name, tool: d.Name, name: name, def: d, parallel: st.cfg.SupportsParallelToolCalls, class: class, hash: hash,
+					urlRead: class == ClassRead && src != SourceConfig && hasURLParam(d.InputSchema)})
+			}
+			if h := HintTools(st.name, kept, st.cfg.Tools.Class); len(h) > 0 {
+				if res.hints == nil {
+					res.hints = map[string][]string{}
+				}
+				res.hints[st.name] = h
 			}
 		}
 		st.mu.Unlock()
@@ -258,25 +265,46 @@ type applyResult struct {
 	skipped  []string
 	hidden   map[string]int
 	warnings []string
+	hints    map[string][]string
 }
 
 // finalClass returns the class of the tool d of a server. A human-only rule wins. Then
 // Classify gives the class. A human-only result stays. Else an override entry sets the
 // class. ignored is true when an override entry exists for a human-only tool.
 func finalClass(server string, d ToolDef, override map[string]string) (c Class, ignored bool) {
+	c, _, ignored = ClassOf(server, d, override)
+	return c, ignored
+}
+
+// ClassOf returns the class of the tool d of a server, the rule that gave the class, and
+// whether an override entry exists for a human-only tool.
+func ClassOf(server string, d ToolDef, override map[string]string) (c Class, src ClassSource, ignored bool) {
 	if security.IsHumanOnlyMCP(server, d.Name) {
-		c = ClassHumanOnly
+		c, src = ClassHumanOnly, SourceHumanOnly
 	} else {
-		c = Classify(d.Name, server, d.ReadOnly, d.Destructive)
+		c, src = classify(d.Name, server, d.ReadOnly, d.Destructive)
 	}
 	v, has := override[d.Name]
 	if c == ClassHumanOnly {
-		return c, has
+		return c, src, has
 	}
 	if has {
-		return Class(v), false
+		return Class(v), SourceConfig, false
 	}
-	return c, false
+	return c, src, false
+}
+
+// HintTools returns the sorted names of the tools of defs that are read-class only from the
+// read-only hint of the server. The result is nil when no tool has that source.
+func HintTools(server string, defs []ToolDef, override map[string]string) []string {
+	var out []string
+	for _, d := range defs {
+		if _, src, _ := ClassOf(server, d, override); src == SourceHint {
+			out = append(out, d.Name)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // ToolName returns the registry name of an MCP tool: mcp_<server>_<tool>. A character
@@ -371,6 +399,9 @@ type ReloadResult struct {
 	// Warnings holds the filter entries that match no tool and the ignored class overrides.
 	// Each warning starts with "<server>: ".
 	Warnings []string
+	// HintTools holds, for each enabled server, the raw names of the tools that are read-class
+	// only from the read-only hint of the server, sorted. It is nil when no server has such a tool.
+	HintTools map[string][]string
 }
 
 // ReloadReport reads the server entries again (LoadServers), stops all servers, and lists
@@ -438,6 +469,7 @@ func (m *Manager) ReloadReport(ctx context.Context, reg *tools.Registry) (Reload
 	wg.Wait()
 	ar := m.apply(reg)
 	res.Tools, res.Skipped, res.Hidden, res.Warnings = ar.count, ar.skipped, ar.hidden, ar.warnings
+	res.HintTools = ar.hints
 
 	after := m.enabled()
 	res.Servers = len(after)
@@ -668,6 +700,9 @@ type ServerStatus struct {
 	Classes     map[string]int
 	LastError   string
 	LastErrorAt time.Time
+	// HintTools holds the raw names of the tools in the registry that are read-class only from
+	// the read-only hint of the server, sorted. It is nil for a server with no such tool.
+	HintTools []string
 }
 
 // ServerStatus returns the state of each enabled server, in name order.
@@ -693,12 +728,16 @@ func (m *Manager) ServerStatus() []ServerStatus {
 			if !st.registered[ToolName(st.name, d.Name)] {
 				continue
 			}
-			c, _ := finalClass(st.name, d, st.cfg.Tools.Class)
+			c, src, _ := ClassOf(st.name, d, st.cfg.Tools.Class)
+			if src == SourceHint {
+				s.HintTools = append(s.HintTools, d.Name)
+			}
 			s.Tools++
 			s.ToolNames = append(s.ToolNames, d.Name)
 			s.Classes[string(c)]++
 		}
 		slices.Sort(s.ToolNames)
+		slices.Sort(s.HintTools)
 		st.mu.Unlock()
 		out = append(out, s)
 	}
