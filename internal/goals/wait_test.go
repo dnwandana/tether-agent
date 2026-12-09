@@ -174,3 +174,51 @@ func TestWaitEnvAliveDefault(t *testing.T) {
 		t.Fatal("a set Alive wins")
 	}
 }
+
+func TestWaitForStoresAtMostTheCeiling(t *testing.T) {
+	if MaxWaitSeconds != 24*60*60 {
+		t.Fatal(MaxWaitSeconds)
+	}
+	st := waitGoal()
+	if got := st.WaitFor(2147483647, 0, "rate limit", waitNow); got != MaxWaitSeconds {
+		t.Fatalf("WaitFor returns the seconds that it stored: %v", got)
+	}
+	if st.WaitingUntil != 1_800_000_000+MaxWaitSeconds || st.WaitingSince != 1_800_000_000 {
+		t.Fatalf("%+v", st)
+	}
+	if got := st.WaitFor(120, 0, "backoff", waitNow); got != 120 || st.WaitingUntil != 1_800_000_120 {
+		t.Fatalf("a wait below the ceiling does not change: %v %+v", got, st)
+	}
+}
+
+func TestSecondsDeadline(t *testing.T) {
+	for _, c := range []struct {
+		name               string
+		since, until, want float64
+	}{
+		{"no wait", 1_800_000_000, 0, 0},
+		{"below the ceiling", 1_800_000_000, 1_800_000_120, 1_800_000_120},
+		{"at the ceiling", 1_800_000_000, 1_800_086_400, 1_800_086_400},
+		{"from before the ceiling", 1_800_000_000, 1_800_000_000 + 2147483647, 1_800_086_400},
+		{"no start", 0, 1_800_000_120, 86_400},
+	} {
+		st := State{WaitingSince: c.since, WaitingUntil: c.until}
+		if got := st.SecondsDeadline(); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A goal that an older binary parked for years wakes 24 hours after its start.
+func TestIsWaitingWakesAStateFromBeforeTheCeiling(t *testing.T) {
+	st := waitGoal()
+	st.WaitFor(60, 0, "rate limit", waitNow)
+	st.WaitingUntil = st.WaitingSince + 2147483647
+	at := waitNow.Add(23 * time.Hour)
+	if !st.IsWaiting(WaitEnv{Now: at}) || st.WaitTarget(at) != "3600s remaining" {
+		t.Fatalf("the wait holds until the ceiling: %q", st.WaitTarget(at))
+	}
+	if st.IsWaiting(WaitEnv{Now: waitNow.Add(24*time.Hour + time.Second)}) || st.WaitingUntil != 0 {
+		t.Fatalf("the wait ends at the ceiling: %+v", st)
+	}
+}

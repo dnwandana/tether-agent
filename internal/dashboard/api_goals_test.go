@@ -20,6 +20,8 @@ import (
 type goalsFixture struct {
 	mux                 *http.ServeMux
 	dash, tg, cli, done string
+	gs                  *goals.Store
+	ss                  *sessions.Store
 }
 
 func newGoalsFixture(t *testing.T) *goalsFixture {
@@ -42,6 +44,7 @@ func newGoalsFixture(t *testing.T) *goalsFixture {
 		cli:  mk("cli", "cli", "Build"),
 		done: mk("cli", "cli", "Old work"),
 	}
+	f.gs, f.ss = gs, ss
 	if err := ss.SetActive(ctx, SessionKey, f.dash); err != nil {
 		t.Fatal(err)
 	}
@@ -155,6 +158,32 @@ func TestGoalsDetail(t *testing.T) {
 	f.get(t, "/api/goals/nope", 404, &e)
 	if e.Error != "No goal for this session." {
 		t.Fatalf("%q", e.Error)
+	}
+}
+
+// The detail shows the repaired end of a seconds wait: at most 24 hours after its start.
+func TestGoalsDetailWaitCeiling(t *testing.T) {
+	f := newGoalsFixture(t)
+	ctx := context.Background()
+	sess, err := f.ss.Create(ctx, sessions.Session{Key: "telegram:dm:77", Source: "telegram", Title: "Quota"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := goals.State{Goal: "Wait for the quota", Status: goals.StatusActive, MaxTurns: 20}
+	st.WaitFor(60, 0, "rate limit", time.Now().Add(-time.Hour))
+	// The stored end of an older version: the largest judge value.
+	st.WaitingUntil = st.WaitingSince + 2147483647
+	if _, err := f.gs.Put(ctx, sess.ID, st, 0); err != nil {
+		t.Fatal(err)
+	}
+	var det GoalDetail
+	f.get(t, "/api/goals/"+sess.ID, 200, &det)
+	d := det.WaitingUntil.Sub(det.WaitingSince)
+	if d < 24*time.Hour-time.Second || d > 24*time.Hour+time.Second {
+		t.Fatalf("the wait ends 24 hours after its start, got %v", d)
+	}
+	if !det.Row.Waiting || !strings.HasSuffix(det.Row.WaitTarget, "s remaining") {
+		t.Fatalf("%+v", det.Row)
 	}
 }
 

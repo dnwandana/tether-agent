@@ -351,8 +351,8 @@ func (m *Manager) applyRun(s *State, sid string, run stepRun, env WaitEnv, now t
 			s.WaitOnPID(v.WaitPID, v.Reason, now)
 			target = fmt.Sprintf("pid %d", v.WaitPID)
 		case v.WaitPID <= 0 && v.WaitSeconds > 0:
-			s.WaitFor(v.WaitSeconds, run.batches, v.Reason, now)
-			target = fmt.Sprintf("%ds", int(v.WaitSeconds))
+			stored := s.WaitFor(v.WaitSeconds, run.batches, v.Reason, now)
+			target = fmt.Sprintf("%ds", int(stored))
 		}
 		if target != "" {
 			return StepResult{Ran: true, Parked: true, Notices: []Notice{{Kind: NoticeParkedJudge, Target: target, Reason: v.Reason}}}

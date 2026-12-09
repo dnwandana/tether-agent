@@ -199,7 +199,7 @@ func (a *GoalsAPI) detail(w http.ResponseWriter, r *http.Request) {
 		GateHashes:           []string{},
 		WaitingReason:        a.redact(goalsText(st.WaitingReason)),
 		WaitingSince:         goalsTime(st.WaitingSince),
-		WaitingUntil:         goalsTime(st.WaitingUntil),
+		WaitingUntil:         goalsTime(st.SecondsDeadline()),
 		WaitingOnSession:     goalsText(st.WaitingOnSession),
 		WaitingOnDelegations: st.WaitingOnDelegations,
 		ParseFailures:        st.ConsecutiveParseFailures,

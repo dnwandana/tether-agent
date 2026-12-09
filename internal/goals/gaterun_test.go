@@ -184,3 +184,30 @@ func TestRunGatesLimits(t *testing.T) {
 		t.Fatalf("zero limits keep the consts: timeout %v, outcome %+v", got, out)
 	}
 }
+
+// The redaction runs before the cut of the tail, so a cut cannot split a secret.
+func TestRunGatesRedactsBeforeTheCut(t *testing.T) {
+	redact := func(s string) string { return strings.ReplaceAll(s, "sk-secret-123456", "[REDACTED]") }
+	exec := func(context.Context, string, time.Duration) (string, int, error) {
+		return "token sk-secret-123456 END", 1, nil
+	}
+	st := gateGoal("make check")
+	// A tail of 10 runes of the raw output is "123456 END": a part of the secret.
+	out := runGates(context.Background(), &st, exec, nil, gateLimits{tail: 10, redact: redact})
+	if out.Failure.Output != "ACTED] END" || st.Gates[0].LastOutputTail != "ACTED] END" {
+		t.Fatalf("output %q, stored %q", out.Failure.Output, st.Gates[0].LastOutputTail)
+	}
+	// The error text of a failed start is also redacted.
+	exec = func(context.Context, string, time.Duration) (string, int, error) {
+		return "", 0, errors.New("cannot start: sk-secret-123456")
+	}
+	st = gateGoal("make check")
+	if out := runGates(context.Background(), &st, exec, nil, gateLimits{redact: redact}); out.Failure.Output != "cannot start: [REDACTED]" {
+		t.Fatalf("%q", out.Failure.Output)
+	}
+	// A nil function keeps the text.
+	st = gateGoal("make check")
+	if out := runGates(context.Background(), &st, exec, nil, gateLimits{}); out.Failure.Output != "cannot start: sk-secret-123456" {
+		t.Fatalf("%q", out.Failure.Output)
+	}
+}

@@ -15,6 +15,10 @@ import (
 // process barrier holds a goal. A process that never exits must not park the goal for ever.
 const MaxBarrierWait = 30 * time.Minute
 
+// MaxWaitSeconds is the longest seconds wait of a goal. A rate-limit wait can be some hours,
+// and no wait of a goal is longer than one day.
+const MaxWaitSeconds = 24 * 60 * 60
+
 // WaitEnv gives IsWaiting the live facts that a barrier depends on.
 type WaitEnv struct {
 	// Alive reports if a pid runs. Nil uses PIDAlive.
@@ -95,11 +99,24 @@ func (st *State) WaitOnSession(id, reason string, now time.Time) {
 }
 
 // WaitFor parks the goal for seconds. A delegations count above 0 also lifts
-// the barrier when fewer batches than that count run.
-func (st *State) WaitFor(seconds float64, delegations int, reason string, now time.Time) {
+// the barrier when fewer batches than that count run. It stores at most MaxWaitSeconds and
+// returns the seconds that it stored.
+func (st *State) WaitFor(seconds float64, delegations int, reason string, now time.Time) float64 {
 	st.park(reason, now)
+	seconds = min(seconds, MaxWaitSeconds)
 	st.WaitingUntil = secsOf(now) + seconds
 	st.WaitingOnDelegations = max(0, delegations)
+	return seconds
+}
+
+// SecondsDeadline returns the end of a seconds wait in Unix seconds, or 0 with no such wait.
+// It is at most MaxWaitSeconds after the start of the wait, so a wait that an older version
+// stored with a later end also ends there.
+func (st *State) SecondsDeadline() float64 {
+	if st.WaitingUntil == 0 {
+		return 0
+	}
+	return min(st.WaitingUntil, st.WaitingSince+MaxWaitSeconds)
 }
 
 // IsWaiting reports if a barrier still holds the goal. It clears a barrier
@@ -117,7 +134,7 @@ func (st *State) IsWaiting(env WaitEnv) bool {
 	case st.WaitingOnPID != nil:
 		still = env.alive(*st.WaitingOnPID)
 	case st.WaitingUntil != 0:
-		still = nowS < st.WaitingUntil
+		still = nowS < st.SecondsDeadline()
 		// A wait for running batches lifts when one batch returns.
 		if still && st.WaitingOnDelegations > 0 && env.batches() < st.WaitingOnDelegations {
 			still = false
@@ -144,7 +161,7 @@ func (st *State) WaitTarget(now time.Time) string {
 	case st.WaitingOnPID != nil:
 		return fmt.Sprintf("pid %d", *st.WaitingOnPID)
 	case st.WaitingUntil != 0:
-		return fmt.Sprintf("%ds remaining", max(0, int(st.WaitingUntil-secsOf(now))))
+		return fmt.Sprintf("%ds remaining", max(0, int(st.SecondsDeadline()-secsOf(now))))
 	}
 	return ""
 }

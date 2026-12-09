@@ -48,8 +48,8 @@ type Deps struct {
 	RetryDelay time.Duration
 	// Log receives the warnings. Nil uses slog.Default.
 	Log *slog.Logger
-	// Redact masks the secrets in a text before the judge prompt gets it. Nil sends the text
-	// as it is.
+	// Redact masks the secrets in a text before the judge prompt gets it, and in the output of
+	// a gate before the goal row and the next turn get it. Nil sends the text as it is.
 	Redact func(string) string
 	// Changed runs after each goal write with the new status: an Update, the write of the
 	// after-turn step, and a Delete (status ""). A read does not call it. The app sets it to

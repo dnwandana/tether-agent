@@ -27,7 +27,8 @@ type GateOutcome struct {
 // error from exec and a timeout count as exit -1. A gate in state.db can change after the
 // owner adds it, so each run checks the command again through check. A nil check skips the
 // check. A refused command does not run and does not change the gate. A dangerous command
-// still runs.
+// still runs. RunGates has no redaction. runGates with the limits of the manager redacts the
+// output before it stores the tail.
 func RunGates(ctx context.Context, st *State, exec ExecFunc, check func(command string) GateCheck) GateOutcome {
 	return runGates(ctx, st, exec, check, gateLimits{})
 }
@@ -38,6 +39,8 @@ type gateLimits struct {
 	timeout    time.Duration
 	maxRetries int
 	tail       int
+	// redact masks the secrets of a gate output before the cut of the tail. Nil keeps the text.
+	redact func(string) string
 }
 
 // gateRunLimits returns the gate limits from the goals config.
@@ -47,6 +50,7 @@ func (m *Manager) gateRunLimits() gateLimits {
 		timeout:    time.Duration(c.GateTimeoutS) * time.Second,
 		maxRetries: c.GateMaxRetries,
 		tail:       c.GateOutputTailChars,
+		redact:     m.d.Redact,
 	}
 }
 
@@ -82,6 +86,9 @@ func runGates(ctx context.Context, st *State, exec ExecFunc, check func(command 
 			code = -1
 			out = strings.TrimSuffix(out+"\n"+err.Error(), "\n")
 			out = strings.TrimPrefix(out, "\n")
+		}
+		if lim.redact != nil {
+			out = lim.redact(out)
 		}
 		tail := gateTail(out, lim.tail)
 		g.LastExitCode, g.LastOutputTail = &code, tail

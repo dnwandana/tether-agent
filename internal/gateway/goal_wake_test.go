@@ -102,6 +102,28 @@ func TestWakeAtTheDeadlineLiftsTheBarrier(t *testing.T) {
 	waitFor(t, func() bool { return w.armed() == 0 })
 }
 
+// A seconds wait that an older version stored with an end in 68 years wakes 24 hours after its
+// start, with no message of the owner.
+func TestWakeUsesTheCeilingOfASecondsWait(t *testing.T) {
+	m, st, _ := newWakeRig(t)
+	sid, s := parkGoal(t, m, st, func(s *goals.State) {
+		now := time.Now()
+		s.WaitFor(60, 0, "rate limit", now)
+		// The start was 24 hours minus 50 ms ago, and the stored end is the largest judge value.
+		start := now.Add(-goals.MaxWaitSeconds*time.Second + 50*time.Millisecond)
+		s.WaitingSince = float64(start.UnixNano()) / 1e9
+		s.WaitingUntil = float64(now.Unix()) + 2147483647
+	})
+	rec := &fireRec{}
+	w := &GoalWaker{Goals: m, Fire: rec.fire}
+	w.Arm("k1", sid, s)
+	waitFor(t, func() bool { return len(rec.list()) == 1 })
+	if c := rec.list()[0]; c.LineKind != goals.LineLifted || c.SessionID != sid {
+		t.Fatalf("%+v", c)
+	}
+	waitFor(t, func() bool { return wakeState(t, m, sid).WaitingUntil == 0 })
+}
+
 func TestWakeKeepsTheBarrierWhenFireFails(t *testing.T) {
 	m, st, _ := newWakeRig(t)
 	sid, s := parkGoal(t, m, st, func(s *goals.State) { s.WaitFor(0.05, 0, "the build", time.Now()) })

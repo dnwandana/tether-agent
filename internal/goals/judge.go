@@ -220,8 +220,10 @@ func extractVerdictObject(raw string) (obj map[string]any, conflict bool) {
 	return extractJSONObject(raw), false
 }
 
-// firstPositiveInt returns the first value of keys that is an integer above 0, like the Hermes
-// _first_int. A number is cut to an integer like the Python int. A string must parse as an
+// firstPositiveInt returns the first value of keys that is an integer above 0. It follows the
+// Hermes _first_int, which has only the bound "above 0", and it adds the bound math.MaxInt32.
+// The ceiling of a seconds wait is MaxWaitSeconds in WaitFor. A number is cut to an integer
+// like the Python int. A string must parse as an
 // integer. Other values are skipped.
 func firstPositiveInt(data map[string]any, keys ...string) (float64, bool) {
 	for _, k := range keys {

@@ -90,7 +90,8 @@ func (w *GoalWaker) Arm(key, sessionID string, st goals.State) {
 			deadline = timeOfSecs(st.WaitingSince).Add(env.BarrierLimit())
 		}
 	default:
-		deadline = timeOfSecs(st.WaitingUntil)
+		// The stored end of an older version can be years away. The timer must not wait for it.
+		deadline = timeOfSecs(st.SecondsDeadline())
 	}
 	var timers []*time.Timer
 	if lifted {

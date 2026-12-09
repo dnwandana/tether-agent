@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dnwandana/tether-agent/internal/config"
+	"github.com/dnwandana/tether-agent/internal/security"
 )
 
 // The prompt texts below are copies of the Hermes hermes_cli/goals.py texts. A "{name}"
@@ -47,7 +48,8 @@ const continuationSubgoalsTemplate = ContinuationPrefix + "\n" +
 	"If you are blocked and need input from the user, say so clearly " +
 	"and stop."
 
-// continuationGateTemplate is the Hermes CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE.
+// continuationGateTemplate is the Hermes CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE with the
+// untrusted block in place of the code fence.
 const continuationGateTemplate = "[Continuing toward your standing goal — a quality gate failed]\n" +
 	"Goal: {goal}\n\n" +
 	"The quality gate command below must pass before this goal can be " +
@@ -55,9 +57,7 @@ const continuationGateTemplate = "[Continuing toward your standing goal — a qu
 	"  $ {command}\n" +
 	"Exit code: {exit_code}\n" +
 	"Output (tail):\n" +
-	"```\n" +
-	"{output}\n" +
-	"```\n\n" +
+	"{output_block}\n\n" +
 	"Fix the underlying problem so this gate passes, then re-run it to " +
 	"confirm. Do not declare the goal complete while any gate fails. If the " +
 	"gate itself is wrong or cannot pass, say so clearly and stop."
@@ -356,13 +356,18 @@ func ContinuationPrompt(st State, gate *GateFailure) string {
 		if output == "" {
 			output = "(no output)"
 		}
+		// A short output gets no block from WrapUntrusted. It keeps the code fence.
+		block := security.WrapUntrusted("goal gate", output)
+		if block == output {
+			block = "```\n" + output + "\n```"
+		}
 		return fill(continuationGateTemplate,
 			"goal", st.Goal,
 			"attempt", strconv.Itoa(gate.Attempt),
 			"max_retries", strconv.Itoa(gate.MaxRetries),
 			"command", gate.Command,
 			"exit_code", strconv.Itoa(gate.ExitCode),
-			"output", output)
+			"output_block", block)
 	case !st.Contract.Empty():
 		return fill(continuationContractTemplate, "goal", st.Goal, "contract_block", st.Contract.Render(st.Subgoals))
 	case len(st.Subgoals) > 0:

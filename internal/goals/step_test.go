@@ -319,6 +319,19 @@ func TestStepAppliesEachVerdict(t *testing.T) {
 	}
 }
 
+// The judge cannot park a goal for longer than the ceiling, and the notice shows the stored value.
+func TestStepWaitSecondsHasACeiling(t *testing.T) {
+	f := newStepFix(t, stepState("ship it", 20), `{"verdict":"wait","reason":"rate limit","wait_for_seconds":2147483647}`)
+	res := f.step("an answer")
+	want := Notice{Kind: NoticeParkedJudge, Target: "86400s", Reason: "rate limit"}
+	if !res.Parked || len(res.Notices) != 1 || res.Notices[0] != want {
+		t.Fatalf("%+v", res)
+	}
+	if got := f.state(t); got.WaitingUntil != 1_800_000_000+MaxWaitSeconds {
+		t.Fatal(got.WaitingUntil)
+	}
+}
+
 func TestStepDoneOnTheLastTurnIsDone(t *testing.T) {
 	f := newStepFix(t, stepState("ship it", 1), `{"verdict":"done","reason":"all pass"}`)
 	res := f.step("all pass")
@@ -663,5 +676,23 @@ func TestStepChangedAfterTheVerdict(t *testing.T) {
 	f.step("all pass")
 	if len(got) != 1 || got[0] != f.sess.ID+" done" {
 		t.Fatalf("%q", got)
+	}
+}
+
+// The manager gives its redaction to the gate run: the stored tail and the next prompt have
+// no secret of the gate output.
+func TestStepGateOutputIsRedacted(t *testing.T) {
+	st := stepState("ship it", 20)
+	st.AddGate("echo sk-secret-123456")
+	f := newStepFix(t, st, `{"verdict":"done","reason":"x"}`)
+	f.exits["echo sk-secret-123456"] = 1
+	f.m.d.Redact = func(s string) string { return strings.ReplaceAll(s, "sk-secret-123456", "[REDACTED]") }
+	res := f.step("done")
+	if got := f.state(t).Gates[0].LastOutputTail; got != "output of echo [REDACTED]" {
+		t.Fatalf("%q", got)
+	}
+	c := res.Continuation
+	if c == nil || !strings.Contains(c.Text, "output of echo [REDACTED]") || strings.Contains(c.Text, "output of echo sk-secret") {
+		t.Fatalf("%+v", c)
 	}
 }
