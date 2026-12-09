@@ -142,6 +142,30 @@ func (c *Client) Upload(ctx context.Context, method string, fields map[string]st
 	})
 }
 
+// SendDocumentBytes sends data as a document with the file name name. The
+// bytes come from memory, and the method writes no file. A zero threadID and an
+// empty caption are left out of the form. The call uses a place in the budget
+// of the chat. A retry sends the full file again.
+func (c *Client) SendDocumentBytes(ctx context.Context, chatID int64, threadID int, name string, data []byte, caption string) (Message, error) {
+	fields := map[string]string{"chat_id": strconv.FormatInt(chatID, 10)}
+	if threadID != 0 {
+		fields["message_thread_id"] = strconv.Itoa(threadID)
+	}
+	if caption != "" {
+		fields["caption"] = caption
+	}
+	var m Message
+	err := c.do(ctx, "sendDocument", chatID, true, &m, c.uploadLimit(), func() (io.Reader, string, func(), error) {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		if err := writeMultipart(mw, fields, "document", name, bytes.NewReader(data)); err != nil {
+			return nil, "", nil, err
+		}
+		return &buf, mw.FormDataContentType(), func() {}, nil
+	})
+	return m, err
+}
+
 // countedMethod reports whether a call of the method uses a place in the
 // budget of the chat. Each upload method also uses a place.
 func countedMethod(method string) bool {

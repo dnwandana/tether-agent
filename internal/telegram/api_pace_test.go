@@ -589,3 +589,28 @@ func TestNoWaitPaceWaitIsNotAFlood(t *testing.T) {
 		t.Fatal(err, flood, api.methods())
 	}
 }
+
+func TestSendDocumentBytesIsPaced(t *testing.T) {
+	api := newFakeBot(t)
+	clk := newFakeClock()
+	c := api.pacedClient(clk)
+	flood429Once(api, "sendDocument", 7)
+	if _, err := c.SendDocumentBytes(ctx, -100, 0, "command.txt", []byte("ls -la\n"), ""); err != nil {
+		t.Fatal(err)
+	}
+	// The retry sends the full file again.
+	n := 0
+	for _, call := range api.all() {
+		if call.Method == "sendDocument" && call.Body["chat_id"] == "-100" &&
+			call.Body["_file_name"] == "command.txt" && call.Body["_file_data"] == "ls -la\n" {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatal("sends with the full file:", n, api.all())
+	}
+	// A document send is a counted call of the chat.
+	if d := c.Pace.Next(-100, paceWait); d != time.Second {
+		t.Fatal("next after the send", d)
+	}
+}

@@ -177,7 +177,8 @@ func (ch *Channel) noteOwner(ctx context.Context, userID string, chatID int64, t
 }
 
 // noteMasked keeps the original and sends the note with the button to noteChat. findings
-// must come from original. Only the secret findings are masked in the kept text.
+// must come from original. Only the secret findings are masked in the kept text. With no
+// finding in the text, it keeps only the files.
 func (ch *Channel) noteMasked(ctx context.Context, noteChat, chatID int64, threadID, title, original string,
 	findings []security.Finding, files []string, noSound bool) {
 	if ch.Held == nil {
@@ -190,7 +191,13 @@ func (ch *Channel) noteMasked(ctx context.Context, noteChat, chatID int64, threa
 			secrets = append(secrets, f)
 		}
 	}
-	id := ch.Held.Put(chatID, threadID, security.RedactFindings(original, secrets), files)
+	// With no finding in the text, only files are held, and the chat has the text. The kept
+	// text is then empty, so the button posts only the files.
+	text := ""
+	if len(findings) > 0 {
+		text = security.RedactFindings(original, secrets)
+	}
+	id := ch.Held.Put(chatID, threadID, text, files)
 	kb := &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{
 		{Text: postOriginalButton, CallbackData: originalPrefix + ":" + id},
 	}}}

@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -897,6 +898,68 @@ func TestGetMeRetryStopsOnWaitError(t *testing.T) {
 	c := botClient(t, 100, 502)
 	_, err := c.GetMeRetry(ctx, func(context.Context, time.Duration) error { return context.Canceled })
 	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "the last getMe error") {
+		t.Fatal(err)
+	}
+}
+
+func TestSendDocumentBytes(t *testing.T) {
+	var mu sync.Mutex
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/sendDocument") {
+			t.Errorf("path %s", r.URL.Path)
+		}
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Errorf("parse: %v", err)
+			return
+		}
+		if r.FormValue("chat_id") != "42" {
+			t.Errorf("fields %v", r.MultipartForm.Value)
+		}
+		_, hasThread := r.MultipartForm.Value["message_thread_id"]
+		_, hasCaption := r.MultipartForm.Value["caption"]
+		mu.Lock()
+		calls = append(calls, fmt.Sprintf("%s|%v|%s|%v", r.FormValue("message_thread_id"), hasThread, r.FormValue("caption"), hasCaption))
+		mu.Unlock()
+		f, fh, err := r.FormFile("document")
+		if err != nil {
+			t.Errorf("file: %v", err)
+		} else {
+			b, _ := io.ReadAll(f)
+			if string(b) != "echo one\necho two\n" || fh.Filename != "script.txt" {
+				t.Errorf("file %q %q", b, fh.Filename)
+			}
+		}
+		_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":9,"chat":{"id":42}}}`)
+	}))
+	defer srv.Close()
+	c := &Client{Token: "T", BaseURL: srv.URL, HC: srv.Client()}
+	data := []byte("echo one\necho two\n")
+	m, err := c.SendDocumentBytes(ctx, 42, 7, "script.txt", data, "The full script of the next request.")
+	if err != nil || m.MessageID != 9 {
+		t.Fatal(m, err)
+	}
+	// A zero thread and an empty caption are left out.
+	if _, err := c.SendDocumentBytes(ctx, 42, 0, "script.txt", data, ""); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"7|true|The full script of the next request.|true", "|false||false"}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("got %q, want %q", calls, want)
+	}
+}
+
+// A caller must be able to find the answer of Telegram, for example a 403.
+func TestSendDocumentBytesKeepsTheAPIError(t *testing.T) {
+	api := newFakeBot(t)
+	api.setReply(func(string, map[string]any) *APIError {
+		return &APIError{Code: 403, Description: "Forbidden: bot was blocked by the user"}
+	})
+	_, err := api.client().SendDocumentBytes(ctx, 42, 0, "command.txt", []byte("ls\n"), "")
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.Code != 403 {
 		t.Fatal(err)
 	}
 }

@@ -28,13 +28,9 @@ func headerFor(s security.Scope, timeout time.Duration) approvalHeader {
 	return splitHeader(gateway.CardResultHeader(gateway.CardResult{Kind: "approval", Scope: string(s), Wait: timeout}))
 }
 
-// resultHeader returns the header after the answer s. With pin true, the titles are for a
-// pin request. Otherwise it is headerFor(s, timeout).
-func resultHeader(pin bool, s security.Scope, timeout time.Duration) approvalHeader {
-	kind := "approval"
-	if pin {
-		kind = "pin"
-	}
+// resultHeader returns the header after the answer s. The kind comes from
+// gateway.CardKind and selects the titles of the card.
+func resultHeader(kind string, s security.Scope, timeout time.Duration) approvalHeader {
 	return splitHeader(gateway.CardResultHeader(gateway.CardResult{Kind: kind, Scope: string(s), Wait: timeout}))
 }
 
@@ -47,7 +43,8 @@ func stoppedHeader() approvalHeader {
 // approvalKeyboard returns the buttons of the approval prompt id: "❌ Deny" alone on the
 // first row, and the permitted allow answers on the second row. NoAlways of req removes
 // "✅ Always". NoSession keeps only "✅ Once". A pin request has only "✅ Allow this program".
-// A request with findings has "✅ Send redacted" first on the second row.
+// A script card has only "✅ Allow this script", and a draft card has only "✅ Allow". Each
+// has the answer once, after "❌ Deny" alone on the first row. A request with findings has "✅ Send redacted" first on the second row.
 func approvalKeyboard(id string, req security.ApprovalRequest) *InlineKeyboardMarkup {
 	btn := func(text, arg string) InlineKeyboardButton {
 		return InlineKeyboardButton{Text: text, CallbackData: callbackData(approvalPrefix, id, arg)}
@@ -55,6 +52,14 @@ func approvalKeyboard(id string, req security.ApprovalRequest) *InlineKeyboardMa
 	if req.PinName != "" {
 		return &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{
 			{btn("❌ Deny", "deny")}, {btn("✅ Allow this program", "once")}}}
+	}
+	switch req.JobCard {
+	case security.JobCardScript:
+		return &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{
+			{btn("❌ Deny", "deny")}, {btn("✅ Allow this script", "once")}}}
+	case security.JobCardDraft:
+		return &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{
+			{btn("❌ Deny", "deny")}, {btn("✅ Allow", "once")}}}
 	}
 	var allow []InlineKeyboardButton
 	if len(req.Findings) > 0 {
@@ -117,6 +122,9 @@ func findingItems(f []security.Finding) string {
 	return strings.Join(items, ", ")
 }
 
+// cutNote is the line that tells the owner that the card shows a part of the text.
+const cutNote = "The card shows a part. The full text is in the file above."
+
 // moreLine returns the last line of a cut command.
 func moreLine(n int) string { return fmt.Sprintf("… (+%d lines)", n) }
 
@@ -124,9 +132,10 @@ func moreLine(n int) string { return fmt.Sprintf("… (+%d lines)", n) }
 // A line costs UTF16Len(esc(line)) + perLine. The kept text also stays within
 // maxCommandPreview runes. When lines do not fit, the last returned line is moreLine with
 // the number of lines that it left out. When the first line does not fit, it cuts that
-// line at a rune and adds "…".
-func fitLines(cmd string, esc func(string) string, perLine, budget int) []string {
-	lines := strings.Split(strings.TrimRight(cmd, "\n"), "\n")
+// line at a rune and adds "…". The result cut is false only when lines holds each line
+// of cmd.
+func fitLines(cmd string, esc func(string) string, perLine, budget int) (lines []string, cut bool) {
+	lines = strings.Split(strings.TrimRight(cmd, "\n"), "\n")
 	cost := func(s string) int { return UTF16Len(esc(s)) + perLine }
 	used, runes, k := 0, 0, 0
 	for k < len(lines) {
@@ -137,7 +146,7 @@ func fitLines(cmd string, esc func(string) string, perLine, budget int) []string
 		used, runes, k = used+c, runes+r, k+1
 	}
 	if k == len(lines) {
-		return lines
+		return lines, false
 	}
 	// Make room for the marker line.
 	for k > 0 && used+cost(moreLine(len(lines)-k)) > budget {
@@ -145,7 +154,7 @@ func fitLines(cmd string, esc func(string) string, perLine, budget int) []string
 		used -= cost(lines[k])
 	}
 	if k > 0 {
-		return append(lines[:k:k], moreLine(len(lines)-k))
+		return append(lines[:k:k], moreLine(len(lines)-k)), true
 	}
 	room := budget
 	var tail []string
@@ -158,7 +167,7 @@ func fitLines(cmd string, esc func(string) string, perLine, budget int) []string
 	for n > 0 && cost(string(rs[:n])+"…") > room {
 		n--
 	}
-	return append([]string{string(rs[:n]) + "…"}, tail...)
+	return append([]string{string(rs[:n]) + "…"}, tail...), true
 }
 
 // promptHeader returns the first line of the approval prompt as MarkdownV2 and as plain text.
@@ -173,8 +182,9 @@ func promptHeader(req security.ApprovalRequest) (mdv2, plain string) {
 }
 
 // buildApprovalPrompt returns the approval prompt as MarkdownV2 and as plain text. The
-// command is cut first, so the timeout line stays.
-func buildApprovalPrompt(req security.ApprovalRequest, timeout time.Duration) (mdv2, plain string) {
+// command is cut first, so the timeout line stays. cut is true when the prompt shows a
+// part of the command. A cut prompt has the line cutNote after the code block.
+func buildApprovalPrompt(req security.ApprovalRequest, timeout time.Duration) (mdv2, plain string, cut bool) {
 	if req.PinName != "" {
 		return buildPinPrompt(req, timeout)
 	}
@@ -210,17 +220,26 @@ func buildApprovalPrompt(req security.ApprovalRequest, timeout time.Duration) (m
 		head.WriteString(escapeMDV2(secretLines[i]))
 	}
 	head.WriteString("\n```\n")
-	tail := "\n```"
 	found := ""
+	tailEnd := ""
 	if len(req.Findings) > 0 {
 		found = "⚠️ Found: " + findingItems(req.Findings)
-		tail += "\n" + escapeMDV2(found)
+		tailEnd += "\n" + escapeMDV2(found)
 	}
 	if wait != "" {
-		tail += "\n_No answer in " + escapeMDV2(wait) + " \\= deny\\._"
+		tailEnd += "\n_No answer in " + escapeMDV2(wait) + " \\= deny\\._"
 	}
+	tail := "\n```" + tailEnd
 
-	lines := fitLines(security.ShowHidden(req.Command), escapePre, 1, maxMessageLen-UTF16Len(head.String())-UTF16Len(tail))
+	text := security.ShowHidden(req.Command)
+	budget := maxMessageLen - UTF16Len(head.String()) - UTF16Len(tail)
+	lines, cut := fitLines(text, escapePre, 1, budget)
+	if cut {
+		// The note is one more line after the code block, so the text gets less room.
+		note := "\n" + escapeMDV2(cutNote)
+		lines, _ = fitLines(text, escapePre, 1, budget-UTF16Len(note))
+		tail = "\n```" + note + tailEnd
+	}
 	esc := make([]string, len(lines))
 	for i, l := range lines {
 		esc[i] = escapePre(l)
@@ -238,20 +257,26 @@ func buildApprovalPrompt(req security.ApprovalRequest, timeout time.Duration) (m
 	parts = append(parts, flagged)
 	parts = append(parts, secretLines...)
 	parts = append(parts, lines...)
+	if cut {
+		parts = append(parts, cutNote)
+	}
 	if found != "" {
 		parts = append(parts, found)
 	}
 	if wait != "" {
 		parts = append(parts, "No answer in "+wait+" = deny.")
 	}
-	return mdv2, cutUTF16(strings.Join(parts, "\n"), maxMessageLen)
+	return mdv2, cutUTF16(strings.Join(parts, "\n"), maxMessageLen), cut
 }
 
 // buildPinPrompt returns the prompt of a pin request as MarkdownV2 and as plain text.
-func buildPinPrompt(req security.ApprovalRequest, timeout time.Duration) (mdv2, plain string) {
+// cut is true when the prompt shows a part of the command.
+func buildPinPrompt(req security.ApprovalRequest, timeout time.Duration) (mdv2, plain string, cut bool) {
 	question := security.ShowHidden(gateway.PinQuestion(req))
 	path := security.ShowHidden(req.PinPath)
 	hash := gateway.ShortHash(req.PinHash)
+	path2 := security.ShowHidden(req.PinPath2)
+	hash2 := gateway.ShortHash(req.PinHash2)
 	child := ""
 	if req.ChildName != "" {
 		child = "(from subagent " + req.ChildName + ")"
@@ -268,14 +293,29 @@ func buildPinPrompt(req security.ApprovalRequest, timeout time.Duration) (mdv2, 
 	head.WriteString(escapePre(path))
 	head.WriteString("`\nsha256 ")
 	head.WriteString(escapeMDV2(hash))
+	if req.PinPath2 != "" {
+		head.WriteString("\nIt runs with this interpreter:\n`")
+		head.WriteString(escapePre(path2))
+		head.WriteString("`\nsha256 ")
+		head.WriteString(escapeMDV2(hash2))
+	}
 	head.WriteString("\nCommand:\n```\n")
-	tail := "\n```"
+	tailEnd := ""
 	wait := ""
 	if timeout > 0 {
 		wait = formatWait(timeout)
-		tail += "\n_No answer in " + escapeMDV2(wait) + " \\= deny\\._"
+		tailEnd = "\n_No answer in " + escapeMDV2(wait) + " \\= deny\\._"
 	}
-	lines := fitLines(security.ShowHidden(req.Command), escapePre, 1, maxMessageLen-UTF16Len(head.String())-UTF16Len(tail))
+	tail := "\n```" + tailEnd
+	text := security.ShowHidden(req.Command)
+	budget := maxMessageLen - UTF16Len(head.String()) - UTF16Len(tail)
+	lines, cut := fitLines(text, escapePre, 1, budget)
+	if cut {
+		// The note is one more line after the code block, so the text gets less room.
+		note := "\n" + escapeMDV2(cutNote)
+		lines, _ = fitLines(text, escapePre, 1, budget-UTF16Len(note))
+		tail = "\n```" + note + tailEnd
+	}
 	esc := make([]string, len(lines))
 	for i, l := range lines {
 		esc[i] = escapePre(l)
@@ -286,11 +326,18 @@ func buildPinPrompt(req security.ApprovalRequest, timeout time.Duration) (mdv2, 
 	if child != "" {
 		first += " " + child
 	}
-	parts := []string{first, path, "sha256 " + hash, "Command: " + strings.Join(lines, "\n")}
+	parts := []string{first, path, "sha256 " + hash}
+	if req.PinPath2 != "" {
+		parts = append(parts, "It runs with this interpreter:", path2, "sha256 "+hash2)
+	}
+	parts = append(parts, "Command: "+strings.Join(lines, "\n"))
+	if cut {
+		parts = append(parts, cutNote)
+	}
 	if wait != "" {
 		parts = append(parts, "No answer in "+wait+" = deny.")
 	}
-	return mdv2, cutUTF16(strings.Join(parts, "\n"), maxMessageLen)
+	return mdv2, cutUTF16(strings.Join(parts, "\n"), maxMessageLen), cut
 }
 
 // buildApprovalResult returns the approval message after the answer. full has the header,
@@ -320,7 +367,7 @@ func buildApprovalResult(h approvalHeader, req security.ApprovalRequest) (full, 
 
 	// Each line costs ">" and "\n". The budget also keeps room for the "\n" after
 	// short, the "**" of the first line, and the final "||".
-	lines := fitLines(security.ShowHidden(req.Command), escapeMDV2, 2, maxMessageLen-UTF16Len(short)-1-4)
+	lines, _ := fitLines(security.ShowHidden(req.Command), escapeMDV2, 2, maxMessageLen-UTF16Len(short)-1-4)
 	var b strings.Builder
 	b.WriteString(short)
 	for i, l := range lines {

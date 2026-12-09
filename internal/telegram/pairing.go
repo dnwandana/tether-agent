@@ -360,13 +360,27 @@ func (p *Pairing) LockedUntil(ctx context.Context, platform string) (time.Time, 
 	return until, nil
 }
 
-// IsApproved reports whether pairing approved the user on the platform. It
-// reads the table on each call. A database error gives false.
-func (p *Pairing) IsApproved(ctx context.Context, platform, userID string) bool {
+// Approved reports whether pairing approved the user on the platform. It reads the table on
+// each call. It returns the error of the query, so a caller can tell a database error from a
+// user with no approval.
+func (p *Pairing) Approved(ctx context.Context, platform, userID string) (bool, error) {
 	var one int
 	err := p.DB.QueryRowContext(ctx, "SELECT 1 FROM pairing WHERE platform=? AND user_id=? AND status=?",
 		platform, userID, PairApproved).Scan(&one)
-	return err == nil
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("pairing: approved: %w", err)
+	}
+	return true, nil
+}
+
+// IsApproved reports whether pairing approved the user on the platform. A database error
+// gives false.
+func (p *Pairing) IsApproved(ctx context.Context, platform, userID string) bool {
+	ok, err := p.Approved(ctx, platform, userID)
+	return err == nil && ok
 }
 
 // List returns the approved users and the pending codes that did not expire.

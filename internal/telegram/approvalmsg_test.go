@@ -110,7 +110,7 @@ func TestBuildApprovalPrompt(t *testing.T) {
 			"🛡 *Approval needed*\n_Flagged: d_\n```\necho \\`date\\` \\\\ *x*\n```",
 			"🛡 Approval needed\nFlagged: d\necho `date` \\ *x*"},
 	} {
-		mdv2, plain := buildApprovalPrompt(c.req, c.timeout)
+		mdv2, plain, _ := buildApprovalPrompt(c.req, c.timeout)
 		if mdv2 != c.mdv2 || plain != c.plain {
 			t.Errorf("%s:\n got %q\nwant %q\n got %q\nwant %q", c.name, mdv2, c.mdv2, plain, c.plain)
 		}
@@ -228,12 +228,15 @@ func TestApprovalResultBudget(t *testing.T) {
 
 func TestApprovalPromptBudget(t *testing.T) {
 	script := punctScript(3800)
-	mdv2, plain := buildApprovalPrompt(security.ApprovalRequest{Command: script, Description: "d", Summary: "Run the script."}, 10*time.Minute)
+	mdv2, plain, cut := buildApprovalPrompt(security.ApprovalRequest{Command: script, Description: "d", Summary: "Run the script."}, 10*time.Minute)
+	if !cut {
+		t.Fatal("the script must be cut")
+	}
 	if n := UTF16Len(mdv2); n > maxMessageLen {
 		t.Fatalf("got %d units", n)
 	}
-	if !strings.HasSuffix(mdv2, "\n```\n_No answer in 10 min \\= deny\\._") {
-		t.Fatalf("the timeout line must stay: %q", tail(mdv2, 60))
+	if !strings.HasSuffix(mdv2, "\n```\nThe card shows a part\\. The full text is in the file above\\.\n_No answer in 10 min \\= deny\\._") {
+		t.Fatalf("the note and the timeout line must stay: %q", tail(mdv2, 60))
 	}
 	if !strings.Contains(mdv2, "\n… (+") {
 		t.Fatal("the command must be cut at a line, with a line count")
@@ -241,7 +244,7 @@ func TestApprovalPromptBudget(t *testing.T) {
 	if err := checkMDV2(mdv2); err != nil {
 		t.Fatal(err)
 	}
-	if n := UTF16Len(plain); n > maxMessageLen || !strings.HasSuffix(plain, "\nNo answer in 10 min = deny.") {
+	if n := UTF16Len(plain); n > maxMessageLen || !strings.HasSuffix(plain, "\n"+cutNote+"\nNo answer in 10 min = deny.") {
 		t.Fatalf("got %d units: %q", n, tail(plain, 60))
 	}
 }
@@ -254,7 +257,7 @@ func TestApprovalSummaryStaysLiteral(t *testing.T) {
 		"**>starts like an expandable quote",
 	} {
 		req := security.ApprovalRequest{Command: "rm -rf ./build", Description: "d", Summary: sum}
-		prompt, _ := buildApprovalPrompt(req, 0)
+		prompt, _, _ := buildApprovalPrompt(req, 0)
 		full, short, _ := buildApprovalResult(headerFor(security.ScopeOnce, 0), req)
 		for _, s := range []string{prompt, full, short} {
 			line := strings.Split(s, "\n")[1]
@@ -275,7 +278,7 @@ func TestApprovalSummaryStaysLiteral(t *testing.T) {
 // approval messages show each one as a visible mark.
 func TestApprovalShowsHiddenRunesInCommand(t *testing.T) {
 	req := security.ApprovalRequest{Command: "rm -rf /tmp/\u202ex\u200b", Description: "delete in root path"}
-	mdv2, plain := buildApprovalPrompt(req, 0)
+	mdv2, plain, _ := buildApprovalPrompt(req, 0)
 	full, short, rplain := buildApprovalResult(headerFor(security.ScopeOnce, 0), req)
 	for name, s := range map[string]string{"mdv2": mdv2, "plain": plain, "full": full, "short": short, "result plain": rplain} {
 		if strings.ContainsAny(s, "\u202e\u200b") {
@@ -315,7 +318,7 @@ func TestBuildApprovalPromptKinds(t *testing.T) {
 			"🛡 *Approval needed*\n_Flagged: recursive delete \\(inside ssh <U\\+202E\\>prod\\)_\n```\nssh x\n```",
 			"🛡 Approval needed\nFlagged: recursive delete (inside ssh <U+202E>prod)\nssh x"},
 	} {
-		mdv2, plain := buildApprovalPrompt(c.req, 0)
+		mdv2, plain, _ := buildApprovalPrompt(c.req, 0)
 		if mdv2 != c.mdv2 || plain != c.plain {
 			t.Errorf("%s:\n got %q\nwant %q\n got %q\nwant %q", c.name, mdv2, c.mdv2, plain, c.plain)
 		}
@@ -331,5 +334,59 @@ func TestBuildApprovalResultMCPSubject(t *testing.T) {
 	if short != "✅ *Approval allowed* · once\nMCP send \\(gmail · send\\_email\\): `to: bob@example.com`" ||
 		plain != "✅ Approval allowed · once\nMCP send (gmail · send_email): to: bob@example.com" {
 		t.Fatalf("%q\n%q", short, plain)
+	}
+}
+
+func TestFitLinesReportsCut(t *testing.T) {
+	same := func(s string) string { return s }
+	if lines, cut := fitLines("a\nb\n", same, 1, 100); cut || len(lines) != 2 {
+		t.Fatalf("a text that fits has no cut: %q %v", lines, cut)
+	}
+	// 10 lines of 5 units each do not fit in 20 units.
+	lines, cut := fitLines(strings.Repeat("aaaa\n", 10), same, 1, 20)
+	if !cut || !strings.HasPrefix(lines[len(lines)-1], "… (+") {
+		t.Fatalf("left-out lines are a cut: %q %v", lines, cut)
+	}
+	// One long line is cut at a rune.
+	lines, cut = fitLines(strings.Repeat("x", 50), same, 1, 10)
+	if !cut || len(lines) != 1 || !strings.HasSuffix(lines[0], "…") {
+		t.Fatalf("a cut line is a cut: %q %v", lines, cut)
+	}
+	// The rune limit of the preview is a cut also when the budget is large.
+	if _, cut := fitLines(strings.Repeat("y\n", maxCommandPreview), same, 1, 1<<20); !cut {
+		t.Fatal("a text above maxCommandPreview runes is a cut")
+	}
+}
+
+func TestCutPromptHasTheNote(t *testing.T) {
+	const noteMD = "The card shows a part\\. The full text is in the file above\\."
+	long := strings.Repeat("echo one line of the script\n", 400)
+	for _, req := range []security.ApprovalRequest{
+		{Command: long, Description: "d", Tool: "execute_code"},
+		{Command: long, PinName: "PYPI_TOKEN", PinPath: "/home/user/.local/bin/twine", PinHash: tgHash,
+			PinPath2: "/usr/bin/python3", PinHash2: tgHash2},
+	} {
+		mdv2, plain, cut := buildApprovalPrompt(req, 10*time.Minute)
+		if !cut {
+			t.Fatal("a long text must report a cut")
+		}
+		if n := UTF16Len(mdv2); n > maxMessageLen {
+			t.Fatalf("the budget must include the note: got %d units", n)
+		}
+		if !strings.HasSuffix(mdv2, "\n```\n"+noteMD+"\n_No answer in 10 min \\= deny\\._") {
+			t.Fatalf("%q", tail(mdv2, 120))
+		}
+		if !strings.HasSuffix(plain, "\n"+cutNote+"\nNo answer in 10 min = deny.") {
+			t.Fatalf("%q", tail(plain, 120))
+		}
+		if err := checkMDV2(mdv2); err != nil {
+			t.Fatal(err)
+		}
+		// The same request with a short text has no note.
+		req.Command = "echo hi"
+		mdv2, plain, cut = buildApprovalPrompt(req, 10*time.Minute)
+		if cut || strings.Contains(mdv2, noteMD) || strings.Contains(plain, cutNote) {
+			t.Fatalf("a text that fits has no note: %v %q", cut, plain)
+		}
 	}
 }

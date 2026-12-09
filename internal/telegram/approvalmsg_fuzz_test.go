@@ -41,8 +41,31 @@ func FuzzApprovalMessages(f *testing.F) {
 		// The tools clean the summary before the gate sees it.
 		req := security.ApprovalRequest{Command: command, Description: desc, Summary: security.CleanSummary(summary),
 			Via: via, Server: server, ToolName: tool, Class: class, HumanOnly: humanOnly, Unread: unread}
-		mdv2, plain := buildApprovalPrompt(req, 10*time.Minute)
+		mdv2, plain, cut := buildApprovalPrompt(req, 10*time.Minute)
 		texts := map[string]string{"prompt": mdv2, "prompt plain": plain}
+		// A cut prompt has the note. A prompt with no cut shows the full command.
+		shown := strings.TrimRight(security.ShowHidden(command), "\n")
+		if cut && (!strings.Contains(mdv2, escapeMDV2(cutNote)) || !strings.Contains(plain, cutNote)) {
+			t.Fatalf("a cut prompt has no note:\n%s", plain)
+		}
+		if !cut && !strings.Contains(plain, shown) {
+			t.Fatalf("the prompt reports no cut, but it does not show the full command:\n%s", plain)
+		}
+		// The pin prompt has the same rule.
+		pin := req
+		pin.PinName, pin.PinPath, pin.PinHash = "PYPI_TOKEN", "/usr/bin/twine", tgHash
+		pin.PinPath2, pin.PinHash2 = "/usr/bin/python3", tgHash2
+		pinMD, pinPlain, pinCut := buildApprovalPrompt(pin, 10*time.Minute)
+		if err := checkMDV2(pinMD); err != nil {
+			t.Fatalf("pin prompt: %v\n%s", err, pinMD)
+		}
+		if pinCut != strings.Contains(pinPlain, "\n"+cutNote) && !strings.Contains(shown, cutNote) {
+			t.Fatalf("pin prompt: cut is %v:\n%s", pinCut, pinPlain)
+		}
+		if !pinCut && !strings.Contains(pinPlain, "Command: "+shown) {
+			t.Fatalf("the pin prompt reports no cut, but it does not show the full command:\n%s", pinPlain)
+		}
+		texts["pin prompt"], texts["pin prompt plain"] = pinMD, pinPlain
 		if err := checkMDV2(mdv2); err != nil {
 			t.Fatalf("prompt: %v\n%s", err, mdv2)
 		}

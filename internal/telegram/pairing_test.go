@@ -420,3 +420,30 @@ func TestLockedUntil(t *testing.T) {
 		t.Fatal("an old lockout gives the zero time:", until, err)
 	}
 }
+
+// Approved tells a database error from a user with no approval.
+func TestApprovedReturnsTheQueryError(t *testing.T) {
+	p, _ := pairStore(t)
+	code := mustRequest(t, p, "6")
+	if ok, err := p.Approved(ctx, "telegram", "6"); ok || err != nil {
+		t.Fatal("a pending user is not approved, with no error:", ok, err)
+	}
+	if _, err := p.Approve(ctx, "telegram", code); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := p.Approved(ctx, "telegram", "6"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if ok, err := p.Approved(ctx, "other", "6"); ok || err != nil {
+		t.Fatal("the approval is for one platform:", ok, err)
+	}
+	if _, err := p.DB.Exec(`DROP TABLE pairing`); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := p.Approved(ctx, "telegram", "6"); ok || err == nil {
+		t.Fatal("a database error must reach the caller:", ok, err)
+	}
+	if p.IsApproved(ctx, "telegram", "6") {
+		t.Fatal("IsApproved gives false for a database error")
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -93,6 +94,11 @@ func (b *fakeBot) serve(w http.ResponseWriter, r *http.Request) {
 			for k, fhs := range r.MultipartForm.File {
 				body["_file_field"] = k
 				body["_file_name"] = fhs[0].Filename
+				if f, err := fhs[0].Open(); err == nil {
+					data, _ := io.ReadAll(f)
+					_ = f.Close()
+					body["_file_data"] = string(data)
+				}
 			}
 		}
 	} else {
@@ -115,7 +121,7 @@ func (b *fakeBot) serve(w http.ResponseWriter, r *http.Request) {
 		switch method {
 		case "sendMessage", "sendPhoto", "sendDocument", "sendAudio", "sendVoice", "sendVideo":
 			b.nextID++
-			result = map[string]any{"message_id": b.nextID, "chat": map[string]any{"id": body["chat_id"]}}
+			result = map[string]any{"message_id": b.nextID, "chat": map[string]any{"id": numericChatID(body["chat_id"])}}
 		case "editMessageText":
 			result = map[string]any{"message_id": body["message_id"], "chat": map[string]any{"id": body["chat_id"]}}
 		case "getFile":
@@ -138,6 +144,17 @@ func (b *fakeBot) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": result})
+}
+
+// numericChatID returns the chat id of a call as a number. A multipart upload sends the id as
+// a string, but the Bot API returns a number, and Message.Chat.ID decodes only a number.
+func numericChatID(v any) any {
+	if s, ok := v.(string); ok {
+		if id, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return id
+		}
+	}
+	return v
 }
 
 // client returns a client for the fake. Rate-limit waits take no time.

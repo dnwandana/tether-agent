@@ -38,14 +38,14 @@ func TestRedactedKeyboard(t *testing.T) {
 }
 
 func TestRedactedPromptText(t *testing.T) {
-	mdv2, plain := buildApprovalPrompt(cardRequest(), 0)
+	mdv2, plain, _ := buildApprovalPrompt(cardRequest(), 0)
 	if !strings.HasSuffix(plain, "\nto: vendor@acme.io\n⚠️ Found: card ••••1111") {
 		t.Fatalf("%q", plain)
 	}
 	if !strings.HasSuffix(mdv2, "\n```\n⚠️ Found: card ••••1111") {
 		t.Fatalf("%q", mdv2)
 	}
-	_, plain = buildApprovalPrompt(security.ApprovalRequest{Command: "rm -rf x", Description: "recursive delete"}, 0)
+	_, plain, _ = buildApprovalPrompt(security.ApprovalRequest{Command: "rm -rf x", Description: "recursive delete"}, 0)
 	if strings.Contains(plain, "Found:") {
 		t.Fatal(plain)
 	}

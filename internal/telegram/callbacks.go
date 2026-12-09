@@ -27,6 +27,9 @@ const (
 // maxCommandPreview is the longest command in an approval message (Hermes).
 const maxCommandPreview = 3800
 
+// maxFullText is the largest text, in bytes, that goes out as a file before a cut card.
+const maxFullText = 1 << 20
+
 // The answers to a button press that cannot act.
 const (
 	resolvedText      = "✔️ This prompt has an answer already."
@@ -88,10 +91,12 @@ type prompt struct {
 	noAlways, noSession bool
 	// humanOnly is true for a request that needs a tap for each request. /approve all skips it.
 	humanOnly bool
+	// tapOnly is true for a request that only a tap on its card answers. No typed approve answers it.
+	tapOnly bool
 	// redacted is true for a request with findings. Only then "Send redacted" is a valid answer.
 	redacted bool
-	// pin is true for a pin request. Its result texts say "Program".
-	pin   bool
+	// card is the kind of the card for the result header. It comes from gateway.CardKind.
+	card  string
 	reply chan promptReply
 }
 
@@ -134,15 +139,23 @@ func (c *ChatUI) Ask(ctx context.Context, q tools.Question) (tools.Answer, error
 
 // promptApproval sends the approval message with its buttons and waits for the answer.
 // After the answer, the message shows the result and loses its buttons. When ctx ends, it
-// returns ScopeTimeout and the context error.
+// returns ScopeTimeout and the context error. When the card shows only a part of the text,
+// the full text goes out as a document before the card. When that send fails, no card goes
+// out and the result is ScopeDeny.
 func (it *Interactions) promptApproval(ctx context.Context, chatID int64, threadID, userID string, req security.ApprovalRequest) (security.Scope, error) {
-	mdv2, plain := buildApprovalPrompt(req, it.ApprovalTimeout)
+	mdv2, plain, cut := buildApprovalPrompt(req, it.ApprovalTimeout)
+	if cut {
+		if err := it.sendFullText(ctx, chatID, threadID, req); err != nil {
+			return security.ScopeDeny, err
+		}
+	}
 	// Set the flags before the prompt is in pending, so that a concurrent /approve applies them.
 	p := it.add(approvalPrefix, chatID, threadID, func(p *prompt) {
 		p.userID = userID
 		p.noAlways, p.noSession = req.NoAlways, req.NoSession
 		p.humanOnly = req.HumanOnly
-		p.pin = req.PinName != ""
+		p.tapOnly = req.TapOnly
+		p.card = gateway.CardKind(req)
 		p.redacted = len(req.Findings) > 0
 	})
 	kb := approvalKeyboard(p.id, req)
@@ -155,22 +168,46 @@ func (it *Interactions) promptApproval(ctx context.Context, chatID int64, thread
 	ectx := context.WithoutCancel(ctx)
 	select {
 	case r := <-p.reply:
-		it.editResult(ectx, p, resultHeader(p.pin, r.scope, it.ApprovalTimeout), req)
+		it.editResult(ectx, p, resultHeader(p.card, r.scope, it.ApprovalTimeout), req)
 		return r.scope, nil
 	case <-ctx.Done():
 		if !it.remove(p.id) {
 			// An answer came at the same time.
 			r := <-p.reply
-			it.editResult(ectx, p, resultHeader(p.pin, r.scope, it.ApprovalTimeout), req)
+			it.editResult(ectx, p, resultHeader(p.card, r.scope, it.ApprovalTimeout), req)
 			return r.scope, nil
 		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			it.editResult(ectx, p, resultHeader(p.pin, security.ScopeTimeout, it.ApprovalTimeout), req)
+			it.editResult(ectx, p, resultHeader(p.card, security.ScopeTimeout, it.ApprovalTimeout), req)
 		} else {
 			it.editResult(ectx, p, stoppedHeader(), req)
 		}
 		return security.ScopeTimeout, ctx.Err()
 	}
+}
+
+// sendFullText sends the full text of req as a document to the chat and the thread of the card.
+func (it *Interactions) sendFullText(ctx context.Context, chatID int64, threadID string, req security.ApprovalRequest) error {
+	text := security.ShowHidden(req.Command)
+	if len(text) > maxFullText {
+		return errors.New("the text is longer than 1 MB, so Telegram cannot show it for an approval")
+	}
+	name, caption := "command.txt", "The full command of the next request."
+	if req.Tool == "execute_code" || req.JobCard == security.JobCardScript {
+		name, caption = "script.txt", "The full script of the next request."
+	}
+	thread, ok := ThreadParam(threadID, false)
+	if !ok {
+		thread = 0
+	}
+	if _, err := replyClient(it.C).SendDocumentBytes(ctx, chatID, thread, name, []byte(text), caption); err != nil {
+		var ae *APIError
+		if chatID > 0 && errors.As(err, &ae) && ae.Code == 403 {
+			return ErrNoPrivateChat
+		}
+		return fmt.Errorf("telegram approval: %w", err)
+	}
+	return nil
 }
 
 // ask shows the question with one button for each choice. A multi-select question toggles
@@ -276,7 +313,7 @@ func (it *Interactions) handleTap(ctx context.Context, t *tap) bool {
 		it.mu.Unlock()
 		// A pop-up shows plain text, so it gets the plain header. deliverLocked applies the
 		// same scope rule, so deliver gets the tapped scope.
-		t.answer(resultHeader(p.pin, applied, it.ApprovalTimeout).plain())
+		t.answer(resultHeader(p.card, applied, it.ApprovalTimeout).plain())
 		if !it.deliver(id, promptReply{scope: scope}) {
 			t.log.Info("telegram: the approval was answered already", "prompt", id)
 		}
@@ -340,15 +377,16 @@ func (it *Interactions) askCallback(ctx context.Context, p *prompt, arg string, 
 // /deny text fallbacks. It answers the oldest one, or all of them with all. It returns the
 // number of answered approvals.
 func (it *Interactions) ResolveApprovals(chatID int64, threadID string, scope security.Scope, all bool) int {
-	n, _, _ := it.resolveApprovals(chatID, threadID, scope, all)
+	n, _, _, _ := it.resolveApprovals(chatID, threadID, scope, all)
 	return n
 }
 
 // resolveApprovals does the work of ResolveApprovals. It also returns the scope that the
 // last answered approval got after security.FitScope. With no pending approval, applied is scope.
-// An /approve all leaves each human-only prompt open and counts it in waiting. A deny
-// answers all prompts.
-func (it *Interactions) resolveApprovals(chatID int64, threadID string, scope security.Scope, all bool) (n int, applied security.Scope, waiting int) {
+// An approve never answers a tap-only prompt. It counts each such prompt in taps. An
+// /approve all leaves each human-only prompt open and counts it in waiting. A deny answers
+// all prompts, also the tap-only prompts.
+func (it *Interactions) resolveApprovals(chatID int64, threadID string, scope security.Scope, all bool) (n int, applied security.Scope, waiting, taps int) {
 	applied = scope
 	it.mu.Lock()
 	defer it.mu.Unlock()
@@ -358,14 +396,17 @@ func (it *Interactions) resolveApprovals(chatID int64, threadID string, scope se
 			list = append(list, p)
 		}
 	}
-	if all && scope != security.ScopeDeny {
+	if scope != security.ScopeDeny {
 		kept := list[:0]
 		for _, p := range list {
-			if p.humanOnly {
+			switch {
+			case security.TypedApproveAnswers(p.humanOnly, p.tapOnly, all):
+				kept = append(kept, p)
+			case p.tapOnly:
+				taps++
+			default:
 				waiting++
-				continue
 			}
-			kept = append(kept, p)
 		}
 		list = kept
 	}
@@ -377,7 +418,7 @@ func (it *Interactions) resolveApprovals(chatID int64, threadID string, scope se
 		applied = security.FitScope(scope, p.noAlways, p.noSession)
 		it.deliverLocked(p.id, promptReply{scope: scope})
 	}
-	return len(list), applied, waiting
+	return len(list), applied, waiting, taps
 }
 
 // TakeText gives text to the oldest open question with no choices in the chat and the
@@ -606,18 +647,28 @@ func answerSummary(a tools.Answer) string {
 }
 
 // resolveReply returns the reply to /approve or /deny that answered n approvals. Waiting is
-// the number of human-only prompts that /approve all left open. These are Tether Agent
-// texts. The scopes and the oldest-first order follow Hermes.
-func resolveReply(name string, scope security.Scope, n, waiting int) string {
-	line := "1 human-only request still waits for a tap."
-	if waiting > 1 {
-		line = fmt.Sprintf("%d human-only requests still wait for a tap.", waiting)
+// the number of human-only prompts that /approve all left open. Taps is the number of
+// tap-only prompts that an approve left open. These are Tether Agent texts. The scopes and
+// the oldest-first order follow Hermes.
+func resolveReply(name string, scope security.Scope, n, waiting, taps int) string {
+	var reply string
+	if n == 0 && (waiting > 0 || taps > 0) {
+		reply = "🔒 **No command was approved**"
+	} else {
+		reply = resolveAnswered(name, scope, n)
 	}
-	if n == 0 && waiting > 0 {
-		return "🔒 **No command was approved**\n" + line
+	if waiting > 0 {
+		line := "1 human-only request still waits for a tap."
+		if waiting > 1 {
+			line = fmt.Sprintf("%d human-only requests still wait for a tap.", waiting)
+		}
+		reply += "\n" + line
 	}
-	reply := resolveAnswered(name, scope, n)
-	if n > 0 && waiting > 0 {
+	if taps > 0 {
+		line := "1 request still waits for a tap on its card."
+		if taps > 1 {
+			line = fmt.Sprintf("%d requests still wait for a tap on their cards.", taps)
+		}
 		reply += "\n" + line
 	}
 	return reply

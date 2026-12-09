@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -108,6 +110,54 @@ func TestNoteMaskedAndPostTap(t *testing.T) {
 	ch.handleUpdate(context.Background(), nil, Update{CallbackQuery: new(press(5, data[0]))})
 	if got := api.lastCall("answerCallbackQuery").Body["text"]; got != "This text is gone. Ask me again." {
 		t.Fatalf("%q", got)
+	}
+}
+
+// A hold of files only keeps no text, so the button posts the files and not the answer text
+// a second time.
+func TestNoteMaskedFilesOnlyPostsNoText(t *testing.T) {
+	ch, api := heldChannel(t)
+	report := filepath.Join(t.TempDir(), "report.txt")
+	if err := os.WriteFile(report, []byte("Call +94 77 123 4567\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ch.noteMasked(context.Background(), 5, -100, "7", "Home ops", "Here is the report.", nil, []string{report}, false)
+	texts, data := keyboardOf(api, 0)
+	if len(data) != 1 || texts[0] != "✅ Post the full answer there" {
+		t.Fatal(texts, data)
+	}
+	ch.handleUpdate(context.Background(), nil, Update{CallbackQuery: new(press(5, data[0]))})
+	if n := api.count("sendMessage"); n != 1 {
+		t.Fatalf("only the note is a message: the button must not send the text again, got %d", n)
+	}
+	if n := api.count("sendDocument"); n != 1 {
+		t.Fatalf("the button posts the held file: %d", n)
+	}
+	doc := api.lastCall("sendDocument")
+	if fmt.Sprint(doc.Body["chat_id"]) != "-100" || doc.Body["_file_name"] != "report.txt" {
+		t.Fatalf("%v", doc.Body)
+	}
+	if edit := api.lastCall("editMessageText"); edit.Body["text"] != "Posted." {
+		t.Fatalf("%v", edit.Body)
+	}
+}
+
+// A hold with a finding in the text keeps the text, also with a held file.
+func TestNoteMaskedTextAndFilesPostsBoth(t *testing.T) {
+	ch, api := heldChannel(t)
+	report := filepath.Join(t.TempDir(), "report.txt")
+	if err := os.WriteFile(report, []byte("Call +94 77 123 4567\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	orig := "IBAN GB82 WEST 1234 5698 7654 32"
+	f := []security.Finding{{Kind: "iban", Start: 0, End: len(orig), Label: "[IBAN GB82••••5432]"}}
+	ch.noteMasked(context.Background(), 5, -100, "", "Home ops", orig, f, []string{report}, false)
+	_, data := keyboardOf(api, 0)
+	ch.handleUpdate(context.Background(), nil, Update{CallbackQuery: new(press(5, data[0]))})
+	post := api.lastCall("sendMessage")
+	if api.count("sendMessage") != 2 || fmt.Sprint(post.Body["chat_id"]) != "-100" ||
+		!strings.Contains(fmt.Sprint(post.Body["text"]), "GB82 WEST") || api.count("sendDocument") != 1 {
+		t.Fatalf("%v", api.all())
 	}
 }
 

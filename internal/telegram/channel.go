@@ -284,6 +284,17 @@ func (ch *Channel) SendOwnerReply(ctx context.Context, r gateway.Reply) error {
 	return err
 }
 
+// SendOwnerDocument sends data as a document with the file name to the home chat of the
+// owner. The send has no turn, so it uses the default send class.
+func (ch *Channel) SendOwnerDocument(ctx context.Context, name string, data []byte, caption string) error {
+	chatID, ok := ch.HomeOwnerChat(ctx)
+	if !ok {
+		return errNoOwnerChat
+	}
+	_, err := ch.C.SendDocumentBytes(ctx, chatID, 0, name, data, caption)
+	return err
+}
+
 // SendPrivateReply sends r with its buttons to the private chat of the owner. userID is the
 // user of the turn, or "". The send answers the owner, so it uses the reply class. A reply
 // with Silent set goes out with no sound.

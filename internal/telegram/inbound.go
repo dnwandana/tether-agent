@@ -451,11 +451,11 @@ func (ch *Channel) resolveText(chatID int64, threadID, name, args string) string
 	if name == "deny" {
 		scope = security.ScopeDeny
 	}
-	n, applied, waiting := 0, scope, 0
+	n, applied, waiting, taps := 0, scope, 0, 0
 	if ch.UI != nil {
-		n, applied, waiting = ch.UI.resolveApprovals(chatID, threadID, scope, all)
+		n, applied, waiting, taps = ch.UI.resolveApprovals(chatID, threadID, scope, all)
 	}
-	return resolveReply(name, applied, n, waiting)
+	return resolveReply(name, applied, n, waiting, taps)
 }
 
 // sessionKey returns the session key of a message. In a chat with observed
