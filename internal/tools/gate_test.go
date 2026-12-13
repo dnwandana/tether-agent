@@ -58,3 +58,16 @@ func TestScriptWithNoGateKeepsItsText(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestApplyEnvUserID(t *testing.T) {
+	var req security.ApprovalRequest
+	applyEnv(&req, &Env{SessionID: "s", UserID: "42"}, false)
+	if req.UserID != "42" {
+		t.Fatalf("UserID = %q", req.UserID)
+	}
+	// A nil env changes nothing.
+	applyEnv(&req, nil, true)
+	if req.UserID != "42" {
+		t.Fatalf("UserID after a nil env = %q", req.UserID)
+	}
+}
