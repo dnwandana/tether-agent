@@ -350,7 +350,10 @@ type DelegationConfig struct {
 
 // ApprovalsConfig sets the approval gate.
 type ApprovalsConfig struct {
-	Mode     string `yaml:"mode"`
+	Mode string `yaml:"mode"`
+	// ChatMode is the /mode of a single-owner chat with no stored mode: guarded or full. A
+	// Telegram group or forum topic with no stored mode is always guarded.
+	ChatMode string `yaml:"chat_mode"`
 	TimeoutS int    `yaml:"timeout_s"`
 	CronMode string `yaml:"cron_mode"`
 	// SmartTimeoutS is the time limit of one smart judge call, in seconds.
@@ -360,6 +363,9 @@ type ApprovalsConfig struct {
 	// HumanOnly lists more rules that need the owner to tap Approve each time: rule IDs of the
 	// dangerous rules, or MCP tools as mcp:<server>.<tool>. The list can only raise a rule.
 	HumanOnly []string `yaml:"human_only"`
+	// SmartMembers lists the Telegram user ids of the members whose dangerous commands and
+	// scripts can go to the smart judge. The judge skips each other member request.
+	SmartMembers []string `yaml:"smart_members"`
 	// LogRetentionDays is the age in days after which the gateway deletes an approval log
 	// row. 0 keeps all rows.
 	LogRetentionDays int `yaml:"log_retention_days"`

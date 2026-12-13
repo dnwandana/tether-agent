@@ -44,7 +44,12 @@ func TestDefaultsMatchSpec(t *testing.T) {
 	eq(t, c.Delegation.MaxSpawnDepth, 1)
 	eq(t, c.Delegation.MaxIterations, 50)
 	eq(t, c.Delegation.ChildTimeoutS, 600)
-	eq(t, c.Approvals.Mode, "manual")
+	eq(t, c.Approvals.Mode, "smart")
+	eq(t, c.Approvals.ChatMode, "full")
+	eq(t, len(c.Approvals.SmartMembers), 0)
+	if c.Approvals.SmartMembers == nil {
+		t.Fatal("smart_members must be an empty list, not nil")
+	}
 	eq(t, c.Approvals.TimeoutS, 600)
 	eq(t, c.Approvals.CronMode, "deny")
 	eq(t, c.Toolsets["telegram"][0], "all")

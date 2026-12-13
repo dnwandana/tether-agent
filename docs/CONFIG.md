@@ -337,12 +337,14 @@ The file checkpoints of `/rollback`. They need `git` 2.32 or later. See
 
 | Key | Default | Effect |
 |---|---|---|
-| `approvals.mode` | `manual` | The approval mode for dangerous commands: `manual`, `smart`, or `off`. |
+| `approvals.mode` | `smart` | The approval mode for dangerous commands: `manual`, `smart`, or `off`. |
+| `approvals.chat_mode` | `full` | The `/mode` of the CLI, the dashboard, and a Telegram private chat of an owner with no stored mode: `guarded` or `full`. A group or forum topic with no stored mode is always `guarded`. Restart the gateway and each open `tether chat` after a change. |
 | `approvals.timeout_s` | `600` | The time that the gate waits for an answer, in seconds. No answer is a denial. It also ends the confirm of a dangerous goal gate. It also limits the total paused time of one `execute_code` script. |
 | `approvals.cron_mode` | `deny` | The result for a dangerous command and for each `execute_code` script in a cron run: `deny` or `approve`. |
 | `approvals.smart_timeout_s` | `30` | The time limit of one call of the smart judge, in seconds. The minimum is 1. The maximum is 2592000. |
 | `approvals.smart_script_max_chars` | `8000` | The smart judge reads a script only when the script has at most this number of characters. A longer script goes to the owner for approval. The minimum is 100. |
 | `approvals.human_only` | `[]` | More rules that need the owner to tap Approve each time. Each entry is a rule ID, for example `git_force_push`, or an MCP tool as `mcp:<server>.<tool>`. The list can only raise a rule. The built-in human-only rules always apply. |
+| `approvals.smart_members` | `[]` | The Telegram user ids of the group members whose dangerous commands can go to the smart judge. The judge skips each other member request, and the gate asks the owner. |
 | `approvals.log_retention_days` | `180` | The gateway deletes an approval log row when it is older than this number of days. It also clears the stored args of the inner calls of `execute_code` scripts. `0` keeps all rows and args. |
 
 ## outbound

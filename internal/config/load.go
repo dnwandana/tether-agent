@@ -321,6 +321,20 @@ func (c *Config) Validate() error {
 	if c.Approvals.LogRetentionDays < 0 {
 		errs = append(errs, fmt.Errorf("config: approvals.log_retention_days is %d, which is negative. Use 0 to keep all approval log rows, or a number of days", c.Approvals.LogRetentionDays))
 	}
+	for _, entry := range c.Approvals.SmartMembers {
+		id := strings.TrimSpace(entry)
+		valid := id != ""
+		for i := 0; i < len(id); i++ {
+			if id[i] < '0' || id[i] > '9' {
+				valid = false
+				break
+			}
+		}
+		if !valid {
+			//lint:ignore ST1005 the text is a fixed user message with full sentences.
+			errs = append(errs, fmt.Errorf(`config: approvals.smart_members: "%s" is not a Telegram user id. Use the numeric id of the member.`, entry))
+		}
+	}
 	if c.Media.CacheRetentionDays < 0 {
 		errs = append(errs, fmt.Errorf("config: media.cache_retention_days is %d, which is negative. Use 0 to keep all media files, or a number of days", c.Media.CacheRetentionDays))
 	}
@@ -366,6 +380,7 @@ func (c *Config) Validate() error {
 	}
 	errs = append(errs,
 		oneOf("approvals.mode", c.Approvals.Mode, "manual", "smart", "off"),
+		oneOf("approvals.chat_mode", c.Approvals.ChatMode, "guarded", "full"),
 		oneOf("approvals.cron_mode", c.Approvals.CronMode, "deny", "approve"),
 		oneOf("cron.missed_runs", c.Cron.MissedRuns, "skip", "catchup"),
 		oneOf("telegram.streaming.transport", c.Telegram.Streaming.Transport, "auto", "edit", "draft"),

@@ -485,7 +485,8 @@ func TestApprovalsLogRetentionDays(t *testing.T) {
 		t.Fatalf("0 keeps all rows and is valid: %v", err)
 	}
 	eq(t, c.Approvals.LogRetentionDays, 0)
-	eq(t, c.Approvals.Mode, "manual") // the other approvals defaults stay
+	eq(t, c.Approvals.Mode, "smart") // the other approvals defaults stay
+	eq(t, c.Approvals.ChatMode, "full")
 	_, err = Load(writeTemp(t, minimal+"approvals:\n  log_retention_days: -1\n"), mapEnv(nil))
 	if err == nil || !strings.Contains(err.Error(), "config: approvals.log_retention_days is -1, which is negative. "+
 		"Use 0 to keep all approval log rows, or a number of days") {
@@ -1218,6 +1219,39 @@ func TestLoadRefusesZeroDoctorLimits(t *testing.T) {
 		_, err := Load(writeTemp(t, minimal+"doctor:\n  "+key+": 0\n"), mapEnv(nil))
 		if err == nil || !strings.Contains(err.Error(), "doctor."+key) {
 			t.Fatalf("%s: got %v", key, err)
+		}
+	}
+}
+
+func TestConfigChatModeValues(t *testing.T) {
+	for _, v := range []string{"guarded", "full"} {
+		c, err := Load(writeTemp(t, minimal+"approvals:\n  chat_mode: "+v+"\n"), mapEnv(nil))
+		if err != nil {
+			t.Fatalf("%s must load: %v", v, err)
+		}
+		eq(t, c.Approvals.ChatMode, v)
+	}
+	for _, v := range []string{"read-only", "off", `""`} {
+		_, err := Load(writeTemp(t, minimal+"approvals:\n  chat_mode: "+v+"\n"), mapEnv(nil))
+		if err == nil || !strings.Contains(err.Error(), "approvals.chat_mode") ||
+			!strings.Contains(err.Error(), "not a known value") {
+			t.Fatalf("%s must fail with not a known value, got %v", v, err)
+		}
+	}
+}
+
+func TestConfigSmartMembers(t *testing.T) {
+	c, err := Load(writeTemp(t, minimal+"approvals:\n  smart_members: [\"42\", \" 7 \"]\n"), mapEnv(nil))
+	if err != nil {
+		t.Fatalf("numeric ids must load: %v", err)
+	}
+	eq(t, len(c.Approvals.SmartMembers), 2)
+	for _, bad := range []string{`"*"`, `"abc"`, `"-5"`} {
+		_, err := Load(writeTemp(t, minimal+"approvals:\n  smart_members: ["+bad+"]\n"), mapEnv(nil))
+		want := "approvals.smart_members: " + strings.Trim(bad, `"`) + `" is not a Telegram user id. Use the numeric id of the member.`
+		if err == nil || !strings.Contains(err.Error(), strings.Trim(bad, `"`)) ||
+			!strings.Contains(err.Error(), "is not a Telegram user id. Use the numeric id of the member.") {
+			t.Fatalf("%s must fail with %q, got %v", bad, want, err)
 		}
 	}
 }
