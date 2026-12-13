@@ -136,7 +136,9 @@ type Status struct {
 	Fallback      bool   `json:"fallback"`
 	FallbackCause string `json:"fallback_cause"`
 	Mode          string `json:"mode"`
-	Waiting       int    `json:"waiting"`
+	// ModeDefault is true when no command set Mode. The scope then uses its default mode.
+	ModeDefault bool `json:"mode_default"`
+	Waiting     int  `json:"waiting"`
 	// Running is the sum of RunningBatches, RunningACP, and RunningShell.
 	Running        int     `json:"running"`
 	RunningBatches int     `json:"running_batches"`

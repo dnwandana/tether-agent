@@ -57,7 +57,11 @@ func TestSecurityView(t *testing.T) {
 	ctx := context.Background()
 	d := securityDB(t)
 	gate := &security.Gate{DB: d, Mode: "smart", CronMode: "approve"}
-	for scope, mode := range map[string]string{"dashboard": security.ModeFull, "telegram:5:0": security.ModeReadOnly} {
+	for scope, mode := range map[string]string{
+		"dashboard":    security.ModeFull,
+		"telegram:5:0": security.ModeReadOnly,
+		"telegram:7:0": security.ModeGuarded,
+	} {
 		if err := gate.SetMode(ctx, scope, mode); err != nil {
 			t.Fatal(err)
 		}
@@ -103,8 +107,20 @@ func TestSecurityView(t *testing.T) {
 	if v.ProcessMode != "smart" || v.CronMode != "approve" {
 		t.Fatalf("process mode %q, cron mode %q", v.ProcessMode, v.CronMode)
 	}
-	if v.Mode != "full" || len(v.Modes) != 2 || v.Modes[0].Scope != "dashboard" || v.Modes[1].Mode != "read-only" {
-		t.Fatalf("modes: %q %+v", v.Mode, v.Modes)
+	if v.Mode != "full" || v.ModeDefault || len(v.Modes) != 3 || v.Modes[0].Scope != "dashboard" || v.Modes[1].Mode != "read-only" {
+		t.Fatalf("modes: %q %v %+v", v.Mode, v.ModeDefault, v.Modes)
+	}
+	if v.ChatMode != "guarded" {
+		t.Fatalf("a gate with an empty ChatMode gives guarded, got %q", v.ChatMode)
+	}
+	var sawGuarded bool
+	for _, m := range v.Modes {
+		if m.Scope == "telegram:7:0" && m.Mode == "guarded" {
+			sawGuarded = true
+		}
+	}
+	if !sawGuarded {
+		t.Fatalf("the list holds the guarded rows: %+v", v.Modes)
 	}
 	if v.Modes[0].ScopeLabel != "Dashboard" || v.Modes[1].ScopeLabel != "Telegram › Ana" {
 		t.Fatalf("labels: %+v", v.Modes)
@@ -139,10 +155,19 @@ func TestSecurityView(t *testing.T) {
 		t.Fatalf("fixed: %+v", v.Fixed)
 	}
 
-	// A new state.db: the dashboard scope is guarded, and the lists are [] and not null.
-	empty := securityMux(NewSecurityAPI(&security.Gate{DB: securityDB(t)}, gateway.SecretsDeps{}, SecurityFixed{}, nil, securityNow))
+	// A new state.db with ChatMode full: the dashboard scope has the default full, and the lists are [] and not null.
+	empty := securityMux(NewSecurityAPI(&security.Gate{DB: securityDB(t), ChatMode: "full"}, gateway.SecretsDeps{}, SecurityFixed{}, nil, securityNow))
 	body := securityDo(t, empty, http.MethodGet, "/api/security", "", "").Body.String()
-	for _, want := range []string{`"mode":"guarded"`, `"modes":[]`, `"grants":[]`, `"remove_all":""`, `"secrets":[]`, `"log_scopes":[]`, `"log_scope_labels":{}`} {
+	for _, want := range []string{`"mode":"full"`, `"mode_default":true`, `"chat_mode":"full"`, `"modes":[]`, `"grants":[]`, `"remove_all":""`, `"secrets":[]`, `"log_scopes":[]`, `"log_scope_labels":{}`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body has no %s: %s", want, body)
+		}
+	}
+
+	// A new state.db with an empty ChatMode: the default is guarded.
+	guarded := securityMux(NewSecurityAPI(&security.Gate{DB: securityDB(t)}, gateway.SecretsDeps{}, SecurityFixed{}, nil, securityNow))
+	body = securityDo(t, guarded, http.MethodGet, "/api/security", "", "").Body.String()
+	for _, want := range []string{`"mode":"guarded"`, `"mode_default":true`, `"chat_mode":"guarded"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body has no %s: %s", want, body)
 		}

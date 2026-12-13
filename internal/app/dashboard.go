@@ -126,7 +126,7 @@ func (a *App) dashboardStatus(ctx context.Context) dashboard.Status {
 	if st.Fallback {
 		st.FallbackCause = ms.Fallback.Cause
 	}
-	st.Mode = a.Gate.ModeOf(ctx, "dashboard")
+	st.Mode, st.ModeDefault = a.Gate.ModeInfo(ctx, "dashboard")
 	if st.Mode == "" {
 		st.Mode = security.ModeGuarded
 	}

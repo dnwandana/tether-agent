@@ -730,6 +730,8 @@ export interface SecurityFixed {
 
 export interface SecurityView {
   mode: string;
+  mode_default: boolean;
+  chat_mode: string;
   modes: ScopeModeView[];
   grants: GrantView[];
   remove_all: string;
@@ -873,6 +875,7 @@ export interface Status {
   fallback: boolean;
   fallback_cause: string;
   mode: string;
+  mode_default: boolean;
   waiting: number;
   running: number;
   running_batches: number;

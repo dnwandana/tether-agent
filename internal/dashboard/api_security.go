@@ -63,7 +63,9 @@ type PinView struct {
 }
 
 type SecurityView struct {
-	Mode           string          `json:"mode"` // the mode of the dashboard scope: read-only, guarded, or full
+	Mode           string          `json:"mode"`         // the mode of the dashboard scope: read-only, guarded, or full
+	ModeDefault    bool            `json:"mode_default"` // true when no command set Mode
+	ChatMode       string          `json:"chat_mode"`    // approvals.chat_mode: guarded or full
 	Modes          []ScopeModeView `json:"modes"`
 	Grants         []GrantView     `json:"grants"`
 	RemoveAll      string          `json:"remove_all"`
@@ -187,18 +189,24 @@ func (a *SecurityAPI) Register(mux *http.ServeMux) {
 // view serves GET /api/security. Each read finishes before the next one starts.
 func (a *SecurityAPI) view(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	mode, isDefault := a.gate.ModeInfo(ctx, ChannelName)
 	v := SecurityView{
-		Mode:    a.gate.ModeOf(ctx, ChannelName),
-		Modes:   []ScopeModeView{},
-		Grants:  []GrantView{},
-		Secrets: []SecretView{},
-		Fixed:   a.fixed,
+		Mode:        mode,
+		ModeDefault: isDefault,
+		ChatMode:    a.gate.ChatMode,
+		Modes:       []ScopeModeView{},
+		Grants:      []GrantView{},
+		Secrets:     []SecretView{},
+		Fixed:       a.fixed,
 
 		ProcessMode: a.gate.Mode,
 		CronMode:    a.gate.CronMode,
 	}
 	if v.Mode == "" {
 		v.Mode = security.ModeGuarded
+	}
+	if v.ChatMode == "" {
+		v.ChatMode = security.ModeGuarded
 	}
 	modes, err := a.gate.ScopeModes(ctx)
 	if err != nil {

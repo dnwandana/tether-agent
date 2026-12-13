@@ -141,7 +141,7 @@ func TestDashboardStatus(t *testing.T) {
 		time.Now().Add(-25*time.Hour).UnixMilli(), old); err != nil {
 		t.Fatal(err)
 	}
-	want := dashboard.Status{Model: "m", Entry: "primary", Mode: security.ModeFull, Spend24h: 0.25, Unpriced: true}
+	want := dashboard.Status{Model: "m", Entry: "primary", Mode: security.ModeFull, ModeDefault: false, Spend24h: 0.25, Unpriced: true}
 	if got := a.dashboardStatus(ctx); got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
@@ -152,8 +152,14 @@ func TestDashboardStatus(t *testing.T) {
 	if err := a.Gate.SetMode(ctx, "dashboard", security.ModeGuarded); err != nil {
 		t.Fatal(err)
 	}
-	if got := a.dashboardStatus(ctx); got.Mode != security.ModeGuarded {
-		t.Fatalf("a scope with no row is guarded: %q", got.Mode)
+	if got := a.dashboardStatus(ctx); got.Mode != security.ModeGuarded || got.ModeDefault {
+		t.Fatalf("a stored guarded row is guarded and is not the default: %q, %v", got.Mode, got.ModeDefault)
+	}
+	if _, err := a.DB.ExecContext(ctx, "DELETE FROM chat_modes WHERE scope = ?", "dashboard"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.dashboardStatus(ctx); got.Mode != security.ModeFull || !got.ModeDefault {
+		t.Fatalf("a scope with no row gets the default full: %q, %v", got.Mode, got.ModeDefault)
 	}
 }
 

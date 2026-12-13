@@ -43,7 +43,7 @@ func newStatusBench(tb testing.TB) *App {
 func TestStatusBenchFixture(t *testing.T) {
 	a := newStatusBench(t)
 	st := a.dashboardStatus(context.Background())
-	if st.Entry != "primary" || st.Model != "test-model" || st.Mode != security.ModeGuarded {
+	if st.Entry != "primary" || st.Model != "test-model" || st.Mode != security.ModeFull || !st.ModeDefault {
 		t.Fatalf("%+v", st)
 	}
 	// The template of the day ends at its build time. Near the end of that UTC day, the
