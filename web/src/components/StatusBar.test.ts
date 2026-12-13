@@ -89,6 +89,7 @@ beforeEach(() => {
     fallback: false,
     fallback_cause: "",
     mode: "guarded",
+    mode_default: false,
     waiting: 0,
     running: 2,
     running_batches: 0,
@@ -110,6 +111,28 @@ afterEach(() => {
 })
 
 describe("StatusBar", () => {
+  it("adds the default mark to the mode label, and hides the mark on a phone", async () => {
+    Object.assign(status, { mode: "full", mode_default: true })
+    await mountBar()
+    const button = act("security")!
+    expect(button.textContent).toContain("Full")
+    const mark = within(button).getByText("(default)")
+    expect(mark.className).toContain("max-tab:hidden")
+    expect(button.getAttribute("title")).toBe("Mode of the dashboard scope (default)")
+    // The text has its own space, so a screen reader reads "Full (default)".
+    expect(button.textContent).toContain("Full (default)")
+    expect(button.dataset.tone).toBe("warn")
+  })
+
+  it("shows no default mark when a command set the mode", async () => {
+    Object.assign(status, { mode: "full", mode_default: false })
+    await mountBar()
+    const button = act("security")!
+    expect(within(button).queryByText("(default)")).toBeNull()
+    expect(button.getAttribute("title")).toBe("Mode of the dashboard scope")
+    expect(button.dataset.tone).toBe("warn")
+  })
+
   it("shows the model, the mode, the waiting count, the running count, and the spend", async () => {
     await mountBar()
     const t = screen.getByRole("banner").textContent ?? ""

@@ -8,6 +8,7 @@ export const status = reactive<Status & { stream: StreamState; offlineSince: num
   fallback: false,
   fallback_cause: "",
   mode: "",
+  mode_default: false,
   waiting: 0,
   running: 0,
   running_batches: 0,

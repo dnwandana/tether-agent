@@ -175,30 +175,41 @@ const tabModel = computed({
                 >
               </template>
               <template #cell-set="{ row }">
-                <ToggleGroup
-                  v-if="row.dashboard"
-                  type="single"
-                  variant="outline"
-                  aria-label="Mode of the Dashboard"
-                  :model-value="row.mode as string"
-                  @update:model-value="onMode"
-                >
-                  <ToggleGroupItem value="read-only" class="max-tab:h-11">
-                    Read-only
-                  </ToggleGroupItem>
-                  <ToggleGroupItem value="guarded" class="max-tab:h-11"> Guarded </ToggleGroupItem>
-                  <ToggleGroupItem value="full" class="max-tab:h-11"> Full </ToggleGroupItem>
-                </ToggleGroup>
+                <div v-if="row.dashboard" class="flex items-center gap-2">
+                  <ToggleGroup
+                    type="single"
+                    variant="outline"
+                    aria-label="Mode of the Dashboard"
+                    :model-value="row.mode as string"
+                    @update:model-value="onMode"
+                  >
+                    <ToggleGroupItem value="read-only" class="max-tab:h-11">
+                      Read-only
+                    </ToggleGroupItem>
+                    <ToggleGroupItem value="guarded" class="max-tab:h-11">
+                      Guarded
+                    </ToggleGroupItem>
+                    <ToggleGroupItem value="full" class="max-tab:h-11"> Full </ToggleGroupItem>
+                  </ToggleGroup>
+                  <span v-if="view.mode_default" class="text-muted-foreground">default</span>
+                </div>
                 <span v-else class="text-muted-foreground"
                   >View only. Send /mode in that chat.</span
                 >
               </template>
             </DataTable>
+            <p class="text-sm text-muted-foreground">
+              A private chat with no stored mode is <code>{{ view.chat_mode }}</code
+              >. A group with no stored mode is guarded.
+            </p>
             <ResultNote :note="modesNote" @close="modesNote = null" />
             <Card>
               <CardContent class="flex flex-col gap-1">
                 <p>
                   Process mode: <code>{{ view.process_mode }}</code>
+                </p>
+                <p>
+                  Chat mode: <code>{{ view.chat_mode }}</code>
                 </p>
                 <p>
                   Cron mode: <code>{{ view.cron_mode }}</code>
@@ -292,6 +303,7 @@ const tabModel = computed({
             v-else
             :fixed="view.fixed"
             :process-mode="view.process_mode"
+            :chat-mode="view.chat_mode"
             :cron-mode="view.cron_mode"
           />
         </template>

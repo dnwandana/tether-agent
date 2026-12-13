@@ -45,6 +45,11 @@ export const MODES: Record<string, { label: string; icon: Component }> = {
   full: { label: "Full", icon: ICONS.Zap.component },
 }
 
+// Returns the mark of a mode that no command set. Each place that shows a mode uses it.
+export function modeDefaultMark(isDefault: boolean): string {
+  return isDefault ? " (default)" : ""
+}
+
 // Returns the icon of a tool, or the Wrench icon for an unknown tool.
 export function toolIcon(name: string): Component {
   return ICONS[table.tools[name] ?? "Wrench"].component

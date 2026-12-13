@@ -11,17 +11,29 @@ import { GLYPH_TONE_CLASS } from "../../lib/glyphs"
 import type { Column } from "../../lib/table"
 import { cn } from "@/lib/utils"
 
-const props = defineProps<{ fixed: SecurityFixed; processMode: string; cronMode: string }>()
+const props = defineProps<{
+  fixed: SecurityFixed
+  processMode: string
+  chatMode: string
+  cronMode: string
+}>()
 
 const PROCESS: [string, string][] = [
-  ["manual", "The gate asks you about each dangerous command."],
+  ["manual", "In a guarded chat, the gate asks you about each dangerous command."],
   [
     "smart",
-    "A model call judges the risk. A low-risk command runs with no question. Other commands ask you.",
+    "In a guarded chat, a model call judges the risk. A low-risk command runs with no question. Other commands ask you.",
   ],
   [
     "off",
-    "Dangerous commands run with no question. The hardline list, the sudo guard, and the human-only rules still apply.",
+    "In a guarded chat, dangerous commands run with no question. The hardline list, the sudo guard, and the human-only rules still apply.",
+  ],
+]
+const CHAT: [string, string][] = [
+  ["guarded", "A chat with no stored mode asks as the Process mode says."],
+  [
+    "full",
+    "The CLI, the dashboard, and a Telegram private chat of an owner with no stored mode run dangerous commands with no question. A protected path and a command that the gate cannot read still ask. A group or topic with no stored mode is guarded.",
   ],
 ]
 const CRON: [string, string][] = [
@@ -60,6 +72,21 @@ const mcpCols: Column[] = [
           <li v-for="[k, text] in PROCESS" :key="k">
             <code class="font-mono">{{ k }}</code>
             {{ " " }}<Badge v-if="k === processMode" variant="secondary">now</Badge> {{ " "
+            }}{{ text }}
+          </li>
+        </ul>
+      </CardContent>
+    </Card>
+    <Card>
+      <CardHeader>
+        <CardTitle>Chat mode</CardTitle>
+        <CardDescription>Set in <code>approvals.chat_mode</code>.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <ul class="flex flex-col gap-1 text-sm">
+          <li v-for="[k, text] in CHAT" :key="k">
+            <code class="font-mono">{{ k }}</code>
+            {{ " " }}<Badge v-if="k === chatMode" variant="secondary">now</Badge> {{ " "
             }}{{ text }}
           </li>
         </ul>

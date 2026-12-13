@@ -32,7 +32,7 @@ import {
 } from "@lucide/vue"
 import { cn } from "@/lib/utils"
 import { usd } from "../lib/format"
-import { GLYPH_TONE_CLASS, MODES, splitGlyph } from "../lib/glyphs"
+import { GLYPH_TONE_CLASS, MODES, modeDefaultMark, splitGlyph } from "../lib/glyphs"
 import { ICONS } from "../lib/icons"
 import { cards } from "../stores/cards"
 import { status } from "../stores/status"
@@ -48,6 +48,9 @@ const THEME_ROWS: { value: Theme; label: string; icon: Component }[] = [
 ]
 const mode = computed<{ label: string; icon: Component | null }>(
   () => MODES[status.mode] ?? { label: status.mode, icon: null },
+)
+const modeTitle = computed(
+  () => "Mode of the dashboard scope" + modeDefaultMark(status.mode_default),
 )
 const waiting = computed(() => cards.open.length)
 const spend = computed(() => usd(status.spend24h, { unpriced: status.unpriced, digits: 2 }))
@@ -219,11 +222,12 @@ onBeforeUnmount(() => {
         :class="cn(status.mode === 'full' && 'text-warning')"
         :data-tone="status.mode === 'full' ? 'warn' : undefined"
         data-act="security"
-        title="Mode of the dashboard scope"
+        :title="modeTitle"
         @click="go('security')"
       >
         <component :is="mode.icon" v-if="mode.icon" />{{ mode.label
-        }}<span class="text-muted-foreground max-lg:hidden">· Dashboard</span>
+        }}<span v-if="status.mode_default" class="max-tab:hidden">{{ modeDefaultMark(true) }}</span
+        ><span class="text-muted-foreground max-lg:hidden">· Dashboard</span>
       </Button>
       <Separator orientation="vertical" class="h-4 max-tab:hidden" />
       <Button

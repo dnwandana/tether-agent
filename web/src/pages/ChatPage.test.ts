@@ -120,9 +120,24 @@ describe("ChatPage", () => {
     expect(items(container).map((e) => e.dataset.messageId)).toEqual(["rec-k", "rec-q", "rec-a"])
   })
 
+  it("adds the default mark to the mode in the line of an empty session", () => {
+    const before = status.mode
+    session.id = ""
+    status.mode = "full"
+    status.mode_default = true
+    mk()
+    const line = screen.getByText(/· Dashboard · glm-4\.6\. Ask anything, or try one of these\./)
+    expect(line.textContent!.replace(/\s+/g, " ").trim()).toBe(
+      "Full (default) · Dashboard · glm-4.6. Ask anything, or try one of these.",
+    )
+    status.mode = before
+    status.mode_default = false
+  })
+
   it("shows the empty state with four suggested commands", () => {
     session.id = ""
     status.mode = "guarded"
+    status.mode_default = false
     const { container } = mk()
     const h1 = screen.getByRole("heading", { level: 1, name: "Chat" })
     expect(h1.classList.contains("sr-only")).toBe(true)

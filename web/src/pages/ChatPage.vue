@@ -7,7 +7,7 @@ import { cards } from "../stores/cards"
 import { status } from "../stores/status"
 import { notices } from "../stores/notices"
 import { renderSystemText } from "../lib/markdown"
-import { MODES, buttonLabel } from "../lib/glyphs"
+import { MODES, buttonLabel, modeDefaultMark } from "../lib/glyphs"
 import { PaperclipIcon } from "@lucide/vue"
 import ButtonLabel from "../components/ButtonLabel.vue"
 import { useCommand } from "../lib/command"
@@ -145,7 +145,7 @@ onMounted(() => {
                   <p class="text-sm text-muted-foreground">
                     <template v-if="mode"
                       ><component :is="mode.icon" class="inline size-4 align-text-bottom" />
-                      {{ mode.label }}</template
+                      {{ mode.label }}{{ modeDefaultMark(status.mode_default) }}</template
                     ><template v-else>{{ status.mode }}</template> · Dashboard ·
                     {{ session.model }}. Ask anything, or try one of these.
                   </p>

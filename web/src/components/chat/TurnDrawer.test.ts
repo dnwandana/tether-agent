@@ -81,6 +81,7 @@ it("shows the tool call", () => {
 
 it("shows the icon of the tool name and the mode from MODES", () => {
   status.mode = "guarded"
+  status.mode_default = false
   mk({ ...tool, emoji: "📖" })
   const name = screen.getByText("terminal")
   expect(name.parentElement!.querySelector("svg.lucide-square-terminal")).not.toBeNull()
@@ -88,6 +89,16 @@ it("shows the icon of the tool name and the mode from MODES", () => {
   const mode = screen.getByText("Mode").nextElementSibling!
   expect(mode.textContent!.trim()).toBe("Guarded")
   expect(mode.querySelector("svg.lucide-shield")).not.toBeNull()
+  status.mode = "odd"
+})
+
+it("adds the default mark to the mode row", () => {
+  status.mode = "full"
+  status.mode_default = true
+  mk(tool)
+  const mode = screen.getByText("Mode").nextElementSibling!
+  expect(mode.textContent!.replace(/\s+/g, " ").trim()).toBe("Full (default)")
+  status.mode_default = false
   status.mode = "odd"
 })
 
@@ -165,6 +176,8 @@ it("toasts an error when show-all fails", async () => {
 })
 
 const mode = () => document.querySelector("[data-mode]")!.getAttribute("data-mode")
+// noop is the first value of a resolver that a test replaces.
+const noop = () => {}
 
 it("docks at 1024 px and wider, is modal below, and is a sheet below 600 px", () => {
   width(1280)
@@ -227,7 +240,7 @@ it("takes no inner calls from the detail route of another call with the same id"
 
 it("drops a late answer of the detail route after a change of the session", async () => {
   session.id = "s1"
-  let answer: (v: ToolView) => void = () => {}
+  let answer: (v: ToolView) => void = noop
   vi.mocked(api).mockReturnValueOnce(new Promise<ToolView>((r) => (answer = r)) as never)
   mk(script)
   session.id = "s2"

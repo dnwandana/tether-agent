@@ -22,6 +22,8 @@ import SecurityPage from "./SecurityPage.vue"
 
 const view = {
   mode: "guarded",
+  mode_default: false,
+  chat_mode: "guarded",
   modes: [
     {
       scope: "dashboard",
@@ -146,7 +148,7 @@ const LogStub = defineComponent({
 })
 const RulesStub = defineComponent({
   name: "RulesTab",
-  props: ["fixed", "processMode", "cronMode"],
+  props: ["fixed", "processMode", "chatMode", "cronMode"],
   setup(p) {
     return () => ((seen.rules = { ...p }), hv("div", "rules tab"))
   },
@@ -197,6 +199,17 @@ beforeEach(() => {
   seen.note = seen.log = seen.rules = null
 })
 
+// Serves a view with the default full for the dashboard scope.
+const serveDefaultFull = () =>
+  vi
+    .mocked(api)
+    .mockImplementation(
+      async (_m: string, p: string) =>
+        (p === "/api/security"
+          ? { ...view, mode: "full", mode_default: true, chat_mode: "full" }
+          : logPage) as any,
+    )
+
 // Finds a paragraph by its text. The text can have a space at the edges.
 const line = (t: string) =>
   screen.getByText((_, el) => el?.tagName === "P" && el.textContent?.trim() === t)
@@ -210,6 +223,35 @@ const modeCell = (text: string) =>
   within(bodyRows().find((r) => r.textContent!.includes(text))!).getAllByRole("cell")[1]
 
 describe("SecurityPage", () => {
+  it("shows the text default next to the toggle group when no command set the mode", async () => {
+    serveDefaultFull()
+    await mk()
+    const dash = bodyRows().find((r) => r.textContent!.includes("this dashboard"))!
+    expect(within(dash).getByText("default")).toBeTruthy()
+  })
+
+  it("shows no default text when a command set the mode", async () => {
+    await mk()
+    const dash = bodyRows().find((r) => r.textContent!.includes("this dashboard"))!
+    expect(within(dash).queryByText("default")).toBeNull()
+  })
+
+  it("explains the default of a private chat and a group under the Modes table", async () => {
+    serveDefaultFull()
+    await mk()
+    line("A private chat with no stored mode is full. A group with no stored mode is guarded.")
+  })
+
+  it("shows the Chat mode line between the Process mode line and the Cron mode line", async () => {
+    serveDefaultFull()
+    await mk()
+    const process = line("Process mode: smart")
+    const chat = line("Chat mode: full")
+    const cron = line("Cron mode: deny")
+    expect(process.nextElementSibling).toBe(chat)
+    expect(chat.nextElementSibling).toBe(cron)
+  })
+
   it("shows one line for each fixed mode and links to the Rules tab", async () => {
     const { user } = await mk("/security", { RulesTab: RulesStub })
     const first = line("Process mode: smart")
@@ -332,6 +374,7 @@ describe("SecurityPage", () => {
   it("passes the modes and the fixed rules to the Rules tab", async () => {
     await mk("/security?tab=rules", { RulesTab: RulesStub })
     expect(seen.rules.processMode).toBe("smart")
+    expect(seen.rules.chatMode).toBe("guarded")
     expect(seen.rules.cronMode).toBe("deny")
   })
 

@@ -8,6 +8,7 @@ import {
   buttonLabel,
   graphemes,
   isMark,
+  modeDefaultMark,
   splitGlyph,
   toneOfKind,
   toolIcon,
@@ -252,4 +253,9 @@ describe("buttonLabel", () => {
       expect(buttonLabel(text), text).toEqual({ label, current, warn })
     }
   })
+})
+
+it("gives the default mark of a mode", () => {
+  expect(modeDefaultMark(true)).toBe(" (default)")
+  expect(modeDefaultMark(false)).toBe("")
 })

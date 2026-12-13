@@ -21,8 +21,10 @@ beforeEach(() => {
   })) as any
 })
 
-const mk = (f = fixed) =>
-  render(RulesTab, { props: { fixed: f as any, processMode: "smart", cronMode: "deny" } })
+const mk = (f = fixed, chatMode = "full") =>
+  render(RulesTab, {
+    props: { fixed: f as any, processMode: "smart", chatMode, cronMode: "deny" },
+  })
 // Returns the Card that holds the title.
 const card = (r: ReturnType<typeof mk>, title: string) =>
   within(r.container).getByText(title).closest('[data-slot="card"]') as HTMLElement
@@ -51,12 +53,43 @@ describe("RulesTab", () => {
       "smart",
       "off",
     ])
-    expect(lines[0].textContent).toContain("The gate asks you about each dangerous command.")
+    expect(lines[0].textContent).toContain(
+      "In a guarded chat, the gate asks you about each dangerous command.",
+    )
     const now = within(lines[1]).getByText("now")
     expect(now.getAttribute("data-slot")).toBe("badge")
     const cron = within(card(r, "Cron mode")).getAllByRole("listitem")
     expect(cron.map((l) => l.querySelector("code")!.textContent)).toEqual(["deny", "approve"])
     expect(within(cron[0]).getByText("now")).toBeTruthy()
+  })
+
+  it("explains each chat mode and marks the current one", () => {
+    const r = mk()
+    const chat = card(r, "Chat mode")
+    expect(chat.textContent).toContain("approvals.chat_mode")
+    const lines = within(chat).getAllByRole("listitem")
+    expect(lines.map((l) => l.querySelector("code")!.textContent)).toEqual(["guarded", "full"])
+    const now = within(lines[1]).getByText("now")
+    expect(now.getAttribute("data-slot")).toBe("badge")
+    expect(within(lines[0]).queryByText("now")).toBeNull()
+    expect(lines[1].textContent).toContain(
+      "A protected path and a command that the gate cannot read still ask.",
+    )
+  })
+
+  it("marks guarded as the current chat mode", () => {
+    const r = mk(fixed, "guarded")
+    const lines = within(card(r, "Chat mode")).getAllByRole("listitem")
+    expect(within(lines[0]).getByText("now")).toBeTruthy()
+    expect(within(lines[1]).queryByText("now")).toBeNull()
+  })
+
+  it("shows the Chat mode card between the Process mode card and the Cron mode card", () => {
+    const r = mk()
+    const titles = [...r.container.querySelectorAll('[data-slot="card-title"]')].map(
+      (e) => e.textContent,
+    )
+    expect(titles.slice(0, 3)).toEqual(["Process mode", "Chat mode", "Cron mode"])
   })
 
   it("stacks the cards and folds the protected paths", async () => {

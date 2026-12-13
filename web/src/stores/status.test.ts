@@ -3,6 +3,22 @@ import { describe, expect, it, vi } from "vitest"
 import { applyStatusEvents, status } from "./status"
 
 describe("status store", () => {
+  it("starts with no default mode", () => {
+    expect(status.mode_default).toBe(false)
+  })
+
+  it("takes mode_default from a hello event and from a status event", () => {
+    applyStatusEvents([
+      {
+        name: "hello",
+        data: { turn: null, cards: [], status: { mode: "full", mode_default: true } },
+      },
+    ])
+    expect(status.mode_default).toBe(true)
+    applyStatusEvents([{ name: "status", data: { mode_default: false } }])
+    expect(status.mode_default).toBe(false)
+  })
+
   it("starts as connecting, with no offline time", () => {
     expect(status.stream).toBe("connecting")
     expect(status.offlineSince).toBeNull()

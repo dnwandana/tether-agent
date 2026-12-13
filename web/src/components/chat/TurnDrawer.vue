@@ -9,7 +9,7 @@ import { cards } from "../../stores/cards"
 import { status } from "../../stores/status"
 import { Badge } from "@/components/ui/badge"
 import { Separator } from "@/components/ui/separator"
-import { MODES, toolIcon } from "../../lib/glyphs"
+import { MODES, toolIcon, modeDefaultMark } from "../../lib/glyphs"
 import { seconds } from "../../lib/format"
 import PanelFrame from "../PanelFrame.vue"
 import ToolResult from "./ToolResult.vue"
@@ -160,7 +160,8 @@ onUnmounted(() => {
         <dt>Mode</dt>
         <dd class="flex items-center gap-1">
           <template v-if="mode"
-            ><component :is="mode.icon" class="size-4" /> {{ mode.label }}</template
+            ><component :is="mode.icon" class="size-4" /> {{ mode.label
+            }}{{ modeDefaultMark(status.mode_default) }}</template
           >
           <template v-else>{{ status.mode }}</template>
         </dd>
