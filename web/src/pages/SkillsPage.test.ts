@@ -191,6 +191,8 @@ const bodyRows = () =>
   screen.getAllByRole("row").filter((r) => within(r).queryAllByRole("cell").length > 0)
 const rowOf = (text: string) => bodyRows().find((r) => r.textContent!.includes(text))!
 const tone = (el: HTMLElement) => el.closest("[data-tone]")?.getAttribute("data-tone")
+// noop is the first value of a resolver that a test replaces.
+const noop = () => {}
 const end = async (id: string, t: object) => {
   h.follow.get(id)!(task(t))
   await flushPromises()
@@ -484,7 +486,7 @@ describe("SkillsPage", () => {
     await h.live!.refresh()
     await flushPromises()
     expect(screen.getByRole("alert").textContent).toContain("catalog down")
-    let release: () => void = () => {}
+    let release: () => void = noop
     const gate = new Promise<void>((r) => (release = r))
     vi.mocked(api).mockImplementation(async (m: string, p: string) => {
       if (p === "/api/skills/catalog") await gate
