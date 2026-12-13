@@ -148,7 +148,7 @@ func (g *Gate) CheckMCP(ctx context.Context, req ApprovalRequest, call MCPCall, 
 					"so %s.%s cannot run. Tell the owner. Do not try another way.", call.Server, call.Tool)
 			}
 			return nil, blocked("BLOCKED: this job is draft-only, and the owner did not approve %s.%s for a job. "+
-				"Tell the owner to call this tool one time in a chat and to answer Always. Do not try another way.", call.Server, call.Tool)
+				"Tell the owner to send /mode guarded in a chat, call this tool one time, and answer Always. Do not try another way.", call.Server, call.Tool)
 		}
 		g.record(ctx, req, DecisionBlocked, sourceDraftOnly, "")
 		return nil, blocked("BLOCKED: this job is draft-only. It can read and write drafts, but it cannot send. Do not try another way.")
@@ -179,7 +179,7 @@ func (g *Gate) CheckMCP(ctx context.Context, req ApprovalRequest, call MCPCall, 
 			g.record(ctx, req, DecisionAllowed, sourceModelGuard, "")
 		}
 	}
-	if mode, source := g.liveMode(ctx, req.Scope); mode == "off" {
+	if mode, source := g.liveMode(ctx, req); mode == "off" {
 		g.record(ctx, req, DecisionAllowed, source, "")
 		return nil, nil
 	}

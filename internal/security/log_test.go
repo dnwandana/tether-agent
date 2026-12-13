@@ -79,6 +79,13 @@ func TestDecisionLogSources(t *testing.T) {
 		{name: "mode full", cmd: "rm -rf build/",
 			prep:     func(g *Gate) { _ = g.SetMode(ctx, logScope, ModeFull) },
 			decision: DecisionAllowed, source: "mode-full", rule: "recursive_delete"},
+		{name: "mode default", cmd: "ls",
+			prep: func(g *Gate) {
+				r := logReq("rm -rf build/")
+				r.PatternID = "recursive_delete"
+				g.record(ctx, r, DecisionAllowed, sourceModeDefault, "")
+			},
+			decision: DecisionAllowed, source: "mode-default", rule: "recursive_delete"},
 		{name: "cron approve", cron: "approve", cmd: "rm -rf build/",
 			req:      func(r ApprovalRequest) ApprovalRequest { r.Kind = "cron"; return r },
 			decision: DecisionAllowed, source: "cron-mode", rule: "recursive_delete"},

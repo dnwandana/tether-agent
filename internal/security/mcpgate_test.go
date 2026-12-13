@@ -350,7 +350,7 @@ func cardCall() MCPCall {
 
 const (
 	draftNoGrant = "BLOCKED: this job is draft-only, and the owner did not approve gmail.create_draft for a job. " +
-		"Tell the owner to call this tool one time in a chat and to answer Always. Do not try another way."
+		"Tell the owner to send /mode guarded in a chat, call this tool one time, and answer Always. Do not try another way."
 	draftNoStore = "BLOCKED: this job is draft-only, and Tether Agent cannot read the saved approvals, " +
 		"so gmail.create_draft cannot run. Tell the owner. Do not try another way."
 )

@@ -485,9 +485,30 @@ func TestNormalizedCommandStillAsks(t *testing.T) {
 	blockedReason(t, g.Check(ctx, ApprovalRequest{Command: "rm -rf \u200b/"}, p))
 }
 
+func TestNewGateCopiesModeFields(t *testing.T) {
+	cfg := config.Default().Approvals
+	cfg.ChatMode = "guarded"
+	cfg.SmartMembers = []string{"42", "7"}
+	g := NewGate(cfg, nil)
+	if g.ChatMode != "guarded" || len(g.SmartMembers) != 2 || g.SmartMembers[0] != "42" || g.SmartMembers[1] != "7" {
+		t.Fatalf("%+v", g)
+	}
+	if g.OwnerPrivateChat != nil {
+		t.Fatal("NewGate must leave the owner hook to the app")
+	}
+	// The request carries the user id of a member turn.
+	req := ApprovalRequest{UserID: "42"}
+	if req.UserID != "42" {
+		t.Fatal(req)
+	}
+	// The hook has the signature that the app sets.
+	g.OwnerPrivateChat = func(context.Context, int64) bool { return true }
+}
+
 func TestDefaultTimeoutIs600s(t *testing.T) {
 	g := NewGate(config.Default().Approvals, nil)
-	if g.Timeout != 600*time.Second || g.Mode != "manual" || g.CronMode != "deny" {
+	if g.Timeout != 600*time.Second || g.Mode != "smart" || g.CronMode != "deny" ||
+		g.ChatMode != "full" || len(g.SmartMembers) != 0 {
 		t.Fatalf("%+v", g)
 	}
 	if (&Gate{}).timeout() != 600*time.Second {
@@ -1259,5 +1280,25 @@ func TestCheckScriptMention(t *testing.T) {
 	g.CronMode = "approve"
 	if err := g.CheckScript(ctx, cron, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDefaultFullScriptMention(t *testing.T) {
+	g := protectedGate(t, "manual")
+	g.ChatMode = "full"
+	env := filepath.Join(os.Getenv("HOME"), ".tether", ".env")
+	p := &countingPrompter{answer: ScopeDeny}
+	req := func(code string) ApprovalRequest {
+		return ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "execute_code", Scope: "cli", Command: code}
+	}
+	if err := g.CheckScript(ctx, req("import os\nopen('"+env+"').read()"), p); err == nil || p.n != 1 {
+		t.Fatal("a script that names a protected path must ask", err, p.n)
+	}
+	if err := g.CheckScript(ctx, req("print(1)"), p); err != nil || p.n != 1 {
+		t.Fatal(err, p.n)
+	}
+	rows, err := g.ListLog(ctx, "cli", false, 1)
+	if err != nil || len(rows) == 0 || rows[0].Source != "mode-default" {
+		t.Fatal(err, rows)
 	}
 }

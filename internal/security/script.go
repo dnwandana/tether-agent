@@ -32,7 +32,11 @@ func (g *Gate) CheckScript(ctx context.Context, req ApprovalRequest, p Prompter)
 		req.HumanOnly, req.NoSession = true, true
 		return g.humanOnlyAsk(ctx, req, p)
 	}
-	mode, offSource := g.liveMode(ctx, req.Scope)
+	mode, offSource := g.liveMode(ctx, req)
+	if offSource == sourceModeDefault && anyProtected(pats) {
+		// The default full does not skip a protected rule. Go on as in a guarded chat.
+		mode, offSource = g.Mode, sourceModeOff
+	}
 	if mode == "off" {
 		g.record(ctx, req, DecisionAllowed, offSource, "")
 		return nil
@@ -70,7 +74,7 @@ func (g *Gate) CheckScript(ctx context.Context, req ApprovalRequest, p Prompter)
 	// A script with a protected literal match never goes to the judge, the same as a command.
 	protected := literal && IsProtectedPatternID(pat.ID)
 	if sj, ok := g.Judge.(ScriptJudge); ok && mode == "smart" && !protected &&
-		utf8.RuneCountInString(req.Command) <= g.scriptMax() {
+		(!req.Member || g.smartMember(req.UserID)) && utf8.RuneCountInString(req.Command) <= g.scriptMax() {
 		risky, err := sj.JudgeScript(ctx, req.Command, req.Description, req.SessionID)
 		if err != nil {
 			g.logf("approval: the smart judge failed, so the gate asks the user", "pattern", ScriptPatternID, "err", err)

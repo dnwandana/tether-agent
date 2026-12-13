@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -72,6 +73,9 @@ type ApprovalRequest struct {
 	// Member is true for a request of a member turn. The zero value means owner.
 	// The gate then reads no earlier answer and saves no grant.
 	Member bool
+	// UserID is the user id of the sender of a member turn. "" means no id. The gate reads it
+	// to decide if the smart judge can see the request of a member.
+	UserID string
 	// Workdir is the resolved workdir of the command. "" means no base folder, and such a
 	// request gets no Always answer.
 	Workdir string
@@ -201,9 +205,17 @@ const GatewaySelfBlocked = "BLOCKED (gateway): this command stops or restarts th
 type Gate struct {
 	Mode     string
 	CronMode string
-	Timeout  time.Duration
-	DB       *db.DB
-	Judge    Judge
+	// ChatMode is the /mode of a single-owner scope with no stored mode: "guarded" or "full".
+	// "" counts as "guarded".
+	ChatMode string
+	// SmartMembers lists the user ids of the members whose requests can go to the smart judge.
+	SmartMembers []string
+	// OwnerPrivateChat reports whether chatID is a private chat of an owner. The app sets it to
+	// telegram.Channel.IsOwnerPrivateChat and reads a.Telegram at call time. Nil gives false.
+	OwnerPrivateChat func(ctx context.Context, chatID int64) bool
+	Timeout          time.Duration
+	DB               *db.DB
+	Judge            Judge
 	// SmartScriptMaxChars is the longest script that goes to the judge. A longer
 	// script goes to the user. 0 uses the const SmartScriptMaxChars.
 	SmartScriptMaxChars int
@@ -248,10 +260,12 @@ func (g *Gate) hasCredential(command string) bool {
 // NewGate returns a gate with the settings of the approvals config block.
 func NewGate(cfg config.ApprovalsConfig, d *db.DB) *Gate {
 	return &Gate{
-		Mode:     cfg.Mode,
-		CronMode: cfg.CronMode,
-		Timeout:  time.Duration(cfg.TimeoutS) * time.Second,
-		DB:       d,
+		Mode:         cfg.Mode,
+		CronMode:     cfg.CronMode,
+		ChatMode:     cfg.ChatMode,
+		SmartMembers: cfg.SmartMembers,
+		Timeout:      time.Duration(cfg.TimeoutS) * time.Second,
+		DB:           d,
 	}
 }
 
@@ -280,11 +294,21 @@ func humanOnlyBlocked(req ApprovalRequest) error {
 		"and no owner can answer here.", req.Description)
 }
 
-// liveMode returns the mode that applies now, and the log source for the mode "off". A topic
-// mode of full counts as off. Any other topic mode follows approvals.mode.
-func (g *Gate) liveMode(ctx context.Context, scope string) (mode, source string) {
-	if g.ModeOf(ctx, scope) == ModeFull {
+// anyProtected reports whether one pattern of pats is a protected-path rule.
+func anyProtected(pats []Pattern) bool {
+	return slices.ContainsFunc(pats, func(p Pattern) bool { return IsProtectedPatternID(p.ID) })
+}
+
+// liveMode returns the mode that applies now, and the log source for the mode "off". A stored
+// full row gives mode-full. The default full of a single-owner chat gives mode-default and never
+// applies to a cron request. Each other case follows approvals.mode.
+func (g *Gate) liveMode(ctx context.Context, req ApprovalRequest) (mode, source string) {
+	m, isDefault := g.ModeInfo(ctx, req.Scope)
+	switch {
+	case m == ModeFull && !isDefault:
 		return "off", sourceModeFull
+	case m == ModeFull && !isCron(req):
+		return "off", sourceModeDefault
 	}
 	return g.Mode, sourceModeOff
 }
@@ -302,7 +326,8 @@ func (g *Gate) liveMode(ctx context.Context, scope string) (mode, source string)
 // has no grant. A protected rule never saves an "Always" answer and never
 // reads one, because an older version saved such rows. A member request reads
 // no earlier answer and saves none. A protected rule never goes to the smart
-// judge. The gate asks the user.
+// judge. A member request reaches the judge only for a member that SmartMembers lists. The gate
+// asks the user.
 func (g *Gate) Check(ctx context.Context, req ApprovalRequest, p Prompter) error {
 	c := Classify(req.Command, ClassifyOpts{InGateway: g.InGateway, SudoSet: g.SudoPasswordSet, Cron: isCron(req), Workdir: req.Workdir})
 	parsed, pats := c.Parsed, c.Patterns
@@ -335,7 +360,12 @@ func (g *Gate) Check(ctx context.Context, req ApprovalRequest, p Prompter) error
 		}
 	}
 	// Hermes: approvals.mode=off runs every dangerous command, also in cron.
-	mode, offSource := g.liveMode(ctx, req.Scope)
+	mode, offSource := g.liveMode(ctx, req)
+	if offSource == sourceModeDefault && (anyProtected(pats) || !parsed.Read) {
+		// The default full does not skip a protected rule, or a command that the gate could not
+		// read, because such a command can hide a protected path. Go on as in a guarded chat.
+		mode, offSource = g.Mode, sourceModeOff
+	}
 	if mode == "off" {
 		if parsed.Read {
 			req.PatternID = pats[0].ID
@@ -394,7 +424,8 @@ func (g *Gate) Check(ctx context.Context, req ApprovalRequest, p Prompter) error
 			"To allow dangerous commands in cron jobs, set approvals.cron_mode: approve in config.yaml.",
 			pat.Description)
 	}
-	if mode == "smart" && g.Judge != nil && !IsProtectedPatternID(pat.ID) && !req.Unread {
+	if mode == "smart" && g.Judge != nil && !IsProtectedPatternID(pat.ID) && !req.Unread &&
+		(!req.Member || g.smartMember(req.UserID)) {
 		risky, err := g.Judge.Judge(ctx, req.Command, pat.Description, req.SessionID)
 		if err != nil {
 			g.logf("approval: the smart judge failed, so the gate asks the user", "pattern", pat.ID, "err", err)
@@ -603,4 +634,13 @@ func isCron(req ApprovalRequest) bool {
 // and "approve", so any other value denies.
 func cronApproves(mode string) bool {
 	return strings.ToLower(strings.TrimSpace(mode)) == "approve"
+}
+
+// smartMember reports whether SmartMembers lists userID. An empty id gives false.
+func (g *Gate) smartMember(userID string) bool {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return false
+	}
+	return slices.ContainsFunc(g.SmartMembers, func(m string) bool { return strings.TrimSpace(m) == userID })
 }

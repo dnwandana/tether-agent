@@ -23,10 +23,13 @@ const (
 
 // The sources of a decision.
 const (
-	sourceOwner        = "owner"
-	sourceGrant        = "grant"
-	sourceModeOff      = "mode-off"
-	sourceModeFull     = "mode-full"
+	sourceOwner    = "owner"
+	sourceGrant    = "grant"
+	sourceModeOff  = "mode-off"
+	sourceModeFull = "mode-full"
+	// sourceModeDefault is the source of a command that ran because the chat has the default mode
+	// full and no stored row.
+	sourceModeDefault  = "mode-default"
 	sourceCronMode     = "cron-mode"
 	sourceSmart        = "smart"
 	sourceTimeout      = "timeout"

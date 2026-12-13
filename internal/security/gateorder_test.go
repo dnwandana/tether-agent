@@ -2,6 +2,8 @@ package security
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -130,6 +132,12 @@ func TestCouldNotRead(t *testing.T) {
 	if err := g.Check(ctx, ApprovalRequest{SessionID: "s", Scope: "telegram:1:0", Command: cmd}, nil); err != nil {
 		t.Fatal(err)
 	}
+	// The default full of a single-owner chat still asks: the command can hide a protected path.
+	g.ChatMode = ModeFull
+	before := p.n
+	if err := g.Check(ctx, ApprovalRequest{SessionID: "s", Scope: "cli", Command: cmd}, p); err != nil || p.n != before+1 || !p.last.Unread {
+		t.Fatal("the default full must ask for an unread command", err, p.n)
+	}
 	// A matched rule stays, with a note. No grant and no judge allow it.
 	calls := 0
 	sm := newGate(t, "smart", "deny")
@@ -148,6 +156,8 @@ func TestCouldNotRead(t *testing.T) {
 
 func TestLiveModeFull(t *testing.T) {
 	g := newGate(t, "manual", "deny")
+	// A no-row topic follows approvals.mode only when ChatMode is guarded or the scope is a group.
+	g.ChatMode = "guarded"
 	const scope = "telegram:42:7"
 	if err := g.SetMode(ctx, scope, ModeFull); err != nil {
 		t.Fatal(err)
@@ -238,5 +248,157 @@ func TestBlockTextsEndWithSentence(t *testing.T) {
 		if reason := blockedReason(t, err); !strings.HasSuffix(reason, " "+blockEnd) {
 			t.Fatal(name, reason)
 		}
+	}
+}
+
+func TestLiveModeDefaultSource(t *testing.T) {
+	const group = "telegram:-100555:0"
+	g := newGate(t, "smart", "deny")
+	g.ChatMode = "full"
+	var calls int
+	g.Judge = fixedJudge{risky: false, n: &calls}
+	p := &countingPrompter{answer: ScopeDeny}
+	source := func(scope string) string {
+		t.Helper()
+		rows, err := g.ListLog(ctx, scope, false, 15)
+		if err != nil || len(rows) == 0 {
+			t.Fatal(scope, err, len(rows))
+		}
+		return rows[0].Source
+	}
+	req := func(scope string) ApprovalRequest {
+		return ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "terminal", Scope: scope, Command: "rm -rf build"}
+	}
+	// No row in cli: the default full runs the command and writes mode-default.
+	if err := g.Check(ctx, req("cli"), p); err != nil || p.n != 0 || calls != 0 || source("cli") != "mode-default" {
+		t.Fatal(err, p.n, calls)
+	}
+	// A stored full row keeps mode-full.
+	if err := g.SetMode(ctx, "dashboard", ModeFull); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Check(ctx, req("dashboard"), p); err != nil || p.n != 0 || source("dashboard") != "mode-full" {
+		t.Fatal(err, p.n)
+	}
+	// A group with no row stays guarded, so approvals.mode smart runs the judge.
+	if err := g.Check(ctx, req(group), p); err != nil || p.n != 0 || calls != 1 || source(group) != "smart" {
+		t.Fatal(err, p.n, calls)
+	}
+}
+
+func TestCronSkipsChatModeDefault(t *testing.T) {
+	g := newGate(t, "manual", "deny")
+	g.ChatMode = "full"
+	req := ApprovalRequest{SessionID: "c", Kind: "cron", Tool: "terminal", Scope: "cli", Command: "rm -rf build"}
+	if reason := blockedReason(t, g.Check(ctx, req, nil)); !strings.HasPrefix(reason, "BLOCKED: Command flagged as dangerous") {
+		t.Fatal(reason)
+	}
+	rows, err := g.ListLog(ctx, "cli", false, 15)
+	if err != nil || len(rows) == 0 || rows[0].Source != "cron-mode" || rows[0].Decision != DecisionBlocked {
+		t.Fatal(err, rows)
+	}
+}
+
+func TestDefaultFullAsksProtected(t *testing.T) {
+	g := protectedGate(t, "manual")
+	g.ChatMode = "full"
+	home := os.Getenv("HOME")
+	req := func(cmd string) ApprovalRequest {
+		return ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "terminal", Scope: "cli", Command: cmd}
+	}
+	p := &countingPrompter{answer: ScopeDeny}
+	// A general rule runs with the source mode-default.
+	if err := g.Check(ctx, req("rm -rf ./build"), p); err != nil || p.n != 0 {
+		t.Fatal(err, p.n)
+	}
+	rows, err := g.ListLog(ctx, "cli", false, 15)
+	if err != nil || len(rows) == 0 || rows[0].Source != "mode-default" {
+		t.Fatal(err, rows)
+	}
+	// A protected rule asks the owner.
+	for i, cmd := range []string{
+		`sqlite3 ~/.tether/state.db "select 1"`,
+		"tee " + filepath.Join(home, ".tether", "config.yaml"),
+	} {
+		if err := g.Check(ctx, req(cmd), p); err == nil || p.n != i+1 {
+			t.Fatal(cmd, err, p.n)
+		}
+		if !IsProtectedPatternID(p.last.PatternID) {
+			t.Fatal(cmd, p.last.PatternID)
+		}
+	}
+	// A stored full row skips the protected rules, as before.
+	if err := g.SetMode(ctx, "cli", ModeFull); err != nil {
+		t.Fatal(err)
+	}
+	n := p.n
+	for _, cmd := range []string{`sqlite3 ~/.tether/state.db "select 1"`, "tee " + filepath.Join(home, ".tether", "config.yaml")} {
+		if err := g.Check(ctx, req(cmd), p); err != nil || p.n != n {
+			t.Fatal(cmd, err, p.n)
+		}
+		rows, err := g.ListLog(ctx, "cli", false, 1)
+		if err != nil || len(rows) == 0 || rows[0].Source != "mode-full" {
+			t.Fatal(cmd, err, rows)
+		}
+	}
+}
+
+// countJudge counts each command judge call and each script judge call. It never flags a risk.
+type countJudge struct{ n *int }
+
+func (j countJudge) Judge(context.Context, string, string, string) (bool, error) {
+	*j.n++
+	return false, nil
+}
+
+func (j countJudge) JudgeScript(context.Context, string, string, string) (bool, error) {
+	*j.n++
+	return false, nil
+}
+
+func TestSmartSkipsMember(t *testing.T) {
+	const group = "telegram:-100555:0"
+	g := newGate(t, "smart", "deny")
+	var calls int
+	g.Judge = countJudge{n: &calls}
+	p := &countingPrompter{answer: ScopeDeny}
+	cmd := func(user string) ApprovalRequest {
+		return ApprovalRequest{SessionID: "s", Kind: "chat", Scope: group, Command: "rm -rf build", Member: true, UserID: user}
+	}
+	script := func(user string) ApprovalRequest {
+		return ApprovalRequest{SessionID: "s", Kind: "chat", Scope: group, Command: "print(1)", Member: true, UserID: user}
+	}
+	// No list: a member request asks the owner and the judge gets no call.
+	if err := g.Check(ctx, cmd("42"), p); err == nil || p.n != 1 || calls != 0 {
+		t.Fatal(err, p.n, calls)
+	}
+	if err := g.CheckScript(ctx, script("42"), p); err == nil || p.n != 2 || calls != 0 {
+		t.Fatal(err, p.n, calls)
+	}
+	// A listed member goes to the judge. Another member and an empty id ask.
+	g.SmartMembers = []string{"42"}
+	if err := g.Check(ctx, cmd("42"), p); err != nil || p.n != 2 || calls != 1 {
+		t.Fatal("a listed member must reach the judge", err, p.n, calls)
+	}
+	before := calls
+	if err := g.Check(ctx, cmd("43"), p); err == nil || p.n != 3 || calls != before {
+		t.Fatal(err, p.n, calls)
+	}
+	if err := g.Check(ctx, cmd(""), p); err == nil || p.n != 4 || calls != before {
+		t.Fatal(err, p.n, calls)
+	}
+	// CheckScript follows the same rule.
+	if err := g.CheckScript(ctx, script("42"), p); err != nil || p.n != 4 || calls != before+1 {
+		t.Fatal(err, p.n, calls)
+	}
+	if err := g.CheckScript(ctx, script("43"), p); err == nil || p.n != 5 || calls != before+1 {
+		t.Fatal(err, p.n, calls)
+	}
+	// The owner request reaches the judge with no list.
+	g.SmartMembers = nil
+	owner := cmd("")
+	owner.Member = false
+	if err := g.Check(ctx, owner, p); err != nil || calls != before+2 {
+		t.Fatal(err, calls)
 	}
 }

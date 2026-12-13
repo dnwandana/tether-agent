@@ -5,51 +5,128 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
-// The values of /mode for a chat or a topic. No row in chat_modes means ModeGuarded.
+// A guarded row has the value "guarded". The migration comment that lists only read-only and
+// full is older than this value.
+
+// The values of /mode for a chat or a topic. A scope with no row in chat_modes has the default of DefaultMode. A stored row of any value wins.
 const (
 	ModeReadOnly = "read-only"
 	ModeGuarded  = "guarded"
 	ModeFull     = "full"
 )
 
-// ModeOf returns the /mode value of scope: ModeReadOnly, ModeFull, or "" for guarded. A nil
-// DB or an empty scope gives "" with no query. A query error gives "" and one log line, so
-// an error never gives full.
-func (g *Gate) ModeOf(ctx context.Context, scope string) string {
-	mode, err := g.ModeCheck(ctx, scope)
+// SingleOwner reports whether only the owner writes in scope: the CLI, the dashboard, or a
+// private chat of an owner. A group shares its scope with each sender of the group.
+func (g *Gate) SingleOwner(ctx context.Context, scope string) bool {
+	if g == nil {
+		return false
+	}
+	if scope == "cli" || scope == "dashboard" {
+		return true
+	}
+	parts := strings.Split(scope, ":")
+	if len(parts) != 3 || parts[0] != "telegram" {
+		return false
+	}
+	if !allDigits(parts[1]) || !allDigits(parts[2]) {
+		return false
+	}
+	chatID, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || chatID <= 0 {
+		return false
+	}
+	if g.OwnerPrivateChat == nil {
+		return false
+	}
+	return g.OwnerPrivateChat(ctx, chatID)
+}
+
+// allDigits reports whether s is not empty and holds only the digits 0-9.
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// DefaultMode returns the mode of scope when chat_modes has no row: ModeFull for a
+// single-owner scope when ChatMode is full, else ModeGuarded. A nil gate and an empty scope
+// give ModeGuarded.
+func (g *Gate) DefaultMode(ctx context.Context, scope string) string {
+	if g != nil && scope != "" && g.ChatMode == "full" && g.SingleOwner(ctx, scope) {
+		return ModeFull
+	}
+	return ModeGuarded
+}
+
+// modeState returns the /mode value of scope (ModeReadOnly, ModeFull, or "" for guarded),
+// whether the value is the default of the scope, and the query error. With withDefault, no
+// row gives the default of the scope. Else no row gives "", which skips the owner hook. An
+// error gives "" and false.
+func (g *Gate) modeState(ctx context.Context, scope string, withDefault bool) (mode string, isDefault bool, err error) {
+	if g == nil || g.DB == nil || scope == "" {
+		return "", false, nil
+	}
+	var stored string
+	err = g.DB.QueryRowContext(ctx, "SELECT mode FROM chat_modes WHERE scope=?", scope).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		// The scan closed the row, so the owner hook can read the database now.
+		if withDefault && g.DefaultMode(ctx, scope) == ModeFull {
+			return ModeFull, true, nil
+		}
+		return "", true, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("mode: read the mode of %q: %w", scope, err)
+	}
+	if stored != ModeReadOnly && stored != ModeFull {
+		return "", false, nil
+	}
+	return stored, false, nil
+}
+
+// ModeInfo returns the /mode value of scope (ModeReadOnly, ModeFull, or "" for guarded) and
+// whether the value is the default of the scope. A scope with no row has the default of the
+// scope. A nil DB or an empty scope gives "" with no query. A query error gives "" and one
+// log line, so an error never gives full.
+func (g *Gate) ModeInfo(ctx context.Context, scope string) (mode string, isDefault bool) {
+	mode, isDefault, err := g.modeState(ctx, scope, true)
 	if err != nil {
 		g.logf("mode: read failed, the chat counts as guarded", "scope", scope, "err", err)
-		return ""
+		return "", false
 	}
+	return mode, isDefault
+}
+
+// ModeOf returns the /mode value of scope: ModeReadOnly, ModeFull, or "" for guarded. It
+// follows ModeInfo, so an error never gives full.
+func (g *Gate) ModeOf(ctx context.Context, scope string) string {
+	mode, _ := g.ModeInfo(ctx, scope)
 	return mode
 }
 
-// ModeCheck returns the /mode value of scope, like ModeOf, and the query error. sql.ErrNoRows
-// is not an error. ModeOf calls it, logs an error, and gives "". Dispatch uses the error to
-// refuse the tools that are not on the read-only allow list.
+// ModeCheck returns the stored /mode value of scope (ModeReadOnly, ModeFull, or "" for
+// guarded), and the query error. A scope with no row gives "", not the default of the scope.
+// Dispatch and the child agent test only for read-only, and a default is never read-only, so
+// the check skips the owner hook at each tool call. Dispatch uses the error to refuse the
+// tools that are not on the read-only allow list.
 func (g *Gate) ModeCheck(ctx context.Context, scope string) (string, error) {
-	if g == nil || g.DB == nil || scope == "" {
-		return "", nil
-	}
-	var mode string
-	err := g.DB.QueryRowContext(ctx, "SELECT mode FROM chat_modes WHERE scope=?", scope).Scan(&mode)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("mode: read the mode of %q: %w", scope, err)
-	}
-	if mode != ModeReadOnly && mode != ModeFull {
-		return "", nil
-	}
-	return mode, nil
+	mode, _, err := g.modeState(ctx, scope, false)
+	return mode, err
 }
 
-// SetMode saves the /mode value of scope. ModeGuarded deletes the row. Another value, an
-// empty scope, or a nil DB is an error.
+// SetMode saves the /mode value of scope, ModeGuarded too, as a row. A stored row wins over the
+// default of the scope. Another value, an empty scope, or a nil DB is an error.
 func (g *Gate) SetMode(ctx context.Context, scope, mode string) error {
 	if g == nil || g.DB == nil {
 		return errors.New("mode: no state.db, cannot save the mode")
@@ -58,11 +135,7 @@ func (g *Gate) SetMode(ctx context.Context, scope, mode string) error {
 		return errors.New("mode: the scope is empty")
 	}
 	switch mode {
-	case ModeGuarded:
-		if _, err := g.DB.ExecContext(ctx, "DELETE FROM chat_modes WHERE scope=?", scope); err != nil {
-			return fmt.Errorf("mode: clear the mode of %q: %w", scope, err)
-		}
-	case ModeReadOnly, ModeFull:
+	case ModeReadOnly, ModeGuarded, ModeFull:
 		_, err := g.DB.ExecContext(ctx,
 			"INSERT INTO chat_modes(scope, mode, set_at) VALUES (?, ?, ?) ON CONFLICT(scope) DO UPDATE SET mode=excluded.mode, set_at=excluded.set_at",
 			scope, mode, time.Now().UnixMilli())
@@ -104,15 +177,15 @@ func (g *Gate) MoveModeScopes(ctx context.Context, oldPrefix, newPrefix string) 
 	return n, nil
 }
 
-// ScopeMode is one row of chat_modes: a scope that is not guarded, its mode, and the time of
-// the last /mode change.
+// ScopeMode is one row of chat_modes: a scope with a stored mode, its mode, and the time of the
+// last /mode change.
 type ScopeMode struct {
 	Scope, Mode string
 	SetAt       time.Time
 }
 
-// ScopeModes returns the scopes with a read-only or full row, ordered by scope. A nil DB gives
-// nil. It closes the rows before it returns.
+// ScopeModes returns the scopes with a stored mode (read-only, guarded, or full), ordered by
+// scope. A nil DB gives nil. It closes the rows before it returns.
 func (g *Gate) ScopeModes(ctx context.Context) ([]ScopeMode, error) {
 	if g == nil || g.DB == nil {
 		return nil, nil
@@ -129,7 +202,7 @@ func (g *Gate) ScopeModes(ctx context.Context) ([]ScopeMode, error) {
 		if err := rows.Scan(&r.Scope, &r.Mode, &at); err != nil {
 			return nil, fmt.Errorf("mode: list the scopes: %w", err)
 		}
-		if r.Mode != ModeReadOnly && r.Mode != ModeFull {
+		if r.Mode != ModeReadOnly && r.Mode != ModeGuarded && r.Mode != ModeFull {
 			continue
 		}
 		r.SetAt = time.UnixMilli(at)
