@@ -91,6 +91,9 @@ func TestBootNoticeMatrix(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			a, rec := bootApp(t, true)
+			if err := a.DB.KVSet(ctx, "notice_default_modes", "1"); err != nil {
+				t.Fatal(err)
+			}
 			if c.notify != nil {
 				setNotify(t, a, *c.notify, time.Minute)
 			}
@@ -117,6 +120,94 @@ func TestBootNoticeMatrix(t *testing.T) {
 				t.Fatalf("last version %q", v)
 			}
 		})
+	}
+}
+
+const bootDefaultModes = "New defaults: the CLI, the dashboard, and your private chat run in /mode full. A dangerous command runs there with no question, except a protected path or a command that the gate cannot read. Groups stay guarded and use the smart judge. To ask as before, set approvals.chat_mode: guarded and approvals.mode: manual in config.yaml, then restart."
+
+func TestBootNoticeDefaultModes(t *testing.T) {
+	home := gateway.Target{Source: "telegram", ChatID: "100"}
+	req := gateway.Target{Source: "telegram", ChatID: "42", ThreadID: "7"}
+	updated := "♻ Tether updated from 0.6.3 to 0.6.4 and restarted."
+	restarted := "♻ The gateway restarted on tether 0.6.4 (before: 0.6.3). Your session continues."
+
+	// A version change with no key: the home chat gets the paragraph, and the key is set.
+	a, rec := bootApp(t, true)
+	if err := a.DB.KVSet(ctx, LastVersionKey, "0.6.3"); err != nil {
+		t.Fatal(err)
+	}
+	a.BootNotice(ctx, "0.6.4")
+	if got := rec.sent[home]; got != updated+"\n\n"+bootDefaultModes {
+		t.Fatalf("home: %q", got)
+	}
+	if _, ok, _ := a.DB.KVGet(ctx, "notice_default_modes"); !ok {
+		t.Fatal("the key is not set")
+	}
+
+	// A second version change does not add the paragraph.
+	rec.sent = nil
+	a.BootNotice(ctx, "0.6.5")
+	if got := rec.sent[home]; got != "♻ Tether updated from 0.6.4 to 0.6.5 and restarted." {
+		t.Fatalf("second change: %q", got)
+	}
+
+	// The /restart chat gets the paragraph too, and the home chat gets its own copy.
+	a, rec = bootApp(t, true)
+	setNotify(t, a, req, time.Minute)
+	if err := a.DB.KVSet(ctx, LastVersionKey, "0.6.3"); err != nil {
+		t.Fatal(err)
+	}
+	a.BootNotice(ctx, "0.6.4")
+	if rec.sent[req] != restarted+"\n\n"+bootDefaultModes || rec.sent[home] != updated+"\n\n"+bootDefaultModes {
+		t.Fatalf("restart chat: %q", rec.sent)
+	}
+
+	// A new install (no last version) gets no notice and sets no key.
+	a, rec = bootApp(t, true)
+	a.BootNotice(ctx, "0.6.4")
+	if rec.n != 0 {
+		t.Fatalf("sent %q", rec.sent)
+	}
+	if _, ok, _ := a.DB.KVGet(ctx, "notice_default_modes"); ok {
+		t.Fatal("a new install must not set the key")
+	}
+
+	// With no home chat, the key waits, so the next version change can still tell the owner.
+	a, _ = bootApp(t, false)
+	if err := a.DB.KVSet(ctx, LastVersionKey, "0.6.3"); err != nil {
+		t.Fatal(err)
+	}
+	a.BootNotice(ctx, "0.6.4")
+	if _, ok, _ := a.DB.KVGet(ctx, "notice_default_modes"); ok {
+		t.Fatal("the key must wait until a chat gets the paragraph")
+	}
+
+	// A boot that sends only the rollback text does not add the paragraph or set the key.
+	a, rec = bootApp(t, true)
+	if err := a.DB.KVSet(ctx, LastVersionKey, "0.27.0"); err != nil {
+		t.Fatal(err)
+	}
+	writeRolledBack(t, a, update.Probation{From: "0.26.1", To: "0.27.0", At: time.Now().UnixMilli()})
+	a.BootNotice(ctx, "0.26.1")
+	if rec.n != 1 || rec.sent[home] != rollbackText {
+		t.Fatalf("rollback: %d %q", rec.n, rec.sent)
+	}
+	if _, ok, _ := a.DB.KVGet(ctx, "notice_default_modes"); ok {
+		t.Fatal("the rollback text has no paragraph, so the key must wait")
+	}
+
+	// With approvals.chat_mode: guarded, the paragraph is false: no paragraph, and the key is set.
+	a, rec = bootApp(t, true)
+	a.Cfg.Approvals.ChatMode = "guarded"
+	if err := a.DB.KVSet(ctx, LastVersionKey, "0.6.3"); err != nil {
+		t.Fatal(err)
+	}
+	a.BootNotice(ctx, "0.6.4")
+	if got := rec.sent[home]; got != updated {
+		t.Fatalf("guarded: %q", got)
+	}
+	if _, ok, _ := a.DB.KVGet(ctx, "notice_default_modes"); !ok {
+		t.Fatal("the key must be set when the paragraph does not apply")
 	}
 }
 
@@ -208,6 +299,10 @@ func TestBootNoticeDashboardRestart(t *testing.T) {
 			a.Gateway().Channels["dashboard"] = dash
 			setNotify(t, a, owner, time.Minute)
 			if err := a.DB.KVSet(ctx, LastVersionKey, c.last); err != nil {
+				t.Fatal(err)
+			}
+			// TestBootNoticeDefaultModes checks the paragraph of the new defaults.
+			if err := a.DB.KVSet(ctx, defaultModesKey, "1"); err != nil {
 				t.Fatal(err)
 			}
 			a.BootNotice(ctx, c.version)

@@ -174,6 +174,11 @@ func (b *builder) gate(ctx context.Context) error {
 	a.Gate.Guard = a.sendGuard()
 	a.Gate.SmartScriptMaxChars = a.Cfg.Approvals.SmartScriptMaxChars
 	a.Gate.Log = a.Log
+	// The hook reads a.Telegram at call time, because the gate is built before the channel.
+	// With no channel, the hook gives false, so the scope of a private chat starts guarded.
+	a.Gate.OwnerPrivateChat = func(ctx context.Context, chatID int64) bool {
+		return a.Telegram != nil && a.Telegram.IsOwnerPrivateChat(ctx, chatID)
+	}
 	a.Gate.Redactor = a.Redactor
 	if n, err := a.Gate.RemovedAlwaysCount(ctx); err != nil {
 		a.Log.Warn("approvals: cannot read the count of the removed Always answers", "err", err.Error())

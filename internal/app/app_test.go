@@ -83,6 +83,23 @@ func newApp(t *testing.T) *App {
 	return a
 }
 
+// cardPathConfig pins the old defaults, so a test of the approval card path asks the owner and
+// makes no judge call.
+const cardPathConfig = "approvals:\n  mode: manual\n  chat_mode: guarded\n"
+
+// newCardApp returns an App like newApp, with the card path config.
+func newCardApp(t *testing.T) *App {
+	t.Helper()
+	dir := t.TempDir()
+	writeConfig(t, dir, fakeProviderURL(t), cardPathConfig)
+	a, err := New(ctx, Options{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close() })
+	return a
+}
+
 func TestNewRegistersCoreToolsAndDirs(t *testing.T) {
 	dir := t.TempDir()
 	// The default config has no image backend, so the test sets one.
@@ -393,7 +410,7 @@ func TestChatDoesNotTakeLock(t *testing.T) {
 
 func TestNewBuildsApprovalGate(t *testing.T) {
 	dir := t.TempDir()
-	writeConfig(t, dir, fakeProviderURL(t), "approvals:\n  mode: smart\n  timeout_s: 42\n  cron_mode: approve\n")
+	writeConfig(t, dir, fakeProviderURL(t), "approvals:\n  mode: smart\n  chat_mode: guarded\n  timeout_s: 42\n  cron_mode: approve\n")
 	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("SUDO_PASSWORD=pw\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -403,12 +420,32 @@ func TestNewBuildsApprovalGate(t *testing.T) {
 	}
 	defer a.Close()
 	g := a.Gate
-	if g == nil || g.Mode != "smart" || g.CronMode != "approve" || g.Timeout != 42*time.Second || g.DB != a.DB ||
+	if g == nil || g.Mode != "smart" || g.ChatMode != "guarded" || g.CronMode != "approve" || g.Timeout != 42*time.Second || g.DB != a.DB ||
 		!g.SudoPasswordSet || g.Judge == nil || g.Log == nil || g.ScriptsDir != filepath.Join(dir, "scripts") {
 		t.Fatalf("%+v", g)
 	}
 	if a.CLIAsk == nil || a.Deps().CLIAsk != a.CLIAsk {
 		t.Fatal("the CLI prompt is not wired")
+	}
+}
+
+// The hook of the gate reads a.Telegram at call time. With no channel, it gives false.
+func TestOwnerPrivateChatHook(t *testing.T) {
+	a := newApp(t)
+	if a.Gate.OwnerPrivateChat == nil {
+		t.Fatal("the app must set Gate.OwnerPrivateChat")
+	}
+	if a.Telegram != nil {
+		t.Fatal("the chat role has no Telegram channel")
+	}
+	if a.Gate.OwnerPrivateChat(ctx, 123) {
+		t.Fatal("a nil a.Telegram must give false")
+	}
+	if a.Gate.SingleOwner(ctx, "telegram:123:0") {
+		t.Fatal("a private chat scope with no owner check is not single-owner")
+	}
+	if !a.Gate.SingleOwner(ctx, "cli") {
+		t.Fatal("cli is single-owner")
 	}
 }
 
@@ -445,7 +482,7 @@ func TestNewEnvSetsGateAndAsk(t *testing.T) {
 }
 
 func TestRunCommandNeedsApprovalInChat(t *testing.T) {
-	a := newApp(t)
+	a := newCardApp(t)
 	env := a.NewEnv(&sessions.Session{ID: "s1", Key: "telegram:dm:1", Kind: "chat"}, "telegram")
 	visible := map[string]bool{"terminal": true}
 	res := a.Registry.Dispatch(ctx, "terminal", []byte(`{"command":"rm -rf /tmp/tether-app-none"}`), env, visible)
@@ -645,7 +682,7 @@ func TestDepsCopiesDoctor(t *testing.T) {
 }
 
 func TestCronTurnRunsWithCronKind(t *testing.T) {
-	a := gatewayApp(t, "", "")
+	a := gatewayApp(t, "", cardPathConfig)
 	sess, err := a.Store.Create(ctx, sessions.Session{Source: "cron", Kind: "cron", Key: "cron:j1"})
 	if err != nil {
 		t.Fatal(err)
@@ -1074,7 +1111,7 @@ func (sessionApprover) PromptApproval(context.Context, security.ApprovalRequest)
 }
 
 func TestNewAndDeleteFreeSessionState(t *testing.T) {
-	a := newApp(t)
+	a := newCardApp(t)
 	old, err := a.Store.Create(ctx, sessions.Session{Key: "cli:t", Source: "cli", Kind: "chat"})
 	if err != nil {
 		t.Fatal(err)
@@ -2312,6 +2349,12 @@ func TestModeCommandRegistered(t *testing.T) {
 	d := a.Deps()
 	if d.ModeOf == nil {
 		t.Fatal("Deps.ModeOf is nil")
+	}
+	if got := a.Deps().SecurityGate.DefaultMode(ctx, "cli"); got != security.ModeFull {
+		t.Fatalf("DefaultMode(cli) = %q, want full", got)
+	}
+	if got := d.ModeOf(ctx, "cli"); got != security.ModeFull {
+		t.Fatalf("no row in cli must give the default full, got %q", got)
 	}
 	if err := a.Gate.SetMode(ctx, "cli", security.ModeFull); err != nil {
 		t.Fatal(err)
