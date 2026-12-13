@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/dnwandana/tether-agent/internal/security"
@@ -11,18 +12,27 @@ import (
 )
 
 const (
-	modeHelpWant    = "Set the approval mode of this chat or topic: /mode [read-only | guarded | full]"
-	guardedManual   = "the approval gate asks for dangerous commands (approvals.mode: manual)."
-	modeConfirmWant = "⚠️ **Full mode** runs dangerous commands in this topic with no question. Confirm?"
-	modeCLILine     = "\n\nSend /mode read-only, /mode guarded, or /mode full.\n"
+	modeHelpWant     = "Set the approval mode of this chat or topic: /mode [read-only | guarded | full]"
+	guardedManual    = "the approval gate asks for dangerous commands (approvals.mode: manual)."
+	modeConfirmWant  = "⚠️ **Full mode** runs dangerous commands in this topic with no question. Confirm?"
+	modeCLILine      = "\n\nSend /mode read-only, /mode guarded, or /mode full.\n"
+	guardedSmart     = "the smart judge checks dangerous commands first, then asks you (approvals.mode: smart)."
+	defaultLineOwner = "The default comes from approvals.chat_mode."
+	defaultLineGroup = "A group or forum topic starts at guarded."
+	saveFailWant     = "⚠️ Could not save the mode. This chat stays full. Set approvals.chat_mode: guarded in config.yaml and restart Tether Agent."
 )
 
-// modeText returns the /mode reply for the current mode and the guarded line.
-func modeText(current, guarded string) string {
-	return "🧭 **Mode of this topic: " + current + "**\n\n" +
+// modeText returns the /mode reply for the title, the guarded line, and the default line.
+// An empty defaultLine adds no default line.
+func modeText(title, guarded, defaultLine string) string {
+	text := "🧭 **Mode of this topic: " + title + "**\n\n" +
 		"**read-only**: the agent reads, searches, and answers. It cannot write files, run commands, or change memory, skills, or cron jobs.\n" +
 		"**guarded**: " + guarded + "\n" +
 		"**full**: no approval prompts in this topic. Hardline and human-only rules still apply."
+	if defaultLine != "" {
+		text += "\n\n" + defaultLine
+	}
+	return text
 }
 
 // modeButtons returns the button row of the /mode reply. The current mode gets " ✓".
@@ -61,10 +71,10 @@ func TestModeCommandTelegram(t *testing.T) {
 	}
 
 	run(t, c, "/mode")
-	check(modeText("guarded", guardedManual), modeButtons("guarded"))
+	check(modeText("guarded (default)", guardedSmart, defaultLineGroup), modeButtons("guarded"))
 
 	run(t, c, "/mode read-only")
-	check(modeText("read-only", guardedManual), modeButtons("read-only"))
+	check(modeText("read-only", guardedSmart, ""), modeButtons("read-only"))
 	if got := gate.ModeOf(ctx, scope); got != security.ModeReadOnly {
 		t.Fatal(got)
 	}
@@ -72,7 +82,7 @@ func TestModeCommandTelegram(t *testing.T) {
 	// The mode belongs to the topic, so a new session of the topic keeps it.
 	c.Session = topicSession("s2")
 	run(t, c, "/mode")
-	check(modeText("read-only", guardedManual), modeButtons("read-only"))
+	check(modeText("read-only", guardedSmart, ""), modeButtons("read-only"))
 
 	// Full needs a confirm tap. Cancel is alone on the top row.
 	run(t, c, "/mode full")
@@ -84,15 +94,18 @@ func TestModeCommandTelegram(t *testing.T) {
 		t.Fatal("/mode full must wait for the confirm tap:", got)
 	}
 	run(t, c, "/mode full confirm")
-	check(modeText("full", guardedManual), modeButtons("full"))
+	check(modeText("full", guardedSmart, ""), modeButtons("full"))
 	if got := gate.ModeOf(ctx, scope); got != security.ModeFull {
 		t.Fatal(got)
 	}
 
 	run(t, c, "/mode guarded")
-	check(modeText("guarded", guardedManual), modeButtons("guarded"))
+	check(modeText("guarded", guardedSmart, ""), modeButtons("guarded"))
 	if got := gate.ModeOf(ctx, scope); got != "" {
-		t.Fatal("/mode guarded deletes the row:", got)
+		t.Fatal(got)
+	}
+	if got, isDefault := gate.ModeInfo(ctx, scope); got != "" || isDefault {
+		t.Fatal("/mode guarded stores a row:", got, isDefault)
 	}
 
 	run(t, c, "/mode loud")
@@ -109,7 +122,7 @@ func TestModeCommandCLI(t *testing.T) {
 	c.Session = &sessions.Session{ID: "s1", Key: "cli:t", Source: "cli"}
 
 	run(t, c, "/mode")
-	if want := modeText("guarded", guardedManual) + modeCLILine; out.String() != want {
+	if want := modeText("guarded (default)", guardedSmart, defaultLineOwner) + modeCLILine; out.String() != want {
 		t.Fatalf("got:\n%s", out)
 	}
 
@@ -129,13 +142,13 @@ func TestModeCommandCLI(t *testing.T) {
 	c.Confirm = func(p string) bool { asked = append(asked, p); return answer }
 	out.Reset()
 	run(t, c, "/mode full")
-	if got := gate.ModeOf(ctx, "cli"); got != "" || out.String() != modeText("guarded", guardedManual)+modeCLILine {
+	if got := gate.ModeOf(ctx, "cli"); got != "" || out.String() != modeText("guarded (default)", guardedSmart, defaultLineOwner)+modeCLILine {
 		t.Fatalf("%q\n%s", got, out)
 	}
 	answer = true
 	out.Reset()
 	run(t, c, "/mode full")
-	if got := gate.ModeOf(ctx, "cli"); got != security.ModeFull || out.String() != modeText("full", guardedManual)+modeCLILine {
+	if got := gate.ModeOf(ctx, "cli"); got != security.ModeFull || out.String() != modeText("full", guardedSmart, "")+modeCLILine {
 		t.Fatalf("%q\n%s", got, out)
 	}
 	const q = "Full mode runs dangerous commands in this topic with no question. Confirm?"
@@ -155,7 +168,7 @@ func TestModeGuardedLineFollowsApprovalsMode(t *testing.T) {
 		c.Session = topicSession("s1")
 		c.Deps.Cfg.Approvals.Mode = mode
 		run(t, c, "/mode")
-		if r := lastSent(t, sent); r.Text != modeText("guarded", line) {
+		if r := lastSent(t, sent); r.Text != modeText("guarded (default)", line, defaultLineGroup) {
 			t.Fatalf("%s:\n%s", mode, r.Text)
 		}
 	}
@@ -181,5 +194,115 @@ func TestModeOwnerOnlyAndWhileBusy(t *testing.T) {
 	run(t, c, "/mode read-only")
 	if r := lastSent(t, sent); r.Text != "⚠️ /mode is not available here." || r.Buttons != nil {
 		t.Fatalf("%q %+v", r.Text, r.Buttons)
+	}
+}
+
+func TestModeMenuDefaultMark(t *testing.T) {
+	ctx := context.Background()
+	newGate := func() *security.Gate {
+		return &security.Gate{
+			DB:               openTestDB(t),
+			ChatMode:         security.ModeFull,
+			OwnerPrivateChat: func(context.Context, int64) bool { return true },
+		}
+	}
+	gate := newGate()
+	registerTestCommand(t, ModeCommand(gate))
+	c, sent := interactiveCtx(t)
+	check := func(text string, buttons [][]Button) {
+		t.Helper()
+		r := lastSent(t, sent)
+		if r.Text != text || !reflect.DeepEqual(r.Buttons, buttons) || !r.Edit {
+			t.Fatalf("got:\n%s\n%+v edit=%v", r.Text, r.Buttons, r.Edit)
+		}
+	}
+
+	c.Session = &sessions.Session{ID: "p1", Key: "telegram:123:0", Source: "telegram", ChatID: "123", ThreadID: "0"}
+	run(t, c, "/mode")
+	check(modeText("full (default)", guardedSmart, defaultLineOwner), modeButtons("full"))
+
+	c.Session = topicSession("g1")
+	run(t, c, "/mode")
+	check(modeText("guarded (default)", guardedSmart, defaultLineGroup), modeButtons("guarded"))
+
+	// A stored row shows no mark and no default line.
+	run(t, c, "/mode read-only")
+	check(modeText("read-only", guardedSmart, ""), modeButtons("read-only"))
+
+	// The CLI reply has the mark, the default line, and the typed commands.
+	cliGate := newGate()
+	registerTestCommand(t, ModeCommand(cliGate))
+	cc, out := cmdCtx(t, "cli:t")
+	cc.Session = &sessions.Session{ID: "s1", Key: "cli:t", Source: "cli"}
+	run(t, cc, "/mode")
+	want := modeText("full (default)", guardedSmart, defaultLineOwner) + modeCLILine
+	if out.String() != want || !strings.HasSuffix(out.String(), modeMenuTail+"\n") {
+		t.Fatalf("got:\n%s", out)
+	}
+
+	// Full in a default full chat still asks, and the confirm stores a row.
+	registerTestCommand(t, ModeCommand(gate))
+	c.Session = &sessions.Session{ID: "p1", Key: "telegram:123:0", Source: "telegram", ChatID: "123", ThreadID: "0"}
+	run(t, c, "/mode full")
+	check(modeConfirmWant, [][]Button{
+		{{Text: "❌ Cancel", Data: "/mode"}},
+		{{Text: "⚡ Confirm full", Data: "/mode full confirm"}},
+	})
+	run(t, c, "/mode full confirm")
+	if got, isDefault := gate.ModeInfo(ctx, "telegram:123:0"); got != security.ModeFull || isDefault {
+		t.Fatal(got, isDefault)
+	}
+}
+
+// TestModeGuardedSaveFails: a failed write of /mode guarded in a default full chat tells the
+// owner that the chat stays full. In a chat with a stored mode, the command returns the error.
+func TestModeGuardedSaveFails(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	gate := &security.Gate{DB: d, ChatMode: security.ModeFull}
+	if err := gate.SetMode(ctx, "telegram:-100:0", security.ModeReadOnly); err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.SetMode(ctx, "dashboard", security.ModeFull); err != nil {
+		t.Fatal(err)
+	}
+	// The reads work, and each write of chat_modes fails.
+	for _, q := range []string{
+		"CREATE TRIGGER no_mode_insert BEFORE INSERT ON chat_modes BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+		"CREATE TRIGGER no_mode_update BEFORE UPDATE ON chat_modes BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+	} {
+		if _, err := d.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	registerTestCommand(t, ModeCommand(gate))
+
+	c, out := cmdCtx(t, "cli:t")
+	c.Session = &sessions.Session{ID: "s1", Key: "cli:t", Source: "cli"}
+	run(t, c, "/mode guarded")
+	if out.String() != saveFailWant+"\n" {
+		t.Fatalf("got:\n%s", out)
+	}
+	if got, isDefault := gate.ModeInfo(ctx, "cli"); got != security.ModeFull || !isDefault {
+		t.Fatal(got, isDefault)
+	}
+
+	g, gout := cmdCtx(t, "telegram:-100:0")
+	g.Session = &sessions.Session{ID: "s2", Key: "telegram:-100:0", Source: "telegram", ChatID: "-100", ThreadID: "0"}
+	if err := Commands()["mode"].Run(ctx, g, "guarded"); err == nil {
+		t.Fatal("a failed write in a read-only chat must return the error")
+	}
+	if strings.Contains(gout.String(), "stays full") {
+		t.Fatalf("got:\n%s", gout)
+	}
+
+	// A stored full row does not follow approvals.chat_mode, so the reply does not apply.
+	f, fout := cmdCtx(t, "dashboard")
+	f.Session = &sessions.Session{ID: "s3", Key: "dashboard", Source: "dashboard"}
+	if err := Commands()["mode"].Run(ctx, f, "guarded"); err == nil {
+		t.Fatal("a failed write in a stored full chat must return the error")
+	}
+	if strings.Contains(fout.String(), "stays full") {
+		t.Fatalf("got:\n%s", fout)
 	}
 }

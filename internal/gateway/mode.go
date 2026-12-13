@@ -13,10 +13,12 @@ const (
 	modeConfirmText = "⚠️ **Full mode** runs dangerous commands in this topic with no question. Confirm?"
 	modeAskPrompt   = "Full mode runs dangerous commands in this topic with no question. Confirm?"
 	modeMenuTail    = "\n\nSend /mode read-only, /mode guarded, or /mode full."
+	modeSaveFailed  = "⚠️ Could not save the mode. This chat stays full. Set approvals.chat_mode: guarded in config.yaml and restart Tether Agent."
 )
 
 // ModeCommand returns the owner-only /mode command. It shows and sets the approval mode of
 // the chat or the topic of the session. The mode belongs to the scope, not to the session.
+// Each mode, also guarded, stores a row, so a chat can leave the default.
 func ModeCommand(gate *security.Gate) Command {
 	return Command{
 		Name:      "mode",
@@ -32,9 +34,22 @@ func ModeCommand(gate *security.Gate) Command {
 			switch {
 			case len(f) == 0:
 				sendModeMenu(ctx, c, gate, scope)
-			case len(f) == 1 && f[0] == security.ModeReadOnly, len(f) == 1 && f[0] == security.ModeGuarded:
+			case len(f) == 1 && f[0] == security.ModeReadOnly:
 				if err := gate.SetMode(ctx, scope, f[0]); err != nil {
 					return err
+				}
+				sendModeMenu(ctx, c, gate, scope)
+			case len(f) == 1 && f[0] == security.ModeGuarded:
+				// In a default full chat, only this row turns the prompts on again. The owner
+				// must know when the write fails and the chat stays full. The reply names
+				// approvals.chat_mode, which does not change a stored row.
+				mode, isDefault := gate.ModeInfo(ctx, scope)
+				if err := gate.SetMode(ctx, scope, security.ModeGuarded); err != nil {
+					if mode != security.ModeFull || !isDefault {
+						return err
+					}
+					c.send(Reply{Text: modeSaveFailed})
+					return nil
 				}
 				sendModeMenu(ctx, c, gate, scope)
 			case len(f) == 1 && f[0] == security.ModeFull:
@@ -69,18 +84,29 @@ func ModeCommand(gate *security.Gate) Command {
 
 // sendModeMenu sends the menu with the current mode of scope.
 func sendModeMenu(ctx context.Context, c *CommandCtx, gate *security.Gate, scope string) {
-	current := gate.ModeOf(ctx, scope)
+	current, isDefault := gate.ModeInfo(ctx, scope)
 	if current != security.ModeReadOnly && current != security.ModeFull {
 		current = security.ModeGuarded
+	}
+	title := current
+	if isDefault {
+		title += " (default)"
 	}
 	approvalsMode := ""
 	if c.Deps != nil && c.Deps.Cfg != nil {
 		approvalsMode = c.Deps.Cfg.Approvals.Mode
 	}
-	text := "🧭 **Mode of this topic: " + current + "**\n\n" +
+	text := "🧭 **Mode of this topic: " + title + "**\n\n" +
 		"**read-only**: the agent reads, searches, and answers. It cannot write files, run commands, or change memory, skills, or cron jobs.\n" +
 		"**guarded**: " + guardedLine(approvalsMode) + "\n" +
 		"**full**: no approval prompts in this topic. Hardline and human-only rules still apply."
+	if isDefault {
+		if gate.SingleOwner(ctx, scope) {
+			text += "\n\nThe default comes from approvals.chat_mode."
+		} else {
+			text += "\n\nA group or forum topic starts at guarded."
+		}
+	}
 	if !c.interactive() {
 		c.send(Reply{Text: text + modeMenuTail})
 		return

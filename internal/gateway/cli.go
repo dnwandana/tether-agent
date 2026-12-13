@@ -595,16 +595,27 @@ func (c *CLI) logger() *slog.Logger {
 	return slog.Default()
 }
 
-// printModeLine prints one line at the start when the mode of the CLI is not guarded.
+// printModeLine prints one line at the start when the mode of the CLI differs from the
+// default mode of its scope.
 func (c *CLI) printModeLine(ctx context.Context, sess *sessions.Session) {
 	d := c.Deps
 	if d.ModeOf == nil {
 		return
 	}
-	switch d.ModeOf(ctx, ModeScope(sess)) {
+	scope := ModeScope(sess)
+	mode := d.ModeOf(ctx, scope)
+	if mode == "" {
+		mode = security.ModeGuarded
+	}
+	if mode == d.SecurityGate.DefaultMode(ctx, scope) { // a nil gate gives guarded
+		return
+	}
+	switch mode {
 	case security.ModeFull:
 		fmt.Fprintln(c.Out, "Mode: full. Send /mode guarded to turn the approval prompts on again.")
 	case security.ModeReadOnly:
 		fmt.Fprintln(c.Out, "Mode: read-only. Send /mode guarded to let the agent change files and run commands again.")
+	case security.ModeGuarded:
+		fmt.Fprintln(c.Out, "Mode: guarded. Send /mode full to turn the approval prompts off.")
 	}
 }

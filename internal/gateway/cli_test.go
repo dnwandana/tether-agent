@@ -609,6 +609,7 @@ func TestCLIStartLineShowsMode(t *testing.T) {
 		security.ModeReadOnly: "Mode: read-only. Send /mode guarded to let the agent change files and run commands again.\n",
 	} {
 		d := testDeps(t, &fakeProv{})
+		d.SecurityGate = &security.Gate{ChatMode: security.ModeGuarded}
 		var scopes []string
 		d.ModeOf = func(_ context.Context, scope string) string { scopes = append(scopes, scope); return mode }
 		out := runCLI(t, d, "")
@@ -618,6 +619,7 @@ func TestCLIStartLineShowsMode(t *testing.T) {
 	}
 	for _, mode := range []string{"", security.ModeGuarded} {
 		d := testDeps(t, &fakeProv{})
+		d.SecurityGate = &security.Gate{ChatMode: security.ModeGuarded}
 		d.ModeOf = func(context.Context, string) string { return mode }
 		if out := runCLI(t, d, ""); strings.Contains(out, "Mode:") {
 			t.Fatalf("mode %q prints no line: %q", mode, out)
@@ -625,6 +627,49 @@ func TestCLIStartLineShowsMode(t *testing.T) {
 	}
 	if out := runCLI(t, testDeps(t, &fakeProv{}), ""); strings.Contains(out, "Mode:") {
 		t.Fatalf("a nil ModeOf prints no line: %q", out)
+	}
+}
+
+func TestCLIStartLineDefault(t *testing.T) {
+	const (
+		fullLine     = "Mode: full. Send /mode guarded to turn the approval prompts on again.\n"
+		readOnlyLine = "Mode: read-only. Send /mode guarded to let the agent change files and run commands again.\n"
+		guardedLine  = "Mode: guarded. Send /mode full to turn the approval prompts off.\n"
+	)
+	cases := []struct {
+		name     string
+		chatMode string
+		nilGate  bool
+		mode     string
+		want     string
+	}{
+		// With no row, ModeOf gives the default of the scope: full for the CLI.
+		{"full default, no row", security.ModeFull, false, security.ModeFull, ""},
+		{"full default, full row", security.ModeFull, false, security.ModeFull, ""},
+		{"full default, guarded row", security.ModeFull, false, security.ModeGuarded, guardedLine},
+		{"full default, read-only row", security.ModeFull, false, security.ModeReadOnly, readOnlyLine},
+		{"guarded default, full row", security.ModeGuarded, false, security.ModeFull, fullLine},
+		{"guarded default, no row", security.ModeGuarded, false, "", ""},
+		{"nil gate, no row", "", true, "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d := testDeps(t, &fakeProv{})
+			if !c.nilGate {
+				d.SecurityGate = &security.Gate{ChatMode: c.chatMode}
+			}
+			d.ModeOf = func(context.Context, string) string { return c.mode }
+			out := runCLI(t, d, "")
+			if c.want == "" {
+				if strings.Contains(out, "Mode:") {
+					t.Fatalf("no line expected: %q", out)
+				}
+				return
+			}
+			if !strings.Contains(out, c.want) {
+				t.Fatalf("want %q in %q", c.want, out)
+			}
+		})
 	}
 }
 
