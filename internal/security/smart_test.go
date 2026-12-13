@@ -459,3 +459,19 @@ func TestJudgePromptTags(t *testing.T) {
 		})
 	}
 }
+
+func TestJudgeRequestEffort(t *testing.T) {
+	prov := replyProvider("APPROVE: ok")
+	if _, err := (ProviderJudge{Prov: prov}).Judge(ctx, "rm -rf /tmp/x", "recursive delete", "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if prov.last.Effort != "none" || prov.last.MaxTokens != 1024 {
+		t.Fatalf("effort %q, max tokens %d", prov.last.Effort, prov.last.MaxTokens)
+	}
+	if _, err := (ProviderJudge{Prov: prov}).JudgeScript(ctx, "print(1)", "run a Python script on the host", "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if prov.last.Effort != "none" || prov.last.MaxTokens != 1024 {
+		t.Fatalf("script: effort %q, max tokens %d", prov.last.Effort, prov.last.MaxTokens)
+	}
+}

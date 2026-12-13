@@ -14,8 +14,10 @@ import (
 // smartTimeout limits one call of the smart judge.
 const smartTimeout = 30 * time.Second
 
-// smartMaxTokens is enough for the verdict and a short reason.
-const smartMaxTokens = 100
+// smartMaxTokens leaves room for a model that always thinks. That model
+// spends tokens before the answer line. A short answer costs only the tokens
+// that it uses.
+const smartMaxTokens = 1024
 
 // smartPrompt is the prompt of Hermes _smart_approve (tools/approval.py).
 // Hermes asks for one word: APPROVE, DENY, or ESCALATE. The Judge interface
@@ -109,6 +111,9 @@ func (j ProviderJudge) ask(ctx context.Context, prompt, sessionID string) (bool,
 	ch, err := j.Prov.Stream(ctx, provider.Request{
 		Messages:  []provider.Message{{Role: provider.RoleUser, Content: prompt}},
 		MaxTokens: smartMaxTokens,
+		// Hermes turns the thinking off for the judge. mapEffort maps none to
+		// no thinking, or to the lowest level.
+		Effort: "none",
 	})
 	if err != nil {
 		return true, fmt.Errorf("smart approval: model call failed: %w", err)
