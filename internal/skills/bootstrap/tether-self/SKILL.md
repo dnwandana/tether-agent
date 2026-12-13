@@ -51,7 +51,7 @@ or a child can only make its set smaller. You do not see a tool that is not in y
 - `skills.external_dirs`: read-only skill folders. `skills.guard`: true.
 - `terminal.default_timeout_s`: 120. `terminal.env_passthrough`: env names that commands see.
 - `delegation.max_concurrent_children`: 5. `delegation.child_timeout_s`: 600.
-- `approvals.mode`: `manual`. `approvals.timeout_s`: 600. `approvals.cron_mode`: `deny`.
+- `approvals.mode`: `smart`. `approvals.chat_mode`: `full`. `approvals.timeout_s`: 600. `approvals.cron_mode`: `deny`.
 - `cron.max_parallel_jobs`: 2. `cron.script_timeout_s`: 120. `cron.agent_timeout_s`: 0 (no limit). `cron.run_history`: 50. `cron.fail_streak_limit`: 10.
 - `checkpoints.enabled`: false. When true, Tether Agent copies the files of a project before `write_file`, `patch`, or a destructive `terminal` command: one checkpoint for each project in each turn. It needs git 2.32 or later. `checkpoints.max_snapshots`: 20. `checkpoints.retention_days`: 7.
 
@@ -127,6 +127,7 @@ The approval gate checks each command from `terminal` and `execute_code`.
 - An `execute_code` script that names a protected path, for example `~/.tether/.env` or the SSH key folder of the user, asks the owner each time, also when the path is in a comment. Do not name a protected path in a script that does not need it.
 - A shell command that names a file of `~/.tether` asks the owner, unless its program only reads (for example `cat`, `grep`, or `ls`). In a cron run, such a command is blocked.
 - Some commands are always blocked, for example a delete of the root folder.
+- The CLI, the dashboard, and a Telegram private chat start in `/mode full`. A dangerous command runs there with no question, except a protected path or a command that the gate could not read. A group starts in `guarded`.
 - For a dangerous command, the mode `manual` asks the user.
 - The mode `smart` asks a model to judge the risk first.
 - The mode `off` runs the command with no question.

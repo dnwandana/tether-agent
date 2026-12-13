@@ -129,8 +129,9 @@ rules apply to the run:
 - The run can call MCP read tools, except a tool that takes a URL (a parameter `url`, `urls`,
   `uri`, `link`, or `href`). To allow such a tool, set the class `read` for the tool in
   `mcp.servers.<name>.tools.class` of `config.yaml`.
-- The run calls an MCP draft tool only after you gave ✅ Always for that tool. Let the agent call
-  the tool one time in a chat, and tap ✅ Always. Until then, the job reports a block.
+- The run calls an MCP draft tool only after you gave ✅ Always for that tool. Send
+  `/mode guarded` in a chat, let the agent call the tool one time, and tap ✅ Always. Until then,
+  the job reports a block.
 - The job delivers only to a private chat or to `local`.
 - An alert of the job goes to your private chat.
 - The job cannot use `no_agent`.

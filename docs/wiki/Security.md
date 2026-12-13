@@ -15,7 +15,7 @@ repository gives the full rule lists.
 
 | Layer | What it protects |
 |---|---|
-| [The approval gate](#the-approval-gate) | Asks you before a dangerous shell command runs. |
+| [The approval gate](#the-approval-gate) | Asks you before a dangerous shell command runs in a guarded chat. |
 | [Coding agents](#coding-agents) | Asks you before a coding agent of `acp_delegate` acts. |
 | [Protected paths](#protected-paths) | Keeps the agent away from its own config, secrets, and database. |
 | [Secrets](#secrets) | Keeps API keys out of child processes, logs, and the model input. |
@@ -68,7 +68,8 @@ approval flow.
 9. **Could not read.** A command that the gate cannot read asks each time, with no grant and no
    judge. See [Commands that the gate cannot read](#commands-that-the-gate-cannot-read).
 10. **Live mode.** The mode of the topic (`/mode`) applies. The topic mode `full` counts as
-    `approvals.mode: off`.
+    `approvals.mode: off`. A chat with no stored mode uses the default of its scope. The default
+    `full` does not skip a protected-path rule or a command that the gate could not read.
 11. **Grants.** An earlier answer can cover the command.
 12. **Cron, smart judge, and the question.** Then come the cron setting, the smart judge, and the
     question to you.
@@ -133,12 +134,13 @@ does not cover `sudo rm -r x`. The question shows the wrapper, for example
 
 | Mode | Result |
 |---|---|
-| `manual` (default) | The gate asks you. |
-| `smart` | The default fallback chain, which starts at the primary provider, judges the command first. It has 30 seconds (`approvals.smart_timeout_s`). On `APPROVE`, this one command runs. The next command of the same rule goes to the judge again. On `ESCALATE` or on an error, the gate asks you. A command that names `state.db` never goes to the judge. |
+| `manual` | The gate asks you. |
+| `smart` (default) | The default fallback chain, which starts at the primary provider, judges the command first. It has 30 seconds (`approvals.smart_timeout_s`). On `APPROVE`, this one command runs. The next command of the same rule goes to the judge again. On `ESCALATE` or on an error, the gate asks you. A command that names `state.db` never goes to the judge. |
 | `off` | The command runs with no question. The hardline rules, the sudo guard, and the human-only rules still apply. In the gateway, the block on a stop or a restart of the gateway also still applies. |
 
-`approvals.mode` is the default for the whole process. The `/mode` of a chat or a topic wins over
-it in that topic.
+`approvals.mode` is the default for the whole process. It applies only in a `guarded` chat or topic.
+`approvals.chat_mode` sets the mode of a single-owner chat that has no stored mode. The `/mode` of
+a chat or a topic wins over it in that topic.
 
 ### Modes for a chat or a topic
 
@@ -147,12 +149,16 @@ The owner sends `/mode` to set the approval mode of the chat or the topic where 
 | Mode | Result |
 |---|---|
 | `read-only` | The agent reads, searches, and answers. It cannot write files, run commands, or change memory, skills, or cron jobs. |
-| `guarded` (default) | The gate follows `approvals.mode`. |
+| `guarded` | The gate follows `approvals.mode`. |
 | `full` | The gate asks no question for a dangerous command. The hardline rules, the sudo guard, and the human-only rules still apply. |
 
-`/mode full` asks for a confirm. The mode survives `/new` and a restart. All users of a topic
-share one mode. A cron run has no mode. A child agent copies the mode of its parent. A read-only
-topic starts no background review. See the [full rules](https://github.com/dnwandana/tether-agent/blob/main/docs/SECURITY.md#modes-for-a-chat-or-a-topic).
+A chat with no stored mode gets the default of its scope. The CLI, the dashboard, and a Telegram
+private chat of an owner start at `full`. The key `approvals.chat_mode` sets this default. A group
+or forum topic starts at `guarded`. The `/mode` menu shows "(default)" after a mode that no command
+set. `/mode guarded` stores a row, so the mode stays `guarded` after a restart. `/mode full` asks
+for a confirm. The mode survives `/new` and a restart. All users of a topic share one mode. A
+cron run has no mode. A child agent copies the mode of its parent. A read-only topic starts no
+background review. See the [full rules](https://github.com/dnwandana/tether-agent/blob/main/docs/SECURITY.md#modes-for-a-chat-or-a-topic).
 
 ### Cron runs
 
@@ -179,8 +185,9 @@ A cron run also blocks these sends, also with `approve`:
 Each `execute_code` script needs an approval for the rule `execute_code`, with the description
 `run a Python script on the host`.
 
-- In manual mode, each new script asks. A `session` answer covers only the same script bytes.
-  Use smart mode to let the judge review a new script first.
+- In the default `full` chats, a script runs with no question, except a script that names a
+  protected path. In a `guarded` chat with `smart`, the judge reviews a new script first. In manual
+  mode, each new script asks. A `session` answer covers only the same script bytes.
 - A script with a literal dangerous command or a protected path asks each time. The question
   names the rule, for example `run a Python script on the host (recursive delete)`.
 - A script that names a protected path in plain text, also in a comment, asks each time. It has
@@ -209,14 +216,16 @@ Each `execute_code` script needs an approval for the rule `execute_code`, with t
 
 ### Protected paths and the judge
 
-A protected-path rule never goes to the smart judge. The gate always asks you. A protected-path
-rule has no `always` answer.
+A protected-path rule never goes to the smart judge. The gate asks you, also in a chat with the
+default `full`. Only a stored `full` row and `approvals.mode: off` skip the question. A
+protected-path rule has no `always` answer.
 
 ### Member turns
 
 An approval request from a member turn reads no stored `always` or `session` answer. It saves
 none. Only an owner can answer it. Refer to [Owners and members](#owners-and-members). A
-human-only request of a member turn is blocked.
+human-only request of a member turn is blocked. The smart judge skips a member request unless
+`approvals.smart_members` lists the Telegram user id of the member.
 
 ### The /approvals command
 
@@ -894,7 +903,10 @@ itself. Refer to [Skills](Skills#the-skill-guard).
 - **A draft-only job can still send text in a search query.** `web_search` and the media tools
   send text to a backend of the config, and the URL rule for MCP read tools reads only the names
   of the parameters.
-- **A script can add a dashboard session in Full mode.** In Full mode, the agent can write to state.db with no question. Keep the dashboard scope in Guarded mode.
+- **A script can add a dashboard session in Full mode.** With a stored `full` row, the agent
+  can write to state.db with no question. The default `full` still asks for a write to state.db
+  and for a command that the gate could not read. To ask for each dangerous command, set
+  `approvals.chat_mode: guarded`, or send `/mode guarded` in the dashboard.
 - **A coding agent can write outside its work folder.** Its permission preset sets which actions
   it asks for. See [Coding agents](#coding-agents).
 
@@ -903,25 +915,27 @@ itself. Refer to [Skills](Skills#the-skill-guard).
 1. Create a separate user for Tether Agent. Do not use root.
 2. Set the mode of `~/.tether/.env` to 0600.
 3. Keep `approvals.mode` at `manual` or `smart`.
-4. Keep `approvals.cron_mode` at `deny`.
-5. Keep `web.block_private_networks` at `true`.
-6. Hide the `browser` and `code_execution` toolsets from a channel that you do not fully trust.
-7. Set `telegram.allowed_users` to your own user id only.
-8. Add each trusted group member to `telegram.group_allowed_users`, not only to
+4. Set `approvals.chat_mode: guarded`.
+5. Keep `approvals.cron_mode` at `deny`.
+6. Keep `web.block_private_networks` at `true`.
+7. Hide the `browser` and `code_execution` toolsets from a channel that you do not fully trust.
+8. Set `telegram.allowed_users` to your own user id only.
+9. Add each trusted group member to `telegram.group_allowed_users`, not only to
    `telegram.group_allowed_chats`.
-9. Set `gateway.media_delivery_strict: true` in `config.yaml` when other users can talk to the bot.
+10. Set `gateway.media_delivery_strict: true` in `config.yaml` when other users can talk to the bot.
    Make sure that `.env` has no `TETHER_MEDIA_DELIVERY_STRICT=0` line.
-10. Enable only the MCP servers that you trust. Hide the tools that the agent does not need with
+11. Enable only the MCP servers that you trust. Hide the tools that the agent does not need with
     `tools.exclude`.
-11. Send `/mode read-only` in a group topic that members use. The agent then only reads and
+12. Send `/mode read-only` in a group topic that members use. The agent then only reads and
     answers there.
-12. Keep `dashboard.enabled: false` when you do not use the dashboard. When it is on, set
+13. Keep `dashboard.enabled: false` when you do not use the dashboard. When it is on, set
     `dashboard.listen` to a loopback or VPN address, and set `dashboard.tls_cert` and
     `dashboard.tls_key` for a VPN address.
 
 ```yaml
 approvals:
   mode: smart
+  chat_mode: guarded
   cron_mode: deny
   timeout_s: 600
   human_only: [git_force_push]

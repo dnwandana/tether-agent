@@ -837,7 +837,7 @@ so the second query waits for ever.
 | `cron_jobs` | The scheduled jobs. |
 | `cron_runs` | The last runs of each cron job. |
 | `approval_grants` | The Always answers of the approval gate: one rule, one command text, one workdir, and the same programs. |
-| `chat_modes` | The `/mode` value of each chat or topic. No row means guarded. |
+| `chat_modes` | The `/mode` value of each chat or topic. No row means the default of the scope (`approvals.chat_mode`). |
 | `approval_log` | One row for each decision of the approval gate on a request that matched a rule, with the `tool_call_id` of the tool call. The gateway deletes old rows. |
 | `pairing` | Telegram pairing codes and approved users. |
 | `active_session` | The current session of each session key. |

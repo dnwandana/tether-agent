@@ -27,7 +27,8 @@ limits. Read the limits before you give the agent access to a machine that holds
 - A command that the gate cannot read asks each time, with no grant and no judge. See
   [Commands that the gate cannot read](#commands-that-the-gate-cannot-read).
 - `/mode` sets the approval mode of one chat or topic: `read-only`, `guarded`, or `full`. See
-  [Modes for a chat or a topic](#modes-for-a-chat-or-a-topic).
+  [Modes for a chat or a topic](#modes-for-a-chat-or-a-topic). The CLI, the dashboard, and a
+  Telegram private chat start at `full`. A group starts at `guarded`.
 - A run of a cron script has no approval. The approval is at the binding: when the agent makes
   a job for a script, the owner gets a card with the text of the script. Tether Agent stores
   the sha256 of the script, and a job whose script changed pauses before its next run. Only
@@ -123,12 +124,16 @@ prompt at a time. The gate is a port of the Hermes approval flow.
    grant and no judge. See
    [Commands that the gate cannot read](#commands-that-the-gate-cannot-read).
 10. **Live mode.** The mode of the topic (`/mode`) applies at this time. The topic mode `full`
-    counts as `approvals.mode: off`. Any other topic mode follows `approvals.mode`. With `off`,
-    the command runs, also a command that the gate could not read.
+    counts as `approvals.mode: off`. A chat with no stored mode uses the default of section
+    [Modes for a chat or a topic](#modes-for-a-chat-or-a-topic). The default `full` of a
+    single-owner chat does not skip a protected-path rule or a command that the gate could not
+    read. A stored `full` row skips both. Any other topic mode follows `approvals.mode`. With
+    `off`, the command runs, also a command that the gate could not read.
 11. **Grants.** The command runs with no question when an earlier answer covers it. See
     [The question and the scopes](#the-question-and-the-scopes).
 12. **Cron.** In a cron run, `approvals.cron_mode` decides. See [Cron runs](#cron-runs).
-13. **Smart judge.** In smart mode, the judge reviews the command first. See
+13. **Smart judge.** In smart mode, the judge reviews the command first. The judge skips a
+    member request unless `approvals.smart_members` lists the member. See
     [Approval modes](#approval-modes).
 14. **Ask.** The gate asks the owner.
 15. **Check again.** After a tap that permits the command, the gate reads the mode of the topic
@@ -314,9 +319,9 @@ These rules apply:
 
 `approvals.mode` sets the result for a dangerous command:
 
-- `manual` (the default): the gate asks the user.
-- `smart`: a second call to the model judges the risk. The call uses the default fallback
-  chain: the primary provider, then the entries of `agent.fallback`. When the key
+- `manual`: the gate asks the user.
+- `smart` (the default): a second call to the model judges the risk. The call uses the default
+  fallback chain: the primary provider, then the entries of `agent.fallback`. When the key
   `agent.fallback` is absent, the next entry is the entry `fallback`. The call moves to the
   next entry under the rules of
   [the fallback chain](https://github.com/dnwandana/tether-agent/wiki/Providers#the-fallback-chain).
@@ -332,9 +337,11 @@ These rules apply:
 - `off`: the command runs with no question. The hardline list, the sudo guard, and the human-only
   rules still apply.
 
-`approvals.mode` is the default for the whole process. The `/mode` of a chat or a topic wins over
-it in that topic. See [Modes for a chat or a topic](#modes-for-a-chat-or-a-topic). The topic mode
-`full` counts as `off`. The topic mode `guarded` and an unknown topic mode follow `approvals.mode`.
+`approvals.mode` is the default for the whole process. It applies only in a `guarded` chat or
+topic. `approvals.chat_mode` sets the mode of a single-owner chat that has no stored mode. The
+`/mode` of a chat or a topic wins over it in that topic. See
+[Modes for a chat or a topic](#modes-for-a-chat-or-a-topic). The topic mode `full` counts as
+`off`. The topic mode `guarded` and an unknown topic mode follow `approvals.mode`.
 
 ### Modes for a chat or a topic
 
@@ -344,8 +351,20 @@ The command is owner-only. It works while a turn runs. These values are possible
 | Mode | Result |
 |---|---|
 | `read-only` | The agent reads, searches, and answers. It cannot write files, run commands, or change memory, skills, or cron jobs. |
-| `guarded` (default) | The gate follows `approvals.mode`. |
+| `guarded` | The gate follows `approvals.mode`. |
 | `full` | The gate asks no question for a dangerous command. The hardline rules, the sudo guard, and the human-only rules still apply. |
+
+A chat or a topic with no stored mode gets the default of its scope.
+
+| Scope | Default mode |
+|---|---|
+| `cli` and `dashboard` | The value of `approvals.chat_mode`. The default is `full`. |
+| A Telegram private chat of an owner | The value of `approvals.chat_mode`. The default is `full`. An owner has a numeric entry in `telegram.allowed_users` or an approved pairing. |
+| A Telegram group or forum topic | `guarded`. |
+| A Telegram private chat that only `allow_all_users` or `"*"` admits | `guarded`. |
+
+`approvals.chat_mode` has the values `guarded` and `full`. Restart the gateway and each open
+`tether chat` after a change.
 
 These rules apply:
 
@@ -353,14 +372,24 @@ These rules apply:
   the question is `[y/N]`. A typed `/mode full confirm` also confirms.
 - `/mode read-only` and `/mode guarded` apply at once. `/mode` with no argument shows the
   current mode.
-- The `chat_modes` table of `state.db` keeps the mode. A `guarded` mode has no row. The mode
-  survives `/new` and a restart. A move of a group to a supergroup moves the row.
+- The `chat_modes` table of `state.db` keeps the mode. Each `/mode` command stores a row,
+  `/mode guarded` too. So `/mode guarded` stays `guarded` after a restart and after a change of
+  `approvals.chat_mode`. The mode survives `/new` and a restart. A move of a group to a
+  supergroup moves the row.
 - The scope is `cli` for the CLI, or `telegram:<chat id>:<thread id>` for Telegram. The thread id
   is `0` outside a forum topic. All users of a topic share one scope.
 - A cron run has no mode. The topic mode of the chat that made the job does not apply. Only the
   log row of the run gets the scope of that chat.
 - A mode that the gate cannot read counts as `guarded` for the gate, and as `read-only` for the
-  tool check. So a database error never gives `full`.
+  tool check. So a database error never gives `full`. This holds also for a chat that has the
+  default `full`: a read error gives `guarded`, not the default.
+- The `/mode` menu and the dashboard show "(default)" after the mode of a chat with no stored row.
+- When the write of `/mode guarded` fails in a default `full` chat, the chat stays `full`. The
+  reply tells the owner to set `approvals.chat_mode: guarded` in `config.yaml` and to restart
+  Tether Agent.
+- A cron run and a tidy run never get the default `full`. `approvals.cron_mode` decides there.
+- The default `full` still asks for a protected-path rule and for a command that the gate could
+  not read, because such a command can hide a protected path. A stored `full` row skips both.
 - In `read-only`, these tools run: `read_file`, `web_search`, `web_fetch`, `view_image`,
   `session_search`, `skill_view`, `skills_list`, `clarify`, `todo_list`, `browser_navigate`,
   `browser_read`, `browser_take_screenshot`, `transcribe_audio`, `text_to_speech`,
@@ -512,7 +541,8 @@ These rules limit the scopes:
   A member turn reads no `session` answer and no `always` answer, also in a shared session.
   Its prompt shows only `once` and `deny`. So an owner's answer to a member prompt does not
   cover a later turn. This also holds for `execute_code`.
-- The smart judge still runs for a member turn. A judge approval covers that one command only.
+- The smart judge runs for a member turn only when `approvals.smart_members` lists the user id
+  of the member. A judge approval covers that one command only.
 - A protected path rule has no `always` answer. A typed `/approve always` gives `session`.
   A protected path rule reads only the `session` grants. It never reads `approval_grants`, so
   an `always` row that an older version saved does not permit it.
@@ -570,9 +600,11 @@ server, tool, and class, the decision, the source, the answer, the SHA-256 hash 
 and a preview.
 
 - The decision is `allowed`, `denied`, or `blocked`.
-- The source tells why. The values are `owner`, `grant`, `mode-off`, `mode-full`, `cron-mode`,
-  `smart`, `timeout`, `stopped`, `prompt-error`, `hardline`, `human-only`, `could-not-read`,
-  `member`, `no-prompter`, and `mode-read-only`.
+- The source tells why. The values are `owner`, `grant`, `mode-off`, `mode-full`,
+  `mode-default`, `cron-mode`, `smart`, `timeout`, `stopped`, `prompt-error`, `hardline`,
+  `human-only`, `could-not-read`, `member`, `no-prompter`, and `mode-read-only`. The source
+  `mode-default` means that the default `full` of the chat let the command run. The source
+  `mode-full` means that a stored `full` row did.
 - The preview is one line. The redactor masks it, and it has at most 300 characters. A password
   change keeps only the program word.
 - A command with no match and a `read` MCP call write no row.
@@ -1790,10 +1822,10 @@ a URL.
   The gate writes a blocked row to the approval log. The value `read` for the tool in
   `mcp.servers.<name>.tools.class` allows the tool.
 - An MCP draft tool runs only after the owner gave ✅ Always for that tool. A draft tool has a
-  draft verb and the noun `draft`. To give the answer, let the agent call the tool one time in
-  a chat, and tap ✅ Always on the card. The answer ends when the config of the server changes.
+  draft verb and the noun `draft`. To give the answer, send `/mode guarded` in a chat, let the
+  agent call the tool one time, and tap ✅ Always on the card. The answer ends when the config of the server changes.
   With no answer, the call gets
-  `BLOCKED: this job is draft-only, and the owner did not approve <server>.<tool> for a job. Tell the owner to call this tool one time in a chat and to answer Always. Do not try another way.`
+  `BLOCKED: this job is draft-only, and the owner did not approve <server>.<tool> for a job. Tell the owner to send /mode guarded in a chat, call this tool one time, and answer Always. Do not try another way.`
   When Tether Agent cannot read the saved approvals, the call gets
   `BLOCKED: this job is draft-only, and Tether Agent cannot read the saved approvals, so <server>.<tool> cannot run. Tell the owner. Do not try another way.`
 - Each other MCP write and send call gets
@@ -2355,7 +2387,8 @@ with the permissions of that user.
 - `tether doctor` warns when the installed unit runs the gateway as root: a system unit with
   no `User=` line or with `User=root`, or a user unit under `/root`. The next step is
   `run tether setup --system with sudo from your user account`.
-- Keep the approval mode at `manual` or `smart` on a machine with important data.
+- Keep the approval mode at `manual` or `smart` on a machine with important data. Set
+  `approvals.chat_mode: guarded`, or send `/mode guarded`, on such a machine.
 - At start, Tether Agent sets mode 0700 on a data folder with group or other permissions. It
   sets mode 0600 on `state.db`, `state.db-wal`, and `state.db-shm` in the same case. Each
   change logs a warning with the old mode. `tether doctor` warns about such a data folder.
@@ -2401,7 +2434,9 @@ these checks:
 2. A script that has a string literal with a human-only program, for example
    `subprocess.run("useradd bob")`, asks each time. It has only ✅ Once and ❌ Deny. See
    [Human-only actions](#human-only-actions).
-3. With `approvals.mode: off`, or with the topic mode `full`, the script runs.
+3. With `approvals.mode: off`, or with the topic mode `full`, the script runs. The default
+   `full` of a single-owner chat does not skip a protected-path rule. A stored `full` row skips
+   it.
 4. The dangerous rules run on the text. A literal match, for example `rm -rf` in a
    `subprocess` string or a protected path, makes the script ask each time.
 5. A script with no literal match runs when the session has a ✅ Session answer for the same
@@ -2409,8 +2444,9 @@ these checks:
    apply. A member turn reads no `session` answer, so its script asks each time.
 6. In smart mode, the judge gets a script prompt and the full script when the script has at
    most `approvals.smart_script_max_chars` characters (default 8000). A low-risk answer runs
-   this script only. A longer script goes to the user with no judge. A script with a literal
-   match of a protected path rule does not go to the judge. The script goes to the judge
+   this script only. A longer script goes to the user with no judge. The judge skips the
+   script of a member request unless `approvals.smart_members` lists the member. A script with
+   a literal match of a protected path rule does not go to the judge. The script goes to the judge
    between the tags `<text_to_review>` and `</text_to_review>`, with the rule that the text
    between the tags is data. A script cannot close the block, because Tether Agent changes
    each `text_to_review` in the script to `text-to-review` first. The prompt for a shell
@@ -2444,8 +2480,9 @@ The prompt uses the rule `execute_code` with the description `run a Python scrip
 A literal match adds its description, for example
 `run a Python script on the host (recursive delete)`. The answers are `once`, `session`, and
 `deny`. A `session` answer of an owner covers only the same script bytes. A changed script asks
-again. In manual mode, each new script asks.
-Use smart mode to let the judge review a new script first.
+again. In the default `full` chats, a script runs with no question, except a script that names a
+protected path. In a `guarded` chat with `smart`, the judge reviews a new script first. In manual
+mode, each new script asks.
 
 In a cron run, each script follows `approvals.cron_mode`. See [Cron runs](#cron-runs).
 
@@ -2660,7 +2697,10 @@ Other rules:
 ### Known limits of the dashboard
 
 - In Full mode, the agent can add a session row. A script that writes to `state.db` in a way
-  that the gate cannot see can do the same. Full mode already runs any command with no question.
+  that the gate cannot see can do the same. A stored `full` row already runs any command with no
+  question. Full is the default of the dashboard scope, but the default `full` still asks for a
+  write to `state.db` and for a command that the gate could not read. Set
+  `approvals.chat_mode: guarded` to ask for each dangerous command.
 - Plain HTTP on a LAN or VPN address sends the cookie and the header as clear text.
 - A signed-in device is the owner. Revoke a lost device at once.
 - A dashboard page can approve a pairing code. That person becomes an owner.

@@ -185,7 +185,8 @@ systemd starts it again. Without systemd, the process starts itself again in pla
 
 After a `/restart`, the chat that sent it gets a message that the session continues. After an
 update to a new version, the home chat gets a message with the old and the new version.
-After a rollback, it gets the rollback message. See [The rollback guard](#the-rollback-guard).
+After the first update to a version with the new default modes, the message also names the new
+defaults one time. After a rollback, it gets the rollback message. See [The rollback guard](#the-rollback-guard).
 
 `SIGINT` and `SIGTERM` stop the gateway with the same drain steps.
 

@@ -249,7 +249,8 @@ When the gateway starts with a new version, the home chat gets a message such as
 updated from X to Y and restarted." This occurs after `/restart` and after `tether update`
 with a restart. The chat that sent `/restart` gets "♻ The gateway restarted. Your session
 continues." If you sent `/restart` from the home chat, that chat gets only this second
-message.
+message. After the first update to a version with the new default modes, these messages also
+name the new defaults one time.
 
 When the service put the previous binary back after 3 failed starts of a new version, the
 home chat gets this message. It comes also when the version did not change since the last
@@ -473,7 +474,10 @@ The final answer has these rules:
 
 ### Approval buttons
 
-The agent asks you before it runs a dangerous command. The message shows a short summary when the
+In a `guarded` chat, the agent asks you before it runs a dangerous command. A private chat of
+an owner starts in `full` mode, so the agent asks no question there. A group or forum topic
+starts in `guarded` mode. In each chat that has the default `full`, a protected path and a
+command that the gate could not read still ask. The message shows a short summary when the
 agent gives one, the reason for the flag, the command, and these buttons:
 
 - First row: ❌ Deny
