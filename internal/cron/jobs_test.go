@@ -1928,19 +1928,22 @@ func TestResumeIfReasonNeedsTheSeenReason(t *testing.T) {
 	}
 }
 
-// An update that removes the script of a job that paused for its script clears that reason.
-// The job stays disabled, and a normal resume then starts it.
-func TestUpdateWithNoScriptClearsTheScriptPause(t *testing.T) {
+// An update that removes the script of a job that paused for its script keeps that reason.
+// Only a resume by the owner starts the job again.
+func TestUpdateWithNoScriptKeepsTheScriptPause(t *testing.T) {
 	s := store(t, fixedNow(2026, 12, 9, 9, 0))
 	s.ScriptsDir = t.TempDir() // job.sh does not exist
 	empty, off, prompt := "", false, "p"
 	patch := JobPatch{Script: &empty, NoAgent: &off, Prompt: &prompt}
 	j := pausedJob(t, s, PauseScript, strings.Repeat("0", 64))
 	got, err := s.Update(ctx, j.ID, patch)
-	if err != nil || got.Enabled || got.PauseReason != "" || got.LastError != "" || got.Script != "" {
+	if err != nil || got.Enabled || got.PauseReason != PauseScript || got.LastError != PauseText(PauseScript) || got.Script != "" {
 		t.Fatalf("%+v %v", got, err)
 	}
-	if got, err = s.Resume(ctx, j.ID, ""); err != nil || !got.Enabled {
+	if _, err := s.ResumeIfReason(ctx, j.ID, PauseScript, ""); err == nil {
+		t.Fatal("a resume with no approved hash must fail")
+	}
+	if got, err = s.Resume(ctx, j.ID, ""); err != nil || !got.Enabled || got.PauseReason != "" {
 		t.Fatalf("%+v %v", got, err)
 	}
 	// The reason owner stays: only the owner keeps such a job.

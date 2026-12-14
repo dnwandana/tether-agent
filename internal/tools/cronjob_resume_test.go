@@ -139,6 +139,25 @@ func TestCronResumeOwnerPauseIsRefused(t *testing.T) {
 	}
 }
 
+// A job that paused for its script and has no script now gets no card. Only the owner can
+// resume it.
+func TestCronResumeScriptPauseWithNoScriptIsRefused(t *testing.T) {
+	tool := cronTool(t)
+	env, asks := cronScriptEnv(true)
+	runToolEnv(t, tool, `{"action":"create","schedule":"every 2h","prompt":"p"}`, env)
+	id := onlyJob(t, tool).ID
+	pauseCronJob(t, tool, id, cron.PauseScript)
+	out := runToolEnvErr(t, tool, fmt.Sprintf(`{"action":"resume","job_id":%q}`, id), env)
+	want := "the job " + id + " is paused for its script, and the job has no script now. " +
+		"Only the owner can resume it. Tell the owner to send /jobs"
+	if out != want {
+		t.Fatalf("%q", out)
+	}
+	if j := onlyJob(t, tool); j.Enabled || j.PauseReason != cron.PauseScript || len(*asks) != 0 {
+		t.Fatalf("%+v %+v", j, *asks)
+	}
+}
+
 // draftJob creates a draft-only job with the name and returns it.
 func draftJob(t *testing.T, tool CronJobTool, env *Env, name, extra string) cron.Job {
 	t.Helper()
@@ -269,7 +288,8 @@ func TestCronSchemaDraftOnlyText(t *testing.T) {
 	}
 	want := "Default false. Set true to make the job draft-only: it can read MCP data and search the web, " +
 		"and it can write drafts, but it cannot send or fetch a URL. The run has no terminal, execute_code, " +
-		"web_fetch, browser tools, or delegate_task. It has MCP read tools, except a tool that takes a URL, " +
+		"web_fetch, browser tools, or delegate_task. It has MCP read tools, except a tool that takes a URL " +
+		"or a tool that only the server hint classes as read, " +
 		"and each MCP draft tool that the owner approved with Always. A draft-only job delivers only to a " +
 		"private chat or local, and it cannot use no_agent. On update, pass false to clear."
 	if got := s.Properties["draft_only"].Description; got != want {

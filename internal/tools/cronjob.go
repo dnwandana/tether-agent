@@ -160,7 +160,7 @@ Important safety rule: cron-run sessions should not recursively schedule more cr
     },
     "script": {"type": "string", "description": "Optional path to a script. A relative path resolves under ~/.tether/scripts/. .sh and .bash files run with bash, other files with python3. In an agent job, the script runs first and its stdout goes into the prompt as data. With no_agent=true, the script IS the job: empty stdout sends nothing; a failure sends an alert, and the next runs that fail with the same error send no new alert. On update, pass an empty string to clear."},
     "no_agent": {"type": "boolean", "description": "Default false: the agent runs the prompt each tick. Set true to skip the model: the scheduler runs the script and delivers its stdout word for word, with zero tokens. Requires script."},
-    "draft_only": {"type": "boolean", "description": "Default false. Set true to make the job draft-only: it can read MCP data and search the web, and it can write drafts, but it cannot send or fetch a URL. The run has no terminal, execute_code, web_fetch, browser tools, or delegate_task. It has MCP read tools, except a tool that takes a URL, and each MCP draft tool that the owner approved with Always. A draft-only job delivers only to a private chat or local, and it cannot use no_agent. On update, pass false to clear."},
+    "draft_only": {"type": "boolean", "description": "Default false. Set true to make the job draft-only: it can read MCP data and search the web, and it can write drafts, but it cannot send or fetch a URL. The run has no terminal, execute_code, web_fetch, browser tools, or delegate_task. It has MCP read tools, except a tool that takes a URL or a tool that only the server hint classes as read, and each MCP draft tool that the owner approved with Always. A draft-only job delivers only to a private chat or local, and it cannot use no_agent. On update, pass false to clear."},
     "toolsets": {"type": "array", "items": {"type": "string"}, "description": "Optional list of toolset names to restrict the job's agent to (e.g. [\"web\", \"terminal\", \"file\"]). On update, pass an empty array to clear."},
     "workdir": {"type": "string", "description": "Optional absolute path of an existing folder to run the job from. On update, pass an empty string to clear."},
     "watch": {"type": "boolean", "description": "Default false. Set true to wake the model only when the script output changes. The prompt gets the diff. The first run saves the baseline and sends nothing. Needs script and a recurring schedule. Cannot be used with no_agent. A last stdout line {\"wakeAgent\": false} skips the model; {\"wakeAgent\": true} wakes it. With repeat 1, the job waits until a change, runs one time, and ends. On update, pass false to clear."},
@@ -316,9 +316,10 @@ func (t CronJobTool) create(ctx context.Context, a cronArgs, env *Env) (string, 
 	return "created job " + created.ID + "\n" + t.jobLine(created) + t.continuityNote(created), nil
 }
 
-// resume enables the job again. A job that paused for its script asks the script card. A
-// job that paused for its user is refused, because only the owner can keep that job. The
-// store resumes the job only when its pause reason is still the reason that the tool saw.
+// resume enables the job again. A job that paused for its script asks the script card. A job
+// that paused for its user, or for its script with no script now, is refused, because only
+// the owner can resume that job. The store resumes the job only when its pause reason is
+// still the reason that the tool saw.
 func (t CronJobTool) resume(ctx context.Context, id string, env *Env) (string, error) {
 	old, err := t.Store.Get(ctx, id)
 	if err != nil {
@@ -330,6 +331,10 @@ func (t CronJobTool) resume(ctx context.Context, id string, env *Env) (string, e
 		return "", toolErr("the job %s is paused, because the user who made it is no longer an owner. "+
 			"Only the owner can resume it. Tell the owner to send /jobs", id)
 	case cron.PauseScript:
+		if strings.TrimSpace(old.Script) == "" {
+			return "", toolErr("the job %s is paused for its script, and the job has no script now. "+
+				"Only the owner can resume it. Tell the owner to send /jobs", id)
+		}
 		// The owner sees no card for a resume that the store then refuses.
 		if err := t.Store.CheckResume(ctx, id); err != nil {
 			return "", cronErr(err)

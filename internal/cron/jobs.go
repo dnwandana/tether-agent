@@ -395,9 +395,10 @@ func (s *Store) patched(old Job, patch JobPatch, now time.Time) (Job, error) {
 	}
 	if taskChanged(old, j) {
 		j.FailStreak = 0
-		// A job with no script has no script to approve, so the pause for its script ends. The
-		// job stays disabled, and the owner resumes it.
-		if !ownerResumeOnly(old.PauseReason) || (old.PauseReason == PauseScript && j.Script == "") {
+		// A task change ends a pause that the scheduler can lift. A pause for the script or
+		// for the owner ends only through a resume by the owner, also when the change
+		// removes the script.
+		if !ownerResumeOnly(old.PauseReason) {
 			j.LastError, j.LastErrorKey, j.PauseReason = "", "", ""
 		}
 	}
