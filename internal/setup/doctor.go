@@ -119,11 +119,13 @@ func (d *Doctor) Run(ctx context.Context) []Check {
 	}
 	out = append(out, cfgCheck)
 	// The CLI doctor does not call app.New, so it sets the bound names itself. The redactor
-	// at the end then treats a bound name as a secret name. The gateway already set the names
-	// at its start, so the in-process doctor must not change them.
+	// below then treats a bound name as a secret name. The gateway already set the names at
+	// its start, so the in-process doctor must not change them.
 	if cfg != nil && !d.InProcess {
 		security.UpdatePolicy(func(p *security.Policy) { p.BoundSecrets = slices.Sorted(maps.Keys(cfg.ExecSecrets)) })
 	}
+	// The redactor knows the bound names now. checkCron redacts with it before its cut.
+	red := app.NewNamedRedactor(dotenv)
 	if raw, err := os.ReadFile(d.configPath()); err == nil {
 		out = append(out, flatRateChecks(raw)...)
 	}
@@ -186,7 +188,7 @@ func (d *Doctor) Run(ctx context.Context) []Check {
 	}
 	out = append(out, d.checkStateDB(ctx, sdb, openErr)...)
 	out = append(out, d.checkSnapshots(ctx, sdb, time.Now()))
-	out = append(out, d.checkCron(ctx, sdb)...)
+	out = append(out, d.checkCron(ctx, sdb, red)...)
 	if c, ok := d.checkUncleanStop(ctx, sdb, time.Now()); ok {
 		out = append(out, c)
 	}
@@ -211,8 +213,8 @@ func (d *Doctor) Run(ctx context.Context) []Check {
 	out = slices.Insert(out, skillsAt, skillChecks...)
 	out = slices.Insert(out, netAt, slices.Concat(providers, telegramChecks)...)
 
-	red := app.NewNamedRedactor(dotenv)
 	for i := range out {
+		out[i].Name = red.Redact(out[i].Name)
 		out[i].Detail = red.Redact(out[i].Detail)
 		out[i].Next = red.Redact(out[i].Next)
 	}

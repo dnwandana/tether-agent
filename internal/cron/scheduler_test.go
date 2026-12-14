@@ -1566,3 +1566,26 @@ func TestFirstRunStoresTheScriptHash(t *testing.T) {
 		t.Fatalf("%+v", j)
 	}
 }
+
+// NoOwnerCheck matches a Telegram job from a group with no user id that the owner did not
+// keep. jobUser gives no check for each such job.
+func TestNoOwnerCheck(t *testing.T) {
+	for _, c := range []struct {
+		o    Origin
+		want bool
+	}{
+		{Origin{Source: "telegram", ChatID: "-1001"}, true},
+		{Origin{Source: "telegram", ChatID: "-1001", UserID: "7"}, false},
+		{Origin{Source: "telegram", ChatID: "-1001", Kept: true}, false},
+		{Origin{Source: "telegram", ChatID: "5"}, false},
+		{Origin{Source: "telegram", ChatID: "abc"}, false},
+		{Origin{Source: "cli", ChatID: "-1"}, false},
+	} {
+		if got := NoOwnerCheck(c.o); got != c.want {
+			t.Errorf("NoOwnerCheck(%+v) = %v, want %v", c.o, got, c.want)
+		}
+		if _, _, ok := jobUser(Job{Origin: c.o}); c.want && ok {
+			t.Errorf("jobUser(%+v) gives a check, but NoOwnerCheck is true", c.o)
+		}
+	}
+}

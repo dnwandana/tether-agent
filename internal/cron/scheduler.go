@@ -544,10 +544,21 @@ func (s *Scheduler) pauseRun(ctx context.Context, j Job, o RunOutcome, ranAt, fi
 	s.OwnerAlert(ctx, j, o.PauseReason, o.Text, o.ScriptPath)
 }
 
+// NoOwnerCheck reports whether a job with the origin o gets no owner check: a Telegram job
+// from a group whose origin has no user id, and that the owner did not keep. The doctor
+// lists such a job.
+func NoOwnerCheck(o Origin) bool {
+	if o.Source != "telegram" || o.Kept || o.UserID != "" {
+		return false
+	}
+	chat, err := strconv.ParseInt(o.ChatID, 10, 64)
+	return err == nil && chat < 0
+}
+
 // jobUser returns the Telegram user of the job j for the owner check. group is true when
 // the origin chat is a group. ok is false for a job that has no check.
 func jobUser(j Job) (userID string, group, ok bool) {
-	if j.Origin.Source != "telegram" || j.Origin.Kept {
+	if j.Origin.Source != "telegram" || j.Origin.Kept || NoOwnerCheck(j.Origin) {
 		return "", false, false
 	}
 	chat, err := strconv.ParseInt(j.Origin.ChatID, 10, 64)

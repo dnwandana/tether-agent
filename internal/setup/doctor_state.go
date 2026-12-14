@@ -2,6 +2,8 @@ package setup
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strconv"
@@ -67,13 +69,14 @@ func (d *Doctor) checkStateDB(ctx context.Context, sdb *db.DB, openErr error) []
 const cronErrorMax = 80
 
 // cronErrorText returns the last error of a job as one line cut at cronErrorMax characters.
-// An empty last_error uses last_output, which holds the pause text of the scheduler.
-func cronErrorText(lastError, lastOutput string) string {
+// An empty last_error uses last_output, which holds the pause text of the scheduler. The
+// redaction runs before the cut, so a secret across the cut cannot leave its head. red can be nil.
+func cronErrorText(red *security.Redactor, lastError, lastOutput string) string {
 	text := lastError
 	if strings.TrimSpace(text) == "" {
 		text = lastOutput
 	}
-	text = strings.Join(strings.Fields(text), " ")
+	text = red.Redact(strings.Join(strings.Fields(text), " "))
 	if r := []rune(text); len(r) > cronErrorMax {
 		text = string(r[:cronErrorMax]) + "…"
 	}
@@ -157,24 +160,30 @@ func (d *Doctor) checkSnapshots(ctx context.Context, sdb *db.DB, now time.Time) 
 
 // checkCron reports the cron jobs that need the owner: each job with a pause_reason, and
 // each enabled job with a fail streak. A job that the owner paused gets no line. With no such
-// job, it gives one ok line with the count of the jobs. A nil sdb gives no line.
-func (d *Doctor) checkCron(ctx context.Context, sdb *db.DB) []Check {
+// job, it gives one ok line with the count of the jobs. After the cron lines, it gives the
+// "cron owner check" line for each enabled job from a group that has no owner check. A nil sdb
+// gives no line. red can be nil.
+func (d *Doctor) checkCron(ctx context.Context, sdb *db.DB, red *security.Redactor) []Check {
 	if sdb == nil {
 		return nil
 	}
 	type job struct {
 		id, name, pause, lastErr, lastOut string
-		enabled, streak                   int
+		origin                            sql.NullString
+		userID                            string
+		enabled, streak, kept             int
 	}
 	var jobs []job
-	rows, err := sdb.QueryContext(ctx, `SELECT id, name, enabled, fail_streak, pause_reason, last_error, last_output
+	rows, err := sdb.QueryContext(ctx, `SELECT id, name, enabled, fail_streak, pause_reason, last_error, last_output,
+		origin, origin_user_id, origin_kept
 		FROM cron_jobs ORDER BY CASE WHEN name = '' THEN id ELSE name END, id`)
 	if err != nil {
 		return []Check{{Name: "cron", Status: StatusWarn, Detail: "cannot read the cron jobs: " + err.Error()}}
 	}
 	for rows.Next() {
 		var j job
-		if err := rows.Scan(&j.id, &j.name, &j.enabled, &j.streak, &j.pause, &j.lastErr, &j.lastOut); err != nil {
+		if err := rows.Scan(&j.id, &j.name, &j.enabled, &j.streak, &j.pause, &j.lastErr, &j.lastOut,
+			&j.origin, &j.userID, &j.kept); err != nil {
 			rows.Close()
 			return []Check{{Name: "cron", Status: StatusWarn, Detail: "cannot read the cron jobs: " + err.Error()}}
 		}
@@ -186,13 +195,17 @@ func (d *Doctor) checkCron(ctx context.Context, sdb *db.DB) []Check {
 		return []Check{{Name: "cron", Status: StatusWarn, Detail: "cannot read the cron jobs: " + err.Error()}}
 	}
 	var out []Check
+	var noOwner []string
 	for _, j := range jobs {
 		label := j.name
 		if label == "" {
 			label = j.id
 		}
-		text := cronErrorText(j.lastErr, j.lastOut)
-		c := Check{Name: "cron " + label, Status: StatusWarn}
+		if j.enabled == 1 && noOwnerCheckRow(j.origin, j.userID, j.kept) {
+			noOwner = append(noOwner, security.CleanSummary(red.Redact(label)))
+		}
+		text := cronErrorText(red, j.lastErr, j.lastOut)
+		c := Check{Name: "cron " + red.Redact(label), Status: StatusWarn}
 		switch {
 		case j.pause == cron.PauseFailures:
 			c.Detail = fmt.Sprintf("paused after %d failed runs in a row: %s", j.streak, text)
@@ -220,15 +233,51 @@ func (d *Doctor) checkCron(ctx context.Context, sdb *db.DB) []Check {
 		}
 		out = append(out, c)
 	}
-	if len(out) > 0 {
-		return out
+	if len(out) == 0 {
+		out = []Check{cronCountLine(len(jobs))}
 	}
-	detail := fmt.Sprintf("%d jobs; none is paused or failing", len(jobs))
-	switch len(jobs) {
+	if c, ok := cronOwnerCheck(noOwner); ok {
+		out = append(out, c)
+	}
+	return out
+}
+
+// cronCountLine returns the ok line with the count of the cron jobs.
+func cronCountLine(n int) Check {
+	detail := fmt.Sprintf("%d jobs; none is paused or failing", n)
+	switch n {
 	case 0:
 		detail = "no cron jobs"
 	case 1:
 		detail = "1 job; it is not paused or failing"
 	}
-	return []Check{{Name: "cron", Status: StatusOK, Detail: detail}}
+	return Check{Name: "cron", Status: StatusOK, Detail: detail}
+}
+
+// noOwnerCheckRow reports whether a cron_jobs row has no owner check. A NULL origin or an
+// origin that is not valid JSON gives false, so the row is skipped for this check only.
+func noOwnerCheckRow(origin sql.NullString, userID string, kept int) bool {
+	if !origin.Valid {
+		return false
+	}
+	var o cron.Origin
+	if json.Unmarshal([]byte(origin.String), &o) != nil {
+		return false
+	}
+	o.UserID, o.Kept = userID, kept != 0
+	return cron.NoOwnerCheck(o)
+}
+
+// cronOwnerCheck returns the doctor line for the enabled jobs from a group that have no owner
+// check. ok is false when names is empty.
+func cronOwnerCheck(names []string) (c Check, ok bool) {
+	if len(names) == 0 {
+		return Check{}, false
+	}
+	detail := fmt.Sprintf("%d jobs from a group have no owner check: %s.", len(names), strings.Join(names, ", "))
+	if len(names) == 1 {
+		detail = "1 job from a group has no owner check: " + names[0] + "."
+	}
+	return Check{Name: "cron owner check", Status: StatusWarn, Detail: detail,
+		Next: "Delete the job with /jobs, then make it again from a private chat."}, true
 }

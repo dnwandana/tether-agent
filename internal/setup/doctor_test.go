@@ -822,6 +822,15 @@ func addCronJob(t *testing.T, sdb *db.DB, id, name string, enabled, failStreak i
 	}
 }
 
+// addCronJobOrigin inserts one cron job row with an origin. A nil origin stores NULL.
+func addCronJobOrigin(t *testing.T, sdb *db.DB, id, name string, enabled int, origin any, userID string, kept int) {
+	t.Helper()
+	if _, err := sdb.Exec(`INSERT INTO cron_jobs (id, name, schedule, enabled, origin, origin_user_id, origin_kept)
+		VALUES (?, ?, 'every 1h', ?, ?, ?, ?)`, id, name, enabled, origin, userID, kept); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCronCheckWarnings(t *testing.T) {
 	d := doctorWithFakes(t, okProvider(t), okTelegram(t), allPrograms)
 	sdb := cronDB(t, d)
@@ -831,7 +840,10 @@ func TestCronCheckWarnings(t *testing.T) {
 	addCronJob(t, sdb, "j3", "", 0, 0, "schedule", "", "is paused: its stored schedule \"every 0h\" is not valid.")
 	addCronJob(t, sdb, "j4", "owner-paused", 0, 4, "", "boom", "")
 	addCronJob(t, sdb, "j5", "fine", 1, 0, "", "", "")
-	got := d.checkCron(ctx, sdb)
+	// The secret starts at rune 72, so a cut before the redaction leaves its head.
+	addCronJob(t, sdb, "j6", "secret-job", 1, 1, "", strings.Repeat("x", 70)+" sk-doctor-secret-123456", "")
+	red := security.NewNamedRedactor(map[string]string{"PRIMARY_API_KEY": "sk-doctor-secret-123456"})
+	got := d.checkCron(ctx, sdb, red)
 	want := []Check{
 		{Name: "cron backup", Status: StatusWarn,
 			Detail: "paused after 3 failed runs in a row: exit status 1: disk full",
@@ -841,6 +853,9 @@ func TestCronCheckWarnings(t *testing.T) {
 			Next:   "change the schedule of the job with /jobs"},
 		{Name: "cron news", Status: StatusWarn,
 			Detail: "the last 2 runs failed: " + strings.Repeat("x", 80) + "…",
+			Next:   "see the runs of the job with /jobs"},
+		{Name: "cron secret-job", Status: StatusWarn,
+			Detail: "the last run failed: " + strings.Repeat("x", 70) + " «PRIMARY_…",
 			Next:   "see the runs of the job with /jobs"},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -855,7 +870,7 @@ func TestCronCheckPauseReasons(t *testing.T) {
 	addCronJob(t, sdb, "j2", "b-owner", 0, 0, "owner", "Paused: the user who made it is no longer an owner.", "")
 	// A reason that this binary does not know gets the general arm.
 	addCronJob(t, sdb, "j3", "c-later", 0, 0, "future", "x went wrong", "")
-	got := d.checkCron(ctx, sdb)
+	got := d.checkCron(ctx, sdb, nil)
 	want := []Check{
 		{Name: "cron a-script", Status: StatusWarn,
 			Detail: "Paused: its script changed after you approved it.",
@@ -874,26 +889,84 @@ func TestCronCheckPauseReasons(t *testing.T) {
 
 func TestCronCheckOK(t *testing.T) {
 	d := doctorWithFakes(t, okProvider(t), okTelegram(t), allPrograms)
-	if got := d.checkCron(ctx, nil); got != nil {
+	if got := d.checkCron(ctx, nil, nil); got != nil {
 		t.Fatalf("no state.db gives no line: %+v", got)
 	}
 	sdb := cronDB(t, d)
 	want := []Check{{Name: "cron", Status: StatusOK, Detail: "no cron jobs"}}
-	if got := d.checkCron(ctx, sdb); !reflect.DeepEqual(got, want) {
+	if got := d.checkCron(ctx, sdb, nil); !reflect.DeepEqual(got, want) {
 		t.Fatalf("%+v", got)
 	}
 	addCronJob(t, sdb, "j1", "fine", 1, 0, "", "", "")
 	want = []Check{{Name: "cron", Status: StatusOK, Detail: "1 job; it is not paused or failing"}}
-	if got := d.checkCron(ctx, sdb); !reflect.DeepEqual(got, want) {
+	if got := d.checkCron(ctx, sdb, nil); !reflect.DeepEqual(got, want) {
 		t.Fatalf("%+v", got)
 	}
 	addCronJob(t, sdb, "j2", "owner-paused", 0, 2, "", "boom", "")
 	want = []Check{{Name: "cron", Status: StatusOK, Detail: "2 jobs; none is paused or failing"}}
-	if got := d.checkCron(ctx, sdb); !reflect.DeepEqual(got, want) {
+	if got := d.checkCron(ctx, sdb, nil); !reflect.DeepEqual(got, want) {
 		t.Fatalf("%+v", got)
 	}
 	if c := find(t, d.Run(ctx), "cron"); c.Status != StatusOK {
 		t.Fatalf("Run must show the line: %+v", c)
+	}
+}
+
+// The cron owner check lists each enabled job from a group with no user id, after the cron
+// lines. A CLI job, a kept job, a private job, a job with a user id, a disabled job, and a
+// row with no origin or a bad origin are not listed.
+func TestCronOwnerCheck(t *testing.T) {
+	d := doctorWithFakes(t, okProvider(t), okTelegram(t), allPrograms)
+	sdb := cronDB(t, d)
+	group := `{"source":"telegram","chat_id":"-1001"}`
+	addCronJobOrigin(t, sdb, "g1", "group-news", 1, group, "", 0)
+	addCronJobOrigin(t, sdb, "g2", "", 1, group, "", 0)
+	addCronJobOrigin(t, sdb, "c1", "cli-job", 1, `{"source":"cli","chat_id":"cli"}`, "", 0)
+	addCronJobOrigin(t, sdb, "k1", "kept-job", 1, group, "", 1)
+	addCronJobOrigin(t, sdb, "p1", "private-job", 1, `{"source":"telegram","chat_id":"5"}`, "", 0)
+	addCronJobOrigin(t, sdb, "u1", "user-job", 1, group, "7", 0)
+	addCronJobOrigin(t, sdb, "d1", "disabled-job", 0, group, "", 0)
+	addCronJobOrigin(t, sdb, "n1", "null-origin", 1, nil, "", 0)
+	addCronJobOrigin(t, sdb, "b1", "bad-origin", 1, "{", "", 0)
+	want := []Check{
+		{Name: "cron", Status: StatusOK, Detail: "9 jobs; none is paused or failing"},
+		{Name: "cron owner check", Status: StatusWarn,
+			Detail: "2 jobs from a group have no owner check: g2, group-news.",
+			Next:   "Delete the job with /jobs, then make it again from a private chat."},
+	}
+	if got := d.checkCron(ctx, sdb, nil); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got  %+v\nwant %+v", got, want)
+	}
+}
+
+// One job gives the singular text, and the check comes after a warning line too.
+func TestCronOwnerCheckOneJob(t *testing.T) {
+	d := doctorWithFakes(t, okProvider(t), okTelegram(t), allPrograms)
+	sdb := cronDB(t, d)
+	addCronJob(t, sdb, "j1", "backup", 0, 3, "failures", "disk full", "")
+	addCronJobOrigin(t, sdb, "g1", "group-news", 1, `{"source":"telegram","chat_id":"-1001"}`, "", 0)
+	got := d.checkCron(ctx, sdb, nil)
+	want := Check{Name: "cron owner check", Status: StatusWarn,
+		Detail: "1 job from a group has no owner check: group-news.",
+		Next:   "Delete the job with /jobs, then make it again from a private chat."}
+	if len(got) != 2 || got[0].Name != "cron backup" || !reflect.DeepEqual(got[1], want) {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// Run redacts the name of a cron check. A job name can hold a value of .env.
+func TestDoctorRunRedactsCronName(t *testing.T) {
+	d := doctorWithFakes(t, okProvider(t), okTelegram(t), allPrograms)
+	sdb := cronDB(t, d)
+	addCronJob(t, sdb, "j1", "sk-doctor-secret-123456", 1, 1, "", "boom", "")
+	out := d.Run(ctx)
+	for _, c := range out {
+		if strings.Contains(c.Name+c.Detail+c.Next, "sk-doctor-secret") {
+			t.Fatalf("the doctor shows a secret: %+v", c)
+		}
+	}
+	if c := find(t, out, "cron «PRIMARY_API_KEY»"); c.Detail != "the last run failed: boom" {
+		t.Fatalf("%+v", c)
 	}
 }
 
