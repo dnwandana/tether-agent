@@ -11,6 +11,8 @@ import (
 
 	"github.com/dnwandana/tether-agent/internal/goals"
 	"github.com/dnwandana/tether-agent/internal/security"
+	"github.com/dnwandana/tether-agent/internal/sessions"
+	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 // resetGateConfirms empties the waiting gate confirms now and at the end of the test.
@@ -371,5 +373,32 @@ func TestRemoveByHash(t *testing.T) {
 	run(t, c, "/goal gate remove 1 22cc66aa")
 	if got := rec.lastText(t); got != "✓ Gate removed: $ make test" {
 		t.Fatalf("%q", got)
+	}
+}
+
+// TestGoalGateAddUsesTheWorkFolder: the add checks the command in the work folder of the session,
+// and the confirm writes the log row with the folder of the add.
+func TestGoalGateAddUsesTheWorkFolder(t *testing.T) {
+	resetGateConfirms(t)
+	t.Cleanup(security.ResetPolicy)
+	security.UpdatePolicy(func(p *security.Policy) { p.ProtectedPaths = security.ProtectedPaths("/home/d/.tether", "/home/d") })
+	c, rec := goalCtx(t, true)
+	gate := &security.Gate{DB: openTestDB(t)}
+	c.Deps.SecurityGate = gate
+	c.Deps.NewEnv = func(*sessions.Session, string) *tools.Env { return &tools.Env{WorkDir: "/home/d/proj"} }
+	setGoal(t, c.Deps, c.Session.ID, "ship it")
+	run(t, c, "/goal gate add echo x >> ../.bashrc")
+	ask := "⚠️ This gate matches a dangerous pattern: write to protected path /home/d/.bashrc. " +
+		"The gate runs before each judge call, with no approval prompt. Add it?"
+	if got := rec.lastText(t); got != ask {
+		t.Fatalf("%q", got)
+	}
+	// The confirm keeps the folder of the add.
+	c.Deps.NewEnv = func(*sessions.Session, string) *tools.Env { return &tools.Env{WorkDir: "/srv"} }
+	run(t, c, "/goal gate ok 1")
+	rows, err := gate.ListLog(context.Background(), "", true, 15)
+	if err != nil || len(rows) != 1 || rows[0].Decision != security.DecisionAllowed ||
+		rows[0].Rule != "protected_path_write_home_d_bashrc" {
+		t.Fatalf("%+v %v", rows, err)
 	}
 }

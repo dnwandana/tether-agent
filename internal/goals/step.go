@@ -214,7 +214,7 @@ func (m *Manager) runChecks(ctx context.Context, out TurnOutcome, work State, en
 	var run stepRun
 	if len(work.Gates) > 0 {
 		run.gates = runGates(ctx, &work, m.execFor(out.Session), func(c string) GateCheck {
-			return CheckGateCommand(c, m.d.InGateway, m.d.SudoPasswordSet)
+			return CheckGateCommand(c, m.d.InGateway, m.d.SudoPasswordSet, m.d.Workdir)
 		}, m.gateRunLimits())
 		run.gateRuns = work.Gates
 		if run.gates.Failed {

@@ -31,9 +31,11 @@ type GateCheck struct {
 // runs before each judge call with no approval prompt. A hardline, self-stop,
 // human-only, or unreadable command is refused, and a dangerous command needs a
 // confirm. The order of the checks is the order of the approval gate: the floor (hardline,
-// sudo guard, gateway self-stop), human-only, unreadable, and dangerous.
-func CheckGateCommand(cmd string, inGateway, sudoPasswordSet bool) GateCheck {
-	c := security.Classify(cmd, security.ClassifyOpts{InGateway: inGateway, SudoSet: sudoPasswordSet})
+// sudo guard, gateway self-stop), human-only, unreadable, and dangerous. workdir is the
+// folder in which the gate runs. A relative path resolves from it; "" leaves a relative
+// path unknown.
+func CheckGateCommand(cmd string, inGateway, sudoPasswordSet bool, workdir string) GateCheck {
+	c := security.Classify(cmd, security.ClassifyOpts{InGateway: inGateway, SudoSet: sudoPasswordSet, Workdir: workdir})
 	switch c.Stage {
 	case security.StageFloor:
 		p := c.Patterns[0]

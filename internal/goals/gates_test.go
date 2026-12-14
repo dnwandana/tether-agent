@@ -43,7 +43,7 @@ func TestCheckGateCommand(t *testing.T) {
 		{"cat /etc/passwd", true, false, GateCheck{}},
 	}
 	for _, c := range cases {
-		if got := CheckGateCommand(c.cmd, c.inGateway, c.sudoSet); got != c.want {
+		if got := CheckGateCommand(c.cmd, c.inGateway, c.sudoSet, ""); got != c.want {
 			t.Errorf("CheckGateCommand(%q, %v, %v) = %+v, want %+v", c.cmd, c.inGateway, c.sudoSet, got, c.want)
 		}
 	}
@@ -55,7 +55,7 @@ func TestGateCommandGlobOfStateDB(t *testing.T) {
 	want := GateCheck{Dangerous: true, Description: "use of the Tether Agent database",
 		Reason: "⚠️ This gate matches a dangerous pattern: use of the Tether Agent database. " +
 			"The gate runs before each judge call, with no approval prompt. Add it?"}
-	if got := CheckGateCommand("sqlite3 /home/d/.tether/stat*", true, false); got != want {
+	if got := CheckGateCommand("sqlite3 /home/d/.tether/stat*", true, false, ""); got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }
@@ -132,19 +132,39 @@ func TestGateCommandRaisedRuleIsRefused(t *testing.T) {
 	security.UpdatePolicy(func(p *security.Policy) { p.HumanOnly = []string{"git_force_push"} })
 	want := GateCheck{Refused: true, Description: "git force push (rewrites remote history)",
 		Reason: "BLOCKED (human-only): git force push (rewrites remote history). This command cannot be a gate."}
-	if got := CheckGateCommand("git push --force origin main", true, false); got != want {
+	if got := CheckGateCommand("git push --force origin main", true, false, ""); got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 	security.ResetPolicy()
-	if got := CheckGateCommand("git push --force origin main", true, false); !got.Dangerous || got.Refused {
+	if got := CheckGateCommand("git push --force origin main", true, false, ""); !got.Dangerous || got.Refused {
 		t.Fatalf("without the raise, the rule needs only a confirm: %+v", got)
 	}
 }
 
 func TestCheckGateCommandFloorOrder(t *testing.T) {
-	got := CheckGateCommand("echo pw | sudo -S systemctl restart tether", true, false)
+	got := CheckGateCommand("echo pw | sudo -S systemctl restart tether", true, false, "")
 	want := GateCheck{Refused: true, Reason: "sudo with a password on stdin cannot be a gate."}
 	if got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+// TestCheckGateCommandWorkdir: the check resolves a relative target from the work folder.
+func TestCheckGateCommandWorkdir(t *testing.T) {
+	t.Cleanup(security.ResetPolicy)
+	security.UpdatePolicy(func(p *security.Policy) { p.ProtectedPaths = security.ProtectedPaths("/home/d/.tether", "/home/d") })
+	for _, c := range []struct{ cmd, desc string }{
+		{"echo x >> ../.bashrc", "write to protected path /home/d/.bashrc"},
+		{"cp a ../.tether/skills/x/SKILL.md", "write to protected path /home/d/.tether/skills/"},
+	} {
+		want := GateCheck{Dangerous: true, Description: c.desc,
+			Reason: "⚠️ This gate matches a dangerous pattern: " + c.desc +
+				". The gate runs before each judge call, with no approval prompt. Add it?"}
+		if got := CheckGateCommand(c.cmd, true, false, "/home/d/proj"); got != want {
+			t.Errorf("%q: got %+v, want %+v", c.cmd, got, want)
+		}
+		if got := CheckGateCommand(c.cmd, true, false, ""); got != (GateCheck{}) {
+			t.Errorf("%q with no work folder: got %+v, want the result of today", c.cmd, got)
+		}
 	}
 }

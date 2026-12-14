@@ -248,6 +248,7 @@ func countWord(n int, word string) string {
 // gateConfirm is one dangerous gate that waits for the confirm of the owner.
 type gateConfirm struct {
 	sessionID, command string
+	workdir            string
 	expires            time.Time
 }
 
@@ -342,12 +343,12 @@ func goalGate(ctx context.Context, c *CommandCtx, sess *sessions.Session, cmd go
 		rep, err := addGate(ctx, c.Deps, gc.sessionID, gc.command)
 		rep.Edit = true
 		if err == nil {
-			recordGateAdd(ctx, c, sess, gc.command, security.DecisionAllowed)
+			recordGateAdd(ctx, c, sess, gc.command, security.DecisionAllowed, gc.workdir)
 		}
 		return rep, err
 	case "no":
 		if gc, ok := takeGateConfirm(c.Key, cmd.GateIndex, nowFunc()); ok {
-			recordGateAdd(ctx, c, sess, gc.command, security.DecisionDenied)
+			recordGateAdd(ctx, c, sess, gc.command, security.DecisionDenied, gc.workdir)
 		}
 		return Reply{Text: gateNotAddedReply, Edit: true}, nil
 	}
@@ -402,15 +403,16 @@ func gateAdd(ctx context.Context, c *CommandCtx, sess *sessions.Session, command
 	if !ok || (st.Status != goals.StatusActive && st.Status != goals.StatusPaused) {
 		return Reply{Text: "/goal gate add: " + errNoActiveGoal.Error()}, nil
 	}
-	check := goals.CheckGateCommand(command, !strings.HasPrefix(c.Key, "cli:"), sudoPasswordSet(c, sess))
+	workdir := gateWorkdir(c, sess)
+	check := goals.CheckGateCommand(command, !strings.HasPrefix(c.Key, "cli:"), sudoPasswordSet(c, sess), workdir)
 	if check.Refused {
-		recordGateAdd(ctx, c, sess, command, security.DecisionBlocked)
+		recordGateAdd(ctx, c, sess, command, security.DecisionBlocked, workdir)
 		return Reply{Text: EscapeMarkdown(check.Reason)}, nil
 	}
 	if !check.Dangerous {
 		rep, err := addGate(ctx, c.Deps, sess.ID, command)
 		if err == nil {
-			recordGateAdd(ctx, c, sess, command, security.DecisionAllowed)
+			recordGateAdd(ctx, c, sess, command, security.DecisionAllowed, workdir)
 		}
 		return rep, err
 	}
@@ -418,7 +420,7 @@ func gateAdd(ctx context.Context, c *CommandCtx, sess *sessions.Session, command
 		". The gate runs before each judge call, with no approval prompt. Add it?"
 	switch {
 	case c.interactive():
-		n := putGateConfirm(c.Key, gateConfirm{sessionID: sess.ID, command: command,
+		n := putGateConfirm(c.Key, gateConfirm{sessionID: sess.ID, command: command, workdir: workdir,
 			expires: nowFunc().Add(approvalTimeout(c.Deps))})
 		num := strconv.Itoa(n)
 		return Reply{Text: text, Buttons: [][]Button{{
@@ -428,11 +430,11 @@ func gateAdd(ctx context.Context, c *CommandCtx, sess *sessions.Session, command
 	case c.Confirm != nil && c.Confirm(StripMarkdown(text)):
 		rep, err := addGate(ctx, c.Deps, sess.ID, command)
 		if err == nil {
-			recordGateAdd(ctx, c, sess, command, security.DecisionAllowed)
+			recordGateAdd(ctx, c, sess, command, security.DecisionAllowed, workdir)
 		}
 		return rep, err
 	}
-	recordGateAdd(ctx, c, sess, command, security.DecisionDenied)
+	recordGateAdd(ctx, c, sess, command, security.DecisionDenied, workdir)
 	return Reply{Text: gateNotAddedReply}, nil
 }
 
@@ -465,10 +467,21 @@ func gateOf(c *CommandCtx) *security.Gate {
 }
 
 // recordGateAdd writes the log row of one gate add. A session with no gate writes nothing.
-func recordGateAdd(ctx context.Context, c *CommandCtx, sess *sessions.Session, command, decision string) {
+func recordGateAdd(ctx context.Context, c *CommandCtx, sess *sessions.Session, command, decision, workdir string) {
 	if g := gateOf(c); g != nil {
-		g.RecordGateAdd(ctx, ModeScope(sess), command, decision)
+		g.RecordGateAdd(ctx, ModeScope(sess), command, decision, workdir)
 	}
+}
+
+// gateWorkdir returns the work folder of the session, in which a gate runs. A nil NewEnv gives "".
+func gateWorkdir(c *CommandCtx, sess *sessions.Session) string {
+	if c.Deps.NewEnv == nil {
+		return ""
+	}
+	if env := c.Deps.NewEnv(sess, sess.Source); env != nil {
+		return env.WorkDir
+	}
+	return ""
 }
 
 // sudoPasswordSet reports whether the approval gate of the session knows a sudo password.

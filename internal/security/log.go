@@ -303,9 +303,10 @@ func (g *Gate) PruneLog(ctx context.Context, before time.Time) (int64, error) {
 }
 
 // RecordGateAdd writes the row of a goal gate command that the owner adds. decision is one of
-// the Decision consts. A block gets the source of the rule that blocks it.
-func (g *Gate) RecordGateAdd(ctx context.Context, scope, command, decision string) {
-	req := ApprovalRequest{Command: command, Scope: scope, Kind: "chat", Tool: toolGoalGate}
+// the Decision consts. A block gets the source of the rule that blocks it. workdir is the folder
+// of the gate, so the row names the same rule as the check of the add.
+func (g *Gate) RecordGateAdd(ctx context.Context, scope, command, decision, workdir string) {
+	req := ApprovalRequest{Command: command, Scope: scope, Kind: "chat", Tool: toolGoalGate, Workdir: workdir}
 	rule, source := "", sourceOwner
 	blockSource := func(r, s string) {
 		rule = r
@@ -313,7 +314,7 @@ func (g *Gate) RecordGateAdd(ctx context.Context, scope, command, decision strin
 			source = s
 		}
 	}
-	c := Classify(command, ClassifyOpts{InGateway: g.InGateway, SudoSet: g.SudoPasswordSet})
+	c := Classify(command, ClassifyOpts{InGateway: g.InGateway, SudoSet: g.SudoPasswordSet, Workdir: req.Workdir})
 	switch c.Stage {
 	case StageFloor:
 		blockSource(c.Patterns[0].ID, sourceHardline)

@@ -166,7 +166,7 @@ func TestRecordGateAddParity(t *testing.T) {
 			g := newGate(t, "manual", "deny")
 			g.InGateway = c.opts.InGateway
 			g.SudoPasswordSet = c.opts.SudoSet
-			g.RecordGateAdd(context.Background(), logScope, c.cmd, DecisionBlocked)
+			g.RecordGateAdd(context.Background(), logScope, c.cmd, DecisionBlocked, c.opts.Workdir)
 			row := lastRow(t, g)
 			if row.Decision != c.logRow[0] || row.Source != c.logRow[1] {
 				t.Errorf("row %s / %s, want %s / %s", row.Decision, row.Source, c.logRow[0], c.logRow[1])
@@ -286,5 +286,21 @@ func TestClassifyWordLimitWrapper(t *testing.T) {
 		if got, want := tr.words, targetWordCount(p); got != want {
 			t.Errorf("%q: the rule tested %d words, the limit counts %d", cmd, got, want)
 		}
+	}
+}
+
+// TestRecordGateAddWorkdir: the log row of an add resolves a relative target from the folder.
+func TestRecordGateAddWorkdir(t *testing.T) {
+	t.Cleanup(ResetPolicy)
+	UpdatePolicy(func(p *Policy) { p.ProtectedPaths = ProtectedPaths("/home/d/.tether", "/home/d") })
+	g := newGate(t, "manual", "deny")
+	g.InGateway = true
+	g.RecordGateAdd(context.Background(), logScope, "echo x >> ../.bashrc", DecisionAllowed, "/home/d/proj")
+	if row := lastRow(t, g); row.Rule != "protected_path_write_home_d_bashrc" || row.Decision != DecisionAllowed || row.Source != "owner" {
+		t.Fatalf("%+v", row)
+	}
+	g.RecordGateAdd(context.Background(), logScope, "echo x >> ../.bashrc", DecisionAllowed, "")
+	if row := lastRow(t, g); row.Rule != "" {
+		t.Fatalf("with no folder, the row has no rule: %+v", row)
 	}
 }

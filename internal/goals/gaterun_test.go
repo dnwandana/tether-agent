@@ -138,7 +138,7 @@ func TestRunGatesChecksEachGateFirst(t *testing.T) {
 	}
 	check := func(cmd string) GateCheck {
 		checked = append(checked, cmd)
-		return CheckGateCommand(cmd, false, false)
+		return CheckGateCommand(cmd, false, false, "")
 	}
 	out := RunGates(context.Background(), &st, exec, check)
 	if !out.Failed || !out.Refused || out.Exhausted || out.Index != 1 || out.Failure.Command != "rm -rf /" ||

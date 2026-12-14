@@ -55,10 +55,12 @@ type Deps struct {
 	// after-turn step, and a Delete (status ""). A read does not call it. The app sets it to
 	// send the dashboard event. Nil does nothing.
 	Changed func(sessionID, status string)
-	// InGateway and SudoPasswordSet feed the gate check before each run, as they feed the
-	// approval gate.
+	// InGateway, SudoPasswordSet, and Workdir feed the gate check before each run, as they
+	// feed the approval gate. Workdir is the folder in which a gate runs: the folder of the
+	// process.
 	InGateway       bool
 	SudoPasswordSet bool
+	Workdir         string
 }
 
 // cacheEntry is the last known revision, epoch, and status of the goal of a session.

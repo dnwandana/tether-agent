@@ -186,7 +186,7 @@ func TestDecisionLogToolCallID(t *testing.T) {
 	if err := g.Check(ctx, logReq("rm -rf out/"), alwaysApprove{}); err != nil {
 		t.Fatal(err)
 	}
-	g.RecordGateAdd(ctx, logScope, "go test ./...", DecisionAllowed)
+	g.RecordGateAdd(ctx, logScope, "go test ./...", DecisionAllowed, "")
 	rows, err := g.DB.QueryContext(ctx, `SELECT preview, tool_call_id FROM approval_log ORDER BY id`)
 	if err != nil {
 		t.Fatal(err)
@@ -294,8 +294,8 @@ func TestDecisionLogScriptACPAndGateAdd(t *testing.T) {
 	if err == nil || label != "hardline: recursive delete of root filesystem" {
 		t.Fatal(label, err)
 	}
-	g.RecordGateAdd(ctx, logScope, "go test ./...", DecisionAllowed)
-	g.RecordGateAdd(ctx, logScope, "passwd", DecisionBlocked)
+	g.RecordGateAdd(ctx, logScope, "go test ./...", DecisionAllowed, "")
+	g.RecordGateAdd(ctx, logScope, "passwd", DecisionBlocked, "")
 
 	type want struct{ tool, rule, decision, source, answer string }
 	wants := []want{ // newest first
