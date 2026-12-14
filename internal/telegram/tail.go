@@ -19,6 +19,9 @@ var (
 	tailANSI = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]`)
 	// tailEnvValue matches NAME=value in a command line.
 	tailEnvValue = regexp.MustCompile(`\b([A-Z_][A-Z0-9_]*)=(\S+)`)
+	// tailEnvSecret matches NAME=value for a name in any case that holds a word of the
+	// Redactor list (envAssignRe), so the two rules agree.
+	tailEnvSecret = regexp.MustCompile(`(?i)\b([a-z0-9_]{0,50}(?:api_?key|token|secret|password|passwd|credential|auth)[a-z0-9_]{0,50})=(\S+)`)
 	// tailKeyBegin matches the first line of a private key block.
 	tailKeyBegin = regexp.MustCompile(`-----BEGIN[A-Z ]*PRIVATE KEY-----`)
 	// tailKeyEnd matches the last line of a private key block.
@@ -29,12 +32,13 @@ var (
 // at most 2 lines of at most 80 runes, with no indent. raw is the last part of the output,
 // and mid is true when raw starts in the middle of the output. The text loses its first
 // line when mid is true, its escape codes, and its control characters. redact runs on the
-// whole text, and then each NAME=value gets NAME=***. partial gives the length of a known
+// whole text, then mask (the group mask, nil in a private chat), and then each NAME=value gets
+// NAME=***: an upper-case name, and a name in any case with a secret word. partial gives the length of a known
 // secret that starts at the end of the open last line, and that part is held back. An
 // open private key block and each line after it are dropped. The redactor masks only a
 // block with its BEGIN line and its END line, so when raw starts inside a key, the END
 // line with no BEGIN line before it and each line before it are dropped.
-func TailText(raw []byte, mid bool, redact func(string) string, partial func(string) int) []string {
+func TailText(raw []byte, mid bool, redact func(string) string, mask func(string) string, partial func(string) int) []string {
 	s := string(raw)
 	if mid {
 		i := strings.IndexByte(s, '\n')
@@ -69,7 +73,11 @@ func TailText(raw []byte, mid bool, redact func(string) string, partial func(str
 	if redact != nil {
 		s = redact(s)
 	}
+	if mask != nil {
+		s = mask(s)
+	}
 	s = tailEnvValue.ReplaceAllString(s, "${1}=***")
+	s = tailEnvSecret.ReplaceAllString(s, "${1}=***")
 
 	lines = strings.Split(s, "\n")
 	if !closed && partial != nil {

@@ -56,9 +56,10 @@ type Interactions struct {
 	// ApprovalTimeout is the time that the approval gate waits for an answer. The approval
 	// message shows it. Zero leaves out the line about the time.
 	ApprovalTimeout time.Duration
-	// Mask replaces the sensitive data of a question text and its choices. Nil shows them as
-	// they are. NewChannel sets it to the scan of the channel.
-	Mask func(chatID int64, text string) string
+	// Mask replaces the sensitive data of a question, of its choices, and of an approval card.
+	// sid is the session of the text, or "". Nil shows the texts as they are. NewChannel sets
+	// it to the scan of the channel.
+	Mask func(sid string, chatID int64, text string) string
 	// Secrets sends the secret cards. Nil refuses each AskSecret.
 	Secrets *SecretCards
 	// OwnerChat returns the owner's private chat for the user of a turn. Nil refuses each AskSecret.
@@ -141,8 +142,16 @@ func (c *ChatUI) Ask(ctx context.Context, q tools.Question) (tools.Answer, error
 // After the answer, the message shows the result and loses its buttons. When ctx ends, it
 // returns ScopeTimeout and the context error. When the card shows only a part of the text,
 // the full text goes out as a document before the card. When that send fails, no card goes
-// out and the result is ScopeDeny.
+// out and the result is ScopeDeny. In a chat that the outbound scan covers, the card, the file,
+// and the result show the masked text.
 func (it *Interactions) promptApproval(ctx context.Context, chatID int64, threadID, userID string, req security.ApprovalRequest) (security.Scope, error) {
+	// A group sees the labels of the outbound scan in place of the secret values. req is a
+	// copy, so the gate keeps the original request for the grant key and the answer.
+	if it.Mask != nil {
+		req.Command = it.Mask(req.SessionID, chatID, req.Command)
+		req.Summary = it.Mask(req.SessionID, chatID, req.Summary)
+		req.Description = it.Mask(req.SessionID, chatID, req.Description)
+	}
 	mdv2, plain, cut := buildApprovalPrompt(req, it.ApprovalTimeout)
 	if cut {
 		if err := it.sendFullText(ctx, chatID, threadID, req); err != nil {
@@ -220,10 +229,10 @@ func (it *Interactions) ask(ctx context.Context, chatID int64, threadID, userID 
 		defer cancel()
 	}
 	if it.Mask != nil {
-		q.Text = it.Mask(chatID, q.Text)
+		q.Text = it.Mask("", chatID, q.Text)
 		choices := make([]string, len(q.Choices))
 		for i, c := range q.Choices {
-			choices[i] = it.Mask(chatID, c)
+			choices[i] = it.Mask("", chatID, c)
 		}
 		q.Choices = choices
 	}

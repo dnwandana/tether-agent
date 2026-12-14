@@ -14,7 +14,7 @@ const tailSecret = "hunter2-correct-horse-battery"
 // tailOf runs TailText with a redactor that knows tailSecret.
 func tailOf(raw string, mid bool) []string {
 	r := security.NewRedactor([]string{tailSecret})
-	return TailText([]byte(raw), mid, r.Redact, r.PartialExact)
+	return TailText([]byte(raw), mid, r.Redact, nil, r.PartialExact)
 }
 
 func TestTailText(t *testing.T) {
@@ -36,6 +36,8 @@ func TestTailText(t *testing.T) {
 		{"carriage returns", "Downloading 10%\rDownloading 55%\rDownloading 100%\ndone\r\n", false, []string{"Downloading 100%", "done"}},
 		{"invalid UTF-8", "a\xff\xfeb\nc\n", false, []string{"ab", "c"}},
 		{"environment values", "DB_HOST=db.internal PORT=5432 ./run\n=== RUN TestX\n", false, []string{"DB_HOST=*** PORT=*** ./run", "=== RUN TestX"}},
+		{"secret names in lower case", "db_password=hunter3 ./run\nexport Api_Key=abc123\n", false, []string{"db_password=*** ./run", "export Api_Key=***"}},
+		{"a lower-case name with no secret word", "path=/usr/bin ./run\n", false, []string{"path=/usr/bin ./run"}},
 		{"empty lines", "a\n\n   \nb\n\n", false, []string{"a", "b"}},
 		{"no output", "", false, nil},
 	}
@@ -53,12 +55,12 @@ func TestTailTextCutsRunes(t *testing.T) {
 	}
 	// A cut inside a multi-byte rune at the end of a running line.
 	raw := []byte("first\nnaïve ü")
-	if got := TailText(raw[:len(raw)-1], false, nil, nil); !slices.Equal(got, []string{"first", "naïve"}) {
+	if got := TailText(raw[:len(raw)-1], false, nil, nil, nil); !slices.Equal(got, []string{"first", "naïve"}) {
 		t.Fatalf("end cut: %q", got)
 	}
 	// A cut inside a multi-byte rune at the 4 KB start.
 	raw = []byte("ü first\nsecond\n")
-	if got := TailText(raw[1:], true, nil, nil); !slices.Equal(got, []string{"second"}) {
+	if got := TailText(raw[1:], true, nil, nil, nil); !slices.Equal(got, []string{"second"}) {
 		t.Fatalf("start cut: %q", got)
 	}
 }
@@ -68,11 +70,31 @@ func TestTailTextCutsRunes(t *testing.T) {
 func TestTailTextRedactsTheWholeText(t *testing.T) {
 	r := security.NewRedactor(nil)
 	raw := "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\nafter\n"
-	got := TailText([]byte(raw), false, r.Redact, r.PartialExact)
+	got := TailText([]byte(raw), false, r.Redact, nil, r.PartialExact)
 	if !slices.Equal(got, []string{"[REDACTED PRIVATE KEY]", "after"}) {
 		t.Fatalf("%q", got)
 	}
 	if strings.Contains(strings.Join(got, "\n"), "MIIEow") {
 		t.Fatal("the key body leaked")
+	}
+}
+
+// TestTailTextMasksBeforeTheCut: the mask runs on the whole text after redact, so a value
+// that crosses rune 80 is masked, and no head of it shows.
+func TestTailTextMasksBeforeTheCut(t *testing.T) {
+	r := security.NewRedactor([]string{tailSecret})
+	var seen string
+	mask := func(s string) string {
+		seen = s
+		return strings.ReplaceAll(s, "opensesame", "«NAME»")
+	}
+	// With the mask after the cut, the line would end in "opensesam" and show the value.
+	raw := strings.Repeat("x", 70) + " opensesame\ntoken " + tailSecret + "\n"
+	got := TailText([]byte(raw), false, r.Redact, mask, r.PartialExact)
+	if want := []string{strings.Repeat("x", 70) + " «NAME»", "token hunter...tery"}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if strings.Contains(seen, tailSecret) {
+		t.Fatal("the mask must run after redact")
 	}
 }

@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/gateway"
+	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/security"
 )
 
@@ -290,6 +292,63 @@ func TestDoneErrorSuffixAfterMask(t *testing.T) {
 	}
 	if last := StripMarkdownV2(h.api.lastText()); !strings.HasSuffix(last, "error: boom [card ••••1111]") {
 		t.Fatalf("last text: %q", last)
+	}
+}
+
+// A raw error in the answer is redacted, then escaped, so it shows no secret and adds no
+// Markdown.
+func TestDoneRawErrorRedactedAndEscaped(t *testing.T) {
+	h, _ := outboundHarness(t)
+	h.ch.Redact = func(s string) string { return strings.ReplaceAll(s, "sk-live-123456", "[REDACTED]") }
+	r := h.ch.newRenderer(ctx, 5, "", true)
+	r.SetSession("s1")
+	r.Delta("Hi")
+	r.Done("Hi", errors.New("provider primary: 401 key sk-live-123456 *bad* `x`"))
+	if got := allTexts(h); strings.Contains(got, "sk-live") {
+		t.Fatalf("got:\n%s", got)
+	}
+	// StripMarkdownV2 would read the escaped stars as bold again, so the test reads the wire text.
+	if last := h.api.lastText(); !strings.HasSuffix(last, "error: provider primary: 401 key \\[REDACTED\\] \\*bad\\* \\`x\\`") {
+		t.Fatalf("last text: %q", last)
+	}
+}
+
+// In a group, the mask of a raw error runs before the escape, so a value with "_" still matches.
+func TestDoneRawErrorMaskedBeforeEscape(t *testing.T) {
+	h, _ := outboundHarness(t)
+	h.ch.Outbound = func(_ string, _ int64, text string) (string, []security.Finding) {
+		return strings.ReplaceAll(text, "tok_secret_9", "[handle]"), nil
+	}
+	r := h.ch.newRenderer(ctx, -100, "", false)
+	r.SetSession("s1")
+	r.Delta("Hi")
+	r.Done("Hi", errors.New("bad tok_secret_9"))
+	if got := allTexts(h); strings.Contains(got, "secret") {
+		t.Fatalf("got:\n%s", got)
+	}
+}
+
+// A quota reply of Tether Agent keeps its code span: the renderer does not escape it.
+func TestQuotaReplyKeepsCodeSpan(t *testing.T) {
+	quota := errors.Join(&provider.ClassedError{Entry: "primary", Class: provider.ClassQuota,
+		Err: fmt.Errorf("provider primary: %w: %w: %s", provider.ErrBeforeFirstByte, &provider.HTTPStatusError{Code: 429},
+			`{"type":"error","error":{"type":"GoUsageLimitError","message":"Go usage limit exceeded"}}`)})
+	h := harness(t, &tgProv{script: []tgStep{{err: quota}}}, func(c *config.TelegramConfig) { c.AllowedUsers = []string{"5"} })
+	h.update(dmText(5, "hi"))
+	h.waitIdle()
+	found := false
+	for _, c := range h.api.all() {
+		text, _ := c.Body["text"].(string)
+		if !strings.Contains(text, "The quota of") {
+			continue
+		}
+		found = true
+		if !strings.Contains(text, "`primary`") || strings.Contains(text, "\\`") {
+			t.Fatalf("the code span is escaped: %q", text)
+		}
+	}
+	if !found {
+		t.Fatalf("no quota reply:\n%s", h.sentTexts())
 	}
 }
 

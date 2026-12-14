@@ -79,12 +79,10 @@ func (ch *Channel) newRenderer(ctx context.Context, chatID int64, threadID strin
 		st.TailEvery = 20 * time.Second
 	}
 	if ch.Redact != nil {
+		// The group mask runs before the cut at 80 runes, so a value that crosses the cut
+		// is masked. maskOut changes nothing in a private chat.
 		st.TailLines = func(raw []byte, mid bool) []string {
-			lines := TailText(raw, mid, ch.Redact, ch.Partial)
-			if len(lines) == 0 {
-				return nil
-			}
-			return strings.Split(r.maskOut(strings.Join(lines, "\n")), "\n")
+			return TailText(raw, mid, ch.Redact, r.maskOut, ch.Partial)
 		}
 	}
 	if o := ch.scanner(); o.active(chatID) {
@@ -433,7 +431,7 @@ func (r *tgRenderer) Done(final string, err error) {
 		r.mu.Unlock()
 	}
 	if err != nil && !errors.Is(err, context.Canceled) {
-		send = strings.TrimSpace(send + "\n\nerror: " + err.Error())
+		send = strings.TrimSpace(send + "\n\nerror: " + r.errorText(err))
 	}
 	// A plan message that waits goes out above the answer. With the cleanup,
 	// the messages that Close deletes do not go out.
@@ -508,4 +506,19 @@ func (ch *Channel) clearActive(r *tgRenderer) {
 	if ch.active[r.key] == r {
 		delete(ch.active, r.key)
 	}
+}
+
+// errorText returns the error text of a failed turn. A reply text of Tether Agent keeps its
+// Markdown. A raw error, for example a provider error with a part of the remote body, is
+// redacted, masked, and then escaped as user text. The mask of a group matches exact values,
+// so it runs before the escape adds a backslash to a value.
+func (r *tgRenderer) errorText(err error) string {
+	if text, ok := gateway.ReplyText(err); ok {
+		return text
+	}
+	text := err.Error()
+	if r.ch.Redact != nil {
+		text = r.ch.Redact(text)
+	}
+	return gateway.EscapeMarkdown(r.maskOut(text))
 }

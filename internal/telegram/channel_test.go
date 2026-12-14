@@ -30,6 +30,8 @@ import (
 type tgStep struct {
 	text  string
 	calls []provider.ToolCall
+	// err ends the answer with an error event after the text and the calls.
+	err error
 }
 
 // tgProv is a scripted provider. After the script it answers "ok". It waits delay before
@@ -69,6 +71,10 @@ func (f *tgProv) Stream(ctx context.Context, _ provider.Request) (<-chan provide
 		}
 		for i := range st.calls {
 			ch <- provider.Event{Type: provider.EventToolCall, ToolCall: &st.calls[i]}
+		}
+		if st.err != nil {
+			ch <- provider.Event{Type: provider.EventError, Err: st.err}
+			return
 		}
 		ch <- provider.Event{Type: provider.EventDone, FinishReason: "stop", Usage: &provider.Usage{}}
 	}()
@@ -2013,5 +2019,29 @@ func TestNewChannelLinksTheHooks(t *testing.T) {
 		if _, err := NewChannel(tc.d); err == nil || err.Error() != tc.want {
 			t.Errorf("%v, want %q", err, tc.want)
 		}
+	}
+}
+
+// The default mask of NewChannel gives the session id to the outbound scan, so the handle
+// values of the session are masked too. A private chat is not masked.
+func TestChannelMaskUsesTheSession(t *testing.T) {
+	api := newFakeBot(t)
+	c := api.client()
+	d := openTestDB(t)
+	var gotSID string
+	ch, err := NewChannel(ChannelDeps{C: c, DB: d, Pair: &Pairing{DB: d}, UI: &Interactions{C: c},
+		Outbound: func(sid string, _ int64, text string) (string, []security.Finding) {
+			gotSID = sid
+			return strings.ReplaceAll(text, "handle-value-123", "[secret]"), nil
+		},
+		PrivateChat: func(chat int64) bool { return chat > 0 }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ch.UI.Mask("s1", -100, "print handle-value-123"); got != "print [secret]" || gotSID != "s1" {
+		t.Fatalf("%q %q", got, gotSID)
+	}
+	if got := ch.UI.Mask("s1", 5, "print handle-value-123"); got != "print handle-value-123" {
+		t.Fatalf("%q", got)
 	}
 }

@@ -121,7 +121,7 @@ func TestTailEvery20sInGroup(t *testing.T) {
 func TestTailNoOutputShowsTimeOnly(t *testing.T) {
 	s, api, clk := statusWithFakeAPI(t, "all")
 	tailWaits(s)
-	s.TailLines = func(raw []byte, mid bool) []string { return TailText(raw, mid, nil, nil) }
+	s.TailLines = func(raw []byte, mid bool) []string { return TailText(raw, mid, nil, nil, nil) }
 	s.Add(ctx, Source{}, "terminal", "sleep 600", "{}")
 	stop := s.StartTail(ctx, Source{}, func() ([]byte, bool) { return nil, false })
 	defer stop()

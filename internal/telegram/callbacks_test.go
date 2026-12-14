@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -1223,6 +1224,65 @@ func TestCutCardSendsTheFullTextFirst(t *testing.T) {
 			}
 			if api.count("sendDocument") != 1 {
 				t.Fatal(api.methods())
+			}
+		})
+	}
+}
+
+// A group card masks each secret value in the card, the file, the Flagged line, and the result
+// edit. The mask gets the session of the request. A private card keeps the value, and the
+// request of the gate keeps the value in each case.
+func TestGroupApprovalCardIsMasked(t *testing.T) {
+	const secret = "sk-live-0123456789abcdef"
+	for _, c := range []struct {
+		name   string
+		chat   int64
+		masked bool
+	}{{"group", -100, true}, {"private", 5, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			it, api := interactions(t)
+			var sids []string
+			it.Mask = func(sid string, chatID int64, text string) string {
+				sids = append(sids, sid)
+				if chatID > 0 {
+					return text
+				}
+				return strings.ReplaceAll(text, secret, "«TOKEN»")
+			}
+			go func() {
+				waitSends(t, api, 1)
+				_, data := keyboardOf(api, 0)
+				it.HandleCallback(ctx, press(c.chat, approvalData(t, data, "once")))
+			}()
+			req := security.ApprovalRequest{SessionID: "s1", Tool: "terminal", Command: longText(800) + " " + secret,
+				Summary: "send " + secret, Description: "uses " + secret}
+			sc, err := it.For(c.chat, "", "").PromptApproval(ctx, req)
+			if err != nil || sc != security.ScopeOnce {
+				t.Fatal(sc, err)
+			}
+			if !strings.Contains(req.Command, secret) {
+				t.Fatal("the request of the gate must keep the value")
+			}
+			leaked := false
+			for _, call := range api.all() {
+				leaked = leaked || strings.Contains(fmt.Sprint(call.Body), secret)
+			}
+			if leaked == c.masked {
+				t.Fatalf("masked %v, but a call has the value: %v", c.masked, leaked)
+			}
+			if !c.masked {
+				return
+			}
+			card, _ := api.lastCall("sendMessage").Body["text"].(string)
+			edit, _ := api.lastCall("editMessageText").Body["text"].(string)
+			if !strings.Contains(card, "«TOKEN»") || !strings.Contains(edit, "«TOKEN»") ||
+				api.lastCall("sendDocument").Body["_file_data"] != security.ShowHidden(longText(800)+" «TOKEN»") {
+				t.Fatalf("card %q\nedit %q", card, edit)
+			}
+			for _, s := range sids {
+				if s != "s1" {
+					t.Fatalf("the mask must get the session of the request: %q", sids)
+				}
 			}
 		})
 	}

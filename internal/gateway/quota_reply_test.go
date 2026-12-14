@@ -64,3 +64,20 @@ func TestQuotaFailReplyInCLI(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+// ReplyText gives the text of a reply error of Tether Agent, also through a wrap. A raw
+// error, a quota error with no reply text, and nil give false.
+func TestReplyText(t *testing.T) {
+	q := &replyError{text: fmt.Sprintf(agent.NoteQuotaAloneUnknown, "primary"), err: quotaFailure()}
+	if text, ok := ReplyText(q); !ok || text != q.text {
+		t.Fatalf("%q %v", text, ok)
+	}
+	if text, ok := ReplyText(fmt.Errorf("turn: %w", q)); !ok || text != q.text {
+		t.Fatalf("wrapped: %q %v", text, ok)
+	}
+	for _, err := range []error{nil, errors.New("provider down"), quotaFailure()} {
+		if text, ok := ReplyText(err); ok || text != "" {
+			t.Fatalf("%v: %q %v", err, text, ok)
+		}
+	}
+}

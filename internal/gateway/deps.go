@@ -70,9 +70,17 @@ type Deps struct {
 	// SecurityGate is the approval gate of the process. The goal gate commands log through it.
 	// Nil logs nothing.
 	SecurityGate *security.Gate
+	// Redact masks the known secrets in a text for a chat, for example a raw provider error
+	// in the reply of a failed turn. The app sets it to the redactor of the process. Nil
+	// redacts nothing.
+	Redact func(string) string
 	// ModeOf returns the /mode value of a scope. The app sets it to Gate.ModeOf. Nil gives
 	// guarded.
 	ModeOf func(ctx context.Context, scope string) string
+	// ModesNoticeOnce reports true one time for each install, and then sets the key of the
+	// notice of the approval modes, so that the gateway does not send the notice again. Nil
+	// gives false.
+	ModesNoticeOnce func(ctx context.Context) bool
 	// Doctor runs the shared in-process doctor at most once a minute. It returns the checks,
 	// the time of the run, and cached true when the result is the one of an earlier run.
 	// The app sets it only in the gateway role. Nil makes /doctor reply at once that doctor

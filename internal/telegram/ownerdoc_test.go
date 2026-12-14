@@ -22,7 +22,7 @@ func TestSendOwnerDocumentHomeChat(t *testing.T) {
 func TestSendOwnerDocumentNoOwner(t *testing.T) {
 	h := harness(t, &tgProv{}, nil)
 	err := h.ch.SendOwnerDocument(ctx, "check.sh", []byte("echo hi\n"), "")
-	if !errors.Is(err, errNoOwnerChat) || h.api.count("sendDocument") != 0 {
+	if !errors.Is(err, ErrNoOwnerChat) || h.api.count("sendDocument") != 0 {
 		t.Fatal(err, h.api.count("sendDocument"))
 	}
 }

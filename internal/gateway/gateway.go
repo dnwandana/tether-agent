@@ -818,6 +818,16 @@ type replyError struct {
 func (e *replyError) Error() string { return e.text }
 func (e *replyError) Unwrap() error { return e.err }
 
+// ReplyText returns the text of a reply error of Tether Agent, for example the quota text of
+// a failed turn. The text is Markdown of Tether Agent, so a renderer shows it as it is. ok is
+// false for each other error: a renderer redacts and escapes such an error.
+func ReplyText(err error) (string, bool) {
+	if re, ok := errors.AsType[*replyError](err); ok {
+		return re.text, true
+	}
+	return "", false
+}
+
 func (g *Gateway) logger() *slog.Logger {
 	if g.Log != nil {
 		return g.Log

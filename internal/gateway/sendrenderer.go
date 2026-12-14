@@ -26,7 +26,7 @@ func (g *Gateway) sendRenderer(ctx context.Context, key string) (Inbound, func()
 	in := Inbound{Key: key, Source: sess.Source, ChatID: sess.ChatID, ThreadID: sess.ThreadID, UserID: sess.UserID, Target: to}
 	_, in.Shared = g.Deps.ownerOf(sess)
 	log := g.logger()
-	return in, func() Renderer { return &sendRenderer{ctx: ctx, ch: ch, to: to, log: log} }, nil
+	return in, func() Renderer { return &sendRenderer{ctx: ctx, ch: ch, to: to, log: log, redact: g.Deps.Redact} }, nil
 }
 
 // sendRenderer sends the final text of a turn as one message, and each Ack and each notice at once.
@@ -36,6 +36,8 @@ type sendRenderer struct {
 	ch  Channel
 	to  Target
 	log *slog.Logger
+	// redact masks the secrets of a raw error. Nil redacts nothing.
+	redact func(string) string
 }
 
 func (s *sendRenderer) Delta(string)             {}
@@ -60,7 +62,7 @@ func (s *sendRenderer) GoalLine(line string) { s.Ack(EscapeMarkdown(line)) }
 
 func (s *sendRenderer) Done(final string, err error) {
 	if err != nil && !errors.Is(err, context.Canceled) {
-		final = strings.TrimSpace(final + "\n\nerror: " + err.Error())
+		final = strings.TrimSpace(final + "\n\nerror: " + doneErrorText(err, s.redact))
 	}
 	s.send(final)
 }
@@ -74,4 +76,18 @@ func (s *sendRenderer) sendOut(msg Outbound) {
 	if err := s.ch.Send(context.WithoutCancel(s.ctx), s.to, msg); err != nil {
 		s.log.Error("gateway: cannot send the message", "source", s.to.Source, "chat", s.to.ChatID, "err", err.Error())
 	}
+}
+
+// doneErrorText returns the error text of a failed turn for a Markdown channel. A reply text
+// of Tether Agent keeps its Markdown. A raw error is redacted first and then escaped as user
+// text, because an escape can change a secret value so that the redactor misses it.
+func doneErrorText(err error, redact func(string) string) string {
+	if text, ok := ReplyText(err); ok {
+		return text
+	}
+	text := err.Error()
+	if redact != nil {
+		text = redact(text)
+	}
+	return EscapeMarkdown(text)
 }

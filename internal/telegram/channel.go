@@ -182,9 +182,9 @@ func NewChannel(d ChannelDeps) (*Channel, error) {
 		ch.UI.Authorized = ch.callbackAuthorized
 	}
 	if ch.UI.Mask == nil {
-		ch.UI.Mask = func(chatID int64, text string) string {
+		ch.UI.Mask = func(sid string, chatID int64, text string) string {
 			o := ch.scanner()
-			return o.mask("", chatID, text)
+			return o.mask(sid, chatID, text)
 		}
 	}
 	if ch.UI.Owner == nil {
@@ -269,15 +269,15 @@ func (ch *Channel) RefreshCommands(ctx context.Context) error {
 	return ch.setMenu(ctx, ch.poller(), ch.gw)
 }
 
-// errNoOwnerChat is the error of a card send when no owner chat exists.
-var errNoOwnerChat = errors.New("telegram: no owner chat for the card; set a home channel or allowed_users")
+// ErrNoOwnerChat is the error of an owner send when no owner chat exists.
+var ErrNoOwnerChat = errors.New("telegram: no owner chat for the card; set a home channel or allowed_users")
 
 // SendOwnerReply sends r with its buttons to the home chat of the owner. The send has no
 // turn, so it uses the default send class.
 func (ch *Channel) SendOwnerReply(ctx context.Context, r gateway.Reply) error {
 	chatID, ok := ch.HomeOwnerChat(ctx)
 	if !ok {
-		return errNoOwnerChat
+		return ErrNoOwnerChat
 	}
 	kb := cmdKeyboard(strconv.FormatInt(chatID, 10), r.Buttons)
 	_, err := ch.sendText(ctx, chatID, "", r.Text, sendOpts{keyboard: kb})
@@ -289,7 +289,7 @@ func (ch *Channel) SendOwnerReply(ctx context.Context, r gateway.Reply) error {
 func (ch *Channel) SendOwnerDocument(ctx context.Context, name string, data []byte, caption string) error {
 	chatID, ok := ch.HomeOwnerChat(ctx)
 	if !ok {
-		return errNoOwnerChat
+		return ErrNoOwnerChat
 	}
 	_, err := ch.C.SendDocumentBytes(ctx, chatID, 0, name, data, caption)
 	return err
@@ -301,7 +301,7 @@ func (ch *Channel) SendOwnerDocument(ctx context.Context, name string, data []by
 func (ch *Channel) SendPrivateReply(ctx context.Context, userID string, r gateway.Reply) error {
 	chatID, ok := ch.OwnerChat(ctx, userID)
 	if !ok {
-		return errNoOwnerChat
+		return ErrNoOwnerChat
 	}
 	// The buttons belong to the user of the private chat that gets the card. In a private chat
 	// the user id is the chat id. When userID is not an owner, the card goes to the home owner

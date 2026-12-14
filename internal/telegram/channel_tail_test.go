@@ -100,3 +100,17 @@ func TestChildTimeUsesTheActiveRenderer(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// TestRendererTailMasksBeforeTheCut: in a group, a value that crosses rune 80 is masked.
+func TestRendererTailMasksBeforeTheCut(t *testing.T) {
+	ch, _ := tailChannel(t)
+	ch.Outbound = func(_ string, _ int64, text string) (string, []security.Finding) {
+		return strings.ReplaceAll(text, "opensesame", "«NAME»"), nil
+	}
+	ch.PrivateChat = func(id int64) bool { return id > 0 }
+	group := ch.newRenderer(ctx, -100, "9", false)
+	raw := []byte(strings.Repeat("x", 70) + " opensesame\n")
+	if got, want := group.status.TailLines(raw, false), []string{strings.Repeat("x", 70) + " «NAME»"}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

@@ -709,3 +709,26 @@ func TestSendRendererAckSilent(t *testing.T) {
 	default:
 	}
 }
+
+// A raw error in the reply is redacted, then escaped. A reply text of Tether Agent keeps its
+// Markdown. A nil redact only escapes.
+func TestSendRendererDoneErrorText(t *testing.T) {
+	ch := &recChannel{sent: make(chan Outbound, 3)}
+	to := Target{Source: "telegram", ChatID: "42"}
+	s := &sendRenderer{ctx: context.Background(), ch: ch, to: to, log: slog.New(slog.DiscardHandler),
+		redact: func(s string) string { return strings.ReplaceAll(s, "sk-live-123456", "[REDACTED]") }}
+	s.Done("Hi", errors.New("provider primary: 401 key sk-live-123456 *bad* `x`"))
+	if m := <-ch.sent; m.Text != "Hi\n\nerror: provider primary: 401 key \\[REDACTED\\] \\*bad\\* \\`x\\`" {
+		t.Fatalf("%q", m.Text)
+	}
+	quota := &replyError{text: "⚠️ The quota of `primary` is used up.", err: errors.New("429")}
+	s.Done("", quota)
+	if m := <-ch.sent; m.Text != "error: ⚠️ The quota of `primary` is used up." {
+		t.Fatalf("%q", m.Text)
+	}
+	s.redact = nil
+	s.Done("", errors.New("bad a_b"))
+	if m := <-ch.sent; m.Text != "error: bad a\\_b" {
+		t.Fatalf("%q", m.Text)
+	}
+}
