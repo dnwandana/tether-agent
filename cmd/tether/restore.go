@@ -17,6 +17,7 @@ import (
 
 	"github.com/dnwandana/tether-agent/internal/backup"
 	"github.com/dnwandana/tether-agent/internal/security"
+	"github.com/dnwandana/tether-agent/internal/skills"
 )
 
 // restoreStdin gives the archive for FILE "-", and else the answer to the confirmation.
@@ -143,12 +144,29 @@ func runRestore(args []string, stdout, stderr io.Writer) int {
 	if _, err := os.Stat(envPath); errors.Is(err, fs.ErrNotExist) {
 		fmt.Fprintln(stdout, "Create .env, or run tether setup.")
 	}
-	// The restore trusts its archive and runs no skill guard. The doctor has the scan.
-	if countItems(res.Manifest.Files).skillFiles > 0 {
-		fmt.Fprintln(stdout, `The restore did not scan the skills. Run "tether doctor" to scan them.`)
+	// The restore trusts its archive. The loader does not scan a local skill, so the restore
+	// scans the restored skills and lists each dangerous one.
+	if dangers, _, err := skills.DangerousLocal(filepath.Join(dir, "skills")); err != nil {
+		fmt.Fprintf(stderr, "restore: cannot scan the skills: %v. Run \"tether doctor\" to scan them.\n", err)
+	} else if len(dangers) > 0 {
+		fmt.Fprintln(stdout, restoreSkillWarning(dangers))
 	}
 	fmt.Fprintln(stdout, "Start the gateway: systemctl --user start tether")
 	return 0
+}
+
+// restoreSkillWarning returns the warning line of a restore for the dangerous local skills.
+func restoreSkillWarning(dangers []skills.Danger) string {
+	items := make([]string, 0, len(dangers))
+	for _, d := range dangers {
+		items = append(items, d.Name+" ("+d.Rule+")")
+	}
+	head := fmt.Sprintf("%d skills have", len(dangers))
+	if len(dangers) == 1 {
+		head = "1 skill has"
+	}
+	return "Warning: " + head + " content that the guard rates dangerous, with no owner override: " +
+		strings.Join(items, ", ") + ". Read the files, or remove the skill."
 }
 
 // printRestoreVars writes the status of each ${NAME} in the restored config.yaml. When no

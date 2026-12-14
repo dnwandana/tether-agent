@@ -10,10 +10,12 @@ import (
 	"sync"
 )
 
-// guardCache keeps the scan result of each external skill folder with the
-// fingerprint of the folder. Load runs on each skill tool call, and a scan
-// reads every file of the skill and runs all threat patterns on it. A
-// folder with the same fingerprint gets the kept result.
+// guardCache keeps the scan result of each external skill folder and of each local skill
+// folder that DangerousLocal scans, with the fingerprint of the folder. Load runs on each
+// skill tool call, the gateway scans the local skills each few minutes, and a scan reads
+// every file of the skill and runs all threat patterns on it. A folder with the same
+// fingerprint gets the kept result. The cache has no eviction: it holds one entry for each
+// folder that the process saw.
 var guardCache = struct {
 	sync.Mutex
 	m map[string]guardCacheEntry

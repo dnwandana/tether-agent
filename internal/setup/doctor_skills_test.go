@@ -3,6 +3,7 @@ package setup
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/dnwandana/tether-agent/internal/skills"
@@ -82,6 +83,20 @@ func TestDoctorSkillsCheck(t *testing.T) {
 	c = d.checkSkills()
 	if c.Status != StatusWarn ||
 		c.Detail != "2 skills have content that the guard rates dangerous, with no owner override: bad (env_exfil_curl), worse (env_exfil_curl)." {
+		t.Fatalf("%+v", c)
+	}
+
+	// A skill that the guard cannot scan is in the list, in the order of the name.
+	big := writeDoctorSkill(t, dir, "big", "A large skill.")
+	if err := os.WriteFile(filepath.Join(big, "data.txt"), []byte(strings.Repeat("a", 1024*1024+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c = d.checkSkills()
+	want := "3 skills have content that the guard rates dangerous, with no owner override: " +
+		"bad (env_exfil_curl), " +
+		"big (cannot scan: skill has more than 1024 KB of files to scan; the guard does not scan it), " +
+		"worse (env_exfil_curl)."
+	if c.Status != StatusWarn || c.Detail != want || c.Next != "Read the files, or remove the skill." {
 		t.Fatalf("%+v", c)
 	}
 }
