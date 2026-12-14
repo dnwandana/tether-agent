@@ -409,7 +409,7 @@ func heldCardText(h heldCall, facts tools.OutsideFacts) string {
 type cardCaller int
 
 const (
-	// callerChatTurn is a chat turn. It sends a line only with verbose.
+	// callerChatTurn is a chat turn. It sends a line with verbose, and with on for a rule write.
 	callerChatTurn cardCaller = iota
 	// callerReview is a background review. It sends a line with on and verbose.
 	callerReview
@@ -430,12 +430,20 @@ func (a *Agent) lineText(caller cardCaller, edits []memory.Edit, copies []skills
 		return CardText(edits, copies, nil)
 	case mode == "on" && caller == callerReview:
 		return CardHeaders(edits, copies)
+	case mode == "on" && caller == callerChatTurn && len(edits) > 0:
+		return CardText(edits, nil, nil)
 	}
 	return ""
 }
 
+// ruleEdit reports whether the edit writes the owner rules: a change in rules.md, or a move
+// into it or out of it.
+func ruleEdit(e memory.Edit) bool {
+	return e.Target == memory.TargetRule || (e.Action == memory.ActionMove && e.Dest == memory.TargetRule)
+}
+
 // sendCard sends the change line of a turn or of a review, by memory.notifications and the
-// kind of the caller. The line has the memory edits that refs name and the skill copies. It
+// kind of the caller. A chat turn with on sends only the rule edits. The line has the memory edits that refs name and the skill copies. It
 // makes no notices row. It goes to card, or to notify when card is nil. The held writes of
 // refs and held send their own cards, with a row, after the line.
 func (a *Agent) sendCard(ctx context.Context, sessionKey string, caller cardCaller, refs []tools.EditRef, copies []skills.Copy,
@@ -458,7 +466,7 @@ func (a *Agent) sendCard(ctx context.Context, sessionKey string, caller cardCall
 		}
 	}
 	mode := a.memoryNotifications()
-	readEdits := mode == "verbose" || (mode == "on" && caller == callerReview)
+	readEdits := mode == "verbose" || mode == "on"
 	var edits []memory.Edit
 	var heldIDs []int64
 	for _, ref := range refs {
@@ -472,6 +480,9 @@ func (a *Agent) sendCard(ctx context.Context, sessionKey string, caller cardCall
 			e, err := a.Memory.History.Get(ctx, ref.ID)
 			if err != nil {
 				a.logger().Warn("agent: cannot read the edit for the card", "edit", ref.ID, "err", err.Error())
+				continue
+			}
+			if mode == "on" && caller == callerChatTurn && !ruleEdit(e) {
 				continue
 			}
 			edits = append(edits, e)

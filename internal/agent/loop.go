@@ -464,8 +464,8 @@ func (a *Agent) endTurn(ctx context.Context, run *turnRun, errp *error) {
 		run.res.Media = turnMedia(run.ts.msgs)
 	}
 	// With memory.notifications: verbose, a chat turn sends one change line with the memory
-	// edits of the turn. A held write sends its card. A skill change makes no chat line. The
-	// step runs after the answer is saved.
+	// edits of the turn. With on, the line has only the rule writes of the turn. A held write
+	// sends its card. A skill change makes no chat line. The step runs after the answer is saved.
 	if run.env != nil && run.policy.chatCard {
 		step("card")
 		var refs []tools.EditRef

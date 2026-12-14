@@ -313,6 +313,54 @@ func TestChatTurnCard(t *testing.T) {
 	}
 }
 
+// TestChatTurnRuleLineWithOn: with memory.notifications: on, a chat turn sends the change line
+// for a rule write, and no line for a user profile write.
+func TestChatTurnRuleLineWithOn(t *testing.T) {
+	const rule = "Do not send a file unless I ask"
+	const quote = "do not send a file unless I ask"
+	addRule := func(t *testing.T, m *memory.Store) {
+		t.Helper()
+		if _, err := m.ApplyContext(ctx, memory.Op{Action: memory.ActionAdd, Target: memory.TargetRule, Content: rule, Source: memory.SourceOwner}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addNote := func(t *testing.T, m *memory.Store) {
+		t.Helper()
+		if _, err := m.ApplyContext(ctx, memory.Op{Action: memory.ActionAdd, Target: memory.TargetUser, Topic: "inbox-user", Content: rule}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved := "📌 Rule saved\nNow: `" + rule + "`\nYou said: \"" + quote + "\""
+	for _, c := range []struct {
+		name string
+		seed func(*testing.T, *memory.Store)
+		args string
+		want []Notice
+	}{
+		{"rule add", nil, `{"action":"add","target":"rule","content":"` + rule + `","quote":"` + quote + `"}`,
+			[]Notice{{Text: saved, Line: true}}},
+		{"rule remove", addRule, `{"action":"remove","target":"rule","old_text":"send a file"}`,
+			[]Notice{{Text: "📌 Rule removed\nWas: `" + rule + "`", Line: true}}},
+		{"move into the rules", addNote,
+			`{"action":"move","to":"file","target":"rule","topic":"inbox-user","old_text":"send a file","quote":"` + quote + `"}`,
+			[]Notice{{Text: saved, Line: true}}},
+		{"user profile add", nil, `{"action":"add","target":"user","content":"The user prefers Go"}`, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a, sess, n := cardAgent(t, scripted(toolCalls(tc("c1", "memory", c.args)), text("Saved.")))
+			a.Cfg.Memory.Notifications = "on"
+			if c.seed != nil {
+				c.seed(t, a.Memory)
+			}
+			var cards []Notice
+			runCard(t, a, sess, Turn{Card: func(c Notice) { cards = append(cards, c) }})
+			if !reflect.DeepEqual(cards, c.want) || len(n.keys) != 0 {
+				t.Fatalf("%+v, rows %v", cards, n.keys)
+			}
+		})
+	}
+}
+
 func TestChatTurnTwoWritesOneCard(t *testing.T) {
 	a, sess, n := cardAgent(t, scripted(
 		toolCalls(tc("c1", "memory", addVPS)),
