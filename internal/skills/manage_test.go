@@ -321,7 +321,7 @@ func TestReviewCannotChangeABundledSkill(t *testing.T) {
 		t.Fatal("the test text is not in the skill")
 	}
 	_, err := m.Patch(Origin{Source: "review"}, "tether-self", old, old+" ")
-	if err == nil || !strings.Contains(err.Error(), "is a bundled skill of Tether Agent; a review cannot change it") {
+	if err == nil || !strings.Contains(err.Error(), "is a bundled skill of Tether Agent; a review or a cron job cannot change it") {
 		t.Fatal(err)
 	}
 	if readSkill(t, m, "tether-self/SKILL.md") != before {
@@ -347,7 +347,7 @@ func TestReviewCannotChangeAHubSkill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "is installed from the hub; a review cannot change it"
+	const want = "is installed from the hub; a review or a cron job cannot change it"
 	r := Origin{Source: "review"}
 	if _, err := m.PatchFile(r, "hubby", "SKILL.md", "body text", "other"); err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatal(err)
@@ -362,6 +362,38 @@ func TestReviewCannotChangeAHubSkill(t *testing.T) {
 		t.Fatalf("a refused change made a row: %d", len(rec.rows)-rows)
 	}
 	if _, err := m.Patch(Origin{Source: "chat"}, "hubby", "body text", "other"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A cron run, a child of a cron run, and a child of a review cannot change a bundled skill or a
+// hub skill. A child of a chat turn can.
+func TestCronCannotChangeABundledOrHubSkill(t *testing.T) {
+	m := newManager(t, false)
+	if _, err := CopyMissing(m.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Create(Origin{Source: "chat"}, "hubby", "---\nname: hubby\ndescription: d\n---\nbody text\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateLock(m.Dir, func(l *LockFile) error {
+		l.Installed["hubby"] = LockEntry{InstallPath: "hubby"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	old := "name: tether-self"
+	for _, o := range []Origin{{Source: "cron"}, {Source: "child", RootKind: "cron"}, {Source: "child", RootKind: "review"}} {
+		_, err := m.Patch(o, "tether-self", old, old+" ")
+		if err == nil || err.Error() != "refused: skill tether-self is a bundled skill of Tether Agent; a review or a cron job cannot change it" {
+			t.Fatalf("%+v: %v", o, err)
+		}
+		_, err = m.Delete(o, "hubby")
+		if err == nil || err.Error() != "refused: skill hubby is installed from the hub; a review or a cron job cannot change it" {
+			t.Fatalf("%+v: %v", o, err)
+		}
+	}
+	if _, err := m.Patch(Origin{Source: "child", RootKind: "chat"}, "tether-self", old, old+" "); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -21,9 +21,12 @@ const defaultHistoryKeep = 5
 const historyDir = ".history"
 
 // Origin tells where a skill change comes from. Source is chat, review, cron,
-// child, or owner. SessionID is the session of the change, or "".
+// child, or owner. SessionID is the session of the change, or "". RootKind is
+// the kind of the top-level run of the change (chat, review, or cron), or "".
+// A child of a cron run has the Source child and the RootKind cron.
 type Origin struct {
 	Source, SessionID string
+	RootKind          string
 }
 
 // Copy is the record of one skill change and of the copy of the skill folder

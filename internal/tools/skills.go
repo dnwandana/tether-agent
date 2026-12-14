@@ -425,6 +425,7 @@ func (t SkillManageTool) Run(_ context.Context, raw json.RawMessage, env *Env) (
 	o := skills.Origin{Source: skillSource(env)}
 	if env != nil {
 		o.SessionID = env.SessionID
+		o.RootKind = env.RunRootKind()
 	}
 	switch a.Action {
 	case "create":

@@ -78,7 +78,7 @@ func TestCopyBeforePatch(t *testing.T) {
 	rec := &memCopies{}
 	m := newManager(t, true)
 	m.Copies = rec
-	res, err := m.Create(Origin{"chat", "s1"}, "deploy", deployMD)
+	res, err := m.Create(Origin{Source: "chat", SessionID: "s1"}, "deploy", deployMD)
 	if err != nil || res.CopyID != 1 {
 		t.Fatalf("create: %v %+v", err, res)
 	}
@@ -90,7 +90,7 @@ func TestCopyBeforePatch(t *testing.T) {
 	if exists(filepath.Join(m.Dir, ".history", "1")) {
 		t.Fatal("a create made a copy folder")
 	}
-	res, err = m.Patch(Origin{"review", "s2"}, "deploy", "1. build", "1. build\n2. ship")
+	res, err = m.Patch(Origin{Source: "review", SessionID: "s2"}, "deploy", "1. build", "1. build\n2. ship")
 	if err != nil || res.CopyID != 2 {
 		t.Fatalf("patch: %v %+v", err, res)
 	}

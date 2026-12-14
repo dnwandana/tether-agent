@@ -88,7 +88,7 @@ func (m *Manager) Create(o Origin, name, content string) (Result, error) {
 	if err := validName(name); err != nil {
 		return Result{}, err
 	}
-	if err := m.refuseReview(o, name); err != nil {
+	if err := m.refuseUnattended(o, name); err != nil {
 		return Result{}, err
 	}
 	unlock, err := m.lock()
@@ -160,7 +160,7 @@ func (m *Manager) PatchFile(o Origin, name, rel, old, new string) (Result, error
 	if err != nil {
 		return Result{}, err
 	}
-	if err := m.refuseReview(o, name); err != nil {
+	if err := m.refuseUnattended(o, name); err != nil {
 		return Result{}, err
 	}
 	unlock, err := m.lock()
@@ -212,7 +212,7 @@ func (m *Manager) WriteFile(o Origin, name, rel, content string) (Result, error)
 	if limit := m.supportFileLimit(); len(content) > limit {
 		return Result{}, fmt.Errorf("the file is %d bytes; the limit is %d", len(content), limit)
 	}
-	if err := m.refuseReview(o, name); err != nil {
+	if err := m.refuseUnattended(o, name); err != nil {
 		return Result{}, err
 	}
 	unlock, err := m.lock()
@@ -237,7 +237,7 @@ func (m *Manager) Delete(o Origin, name string) (Copy, error) {
 	if err := validName(name); err != nil {
 		return Copy{}, err
 	}
-	if err := m.refuseReview(o, name); err != nil {
+	if err := m.refuseUnattended(o, name); err != nil {
 		return Copy{}, err
 	}
 	unlock, err := m.lock()
@@ -506,21 +506,21 @@ func (m *Manager) lock() (func(), error) {
 	}, nil
 }
 
-// refuseReview refuses a change of a bundled skill or a hub skill when the
-// change comes from a review. Other sources can change these skills.
-func (m *Manager) refuseReview(o Origin, name string) error {
-	if o.Source != "review" {
+// refuseUnattended refuses a change of a bundled skill or a hub skill when no owner watches the change: a review, a cron run, or a child of one of them. Other sources can change these skills.
+func (m *Manager) refuseUnattended(o Origin, name string) error {
+	unattended := func(k string) bool { return k == "review" || k == "cron" }
+	if !unattended(o.Source) && !unattended(o.RootKind) {
 		return nil
 	}
 	if isBootstrapName(name) {
-		return fmt.Errorf("refused: skill %s is a bundled skill of Tether Agent; a review cannot change it", name)
+		return fmt.Errorf("refused: skill %s is a bundled skill of Tether Agent; a review or a cron job cannot change it", name)
 	}
 	lock, err := ReadLock(m.Dir)
 	if err != nil {
 		return err
 	}
 	if _, ok := lock.Installed[name]; ok {
-		return fmt.Errorf("refused: skill %s is installed from the hub; a review cannot change it", name)
+		return fmt.Errorf("refused: skill %s is installed from the hub; a review or a cron job cannot change it", name)
 	}
 	return nil
 }

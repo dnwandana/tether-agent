@@ -392,6 +392,26 @@ func TestSkillManageSourceFromKind(t *testing.T) {
 	}
 }
 
+// skill_manage gives the run root to the manager, so a child of a cron run cannot change a
+// bundled skill. A chat turn can.
+func TestSkillManageCronChildCannotChangeABundledSkill(t *testing.T) {
+	tool := manageTool(t)
+	tool.Mgr.Guard = false
+	if _, err := skills.CopyMissing(tool.Mgr.Dir); err != nil {
+		t.Fatal(err)
+	}
+	args := `{"action":"patch","name":"tether-self","old_string":"name: tether-self","new_string":"name: tether-self "}`
+	env := newEnv(t)
+	env.Kind, env.RootKind = "subagent", "cron"
+	out := runToolEnvErr(t, tool, args, env)
+	if !strings.Contains(out, "is a bundled skill of Tether Agent; a review or a cron job cannot change it") {
+		t.Fatal(out)
+	}
+	env = newEnv(t)
+	env.Kind = "chat"
+	runToolEnv(t, tool, args, env)
+}
+
 func TestSkillManageDeleteAddsRef(t *testing.T) {
 	tool := manageTool(t)
 	tool.Mgr.Copies = &skillCopies{}
