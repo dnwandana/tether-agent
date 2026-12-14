@@ -111,6 +111,34 @@ func TestGateTable(t *testing.T) {
 	}
 }
 
+// TestChatAllowed: the list check of allowed_chats, and the inbound gate drops a plain group
+// message by the same check.
+func TestChatAllowed(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		list []string
+		chat string
+		want bool
+	}{
+		{"no list", nil, "-200", true},
+		{"listed", []string{"-100"}, "-100", true},
+		{"listed with spaces", []string{" -100 "}, "-100", true},
+		{"not listed", []string{"-100"}, "-200", false},
+		{"blank entries only", []string{" ", ""}, "-200", false},
+	} {
+		cfg := config.Default().Telegram
+		cfg.AllowedChats = c.list
+		if got := ChatAllowed(cfg, c.chat); got != c.want {
+			t.Errorf("%s: ChatAllowed = %v, want %v", c.name, got, c.want)
+		}
+		m := groupIn(c.chat, "hi")
+		d := Gate(cfg, "tether_bot", 99, m, Normalize(m))
+		if dropped := d.Reason == "allowed_chats"; dropped == c.want {
+			t.Errorf("%s: the inbound gate gives %+v, ChatAllowed gives %v", c.name, d, c.want)
+		}
+	}
+}
+
 func TestGateAcceptedTextHasMentionStripped(t *testing.T) {
 	cfg := config.Default().Telegram
 	cfg.RequireMention = true

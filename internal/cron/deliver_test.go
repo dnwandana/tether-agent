@@ -274,6 +274,94 @@ func TestDraftOnlyAlertsGoToOwner(t *testing.T) {
 	}
 }
 
+// refusedDeliverer returns a recorder whose rule refuses the origin group -100 of a job. The job
+// maker "6" has the private chat 6, and the private chat of the owner is 5.
+func refusedDeliverer() (*Deliverer, *[]sent) {
+	d, calls := recorder(homeAt("-200", ""))
+	d.IsPrivate = func(_ context.Context, t Target) bool { return t.ChatID == "5" || t.ChatID == "6" }
+	d.TargetAllowed = func(t Target, originChat string) bool {
+		return !(t.Source == "telegram" && t.ChatID == "-100" && originChat == "-100")
+	}
+	d.OwnerFor = func(_ context.Context, userID string) (Target, bool) {
+		if userID == "6" {
+			return Target{Source: "telegram", ChatID: "6"}, true
+		}
+		return Target{}, false
+	}
+	d.OwnerHome = func(context.Context) (Target, bool) { return Target{Source: "telegram", ChatID: "5"}, true }
+	d.RefusedNote = func(_ context.Context, j Job, t Target) string { return "⚠️ note " + j.Name + " " + t.ChatID }
+	return d, calls
+}
+
+// A refused origin group sends the output to the private chat of the job maker, with the note
+// as the first line. With no chat of the job maker, the private chat of the owner gets it.
+func TestRefusedTargetGoesToOwner(t *testing.T) {
+	o := RunOutcome{Text: "report", Send: true, Status: "ok", RecoveredLine: recLine, CostLine: costLine}
+	want := "⚠️ note digest -100\n\nreport\n\n" + recLine + "\n\n" + costLine
+	for _, c := range []struct{ name, user, to string }{
+		{"job maker", "6", "6"},
+		{"no chat of the job maker", "", "5"},
+	} {
+		d, calls := refusedDeliverer()
+		j := Job{ID: "j1", Name: "digest", Origin: Origin{Source: "telegram", ChatID: "-100", ThreadID: "7", UserID: c.user}}
+		got, err := d.Deliver(ctx, j, o)
+		if err != nil || got != DeliverySent || len(*calls) != 1 ||
+			(*calls)[0].to != (Target{Source: "telegram", ChatID: c.to}) || (*calls)[0].text != want {
+			t.Errorf("%s: %q %v %+v", c.name, got, err, *calls)
+		}
+	}
+}
+
+// The rule permits an explicit target that is not the origin chat. A nil rule permits each target.
+func TestTargetRulePermits(t *testing.T) {
+	o := RunOutcome{Text: "report", Send: true, Status: "ok"}
+	d, calls := refusedDeliverer()
+	explicit := Job{ID: "j1", Name: "digest", Deliver: "telegram:-300", Origin: Origin{Source: "telegram", ChatID: "-100"}}
+	if got, err := d.Deliver(ctx, explicit, o); err != nil || got != DeliverySent || len(*calls) != 1 ||
+		(*calls)[0].to.ChatID != "-300" || (*calls)[0].text != "report" {
+		t.Fatal(got, err, *calls)
+	}
+	d, calls = refusedDeliverer()
+	d.TargetAllowed = nil
+	origin := Job{ID: "j2", Name: "digest", Origin: Origin{Source: "telegram", ChatID: "-100"}}
+	if got, err := d.Deliver(ctx, origin, o); err != nil || got != DeliverySent || len(*calls) != 1 ||
+		(*calls)[0].to.ChatID != "-100" || (*calls)[0].text != "report" {
+		t.Fatal(got, err, *calls)
+	}
+}
+
+// With no private chat of the owner, a refused target fails, and nothing goes to the group.
+func TestRefusedTargetWithNoOwnerChatFails(t *testing.T) {
+	d, calls := refusedDeliverer()
+	d.OwnerFor, d.OwnerHome = nil, nil
+	j := Job{ID: "j1", Name: "digest", Origin: Origin{Source: "telegram", ChatID: "-100", UserID: "6"}}
+	got, err := d.Deliver(ctx, j, RunOutcome{Text: "report", Send: true, Status: "ok"})
+	if got != DeliveryFailed || err == nil || !strings.Contains(err.Error(), "telegram.allowed_chats") || len(*calls) != 0 {
+		t.Fatal(got, err, *calls)
+	}
+}
+
+// The "works again" line of a silent run gets the same check, the same swap, and the note.
+func TestRefusedTargetRecoveredLine(t *testing.T) {
+	d, calls := refusedDeliverer()
+	j := Job{ID: "j1", Name: "digest", Origin: Origin{Source: "telegram", ChatID: "-100", UserID: "6"}}
+	silent := RunOutcome{Text: "[SILENT]", Status: "ok", Silent: true, RecoveredLine: recLine}
+	if got, err := d.Deliver(ctx, j, silent); err != nil || got != DeliverySilent || len(*calls) != 1 ||
+		(*calls)[0].to != (Target{Source: "telegram", ChatID: "6"}) || (*calls)[0].text != "⚠️ note digest -100\n\n"+recLine {
+		t.Fatal(got, err, *calls)
+	}
+}
+
+// A draft-only job keeps its own rule first: its report never goes to a group.
+func TestRefusedTargetDraftOnlyRuleFirst(t *testing.T) {
+	d, calls := refusedDeliverer()
+	j := Job{ID: "j1", Name: "digest", DraftOnly: true, Origin: Origin{Source: "telegram", ChatID: "-100", UserID: "6"}}
+	got, err := d.Deliver(ctx, j, RunOutcome{Text: "drafts ready", Send: true, Status: "ok"})
+	if got != DeliveryFailed || !errors.Is(err, ErrDraftDeliver) || len(*calls) != 0 {
+		t.Fatal(got, err, *calls)
+	}
+}
+
 const (
 	recLine  = "✅ Cron job n works again after 2 failed runs."
 	costLine = "💸 This run cost $0.50, 5.0× the usual $0.10 of this job."

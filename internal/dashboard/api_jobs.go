@@ -491,6 +491,11 @@ func (a *JobsAPI) heldResolve(w http.ResponseWriter, r *http.Request) {
 	ctx := context.WithoutCancel(r.Context())
 	res, err := cron.ResolveHeld(ctx, a.d.Jobs, id, body.Action, a.d.PostHeld, a.d.EditCard)
 	if err != nil {
+		// A refused send is final. The page shows the text that tells the owner to drop the row.
+		if errors.Is(err, cron.ErrHeldRefused) {
+			writeErr(w, http.StatusConflict, a.d.Redact(res))
+			return
+		}
 		// A run-mark error can follow a send or a drop that worked. The result text shows that.
 		if res == "" || errors.Is(err, cron.ErrHeldNotSent) {
 			writeErr(w, http.StatusConflict, maskErr(a.d.Redact, err))

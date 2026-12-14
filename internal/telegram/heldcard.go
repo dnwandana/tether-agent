@@ -66,6 +66,12 @@ func heldKeyboard(id, kind, title string) *InlineKeyboardMarkup {
 	}}
 }
 
+// heldDropKeyboard returns the one Drop button of a card whose send is refused for good.
+func heldDropKeyboard(id string) *InlineKeyboardMarkup {
+	return &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{
+		{{Text: heldDropButton, CallbackData: callbackData(heldPrefix, id, "d")}}}}
+}
+
 // heldCardText builds the plain text of a card.
 func heldCardText(card HeldCard) string {
 	if card.Kind == heldKindOriginal {
@@ -160,6 +166,8 @@ func (hc *HeldCards) apply(ctx context.Context, t *tap, id, arg string) {
 		if hc.OnResolved != nil {
 			hc.OnResolved(id)
 		}
+	case errors.Is(err, cron.ErrHeldRefused):
+		hc.edit(ctx, cq, result, heldDropKeyboard(h.ID))
 	case errors.Is(err, cron.ErrHeldNotSent):
 		hc.edit(ctx, cq, result+" Tap Send to try again.", heldKeyboard(h.ID, h.Kind, h.TargetTitle))
 	case errors.Is(err, cron.ErrHeldGone):

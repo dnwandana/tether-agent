@@ -116,6 +116,38 @@ func TestResolveHeldErrorsKeepRow(t *testing.T) {
 	}
 }
 
+// A refused send is final. The text tells the owner to drop the row. The row comes back for
+// Drop, the run stays held, and the card does not change.
+func TestResolveHeldRefused(t *testing.T) {
+	s, run := heldFixture(t)
+	edited := false
+	edit := func(HeldSend, string) { edited = true }
+	refuse := func(context.Context, HeldSend) error {
+		return HeldRefused("the group Family is not in telegram.allowed_chats")
+	}
+	got, err := ResolveHeld(ctx, s, "h1", "post", refuse, edit)
+	if !errors.Is(err, ErrHeldRefused) || errors.Is(err, ErrHeldNotSent) ||
+		got != "Not sent: the group Family is not in telegram.allowed_chats. Drop it." {
+		t.Fatal(got, err)
+	}
+	if edited || !heldExists(t, s, "h1") || runDelivery(t, s, run) != DeliveryHeld {
+		t.Fatal("the row must come back for Drop, and the run and the card must not change")
+	}
+	if got, err := ResolveHeld(ctx, s, "h1", "drop", refuse, edit); err != nil || got != "Dropped." {
+		t.Fatal(got, err)
+	}
+}
+
+func TestHeldRefusedError(t *testing.T) {
+	err := HeldRefused("the group Family is not in telegram.allowed_chats")
+	if !errors.Is(err, ErrHeldRefused) || err.Error() != "the group Family is not in telegram.allowed_chats" {
+		t.Fatal(err)
+	}
+	if ErrHeldRefused.Error() != "cron: the target of the held send is not permitted" {
+		t.Fatal(ErrHeldRefused)
+	}
+}
+
 // Two pages and a Telegram tap post at the same time: the text goes out once.
 func TestResolveHeldOnce(t *testing.T) {
 	s, _ := heldFixture(t)

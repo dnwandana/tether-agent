@@ -149,6 +149,15 @@ type Deliverer struct {
 	// OwnerHome returns the owner's private chat. The alerts of a draft-only job go there. Nil
 	// means no owner chat. It returns a Target with Source set.
 	OwnerHome func(ctx context.Context) (Target, bool)
+	// TargetAllowed reports whether a delivery to t can go out for a job whose origin chat is
+	// originChat. internal/app sets it from telegram.allowed_chats. Nil permits each target.
+	TargetAllowed func(t Target, originChat string) bool
+	// OwnerFor returns the private chat of the owner userID, for the output of a refused target.
+	// Nil, or no chat, uses OwnerHome. It returns a Target with Source set.
+	OwnerFor func(ctx context.Context, userID string) (Target, bool)
+	// RefusedNote returns the first line of an output that goes to the owner, because
+	// TargetAllowed refused t. Nil gives no line.
+	RefusedNote func(ctx context.Context, j Job, t Target) string
 }
 
 // ErrIsPrivateRequired is the error of NewStore and NewDeliverer when IsPrivate is nil.
@@ -219,7 +228,8 @@ func resolveTarget(ctx context.Context, j Job, home func(context.Context, bool) 
 // failure is logged and returned with DeliveryFailed, so the caller can save last_status
 // 'delivery_failed'. For a target that is not private, Deliver scans the raw text before
 // Redact, asks the guard after an outside source, and returns DeliveryHeld when the guard
-// holds the text. Deliver never panics.
+// holds the text. A target that TargetAllowed refuses goes to the private chat of the owner,
+// with the note of RefusedNote as the first line. Deliver never panics.
 func (d *Deliverer) Deliver(ctx context.Context, j Job, o RunOutcome) (delivery string, err error) {
 	if o.Repeat && !o.Pause {
 		return DeliveryRepeat, nil
@@ -250,6 +260,13 @@ func (d *Deliverer) Deliver(ctx context.Context, j Job, o RunOutcome) (delivery 
 		if delivery, done, err := d.deliverDraftOnly(ctx, j, o, t, local); done {
 			return delivery, err
 		}
+	}
+	if !local {
+		to, note, err := d.checkTarget(ctx, j, t)
+		if err != nil {
+			return DeliveryFailed, err
+		}
+		t, o.Text = to, withNote(note, o.Text)
 	}
 	if local {
 		// resolveTarget returns local before it calls Home, so the pause alert asks Home here.
@@ -458,8 +475,43 @@ func withLines(text string, lines ...string) string {
 	return text
 }
 
+// checkTarget applies TargetAllowed to t. A refused target becomes the private chat of the job
+// maker (OwnerFor), else of the owner (OwnerHome), and note is the first line of the output.
+// err names telegram.allowed_chats when no private chat of the owner exists.
+func (d *Deliverer) checkTarget(ctx context.Context, j Job, t Target) (to Target, note string, err error) {
+	if d.TargetAllowed == nil || d.TargetAllowed(t, j.Origin.ChatID) {
+		return t, "", nil
+	}
+	var owner Target
+	ok := false
+	if d.OwnerFor != nil {
+		owner, ok = d.OwnerFor(ctx, j.Origin.UserID)
+		ok = ok && owner.ChatID != ""
+	}
+	if !ok && d.OwnerHome != nil {
+		owner, ok = d.OwnerHome(ctx)
+		ok = ok && owner.ChatID != ""
+	}
+	if !ok {
+		return t, "", fmt.Errorf("cron: deliver job %s: the chat %s is not in telegram.allowed_chats, and no private chat of the owner exists", j.ID, t.ChatID)
+	}
+	if d.RefusedNote != nil {
+		note = d.RefusedNote(ctx, j, t)
+	}
+	return owner, note, nil
+}
+
+// withNote returns text with note and a blank line before it, or text when note is "".
+func withNote(note, text string) string {
+	if note == "" {
+		return text
+	}
+	return note + "\n\n" + text
+}
+
 // sendLine sends only o.RecoveredLine. A draft-only job sends it to OwnerHome, and a local
-// job to the home channel. The line is a fixed text, so it skips the scan and model_guard. A
+// job to the home channel. A target that TargetAllowed refuses goes to the private chat of the
+// owner, with the note. The line is a fixed text, so it skips the scan and model_guard. A
 // failure or a panic only logs, so the run keeps its delivery value.
 func (d *Deliverer) sendLine(ctx context.Context, j Job, o RunOutcome) {
 	defer func() {
@@ -469,6 +521,7 @@ func (d *Deliverer) sendLine(ctx context.Context, j Job, o RunOutcome) {
 	}()
 	var t Target
 	ok := false
+	line := o.RecoveredLine
 	switch {
 	case d.Send == nil:
 	case j.DraftOnly:
@@ -484,14 +537,17 @@ func (d *Deliverer) sendLine(ctx context.Context, j Job, o RunOutcome) {
 				t, ok = d.Home(ctx, true)
 			}
 		default:
-			t, ok = rt, true
+			if to, note, err := d.checkTarget(ctx, j, rt); err == nil {
+				t, ok = to, true
+				line = withNote(note, line)
+			}
 		}
 	}
 	if !ok || t.ChatID == "" {
 		d.log().Warn("cron recovered line has no target", "job", j.ID, "name", j.Name)
 		return
 	}
-	if err := d.Send(ctx, t, o.RecoveredLine, nil, o.NoSound); err != nil {
+	if err := d.Send(ctx, t, line, nil, o.NoSound); err != nil {
 		d.log().Error("cron recovered line failed", "job", j.ID, "name", j.Name, "err", err)
 	}
 }

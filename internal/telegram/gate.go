@@ -170,10 +170,10 @@ func Gate(cfg config.TelegramConfig, botUser string, botID int64, m Message, n N
 			return drop("exclusive_bot_mentions")
 		}
 	}
-	// 4) allowed_chats, with the guest_mode exception for a direct mention.
+	// 4) allowed_chats (ChatAllowed), with the guest_mode exception for a direct mention.
 	mentioned := mentionsBot(m, self, botID)
 	guestMention := cfg.GuestMode && mentioned
-	if len(cfg.AllowedChats) > 0 && !inList(cfg.AllowedChats, n.ChatID) {
+	if !ChatAllowed(cfg, n.ChatID) {
 		if guestMention {
 			return accept("mention")
 		}
@@ -244,7 +244,7 @@ func observeAllowed(cfg config.TelegramConfig, chatID string) bool {
 	if !slices.Contains(trimmed(cfg.GroupAllowedChats), chatID) {
 		return false
 	}
-	return len(cfg.AllowedChats) == 0 || inList(cfg.AllowedChats, chatID)
+	return ChatAllowed(cfg, chatID)
 }
 
 // isCommand reports whether the message starts with a bot command. The
@@ -267,6 +267,13 @@ func isCommand(m Message) bool {
 		}
 	}
 	return false
+}
+
+// ChatAllowed reports whether telegram.allowed_chats permits the chat. It is false only when the
+// list is not empty and no trimmed entry equals chatID. The inbound gate and the target rule of a
+// cron delivery use it, so both read the list in the same way.
+func ChatAllowed(cfg config.TelegramConfig, chatID string) bool {
+	return len(cfg.AllowedChats) == 0 || inList(cfg.AllowedChats, chatID)
 }
 
 func inList(list []string, v string) bool {

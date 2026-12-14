@@ -33,6 +33,7 @@ type jobsFixture struct {
 	posted  []cron.HeldSend
 	scripts string     // the scripts folder of the store and of the tool
 	env     *tools.Env // the Env of the last form call
+	postErr error      // postErr is the error of PostHeld. Nil sends.
 }
 
 func newJobsFixture(t *testing.T, telegramOn bool) *jobsFixture {
@@ -60,6 +61,9 @@ func newJobsFixture(t *testing.T, telegramOn bool) *jobsFixture {
 		},
 		TelegramOn: telegramOn,
 		PostHeld: func(_ context.Context, h cron.HeldSend) error {
+			if f.postErr != nil {
+				return f.postErr
+			}
 			f.posted = append(f.posted, h)
 			return nil
 		},
@@ -260,6 +264,31 @@ func TestJobsHeldPostAndDrop(t *testing.T) {
 		if len(f.events) != 1 || f.events[0].Name != "held" {
 			t.Fatalf("%+v", f.events)
 		}
+	}
+}
+
+// A refused post is final: the page gets the text of the refusal, and the row stays for Drop.
+func TestJobsHeldRefusedPost(t *testing.T) {
+	f := newJobsFixture(t, true)
+	ctx := context.Background()
+	j, err := f.jobs.Create(ctx, cron.Job{Name: "digest", Schedule: "every 1h", Prompt: "p", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.held.Insert(ctx, cron.HeldSend{ID: "h1", Kind: "hold", JobID: j.ID, Target: "telegram:-1001",
+		TargetTitle: "Family", Text: "report", Reason: "r", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	f.postErr = cron.HeldRefused("the group Family is not in telegram.allowed_chats")
+	e := jobsDecode[jobsErrBody](t, f.do(t, "POST", "/api/held/h1", `{"action":"post"}`), 409)
+	if e.Error != "Not sent: the group Family is not in telegram.allowed_chats. Drop it." {
+		t.Fatalf("%q", e.Error)
+	}
+	if left := jobsDecode[[]HeldView](t, f.do(t, "GET", "/api/held", ""), 200); len(left) != 1 {
+		t.Fatalf("%+v", left)
+	}
+	if r := jobsDecode[ReplyView](t, f.do(t, "POST", "/api/held/h1", `{"action":"drop"}`), 200); r.Text != "Dropped." {
+		t.Fatalf("%+v", r)
 	}
 }
 

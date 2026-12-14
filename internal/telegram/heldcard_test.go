@@ -127,6 +127,38 @@ func TestHeldCardSendErrorPutsRowBack(t *testing.T) {
 	}
 }
 
+// A refused send is final: the card shows the text with only the Drop button.
+func TestHeldCardRefusedShowsOnlyDrop(t *testing.T) {
+	ch, hc, st, api := heldCards(t)
+	hc.Send = func(context.Context, cron.HeldSend) error {
+		return cron.HeldRefused("the group Pricing team is not in telegram.allowed_chats")
+	}
+	pressUpdate(ch, 5, "hs:h1:s")
+	edit := api.lastCall("editMessageText")
+	if edit.Body["text"] != "Not sent: the group Pricing team is not in telegram.allowed_chats. Drop it." {
+		t.Fatalf("%v", edit.Body)
+	}
+	rm, _ := edit.Body["reply_markup"].(map[string]any)
+	rows, _ := rm["inline_keyboard"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("%v", rm)
+	}
+	row, _ := rows[0].([]any)
+	if len(row) != 1 || row[0].(map[string]any)["text"] != "❌ Drop" || row[0].(map[string]any)["callback_data"] != "hs:h1:d" {
+		t.Fatalf("%v", rm)
+	}
+	if ok, del := heldState(t, st); !ok || del != "held" {
+		t.Fatal("the row stays until Drop, and the run row does not change")
+	}
+	pressUpdate(ch, 5, "hs:h1:d")
+	if e := api.lastCall("editMessageText"); e.Body["text"] != "Dropped." {
+		t.Fatalf("%v", e.Body)
+	}
+	if ok, del := heldState(t, st); ok || del != "dropped" {
+		t.Fatal(ok, del)
+	}
+}
+
 func TestHeldCardTwoTapsSendOnce(t *testing.T) {
 	ch, hc, _, _ := heldCards(t)
 	var sends atomic.Int32
