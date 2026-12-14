@@ -116,17 +116,25 @@ func buildHumanOnlyRules() []humanOnlyRule {
 			`shred\b|wipefs\b|srm\b|blkdiscard\b|dd\s[^"'\n]*`),
 		mkRaw(HumanOnlyStageCredential, "staging of credential files",
 			[]string{"git"}, "", stageCredential, stageCredentialRaw,
-			`git\s+(?:`+gitValueOptionsRe+`\s+\S+\s+|-\S+\s+)*(?:add|stage)\b[^"'\n]*`),
+			`git\s+(?:`+gitValueOptionsRe+`\s+\S+\s+|-\S+\s+)*(?:add|stage)\b[^"'\n]*`+
+				`|git["']\s*,\s*(?:["'][^"'\n]*["']\s*,\s*)*["'](?:add|stage)["']`+
+				`(?:\s*,\s*(?:["'][^"'\n]*["']|[^,\])\s"']+))*`),
 	}
 }
 
-// scriptCheck narrows a script regex match: some rules need an argument test on the literal.
+// scriptMatch narrows a script regex match: some rules need an argument test on the literal.
+// A list form is read as argv words first.
 func (r humanOnlyRule) scriptMatch(code string) bool {
 	for _, loc := range r.script.FindAllStringIndex(code, -1) {
 		text := strings.TrimLeft(code[loc[0]:loc[1]], `"' `)
 		fields := strings.Fields(text)
 		if len(fields) == 0 {
 			continue
+		}
+		if strings.ContainsAny(fields[0], `"',`) {
+			if fields = listWords(text); len(fields) == 0 {
+				continue
+			}
 		}
 		if prog := filepath.Base(fields[0]); prog == "usermod" || prog == "gpasswd" || prog == "htpasswd" || prog == "dd" || prog == "git" {
 			if !r.rawTest()(SimpleCmd{Argv: fields}) {
@@ -136,6 +144,21 @@ func (r humanOnlyRule) scriptMatch(code string) bool {
 		return true
 	}
 	return false
+}
+
+// listWords returns the words of the list form of a command in a script, for example
+// `git", "add", "-A"`: the text is split at each comma, and each word loses the spaces and
+// the quotes at its ends. A word with a space inside stays one word. The regex of the list
+// form ends at the last item, so a list with one item on each line and a tuple give the
+// same words as a list on one line.
+func listWords(text string) []string {
+	var out []string
+	for part := range strings.SplitSeq(text, ",") {
+		if w := strings.Trim(strings.TrimSpace(part), `"'`); w != "" {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 func shortCluster(w string) bool { return len(w) > 1 && w[0] == '-' && w[1] != '-' }

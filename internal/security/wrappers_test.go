@@ -18,7 +18,7 @@ func nestShells(n int) string {
 func TestLookupWrapper(t *testing.T) {
 	for name, want := range map[string]WrapperKind{
 		"nice": WrapTransparent, "env": WrapTransparent, "bash": WrapTransparent, "ash": WrapTransparent,
-		"eval": WrapTransparent, "xargs": WrapTransparent, "script": WrapTransparent, "time": WrapTransparent,
+		"eval": WrapTransparent, "trap": WrapTransparent, "xargs": WrapTransparent, "script": WrapTransparent, "time": WrapTransparent,
 		"sudo": WrapPrivilege, "doas": WrapPrivilege, "su": WrapPrivilege, "runuser": WrapPrivilege, "pkexec": WrapPrivilege,
 		"ssh": WrapHost, "docker": WrapHost, "podman": WrapHost, "kubectl": WrapHost, "chroot": WrapHost, "nsenter": WrapHost,
 	} {
@@ -63,6 +63,11 @@ func TestWrapperLookThrough(t *testing.T) {
 		{"xargs -0 rm -f", []string{"rm", "-f"}, nil, 0, ""},
 		{"nohup nice -n 5 make", []string{"make"}, nil, 0, ""},
 		{"eval 'rm -rf x'", []string{"rm", "-rf", "x"}, nil, 1, ""},
+		{"trap 'rm -rf x' EXIT", []string{"rm", "-rf", "x"}, nil, 1, ""},
+		{"trap -- 'rm -rf x' EXIT", []string{"rm", "-rf", "x"}, nil, 1, ""},
+		{"trap -p 'rm x' INT", []string{"rm", "x"}, nil, 1, ""},
+		{"trap INT TERM", []string{"INT"}, nil, 1, ""},
+		{"trap SIGRTMIN+3 EXIT", []string{"SIGRTMIN+3"}, nil, 1, ""},
 		{"script -q -c 'rm x' /dev/null", []string{"rm", "x"}, nil, 1, ""},
 		{"bash -lc 'make test'", []string{"make", "test"}, nil, 1, ""},
 		{"flock /tmp/l rm x", []string{"rm", "x"}, nil, 0, ""},
@@ -159,6 +164,8 @@ func TestWrapperCannotRead(t *testing.T) {
 		{"env -S '$X y'", `the env -S value has $, \, or #`},
 		{`sh -c "$CMD"`, runTime},
 		{`eval "$x"`, runTime},
+		{`trap "$X" EXIT`, runTime},
+		{"trap -x 'ls' EXIT", "the command has an option that the gate does not know: trap -x"},
 		{`ssh prod "$CMD"`, runTime},
 		{"sudo $CMD x", runTime},
 		{`sudo "" x`, "the program name is empty"},
@@ -184,5 +191,15 @@ func TestWrapperInSubstitution(t *testing.T) {
 	last := p.Cmds[len(p.Cmds)-1]
 	if !p.Read || !slices.Equal(last.Argv, []string{"rm", "x"}) || !slices.Equal(last.Via, []string{"sudo"}) || last.Depth != 1 {
 		t.Fatalf("%+v", p)
+	}
+}
+
+// These trap forms set no command: no operand, a reset, an ignore, or signal words only.
+func TestTrapNoCommand(t *testing.T) {
+	for _, in := range []string{"trap", "trap -l", "trap -p", "trap -p EXIT", "trap - EXIT", "trap -- - INT",
+		"trap '' INT", "trap INT", "trap 2 15", "trap sigterm", "trap SIGRTMIN+3"} {
+		if p := ReadCommand(in); !p.Read || len(p.Cmds) != 1 {
+			t.Errorf("%q: read=%v why=%q cmds=%q", in, p.Read, p.Why, argvs(p))
+		}
 	}
 }

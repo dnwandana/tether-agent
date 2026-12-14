@@ -131,7 +131,8 @@ var folderOpts = map[string][]string{
 // wrapperOptions returns the options of the wrapper part c as the reader reads them, so an
 // option of the inner command is not an option of the wrapper. pos holds the words that are
 // not options, for a wrapper that reads options after them. ok is false when c is not a
-// wrapper or has an option that the table does not know.
+// wrapper or has an option that the table does not know. A trap part uses the default arm:
+// its options come before the action word.
 func wrapperOptions(c SimpleCmd) (got []optVal, pos []string, ok bool) {
 	name := progBase(c)
 	s := wrapperTable[name]

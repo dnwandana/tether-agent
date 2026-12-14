@@ -411,6 +411,47 @@ func TestBuildApprovalCommandListDangerous(t *testing.T) {
 	}
 }
 
+// A command over 512 words cannot be read in full, so it counts as dangerous. A request of any
+// kind then gets no "this session" answer, and the card has no "(dangerous: …)" note.
+func TestDangerousInWordLimit(t *testing.T) {
+	long := "echo " + strings.Repeat("word ", 600)
+	for _, kind := range []string{"execute", "other"} {
+		in := permissionInput{Kind: kind, Command: long}
+		if _, hit := dangerousIn(in, "/w"); !hit {
+			t.Errorf("%s: a command over 512 words must count as dangerous", kind)
+		}
+		if _, noSession := patternID("codex", "s1", in, "/w"); !noSession {
+			t.Errorf("%s: a command over 512 words must set noSession", kind)
+		}
+	}
+	if got := describe("codex", permissionInput{Kind: "execute", Command: long}, pathNotes{}, "/w"); got != "codex wants to run a command" {
+		t.Fatalf("%q", got)
+	}
+	// A command list over 512 words is read in the same way.
+	words := append([]string{"echo"}, strings.Fields(strings.Repeat("word ", 600))...)
+	in := permissionInput{Kind: "execute", Command: strings.Join(words, " "), CommandWords: words}
+	if _, hit := dangerousIn(in, "/w"); !hit {
+		t.Fatal("a command list over 512 words must count as dangerous")
+	}
+}
+
+// The sudo guard of the floor has no description, so the card takes the note of the
+// dangerous rule of the command.
+func TestDescribeSudoStdinKeepsTheNote(t *testing.T) {
+	got := describe("codex", permissionInput{Kind: "execute", Command: "echo pw | sudo -S whoami"}, pathNotes{}, "/w")
+	if !strings.Contains(got, " (dangerous: ") || strings.Contains(got, "(dangerous: )") {
+		t.Fatalf("%q", got)
+	}
+}
+
+// BenchmarkDangerousIn reads a command over 512 words. The word limit of Classify bounds the walk.
+func BenchmarkDangerousIn(b *testing.B) {
+	in := permissionInput{Kind: "execute", Command: "echo " + strings.Repeat("word ", 600)}
+	for b.Loop() {
+		dangerousIn(in, "/w")
+	}
+}
+
 // The bridge gives the gate the quoted text of a command list. A command string needs no
 // other text.
 func TestBuildApprovalClassifyText(t *testing.T) {

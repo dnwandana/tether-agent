@@ -31,6 +31,7 @@ const (
 	formFlock                  // a lock file, then a program or -c and a string
 	formScript                 // a log file; the -c string is a new parse
 	formWatch                  // the joined words are a new parse; with -x, a program
+	formTrap                   // the first operand is a new parse, unless it resets or ignores the signals
 )
 
 // wrapSpec is one row of the wrapper table.
@@ -125,6 +126,8 @@ func buildWrapperTable() map[string]*wrapSpec {
 		lflag:  "ignore-environment null debug list-signal-handling help version",
 		report: []string{"--help", "--version"}})
 	put("eval", wrapSpec{kind: tr, form: formEval})
+	// trap runs its first operand as a command at the signal. -p, -l, and -P only report.
+	put("trap", wrapSpec{kind: tr, form: formTrap, flag: "lpP"})
 	// The shells. A posix shell reads -c as a flag and runs the first word that is not an
 	// option.
 	posixLong := "debug debugger dump-po-strings dump-strings help login noediting noprofile norc posix " +
@@ -342,6 +345,32 @@ func (s *wrapSpec) reports(got []optVal) bool {
 	return slices.ContainsFunc(got, func(o optVal) bool { return slices.Contains(s.report, o.name) })
 }
 
+// trapSignals holds the signal names that trap accepts, with no SIG prefix and in upper case.
+var trapSignals = map[string]bool{}
+
+func init() {
+	for n := range strings.FieldsSeq("EXIT ERR DEBUG RETURN HUP INT QUIT ILL TRAP ABRT IOT BUS FPE KILL " +
+		"USR1 SEGV USR2 PIPE ALRM TERM STKFLT CHLD CLD CONT STOP TSTP TTIN TTOU URG XCPU XFSZ VTALRM " +
+		"PROF WINCH IO POLL PWR SYS RTMIN RTMAX") {
+		trapSignals[n] = true
+	}
+}
+
+// trapSignal reports whether w is a signal number or a signal name.
+func trapSignal(w string) bool {
+	if allDigits(w) {
+		return true
+	}
+	u := strings.TrimPrefix(strings.ToUpper(w), "SIG")
+	if trapSignals[u] {
+		return true
+	}
+	if i := strings.IndexAny(u, "+-"); i > 0 && (u[:i] == "RTMIN" && u[i] == '+' || u[:i] == "RTMAX" && u[i] == '-') {
+		return allDigits(u[i+1:])
+	}
+	return false
+}
+
 // unwrap adds the command that a wrapper runs, when c is a wrapper.
 func (r *reader) unwrap(c SimpleCmd, lit []bool, wc walkCtx) {
 	name := filepath.Base(c.Argv[0])
@@ -383,6 +412,17 @@ func (r *reader) unwrap(c SimpleCmd, lit []bool, wc walkCtx) {
 		if len(ws) > 0 {
 			r.runString(strings.Join(ws, " "), wc)
 		}
+	case formTrap:
+		_, n, ok := r.scan(s, name, ws, ls)
+		if !ok || n >= len(ws) {
+			return
+		}
+		// A number as the first operand makes each operand a signal. A signal name is the
+		// signal only when it is the only operand: "trap INT TERM" runs the command INT.
+		if a := ws[n]; a == "-" || a == "" || allDigits(a) || (n == len(ws)-1 && trapSignal(a)) {
+			return
+		}
+		r.runString(ws[n], wc)
 	case formSu:
 		r.unwrapSu(s, name, ws, ls, wc)
 	case formSSH:

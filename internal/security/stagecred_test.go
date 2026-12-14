@@ -45,7 +45,7 @@ func TestStageCredentialRawAndScript(t *testing.T) {
 	}
 	for code, want := range map[string]string{
 		`subprocess.run("git add -A", shell=True)`: HumanOnlyStageCredential,
-		`subprocess.run(["git", "add", "--all"])`:  "",
+		`subprocess.run(["git", "add", "--all"])`:  HumanOnlyStageCredential,
 		`os.system("git add .env")`:                HumanOnlyStageCredential,
 		`os.system("git add main.go")`:             "",
 	} {
@@ -56,6 +56,40 @@ func TestStageCredentialRawAndScript(t *testing.T) {
 		if got != want {
 			t.Errorf("%q: got %q, want %q", code, got, want)
 		}
+	}
+}
+
+// TestStageCredentialScriptListForm: a script that gives git add as a list of words gets the
+// stage card for a broad form or a credential file, and no card for a plain file.
+func TestStageCredentialScriptListForm(t *testing.T) {
+	for code, want := range map[string]string{
+		`subprocess.run(["git", "add", "-A"])`:                            HumanOnlyStageCredential,
+		`subprocess.run(["git","add",".env"])`:                            HumanOnlyStageCredential,
+		`subprocess.run(['git', '-C', 'repo', 'add', '.'])`:               HumanOnlyStageCredential,
+		`subprocess.run(["/usr/bin/git", "stage", "src/"])`:               HumanOnlyStageCredential,
+		`subprocess.run(["git","add","a.py"])`:                            "",
+		`subprocess.run(["git", "add", "my file.py"])`:                    "",
+		`subprocess.run(["git", "commit", "-m", "add"])`:                  "",
+		"subprocess.run([\n    \"git\",\n    \"add\",\n    \"-A\",\n])":   HumanOnlyStageCredential,
+		`subprocess.run(("git", "add", ".env"))`:                          HumanOnlyStageCredential,
+		`subprocess.run(["git", "add", path, ".env"])`:                    HumanOnlyStageCredential,
+		"subprocess.run([\n    \"git\",\n    \"add\",\n    \"a.py\",\n])": "",
+	} {
+		got := ""
+		if p, ok := MatchHumanOnlyScript(code); ok {
+			got = p.ID
+		}
+		if got != want {
+			t.Errorf("%q: got %q, want %q", code, got, want)
+		}
+	}
+	// The gate asks the human-only card for the list form, also in mode off.
+	g := newGate(t, "off", "approve")
+	p := &countingPrompter{answer: ScopeOnce}
+	req := ApprovalRequest{SessionID: "s", Scope: "cli", Command: `subprocess.run(["git", "add", "-A"])`}
+	if err := g.CheckScript(ctx, req, p); err != nil || p.n != 1 || !p.last.HumanOnly ||
+		p.last.PatternID != HumanOnlyStageCredential {
+		t.Fatal(err, p.n, p.last)
 	}
 }
 

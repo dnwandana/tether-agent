@@ -42,25 +42,53 @@ func humanOnly(in permissionInput, cwd string) bool {
 	return c.Stage == security.StageHumanOnly
 }
 
-// dangerousIn returns the first dangerous rule of the command of in, in the folder of the
-// bridge. The folder of a command of a coding agent can differ, so a relative word cannot be
-// resolved. A command list is read first in the quoted form, which is the command that runs.
-// Then the joined card text is read, so a rule that the card shows also counts.
-func dangerousIn(in permissionInput, cwd string) (security.Pattern, bool) {
+// classifyIn classifies the command of in in the folder of the bridge. The folder of a command
+// of a coding agent can differ, so a relative word cannot be resolved. A command list is read
+// first in the quoted form, which is the command that runs. Then the card text is read, so a
+// rule that the card shows also counts. dangerous is true for each stage except StageSafe, also
+// for a command that the gate cannot read in full. pat is the first rule, or the zero Pattern
+// for an unread command with no rule. parsed is the reading of the text that decided, with the
+// word limit of Classify: the quoted form when it is not safe, else in.Command.
+func classifyIn(in permissionInput, cwd string) (pat security.Pattern, dangerous bool, parsed security.Parsed) {
 	if in.Command == "" {
-		return security.Pattern{}, false
+		return security.Pattern{}, false, security.Parsed{}
 	}
-	texts := []string{classifyText(in)}
+	opts := security.ClassifyOpts{Workdir: cwd, RelativeUnknown: true}
+	first := security.Classify(classifyText(in), opts)
+	second := first
 	if len(in.CommandWords) > 0 {
-		texts = append(texts, in.Command)
+		if first.Stage != security.StageSafe {
+			return firstPattern(first, classifyText(in), opts), true, first.Parsed
+		}
+		second = security.Classify(in.Command, opts)
 	}
-	for _, text := range texts {
-		pats := security.MatchAllDangerousIn(text, security.ReadCommand(text), security.TargetOpts{Workdir: cwd, RelativeUnknown: true})
-		if len(pats) > 0 {
-			return pats[0], true
+	if second.Stage != security.StageSafe {
+		return firstPattern(second, in.Command, opts), true, second.Parsed
+	}
+	return security.Pattern{}, false, second.Parsed
+}
+
+// firstPattern returns the first rule of c, or the zero Pattern when c has none. A floor rule
+// with no description, for example the sudo guard, takes the description of the first
+// dangerous rule of text, so the card keeps its danger note.
+func firstPattern(c security.Class, text string, opts security.ClassifyOpts) security.Pattern {
+	if len(c.Patterns) == 0 {
+		return security.Pattern{}
+	}
+	p := c.Patterns[0]
+	if p.Description == "" && c.Stage == security.StageFloor {
+		to := security.TargetOpts{Workdir: opts.Workdir, RelativeUnknown: opts.RelativeUnknown}
+		if pats := security.MatchAllDangerousIn(text, c.Parsed, to); len(pats) > 0 {
+			p.Description = pats[0].Description
 		}
 	}
-	return security.Pattern{}, false
+	return p
+}
+
+// dangerousIn returns the first dangerous rule of the command of in. See classifyIn.
+func dangerousIn(in permissionInput, cwd string) (security.Pattern, bool) {
+	pat, dangerous, _ := classifyIn(in, cwd)
+	return pat, dangerous
 }
 
 // patternID returns the approval pattern id of a permission request. The id has the ACP
@@ -69,7 +97,8 @@ func dangerousIn(in permissionInput, cwd string) (security.Pattern, bool) {
 // does not tell exactly what runs, so the user must answer each time. This is the case for
 // a compound command, a wrapper program of the shared table of security, a program word with a path, and a command that
 // starts with NAME=value words. A command that the gate cannot read, and a command with an
-// inner command, also set noSession. A path can point to any file, so "./ls" is not always ls.
+// inner command, also set noSession. This includes a command over 512 words, which the gate
+// does not read in full, for a request of any kind. A path can point to any file, so "./ls" is not always ls.
 // A NAME=value word such as LD_PRELOAD or PATH can change what the program runs. A command
 // that matches a dangerous rule also sets noSession, so a grant never covers it. This holds
 // for a request of any kind that has such a command, so one "this session" answer to an
@@ -97,10 +126,7 @@ func patternID(agentID, acpSessionID string, in permissionInput, cwd string) (id
 			break
 		}
 	}
-	if _, ok := dangerousIn(in, cwd); ok {
-		noSession = true
-	}
-	if p := security.ReadCommand(command); !p.Read || len(p.Cmds) > 1 {
+	if _, dangerous, parsed := classifyIn(in, cwd); dangerous || !parsed.Read || len(parsed.Cmds) > 1 {
 		noSession = true
 	}
 	program, indirect := commandProgram(command)
@@ -177,7 +203,7 @@ func describe(agentID string, in permissionInput, pn pathNotes, cwd string) stri
 	desc.WriteString(" wants to ")
 	desc.WriteString(verbFor(in.Kind))
 	if in.Command != "" {
-		if p, hit := dangerousIn(in, cwd); hit {
+		if p, hit := dangerousIn(in, cwd); hit && p.Description != "" {
 			desc.WriteString(" (dangerous: ")
 			desc.WriteString(p.Description)
 			desc.WriteString(")")

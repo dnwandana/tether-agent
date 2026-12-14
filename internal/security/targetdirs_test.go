@@ -223,3 +223,15 @@ func TestTargetWords(t *testing.T) {
 		t.Fatalf("got %q, want no words", got)
 	}
 }
+
+// TestWrapperOptionsTrap: wrapperOptions reads the options of trap with its default arm, so
+// the action word is not an option of trap.
+func TestWrapperOptionsTrap(t *testing.T) {
+	got, pos, ok := wrapperOptions(SimpleCmd{Argv: []string{"trap", "--", "rm -rf x", "EXIT"}})
+	if !ok || pos != nil || len(got) != 1 || got[0].name != "--" {
+		t.Fatalf("%+v %v %v", got, pos, ok)
+	}
+	if _, _, ok := wrapperOptions(SimpleCmd{Argv: []string{"trap", "-x", "ls", "EXIT"}}); ok {
+		t.Fatal("an option that the table does not know must fail")
+	}
+}
