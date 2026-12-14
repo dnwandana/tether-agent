@@ -19,7 +19,9 @@ func DraftOnlyHidden() []string {
 }
 
 // DraftOnlyAllowed reports whether t can run in a draft-only run. An MCP tool (MCPClassed)
-// is not a built-in tool, so the result is true: the approval gate decides for it. A built-in
+// is not a built-in tool, so the result is true: the approval gate decides for each MCP call
+// except a read call. In a draft-only run it also decides for a read tool that takes a URL or
+// that only the server hint classes as read. A built-in
 // tool needs the rule DraftAllow. A tool with no row is refused.
 func DraftOnlyAllowed(t Tool) bool {
 	if _, ok := t.(MCPClassed); ok {

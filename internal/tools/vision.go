@@ -145,7 +145,7 @@ func (t VisionTool) Run(ctx context.Context, raw json.RawMessage, env *Env) (str
 		img, err = t.loadFile(p)
 	case a.URL != "":
 		if env != nil && env.DraftOnly {
-			return "", toolErr(`This job is draft-only, so view_image cannot read a URL. Pass the path of a local file in "path".`)
+			return "", toolErr(`This job is draft-only, so view_image cannot read a URL.`)
 		}
 		img, err = t.loadURL(ctx, a.URL)
 	default:

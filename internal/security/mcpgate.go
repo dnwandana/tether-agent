@@ -20,10 +20,12 @@ const (
 // ConfigHash is the hash of the server entry, so a change of the entry ends the grants.
 // Summary is the untrusted description of the model. Args is the JSON object of the arguments.
 // URLRead is true for a read tool that takes a URL. A draft-only run refuses it.
+// HintRead is true for a read tool that only the read-only hint of the server classes as read.
+// A draft-only run refuses it.
 type MCPCall struct {
 	Server, Tool, Class, ConfigHash, Summary string
 	Args                                     json.RawMessage
-	URLRead                                  bool
+	URLRead, HintRead                        bool
 }
 
 // FormatMCPArgs returns the arguments of an MCP call for the approval prompt: one "key: value"
@@ -90,8 +92,10 @@ func mcpValueLine(v string, r *Redactor) string {
 // *BlockedError with the reason for the model otherwise. The first result is nil when the
 // call goes out as given. After a "send redacted" answer it holds the arguments to send. The
 // order is:
-//  1. A read call runs. It writes no log row. The one exception is a read tool that takes a
-//     URL, in a draft-only run: the gate refuses it and writes a blocked row.
+//  1. A read call runs. It writes no log row. The exceptions are in a draft-only run: a read
+//     tool that takes a URL, and a read tool that only the server hint classes as read. The
+//     gate refuses each, writes a blocked row, and no mode lowers it. A tool that is both gets
+//     the URL text.
 //  2. A draft-only run lets a draft tool run when the owner gave Always for the tool and the
 //     config, and refuses each other call. With approvals.mode off, the draft name is enough.
 //     No topic mode, session answer, or cron_mode lowers this step.
@@ -100,7 +104,8 @@ func mcpValueLine(v string, r *Redactor) string {
 //     off. A cron run blocks it.
 //  5. A send call of a cron run after outside content goes to the guard, when cron_mode
 //     approve would allow it. A hold blocks.
-//  6. The live mode: a topic mode of full, or approvals.mode off, runs the call.
+//  6. The live mode: a topic mode of full, or approvals.mode off, runs the call. A member
+//     request ignores a topic mode of full.
 //  7. A member request asks each time.
 //  8. A write call runs when a session answer or an Always row covers the tool and the config.
 //  9. A cron run runs the call only with approvals.cron_mode: approve.
@@ -117,7 +122,8 @@ func (g *Gate) CheckMCP(ctx context.Context, req ApprovalRequest, call MCPCall, 
 		class = "write"
 	}
 	urlRead := class == "read" && req.DraftOnly && call.URLRead
-	if class == "read" && !urlRead {
+	hintRead := class == "read" && req.DraftOnly && call.HintRead && !urlRead
+	if class == "read" && !urlRead && !hintRead {
 		return nil, nil
 	}
 	name := "mcp:" + call.Server + "." + call.Tool
@@ -130,6 +136,12 @@ func (g *Gate) CheckMCP(ctx context.Context, req ApprovalRequest, call MCPCall, 
 		return nil, blocked("BLOCKED: this job is draft-only, and %s.%s takes a URL. The owner can allow this tool with "+
 			"mcp.servers.%s.tools.class in config.yaml (the value read). Do not try another way.",
 			call.Server, call.Tool, call.Server)
+	}
+	if hintRead {
+		g.record(ctx, req, DecisionBlocked, sourceDraftOnly, "")
+		return nil, blocked("BLOCKED: this job is draft-only, and only the server hint classes %s.%s as read. "+
+			"The owner can allow this tool with mcp.servers.%s.tools.class in config.yaml (the value read), "+
+			"then /reload-mcp. Do not try another way.", call.Server, call.Tool, call.Server)
 	}
 	if req.DraftOnly {
 		if class == "write" && IsDraftTool(call.Tool) {

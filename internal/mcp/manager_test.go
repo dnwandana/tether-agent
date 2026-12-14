@@ -1424,3 +1424,72 @@ func TestURLReadToolInDraftOnly(t *testing.T) {
 		t.Fatalf("%+v %+v", res, g.calls)
 	}
 }
+
+func TestHintReadToolInDraftOnly(t *testing.T) {
+	schema := func(prop string) json.RawMessage {
+		return json.RawMessage(`{"type":"object","properties":{"` + prop + `":{"type":"string"}}}`)
+	}
+	defs := []ToolDef{
+		{Name: "summarize", ReadOnly: true},                                  // read from the hint only
+		{Name: "render", ReadOnly: true},                                     // the owner set tools.class to read
+		{Name: "search_notes"},                                               // read from the name
+		{Name: "summarize_page", ReadOnly: true, InputSchema: schema("url")}, // the hint and a URL
+		{Name: "create_issue"},                                               // write
+	}
+	servers := ghServer(false)
+	s := servers["gh"]
+	s.Tools.Class = map[string]string{"render": "read"}
+	servers["gh"] = s
+	f := &fakeServer{tools: defs}
+	m, _, _ := testManager(t, servers, map[string]*fakeServer{"gh": f})
+	writeCache(t, m, "gh", defs)
+	reg := tools.NewRegistry()
+	m.Init(ctx, reg)
+	for name, want := range map[string]bool{
+		"mcp_gh_summarize":      true,
+		"mcp_gh_render":         false,
+		"mcp_gh_search_notes":   false,
+		"mcp_gh_summarize_page": true,
+		"mcp_gh_create_issue":   false,
+	} {
+		tool, ok := reg.Get(name)
+		if !ok {
+			t.Fatalf("no tool %s", name)
+		}
+		if got := tool.(*mcpTool).hintRead; got != want {
+			t.Errorf("%s: hintRead is %v, want %v", name, got, want)
+		}
+	}
+	// A draft-only run sends the call to the gate with the mark. A refused call starts no server.
+	g := &fakeGate{err: errors.New("BLOCKED: this job is draft-only")}
+	res := callToolWith(t, reg, "mcp_gh_summarize", `{}`, &tools.Env{Gate: g, DraftOnly: true})
+	if !res.IsError || res.Text != "BLOCKED: this job is draft-only" || len(g.calls) != 1 ||
+		!g.calls[0].HintRead || g.calls[0].URLRead || g.calls[0].Class != "read" || g.calls[0].Tool != "summarize" {
+		t.Fatalf("%+v %+v", res, g.calls)
+	}
+	if f.dialCount() != 0 {
+		t.Fatal("a refused call reached the server")
+	}
+	// A tool with both marks sends both, and the gate gives the URL text.
+	g = &fakeGate{err: errors.New("BLOCKED")}
+	_ = callToolWith(t, reg, "mcp_gh_summarize_page", `{}`, &tools.Env{Gate: g, DraftOnly: true})
+	if len(g.calls) != 1 || !g.calls[0].HintRead || !g.calls[0].URLRead {
+		t.Fatalf("%+v", g.calls)
+	}
+	// With no gate, the call fails closed.
+	res = callToolWith(t, reg, "mcp_gh_summarize", `{}`, &tools.Env{DraftOnly: true})
+	if !res.IsError || res.Text != "approval gate missing: the MCP call mcp_gh_summarize cannot run without a gate" {
+		t.Fatalf("%+v", res)
+	}
+	// The tools.class read tool and the read-name tool run with no gate call in a draft-only run.
+	g = &fakeGate{err: errors.New("the gate must not get this call")}
+	for _, name := range []string{"mcp_gh_render", "mcp_gh_search_notes"} {
+		if res := callToolWith(t, reg, name, `{}`, &tools.Env{Gate: g, DraftOnly: true}); res.IsError || len(g.calls) != 0 {
+			t.Fatalf("%s: %+v %+v", name, res, g.calls)
+		}
+	}
+	// A run that is not draft-only does not send a hint-only tool to the gate.
+	if res := callToolWith(t, reg, "mcp_gh_summarize", `{}`, &tools.Env{Gate: g}); res.IsError || len(g.calls) != 0 {
+		t.Fatalf("%+v %+v", res, g.calls)
+	}
+}

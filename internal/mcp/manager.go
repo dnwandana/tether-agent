@@ -234,7 +234,8 @@ func (m *Manager) apply(reg *tools.Registry) applyResult {
 					res.warnings = append(res.warnings, st.name+": "+w)
 				}
 				add = append(add, &mcpTool{m: m, server: st.name, tool: d.Name, name: name, def: d, parallel: st.cfg.SupportsParallelToolCalls, class: class, hash: hash,
-					urlRead: class == ClassRead && src != SourceConfig && hasURLParam(d.InputSchema)})
+					urlRead:  class == ClassRead && src != SourceConfig && hasURLParam(d.InputSchema),
+					hintRead: class == ClassRead && src == SourceHint})
 			}
 			if h := HintTools(st.name, kept, st.cfg.Tools.Class); len(h) > 0 {
 				if res.hints == nil {

@@ -382,7 +382,7 @@ func TestViewImageDraftOnly(t *testing.T) {
 	env := newEnv(t)
 	env.DraftOnly = true
 	got := runToolEnvErr(t, tool, fmt.Sprintf(`{"url":%q}`, srv.URL+"/x.png"), env)
-	const want = `This job is draft-only, so view_image cannot read a URL. Pass the path of a local file in "path".`
+	const want = `This job is draft-only, so view_image cannot read a URL.`
 	if got != want || hits.Load() != 0 || len(fp.requests) != 0 {
 		t.Fatalf("%q, %d hits, %d requests", got, hits.Load(), len(fp.requests))
 	}

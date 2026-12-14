@@ -634,3 +634,45 @@ func TestCheckMCPURLReadInDraftOnly(t *testing.T) {
 		t.Fatal(len(p.reqs), logRows(t, g))
 	}
 }
+
+const hintReadBlock = "BLOCKED: this job is draft-only, and only the server hint classes notes.summarize as read. " +
+	"The owner can allow this tool with mcp.servers.notes.tools.class in config.yaml (the value read), " +
+	"then /reload-mcp. Do not try another way."
+
+func TestCheckMCPHintReadInDraftOnly(t *testing.T) {
+	for _, mode := range []string{"manual", "smart", "off"} {
+		// No mode lowers the rule, also approvals.mode: off.
+		g := newGate(t, mode, "approve")
+		p := mcpAnswer(ScopeOnce)
+		call := mcpCall("notes", "summarize", "read")
+		call.HintRead = true
+		draft := ApprovalRequest{SessionID: "c", Kind: "cron", DraftOnly: true}
+		if got := blockedReason(t, mcpErr(g.CheckMCP(ctx, draft, call, p))); got != hintReadBlock {
+			t.Fatalf("%s: %q", mode, got)
+		}
+		rows := logRows(t, g)
+		if len(rows) != 1 || rows[0].Decision != DecisionBlocked || rows[0].Source != "draft-only" ||
+			rows[0].Tool != "mcp:notes.summarize" || rows[0].Class != "read" {
+			t.Fatalf("%s: %+v", mode, rows)
+		}
+		// A run that is not draft-only runs the call with no row.
+		if args, err := g.CheckMCP(ctx, ApprovalRequest{SessionID: "s"}, call, p); err != nil || args != nil {
+			t.Fatal(mode, args, err)
+		}
+		// A read call with no hint mark (a name rule or tools.class: read) runs in a draft-only run.
+		if args, err := g.CheckMCP(ctx, draft, mcpCall("notes", "search", "read"), p); err != nil || args != nil {
+			t.Fatal(mode, args, err)
+		}
+		if len(p.reqs) != 0 || len(logRows(t, g)) != 1 {
+			t.Fatal(mode, len(p.reqs), logRows(t, g))
+		}
+	}
+	// A tool that takes a URL and has only the hint gets the URL text.
+	g := newGate(t, "off", "deny")
+	both := mcpCall("web", "fetch", "read")
+	both.URLRead, both.HintRead = true, true
+	draft := ApprovalRequest{SessionID: "c", Kind: "cron", DraftOnly: true}
+	if got := blockedReason(t, mcpErr(g.CheckMCP(ctx, draft, both, mcpAnswer(ScopeOnce)))); got != urlReadBlock {
+		t.Fatalf("%q", got)
+	}
+}
