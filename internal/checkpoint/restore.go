@@ -76,13 +76,24 @@ func (m *Manager) skippedNow(project, rel string) bool {
 	return false
 }
 
+// removeGone removes the file rel of a restore through the root of the project. The root
+// refuses a path that leaves the project, also through a symlink that a parent folder became
+// after the check of safePath. A file that is already gone is no error.
+func removeGone(root *os.Root, rel string) error {
+	if err := root.Remove(filepath.FromSlash(rel)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // Restore puts the files of the checkpoint hash back: the safe set of Preview, or each
 // changed file when all is true. It first takes a "before rollback" point of the project,
 // with no prune, so Undo can reverse it. A failed step leaves the files of the steps before
 // it, and the error names the step. Refused holds each file that the restore does not touch:
 // a path that safePath refuses, a path that the point cannot store, and a path that the
 // checkpoint does not hold because its snapshot skipped it. When no file is left, Restore
-// takes no point.
+// takes no point. Each remove of a file that the checkpoint does not hold goes through an
+// os.Root of the project.
 func (m *Manager) Restore(ctx context.Context, hash string, all bool) (RestoreResult, error) {
 	if !m.restoring.CompareAndSwap(false, true) {
 		return RestoreResult{}, ErrRestoreBusy
@@ -135,6 +146,12 @@ func (m *Manager) Restore(ctx context.Context, hash string, all bool) (RestoreRe
 	if len(back)+len(gone) == 0 {
 		return RestoreResult{Project: p.Project, Refused: refused}, nil
 	}
+	// The root opens before the "before rollback" point, so a failed open writes nothing.
+	root, err := os.OpenRoot(p.Project)
+	if err != nil {
+		return RestoreResult{}, fmt.Errorf("checkpoints: the restore of %s failed: %w", p.Project, err)
+	}
+	defer root.Close()
 	point, pointSkips, err := m.snapshotSkips(ctx, g, p.Project)
 	if err != nil {
 		return RestoreResult{}, fmt.Errorf("checkpoints: the point before the restore of %s failed: %w", p.Project, err)
@@ -174,7 +191,7 @@ func (m *Manager) Restore(ctx context.Context, hash string, all bool) (RestoreRe
 		res.Restored = append(res.Restored, back...)
 	}
 	for _, f := range gone {
-		if err := os.Remove(filepath.Join(p.Project, filepath.FromSlash(f))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := removeGone(root, f); err != nil {
 			return failed(err)
 		}
 		res.Restored = append(res.Restored, f)

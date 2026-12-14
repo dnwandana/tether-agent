@@ -13,7 +13,7 @@ import (
 
 // commandRE matches the terminal commands that can change or delete files in the raw text.
 // The list is the Hermes list (agent/tool_dispatch_helpers.py _DESTRUCTIVE_PATTERNS). The
-// second arm of the trigger tests the same verbs and three more on each parsed command.
+// second arm of the trigger tests the same verbs and more on each parsed command.
 var commandRE = regexp.MustCompile("(?:^|\\s|&&|\\|\\||;|`)(?:rm\\s|rmdir\\s|cp\\s|install\\s|mv\\s|sed\\s+-i|truncate\\s|dd\\s|shred\\s|git\\s+(?:reset|clean|checkout)\\s)")
 
 // destructive reports whether a terminal command takes a checkpoint. It reads cmd one time.
@@ -34,7 +34,8 @@ func destructiveParsed(cmd string, p security.Parsed) bool {
 }
 
 // verbHit reports whether one parsed command has a verb that can change or delete files.
-// The verbs are the Hermes list and three more: git switch, git restore, and find -delete.
+// The verbs are the Hermes list and these more: git switch, git restore, git apply, git am,
+// git stash, patch, and find -delete.
 func verbHit(c security.SimpleCmd) bool {
 	if len(c.Argv) == 0 {
 		return false
@@ -68,13 +69,40 @@ func verbHit(c security.SimpleCmd) bool {
 			switch a {
 			case "reset", "clean", "checkout", "switch", "restore":
 				return true
+			case "apply", "am":
+				// --apply makes a report option apply the patch too.
+				rest := args[i+1:]
+				return slices.Contains(rest, "--apply") || !slices.ContainsFunc(rest, func(w string) bool {
+					return w == "--check" || w == "--stat" || w == "--numstat"
+				})
+			case "stash":
+				return stashWrites(args[i+1:])
 			}
 			return false
 		}
+	case "patch":
+		return !slices.Contains(args, "--dry-run")
 	case "find":
 		return slices.Contains(args, "-delete")
 	}
 	return false
+}
+
+// stashWrites reports whether git stash with the words args can change the files of the
+// project. Only list and show only report. A missed checkpoint loses data, so each other
+// word counts as a change, also the message word of "git stash -m wip".
+func stashWrites(args []string) bool {
+	for _, a := range args {
+		if a == "-m" || a == "--message" {
+			// The next word is the message of a push, not a subcommand.
+			return true
+		}
+		if strings.HasPrefix(a, "-") {
+			continue
+		}
+		return a != "list" && a != "show"
+	}
+	return true
 }
 
 // overwrites reports whether cmd has a ">" that overwrites a file. It skips ">>", "N>&M",

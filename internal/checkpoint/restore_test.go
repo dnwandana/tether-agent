@@ -138,6 +138,37 @@ func TestRestorePathLeavesProject(t *testing.T) {
 	}
 }
 
+// TestRemoveGoneStaysInRoot: the remove of a gone file goes through the root of the project.
+// A parent folder that is now a symlink to a folder outside the project stops the remove.
+func TestRemoveGoneStaysInRoot(t *testing.T) {
+	project, outside := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(project, "a.txt"), "a\n")
+	writeFile(t, filepath.Join(outside, "x.txt"), "x\n")
+	if err := os.Symlink(outside, filepath.Join(project, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := removeGone(root, "sub/x.txt"); err == nil {
+		t.Fatal("the remove went through a symlink out of the project")
+	}
+	if got := readText(t, filepath.Join(outside, "x.txt")); got != "x\n" {
+		t.Fatalf("a file outside the project changed: %q", got)
+	}
+	if err := removeGone(root, "a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readText(t, filepath.Join(project, "a.txt")); got != "<none>" {
+		t.Fatalf("a.txt = %q, want <none>", got)
+	}
+	if err := removeGone(root, "missing.txt"); err != nil {
+		t.Fatalf("a file that is already gone is no error: %v", err)
+	}
+}
+
 // TestRestoreNestedRepo: a file in a folder that became a nested repository is not restored,
 // and the result names it.
 func TestRestoreNestedRepo(t *testing.T) {

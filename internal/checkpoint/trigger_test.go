@@ -149,11 +149,11 @@ func TestAbsFromHome(t *testing.T) {
 }
 
 // TestDestructiveParsedCommands checks the second arm of the trigger: the verbs on each
-// parsed command, the three verbs that the regex does not have, and a command that the
-// reader cannot read.
+// parsed command, the verbs that the regex does not have, and a command that the reader
+// cannot read.
 func TestDestructiveParsedCommands(t *testing.T) {
 	for cmd, want := range map[string]bool{
-		// The regex on the raw text misses these 13 forms.
+		// The regex on the raw text misses these 28 forms.
 		"bash -c 'rm -rf build'":             true,
 		`sh -c "mv a b"`:                     true,
 		"echo $(rm -rf build)":               true,
@@ -169,6 +169,19 @@ func TestDestructiveParsedCommands(t *testing.T) {
 		"git --git-dir /p/.git clean -fd":    true,
 		"sed -ni 's/a/b/' main.go":           true,
 		"sed --in-place 's/a/b/' main.go":    true,
+		"git stash":                          true,
+		"git stash -u":                       true,
+		"git stash -m wip":                   true,
+		"git stash -m list":                  true,
+		"git apply --stat --apply fix.diff":  true,
+		"git stash push -m wip":              true,
+		"git stash pop":                      true,
+		"git stash drop":                     true,
+		"git apply fix.diff":                 true,
+		"git -C /p/app apply fix.diff":       true,
+		"git am 0001-fix.patch":              true,
+		"patch -p1 -i fix.diff":              true,
+		"/usr/bin/patch -p1 -i fix.diff":     true,
 		// A program path and a wrapper.
 		"/bin/rm -f a.txt":            true,
 		"env X=1 /usr/bin/mv a b":     true,
@@ -181,14 +194,19 @@ func TestDestructiveParsedCommands(t *testing.T) {
 		`echo "unterminated`: true,
 		"$RM x":              true,
 		// No verb.
-		"cat a | tee b":             false,
-		"bash -c 'ls'":              false,
-		"find . -name x":            false,
-		"git log --grep switch":     false,
-		"git -c core.x=1 status":    false,
-		"git stash":                 false,
-		"git --work-tree=/p status": false,
-		"sed -n 's/a/b/p' main.go":  false,
+		"cat a | tee b":                   false,
+		"bash -c 'ls'":                    false,
+		"find . -name x":                  false,
+		"git log --grep switch":           false,
+		"git -c core.x=1 status":          false,
+		"git stash list":                  false,
+		"git stash show -p":               false,
+		"git apply --check fix.diff":      false,
+		"git apply --stat fix.diff":       false,
+		"git apply --numstat fix.diff":    false,
+		"patch --dry-run -p1 -i fix.diff": false,
+		"git --work-tree=/p status":       false,
+		"sed -n 's/a/b/p' main.go":        false,
 	} {
 		if got := destructive(cmd); got != want {
 			t.Errorf("destructive(%q) = %v, want %v", cmd, got, want)
@@ -205,6 +223,7 @@ func TestTargetsOfParsedCommands(t *testing.T) {
 	}{
 		{`{"command":"bash -c 'rm -rf build'"}`, "/h", []string{"/h"}},
 		{`{"command":"cd /p/app && git switch -f main"}`, "/h", []string{"/p/app"}},
+		{`{"command":"cd /p/app && git apply fix.diff"}`, "/h", []string{"/p/app"}},
 		{`{"command":"find /p/app/tmp -name x -delete"}`, "/h", []string{"/h", "/p/app"}},
 		{`{"command":"$RM x"}`, "/h", []string{"/h"}},
 		{`{"command":"bash -c 'rm -rf build'","background":true}`, "/h", nil},
