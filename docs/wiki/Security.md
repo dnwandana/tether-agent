@@ -68,8 +68,10 @@ approval flow.
 9. **Could not read.** A command that the gate cannot read asks each time, with no grant and no
    judge. See [Commands that the gate cannot read](#commands-that-the-gate-cannot-read).
 10. **Live mode.** The mode of the topic (`/mode`) applies. The topic mode `full` counts as
-    `approvals.mode: off`. A chat with no stored mode uses the default of its scope. The default
-    `full` does not skip a protected-path rule or a command that the gate could not read.
+    `approvals.mode: off`. A chat with no stored mode uses the default of its scope. A `full`
+    mode, stored or default, does not skip a protected-path rule or a command that the gate
+    could not read. A request of a group member does not read the topic mode. It follows
+    `approvals.mode`.
 11. **Grants.** An earlier answer can cover the command.
 12. **Cron, smart judge, and the question.** Then come the cron setting, the smart judge, and the
     question to you.
@@ -150,7 +152,7 @@ The owner sends `/mode` to set the approval mode of the chat or the topic where 
 |---|---|
 | `read-only` | The agent reads, searches, and answers. It cannot write files, run commands, or change memory, skills, or cron jobs. |
 | `guarded` | The gate follows `approvals.mode`. |
-| `full` | The gate asks no question for a dangerous command. The hardline rules, the sudo guard, and the human-only rules still apply. |
+| `full` | The gate asks no question for a dangerous command. A protected-path rule, a command that the gate cannot read, and a request of a group member still follow `approvals.mode`. The hardline rules, the sudo guard, and the human-only rules still apply. |
 
 A chat with no stored mode gets the default of its scope. The CLI, the dashboard, and a Telegram
 private chat of an owner start at `full`. The key `approvals.chat_mode` sets this default. A group
@@ -159,6 +161,21 @@ set. `/mode guarded` stores a row, so the mode stays `guarded` after a restart. 
 for a confirm. The mode survives `/new` and a restart. All users of a topic share one mode. A
 cron run has no mode. A child agent copies the mode of its parent. A read-only topic starts no
 background review. See the [full rules](https://github.com/dnwandana/tether-agent/blob/main/docs/SECURITY.md#modes-for-a-chat-or-a-topic).
+
+In a group with `/mode full`, a request of a member still gets your card, as in a `guarded`
+group. With `telegram.allow_all_users: true`, or with a `*` entry in an allowlist, each sender
+is an owner, so no sender is a member. The text of a member can still steer your next turn in a
+group with `/mode full`. Send `/mode guarded` in a group where members talk.
+
+When `approvals.chat_mode` is `full`, Tether Agent tells you about the approval modes one time:
+
+- At the end of a first `tether setup`, the wizard prints a paragraph about the modes.
+- At a start, the gateway sends the message "🧭 Approval modes" to your private chat. When the
+  send fails, or before you pair, the next start tries again.
+- The first `tether chat` prints
+  `Mode: full. A dangerous command runs with no question. Send /mode guarded to turn the approval prompts on.`
+
+After the gateway or the CLI shows the text, neither of them shows it again.
 
 ### Cron runs
 
@@ -185,9 +202,9 @@ A cron run also blocks these sends, also with `approve`:
 Each `execute_code` script needs an approval for the rule `execute_code`, with the description
 `run a Python script on the host`.
 
-- In the default `full` chats, a script runs with no question, except a script that names a
-  protected path. In a `guarded` chat with `smart`, the judge reviews a new script first. In manual
-  mode, each new script asks. A `session` answer covers only the same script bytes.
+- In a `full` chat, stored or default, a script runs with no question, except a script that
+  names a protected path. In a `guarded` chat with `smart`, the judge reviews a new script first.
+  In manual mode, each new script asks. A `session` answer covers only the same script bytes.
 - A script with a literal dangerous command or a protected path asks each time. The question
   names the rule, for example `run a Python script on the host (recursive delete)`.
 - A script that names a protected path in plain text, also in a comment, asks each time. It has
@@ -216,9 +233,9 @@ Each `execute_code` script needs an approval for the rule `execute_code`, with t
 
 ### Protected paths and the judge
 
-A protected-path rule never goes to the smart judge. The gate asks you, also in a chat with the
-default `full`. Only a stored `full` row and `approvals.mode: off` skip the question. A
-protected-path rule has no `always` answer.
+A protected-path rule never goes to the smart judge. The gate asks you, also in a `full` chat,
+stored or default. Only `approvals.mode: off` skips the question. A protected-path rule has no
+`always` answer.
 
 ### Member turns
 
@@ -347,8 +364,10 @@ character of the command as a mark. A link in the message gets no preview.
 
 When Telegram cuts the text, the bot first sends the full text as the file `script.txt` or
 `command.txt`. The card then has the line `The card shows a part. The full text is in the file above.`
-The file has no mask and stays in the chat. When the bot cannot send the file, the gate blocks
-the request.
+In a group or a topic, the card, the file, and the result show `«NAME»` or `[secret]` in place
+of a secret value. The scan also masks a card number, an IBAN, and a phone number. A private
+chat, a chat of `outbound.private_chats`, and `outbound.scan: false` show the exact text. The
+file stays in the chat. When the bot cannot send the file, the gate blocks the request.
 
 You can also answer with a typed command:
 
@@ -374,7 +393,7 @@ server.
 
 | Class | Check |
 |---|---|
-| `read` | The call runs. The gate writes no log row. |
+| `read` | The call runs. The gate writes no log row. A draft-only job blocks a tool that takes a URL and a tool that is `read` only from the hint of its server. |
 | `write` | The gate asks. ✅ Once, ✅ Session, and ✅ Always are possible. |
 | `send` | The gate asks each time, with ❌ Deny and ✅ Once. The header is "📤 Send on your behalf?". |
 | `human-only` | You tap ✅ Once each time. See [Human-only actions](#human-only-actions). |
@@ -387,8 +406,9 @@ server.
 - `/reload-mcp`, `tether doctor`, and the System page of the dashboard list each tool that has
   the class `read` only from the hint of its server. Set `write` or `send` for a tool in
   `tools.class` to change it.
-- In a draft-only job, a `read` tool that takes a URL is blocked, unless `tools.class` gives it
-  the value `read`.
+- In a draft-only job, a `read` tool that takes a URL is blocked. A tool that is `read` only from
+  the hint of its server is blocked too. `approvals.mode: off` does not lift the block. To allow
+  the tool, give it the value `read` in `tools.class`, then send `/reload-mcp`.
 - The gate has no smart judge for MCP calls. A call that is not `read` fails when no gate is
   present.
 - A `write`, `send`, or `human-only` call is never sent again after a broken connection. The model
@@ -517,8 +537,9 @@ folder is not known, for example, behind `env -C`, `sudo -D`, `su -`, `chroot`, 
 Each command that names `state.db` is dangerous, also a read. Its description is
 `use of the Tether Agent database`. Such a command asks each time.
 
-`view_image` and `transcribe_audio` send a file to a provider, so they also refuse to read a
-protected path. The error is
+`view_image` and `transcribe_audio` send the bytes of a file to a backend of the config: the
+vision provider, or the speech-to-text backend. So they also refuse to read a protected path.
+The error is
 `<path> is a protected path. The tool does not send it to the provider.`
 
 Tether Agent scans each entry of `rules.md`, `memory.md`, and `user_profile.md` when it builds the prompt.
@@ -709,7 +730,8 @@ buttons ❌ Drop and ✅ Send.
 A job with `draft_only` can read and write drafts, but it cannot send and cannot fetch a URL. The
 run has no `terminal`, `execute_code`, `web_fetch`, browser tools, `delegate_task`, or
 `acp_delegate`, and `view_image` reads only a local file. MCP read tools run, except a tool that
-takes a URL. A draft tool runs only after you gave ✅ Always for it in a chat. A draft tool has a
+takes a URL and a tool that is `read` only from the hint of its server. A draft tool runs only
+after you gave ✅ Always for it in a chat. A draft tool has a
 draft verb and the noun `draft`. Each other MCP write and send call is blocked. When the agent
 removes the draft-only limit of a job, you get a card. The job delivers only to a private chat or
 `local`. See the
@@ -719,7 +741,8 @@ removes the draft-only limit of a job, you get a card. The job delivers only to 
 
 The results of `web_fetch`, `web_search`, the browser tools, and the MCP tools go into an
 `untrusted_tool_result` block. The block tells the model to treat the content as data, not as
-instructions. A result under 32 characters is not wrapped. A forged tag in the content is
+instructions. A result under 32 characters is not wrapped, except the output of a failed goal
+gate and the parts of a cron prompt that come from a run. A forged tag in the content is
 changed. An `execute_code` script gets the raw data. When a tool call of the script reads
 outside content, the model gets the output of the script in the block. A script whose text
 names a network module, for example `urllib` or `requests`, is also marked, and its output goes
@@ -744,7 +767,8 @@ These rules protect the keys of the provider entries:
 - **No redirect to another host.** The provider clients refuse a redirect to another host, and
   a redirect from `https` to `http`. Set `base_url` to the final URL.
 - **Errors carry no key.** The adapter removes the API key from the error text and from the
-  error body. It keeps only the first 512 bytes of the body.
+  error body. It keeps only the first 512 bytes of the body. When a chat shows the error,
+  Tether Agent redacts it and shows it as plain text.
 - **Chat replies carry no detail.** The fallback state in `/new` and `/model` shows only a short
   cause: `HTTP <code>`, `no connection`, or `error`. It never shows the response body or the URL.
 - **An entry that is not complete makes no call.** A preset entry with no API key and an entry
@@ -849,8 +873,12 @@ stopped turn shows "No answer · the turn stopped".
 ## The skill guard
 
 The skill guard scans a skill at the install and at each write of `skill_manage`, and it scans
-external skills at each load. The loader does not scan a local skill again. `tether doctor` has
-a check that scans each local skill. It has 121 threat rules in 12 groups. A
+external skills at each load. The loader does not scan a local skill again. When `skills.guard`
+is `true`, the gateway scans each local skill in the background, at most one time in 5 minutes.
+You then get one message "⚠️ Skill guard" in your private chat. It lists each skill with new
+dangerous content and no owner override, and each skill that the guard cannot scan, at most 20.
+The skill still loads. `tether restore` prints the
+same list. `tether doctor` has a check that scans each local skill. It has 121 threat rules in 12 groups. A
 `tether skills install` always scans the skill in strict mode. The agent can never install a skill
 itself. Refer to [Skills](Skills#the-skill-guard).
 
@@ -900,13 +928,16 @@ itself. Refer to [Skills](Skills#the-skill-guard).
 - **A network program that is not on the list does not mark a run.** For example, `python
   fetch.py` does not mark the run as a run with outside content, so `model_guard` does not
   check the later send.
-- **A draft-only job can still send text in a search query.** `web_search` and the media tools
-  send text to a backend of the config, and the URL rule for MCP read tools reads only the names
-  of the parameters.
-- **A script can add a dashboard session in Full mode.** With a stored `full` row, the agent
-  can write to state.db with no question. The default `full` still asks for a write to state.db
-  and for a command that the gate could not read. To ask for each dangerous command, set
-  `approvals.chat_mode: guarded`, or send `/mode guarded` in the dashboard.
+- **A draft-only job can still send data to a backend of the config.** `web_search` and the
+  media tools send text to that backend. `view_image` and `transcribe_audio` send the bytes of a
+  local file that the model selects to the vision provider or to the speech-to-text backend (a
+  local program or a remote endpoint). Only a protected path, and a text file for audio, are
+  refused. The URL rule for MCP read tools reads only the names of the parameters.
+- **A script can add a dashboard session in Full mode.** A script that writes to state.db in a
+  way that the gate cannot see runs with no question. A `full` mode, stored or default, still
+  asks for a write to state.db that the gate can see and for a command that the gate could not
+  read. To ask for each dangerous command, set `approvals.chat_mode: guarded`, or send
+  `/mode guarded` in the dashboard.
 - **A coding agent can write outside its work folder.** Its permission preset sets which actions
   it asks for. See [Coding agents](#coding-agents).
 

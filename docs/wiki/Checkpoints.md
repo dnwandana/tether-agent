@@ -33,7 +33,10 @@ Tether Agent takes a checkpoint before these tool calls:
 - `write_file` and `patch`;
 - a `terminal` call that is not `background`, with a command such as `rm`, `rmdir`, `cp`,
   `install`, `mv`, `sed -i`, `truncate`, `dd`, `shred`, `git reset`, `git clean`,
-  `git checkout`, `git switch`, `git restore`, `find` with `-delete`, or an overwrite with `>`.
+  `git checkout`, `git switch`, `git restore`, `git apply`, `git am`, `git stash`, `patch`,
+  `find` with `-delete`, or an overwrite with `>`. A form that only checks or lists takes no
+  checkpoint: `git apply` or `git am` with `--check`, `--stat`, or `--numstat` and no
+  `--apply`, `git stash list`, `git stash show`, and `patch --dry-run`.
   Tether Agent reads the command and tests each part, so a verb inside `bash -c '…'`, `$( … )`, a
   subshell, a pipe, `xargs`, or `sudo` also gives a checkpoint. A command that Tether Agent
   cannot read also gets a checkpoint.

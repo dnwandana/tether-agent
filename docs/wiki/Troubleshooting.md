@@ -67,8 +67,12 @@ The doctor runs the checks in this order:
     is `false`. A warning lists each skill with dangerous content and no owner override, with the
     first rule that matched:
     `<n> skills have content that the guard rates dangerous, with no owner override: <name> (<rule>), ….`
-    Read the files, or remove the skill. The loader does not scan a local skill, so run the
-    doctor after a `tether restore` and after an edit of a skill by hand.
+    A skill that the guard cannot scan, for example a skill over the size limit, is in the list
+    with the rule `cannot scan: <reason>`. Read the files, or remove the skill. The loader does
+    not scan a local skill. When `skills.guard` is `true`, the gateway scans the local skills at
+    most one time in 5 minutes. It sends you one message that lists the new results.
+    `tether restore` prints the list too. With no gateway, run the doctor after an edit of a
+    skill by hand.
 12. **host programs**: Chrome, `python3`, `pdftotext`, `git`, `ffmpeg`, and the programs of the
     text to speech and speech to text commands. A missing program is a warning, and the line
     names the feature that is lost. A missing `ffmpeg` is OK when no feature needs it, for
@@ -107,10 +111,16 @@ The doctor also shows these lines:
   24 hours before the next try. The gateway writes a copy as `<name>.part` and then renames
   it. After a crash, only a `.part` file stays, and the doctor does not count it.
 - **cron <job>**: a warning for each paused job and for each enabled job whose last runs
-  failed. The line has the last error. Send `/jobs` to see the job. A job that paused for a
-  changed script shows "Paused: its script changed after you approved it." A job of a user who is
-  no longer an owner shows "Paused: the user who made it is no longer an owner." Send `/jobs` to
-  resume or delete the job.
+  failed. The line has the last error, cut at 80 characters. The doctor masks the secrets in
+  the error and in the name of the job before the cut. Send `/jobs` to see the job. A job that
+  paused for a changed script shows "Paused: its script changed after you approved it." A job of
+  a user who is no longer an owner shows "Paused: the user who made it is no longer an owner."
+  Send `/jobs` to resume or delete the job.
+- **cron owner check**: a warning for the enabled jobs that a group made with no stored user.
+  Before each run, the scheduler checks that the user who made a job is still an owner. Such a
+  job has no user, so it gets no check. The line is
+  `<n> jobs from a group have no owner check: <names>.` The next step is
+  `Delete the job with /jobs, then make it again from a private chat.`
 - **last stop**: `⚠ last stop: the last run did not stop cleanly (<time>)`. The gateway stopped with
   no clean stop, for example after a crash or a kill, in the last 7 days. Look at the log
   of that time. The first start after a run of an older binary does not give this warning.
@@ -123,7 +133,7 @@ When the config does not load, the doctor skips the provider, telegram, exec_sec
 guard, mcp, and acp checks.
 
 The doctor does not need the gateway lock, so you can run it while the gateway runs. It masks
-the secrets in its output.
+the secrets in its output, also in the name and the last error of a cron job.
 
 ## Repeated failures
 

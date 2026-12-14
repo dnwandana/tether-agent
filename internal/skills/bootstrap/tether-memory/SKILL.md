@@ -54,6 +54,8 @@ files. Use `skill_manage` for skills.
   replace it or remove it.
 - When you save what your user said, put the exact words in `quote`. A write to the user
   profile from a review needs it.
+- Your user sees each rule write of a chat turn in a change line with the entry and the quote,
+  unless `memory.notifications` is `off`.
 - Use the action `move` to move one entry between a memory file and a note. Set `to` to
   `note` or `file`.
 - A write after outside content (a web page, a browser page, an MCP tool, or a subagent result)

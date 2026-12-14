@@ -238,8 +238,10 @@ The gate gives each MCP tool one class. It reads the tool name and the hints of 
 | `human-only` | `create_payment` | Asks the owner each time. No Always answer covers it. |
 
 - A `read` tool runs with no question. The other classes follow the approval gate.
-- In a draft-only cron job, a `read` tool that takes a URL is blocked. Set `tools.class` to `read`
-  for the tool to allow it. A draft tool runs in such a job only after you gave ✅ Always for it.
+- In a draft-only cron job, a `read` tool that takes a URL is blocked. A tool that is `read` only
+  from the hint of its server is blocked too, also with `approvals.mode: off`. To allow such a
+  tool, set `tools.class` to `read` for it, then send `/reload-mcp`. A draft tool runs in such a
+  job only after you gave ✅ Always for it.
 - A server can select the class `read` for a tool with its hint. `/reload-mcp`, `tether doctor`,
   and the System page of the dashboard list each tool that is `read` only from the hint. Read the
   list after you add a server. Set `write` or `send` in `tools.class` for a tool that changes data.

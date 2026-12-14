@@ -208,7 +208,7 @@ These keys control the answers in groups. The bot applies them in this order:
 | `allowed_topics` | The bot answers only in these forum topics. |
 | `ignored_threads` | The bot ignores these threads. |
 | `exclusive_bot_mentions` | The bot ignores a message that mentions only another bot. |
-| `allowed_chats`, `guest_mode` | The bot answers only in these groups. Guest mode also permits a direct mention in other groups. |
+| `allowed_chats`, `guest_mode` | The bot answers only in these groups. Guest mode also permits a direct mention in other groups. With `guest_mode: false`, a cron job of a group outside the list sends its output to your private chat, with a note. Refer to [Cron](Cron#delivery). |
 | `free_response_chats` | The bot answers every message in these groups, with no mention. |
 | `require_mention` | The bot answers only to a mention, a reply to the bot, or a `mention_patterns` match. |
 | `observe_unmentioned_group_messages` | The bot saves the messages that it does not answer as context. |
@@ -249,8 +249,12 @@ When the gateway starts with a new version, the home chat gets a message such as
 updated from X to Y and restarted." This occurs after `/restart` and after `tether update`
 with a restart. The chat that sent `/restart` gets "♻ The gateway restarted. Your session
 continues." If you sent `/restart` from the home chat, that chat gets only this second
-message. After the first update to a version with the new default modes, these messages also
-name the new defaults one time.
+message.
+
+When `approvals.chat_mode` is `full`, the gateway sends one more message to your private chat,
+one time for each install. It starts with "🧭 **Approval modes**". It tells you which chats run
+in `/mode full` and how to turn the approval prompts on. It is its own message, not a part of
+the messages above. When the send fails, or before you pair, the next start tries again.
 
 When the service put the previous binary back after 3 failed starts of a new version, the
 home chat gets this message. It comes also when the version did not change since the last
@@ -476,9 +480,10 @@ The final answer has these rules:
 
 In a `guarded` chat, the agent asks you before it runs a dangerous command. A private chat of
 an owner starts in `full` mode, so the agent asks no question there. A group or forum topic
-starts in `guarded` mode. In each chat that has the default `full`, a protected path and a
-command that the gate could not read still ask. The message shows a short summary when the
-agent gives one, the reason for the flag, the command, and these buttons:
+starts in `guarded` mode. In each `full` chat, also after `/mode full`, a protected path and a
+command that the gate could not read still ask, unless `approvals.mode` is `off`. In a group
+with `/mode full`, a request of a member still asks you. The message shows a short summary when
+the agent gives one, the reason for the flag, the command, and these buttons:
 
 - First row: ❌ Deny
 - Second row: ✅ Once, ✅ Session, ✅ Always
@@ -488,8 +493,13 @@ agent gives one, the reason for the flag, the command, and these buttons:
 A card shows at most 3800 characters of the command. When the card cuts the text, the bot first
 sends the full text as the file `script.txt` or `command.txt`, with the caption `The full script of
 the next request.` or `The full command of the next request.` The card then has the line `The card
-shows a part. The full text is in the file above.` The file has no mask, and it stays in the chat.
-When the bot cannot send the file, it sends no card, and the request is blocked.
+shows a part. The full text is in the file above.` The file stays in the chat. When the bot cannot
+send the file, it sends no card, and the request is blocked.
+
+In a group or a topic, the card, the file, and the result show the label of the outbound scan in
+place of a secret value: `«NAME»` for a value of `.env`, and `[secret]` for another secret. The
+scan also masks a card number, an IBAN, and a phone number. Your private chat and a chat of
+`outbound.private_chats` show the exact text. With `outbound.scan: false`, no card is masked.
 
 No answer in 10 minutes counts as a denial. `approvals.timeout_s` sets this time. After the answer
 or the timeout, the message shows the result, the summary, and the command in a closed quote. A timeout shows ⌛ Approval denied · no answer in N min.

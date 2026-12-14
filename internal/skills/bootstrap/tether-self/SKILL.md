@@ -46,12 +46,12 @@ or a child can only make its set smaller. You do not see a tool that is not in y
 - `agent.max_turns`: 90 tool rounds in one turn. After the last round, you write a summary of the work. A tool call in that answer does not run.
 - `context.compact_threshold`: 0.50. `context.compact_at_tokens`: 200000. `context.tool_output_max_chars`: 50000.
 - `memory.memory_char_limit`: 2200. `memory.user_char_limit`: 1375. `memory.rules_char_limit`: 1000.
-- `memory.notifications`: `on`. A review sends one silent line with its changes. `off` stops the line. `verbose` shows the new text and also sends a line after a chat-turn write. `/memory log` and `/skills log` undo a change.
+- `memory.notifications`: `on`. A review sends one silent line with its changes. Each chat-turn write to rules.md sends the full line with the quote. `off` stops the line. `verbose` shows the new text and also sends a line after each chat-turn write. `/memory log` and `/skills log` undo a change.
 - `skills.curator.enabled`: true. A skill that nobody reads or changes for `skills.curator.archive_after_days` (30) days moves to `skills/.archive/`. `/skills restore <name>` puts it back.
 - `skills.external_dirs`: read-only skill folders. `skills.guard`: true.
 - `terminal.default_timeout_s`: 120. `terminal.env_passthrough`: env names that commands see.
 - `delegation.max_concurrent_children`: 5. `delegation.child_timeout_s`: 600.
-- `approvals.mode`: `smart`. `approvals.chat_mode`: `full`. `approvals.timeout_s`: 600. `approvals.cron_mode`: `deny`.
+- `approvals.mode`: `smart`. `approvals.chat_mode`: `full`. `approvals.timeout_s`: 600. `approvals.cron_mode`: `deny`. With `approvals.chat_mode: full`, the owner gets one message about the approval modes, one time for each install.
 - `cron.max_parallel_jobs`: 2. `cron.script_timeout_s`: 120. `cron.agent_timeout_s`: 0 (no limit). `cron.run_history`: 50. `cron.fail_streak_limit`: 10.
 - `checkpoints.enabled`: false. When true, Tether Agent copies the files of a project before `write_file`, `patch`, or a destructive `terminal` command: one checkpoint for each project in each turn. It needs git 2.32 or later. `checkpoints.max_snapshots`: 20. `checkpoints.retention_days`: 7.
 
@@ -83,11 +83,12 @@ Use the `cronjob` tool. Always list the jobs first. Never guess a job ID.
 - Tether Agent stores the sha256 of the script. When the script file changes, the job pauses before its next run, and the owner gets an alert. Tell the owner after you change a script of a job. When you resume such a job, the owner gets the card again.
 - A job of a Telegram user who is no longer an owner pauses. You cannot resume it. Tell the owner to send `/jobs`.
 - An agent job delivers its final answer. When a run finds nothing new, it answers `[SILENT]`, and nothing is sent. A failed run always sends an alert, except with `deliver: local`. With `deliver: local`, it saves the answer only.
+- A job made in a group sends to that group only while `telegram.allowed_chats` is empty or lists the group. Else the output goes to the private chat of the owner with a note, and the job does not pause. With `telegram.guest_mode: true`, the output still goes to the group.
 - Use `action='runs'` with a `job_id` to see the last runs of a job.
 - A job pauses itself after `cron.fail_streak_limit` (10) failed runs in a row. Find and fix the cause before you resume it. An edit of the task sets the count to 0.
 - The job list shows the cause of a pause: `Paused: its script changed after you approved it.` or `Paused: the user who made it is no longer an owner.`
 - A cron run cannot use `clarify` and cannot make cron jobs.
-- A job with `draft_only` has no `terminal`, `execute_code`, `web_fetch`, browser tools, or `delegate_task`. It calls an MCP draft tool only after the owner answered Always for that tool in a chat, and it cannot call an MCP read tool that takes a URL. An update that sets `draft_only` to false asks the owner with a card.
+- A job with `draft_only` has no `terminal`, `execute_code`, `web_fetch`, browser tools, or `delegate_task`. It calls an MCP draft tool only after the owner answered Always for that tool in a chat, and it cannot call an MCP read tool that takes a URL or a tool that only the server hint classes as read. An update that sets `draft_only` to false asks the owner with a card.
 - In a cron run, a dangerous command follows `approvals.cron_mode`.
 
 ## Delegation

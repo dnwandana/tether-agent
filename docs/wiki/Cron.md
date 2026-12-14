@@ -110,6 +110,20 @@ an owner. Delete the job, or resume it to keep it.` in your private chat, with t
 resume it. A resume keeps the job and its target. A job that a user made in a group before this
 rule has no stored user and no check.
 
+A job that you made in a group sends its output to that group only while
+`telegram.allowed_chats` is empty or lists the group. When you remove the group from a list that
+is not empty, the output of the job comes to your private chat. The first line of the output is
+this note:
+
+`⚠️ The job **<name>** sends to the group <title>, which is not in telegram.allowed_chats, so this output comes to you. Add the group to telegram.allowed_chats and restart, or change the target of the job on the dashboard. To stop the job, delete it with /jobs.`
+
+- The "works again" line comes to your private chat too.
+- The job does not pause.
+- With `telegram.guest_mode: true`, the output still goes to the group.
+- A target that you set to another chat, an `@name`, a channel, and the home channel do not
+  change.
+- A change of `telegram.allowed_chats` applies after a restart.
+
 ## Held deliveries
 
 When a run read outside content (web, browser, MCP, or a network command) and delivers to a target
@@ -118,6 +132,10 @@ delivery in a card in your private chat. The card has the buttons ❌ Drop and �
 for 24 h. A local-only job makes no extra model call. `outbound.guard` and
 `outbound.guard_provider` set the check. See [Security](Security#model_guard-and-draft-only-jobs).
 
+A held send to a group that is no longer in a non-empty `telegram.allowed_chats` cannot go out.
+The card shows `Not sent: the group <title> is not in telegram.allowed_chats. Drop it.` and has
+only ❌ Drop.
+
 ## Draft-only jobs
 
 A draft-only job can read and write drafts, but it cannot send, and it cannot fetch a URL. These
@@ -125,10 +143,13 @@ rules apply to the run:
 
 - The run has no `terminal`, `execute_code`, `web_fetch`, browser tools, `delegate_task`, or
   `acp_delegate`. `web_search` stays.
-- `view_image` reads only a local file.
+- `view_image` reads only a local file. `view_image` and `transcribe_audio` send the bytes of a
+  local file to the vision provider or to the speech-to-text backend of the config.
 - The run can call MCP read tools, except a tool that takes a URL (a parameter `url`, `urls`,
-  `uri`, `link`, or `href`). To allow such a tool, set the class `read` for the tool in
-  `mcp.servers.<name>.tools.class` of `config.yaml`.
+  `uri`, `link`, or `href`), and a tool that is `read` only from the hint of its server. Such a
+  call reports BLOCKED, also with `approvals.mode: off`. To allow such a tool, set the class
+  `read` for the tool in `mcp.servers.<name>.tools.class` of `config.yaml`, then send
+  `/reload-mcp`.
 - The run calls an MCP draft tool only after you gave ✅ Always for that tool. Send
   `/mode guarded` in a chat, let the agent call the tool one time, and tap ✅ Always. Until then,
   the job reports a block.
@@ -258,9 +279,9 @@ When the agent makes a job for a script, these rules apply:
   The alert has the buttons ▶ Resume and 🗑 Delete…. It has the script as a file when the file
   has at most 1 MB. Read the script. Then resume the job, or delete it.
 - When you edit a script by hand, the next run pauses the job. Resume it with `/jobs resume <id>`.
-- An update that removes the script of a job that paused for its script clears that pause
-  reason. The job stays off until you resume it in the normal way. A job of a user who is no
-  longer an owner keeps its pause reason after each update.
+- An update that removes the script of a job does not end a pause for its script. Resume the
+  job with `/jobs resume <id>` or on the dashboard. The agent cannot resume such a job. A job of
+  a user who is no longer an owner also keeps its pause reason after each update.
 - A job from an earlier release stores its hash at the first run after the update.
 - The job form of the dashboard asks nothing, because you send it.
 

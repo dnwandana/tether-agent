@@ -60,10 +60,10 @@ line that contains a key variable is refused. A declaration in
    needs a `#!` line and the exec bit (`chmod +x`).
 2. `write_file` and `patch` cannot write in `scripts/`. Ask the user to put the script there,
    or write it with `terminal`. `scripts/` is a protected path, so the approval gate then asks
-   the user, also in the default `/mode full`. Only a chat with a stored `/mode full` skips the
-   question. When you make a cron job for a script, the owner gets a card with the text of the
-   script. The job is made only after the owner taps ✅ Allow this script. After a change of
-   the script file, its job pauses until the owner resumes it.
+   the user, also in `/mode full`. Only `approvals.mode: off` skips the question. When you make
+   a cron job for a script, the owner gets a card with the text of the script. The job is made
+   only after the owner taps ✅ Allow this script. After a change of the script file, its job
+   pauses until the owner resumes it.
 3. Ask the user to bind the key name in `exec_secrets` in config.yaml to the absolute path of
    the script, for example `commands: ["/home/you/.tether/scripts/helius.sh"]`. Only that
    binding gives the key to the script, and the agent never sees the value. Also list the name

@@ -210,7 +210,7 @@ stays with no parent.
 | `memory.user_char_limit` | `1375` | The maximum size of `memory/user_profile.md`, in characters. |
 | `memory.rules_char_limit` | `1000` | The maximum size of `memory/rules.md`, in characters. The owner rules load first in the system prompt. A rule that does not fit is refused. It does not go to a note. A value of 0 or less uses the default. |
 | `memory.review_interval_turns` | `10` | A background memory review starts after this number of user turns. `0` stops the reviews. |
-| `memory.notifications` | `on` | `off` sends no line after a review or a chat turn. `on` sends one silent line with the kind of each change after a review. `verbose` also shows the new text, and a chat turn with a memory write also sends the line. A held write always sends its card. Undo goes through `/memory log` and `/skills log`. With `on`, a chat-turn write shows only as the tool status line, and with `telegram.tool_progress: off` or `telegram.cleanup_progress: true` it shows in no message. |
+| `memory.notifications` | `on` | `off` sends no line after a review or a chat turn. `on` sends one silent line with the kind of each change after a review, and the full line with the quote after each chat-turn write to `rules.md`. `verbose` also shows the new text, and a chat turn with a memory write also sends the line. A held write always sends its card. Undo goes through `/memory log` and `/skills log`. With `on`, another chat-turn write shows only as the tool status line, and with `telegram.tool_progress: off` or `telegram.cleanup_progress: true` it shows in no message. |
 | `memory.entry_max_chars` | `4000` | The maximum length of one memory entry, in characters. The memory threat scan uses the same limit. The minimum is 100. |
 | `memory.lock_wait_s` | `30` | The maximum time that a memory change waits for the file lock, in seconds. The minimum is 1. The maximum is 2592000. |
 | `memory.read_max_chars` | `32000` | The maximum length of the result of a memory `read` action, in characters. The minimum is 1000. |
@@ -233,7 +233,7 @@ The background memory and skill review.
 |---|---|---|
 | `skills.external_dirs` | `[]` | More skill folders. The agent reads them but never writes to them. |
 | `skills.review_interval_tool_rounds` | `10` | A background skill review starts after this number of tool rounds. `0` stops the reviews. |
-| `skills.guard` | `true` | When `true`, the skill guard scans agent-written skills and skills in external folders. |
+| `skills.guard` | `true` | When `true`, the skill guard scans agent-written skills and skills in external folders. The gateway also scans the local skills in the background, and it sends the owner one message for the new dangerous skills. |
 | `skills.git_timeout_s` | `120` | The time limit of each git call of `tether skills`, in seconds. The minimum is 1. The maximum is 2592000. |
 | `skills.skill_md_max_chars` | `100000` | The maximum length of a `SKILL.md` file that `skill_manage` writes, in characters. The minimum is 1000. |
 | `skills.support_file_max_bytes` | `1048576` | The maximum size of a support file that `skill_manage` writes, in bytes. The minimum is 1024. |
@@ -469,7 +469,7 @@ the variable and the key, and the key gives the value.
 | `telegram.allow_all_users` | `false` | When `true`, every user can use the bot. Use it only for a test bot. |
 | `telegram.group_allowed_users` | `[]` | User ids that can use the bot in groups. This list does not permit direct messages. A user in this list is an owner in a group. |
 | `telegram.group_allowed_chats` | `[]` | Group chat ids where each member can talk to the bot. `*` permits all groups. Only an owner can answer an approval and run the owner commands. Add a trusted member to `group_allowed_users`. |
-| `telegram.allowed_chats` | `[]` | When set, the bot answers only in these group chats. `[]` sets no chat limit. |
+| `telegram.allowed_chats` | `[]` | When set, the bot answers only in these group chats. `[]` sets no chat limit. When set, a cron job that a group out of the list made sends its output to the private chat of the owner, with a note. With `guest_mode: true`, the output still goes to the group. A change applies after a restart. |
 | `telegram.free_response_chats` | `[]` | Group chats where the bot answers every message, with no mention. |
 | `telegram.require_mention` | `false` | When `true`, the bot answers in a group only to a mention, a reply, or a mention pattern. |
 | `telegram.exclusive_bot_mentions` | `true` | When `true`, the bot ignores a group message that mentions only another bot. |
@@ -544,7 +544,7 @@ example, `a b` and `a_b`, or `GitHub` and `github`, are not valid together.
 | `mcp.servers.<name>.enabled` | `true` | When `false`, the program ignores the server. |
 | `mcp.servers.<name>.tools.include` | `[]` | The tools of the server that the model sees. A raw MCP tool name or a pattern with `*`. An empty list means all tools. |
 | `mcp.servers.<name>.tools.exclude` | `[]` | The tools of the server that the model does not see. An exclude wins over an include. |
-| `mcp.servers.<name>.tools.class` | `{}` | Sets the class of a tool: `read`, `write`, or `send`. It replaces the guess from the tool name. It cannot change a human-only tool. The value `read` also allows a tool with a URL parameter in a draft-only cron job. |
+| `mcp.servers.<name>.tools.class` | `{}` | Sets the class of a tool: `read`, `write`, or `send`. It replaces the guess from the tool name. It cannot change a human-only tool. The value `read` also allows a tool with a URL parameter, and a tool that is `read` only from the hint of its server, in a draft-only cron job. Send `/reload-mcp` after a change. |
 
 ## acp
 

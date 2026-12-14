@@ -208,7 +208,8 @@ These rules apply to each stream:
 - After an error, the agent saves the partial text. It does not save the tool calls of a failed
   stream, because they have no result.
 - An HTTP error keeps the first 512 bytes of the body, on one line. The adapter removes the API
-  key from the error text.
+  key from the error text. When a chat shows the error, Tether Agent redacts the text and
+  escapes it, so it shows as plain text. In a group, the group mask applies too.
 - After a cancel, the adapter waits a maximum of 2 seconds to send its last event. Then the
   goroutine stops.
 
@@ -598,8 +599,9 @@ The tool has two more fields:
 
 - `quote`: the exact words of the owner. A rule write from a chat turn needs it. A review write
   to the user profile needs it too. The quote must have 3 or more words and be a part of one
-  owner message. It goes into the history, not into the file. `/memory log` shows the change,
-  and with `memory.notifications: verbose` the change line shows the quote too.
+  owner message. It goes into the history, not into the file. `/memory log` shows the change.
+  The change line shows the quote too: for a rule write of a chat turn with `on` or `verbose`,
+  and for each write with `verbose`.
 - `until`: a date `YYYY-MM-DD`, after today and at most 366 days ahead. The store adds the line
   `until YYYY-MM-DD` to the entry. The entry loads through that date. At the next write to that
   file, the store moves an expired entry to the note `archive-<target>`, for example
@@ -634,9 +636,11 @@ With `memory.notifications: verbose`, the line shows the full form:
     Now: `<new text>`
     You said: "<quote>"
 
-A rule shows as `📌 Rule saved`, `📌 Rule changed`, or `📌 Rule removed`. A chat turn sends a
-line only with `verbose`. `off` sends no line. `/memory log` and `/skills log` show the
-changes, with an Undo for each.
+A rule shows as `📌 Rule saved`, `📌 Rule changed`, or `📌 Rule removed`. With `verbose`, a chat
+turn sends a line for each change. With `on`, a chat turn sends a line only for a change of
+`rules.md`: an add, a replace, a remove, or a move into or out of the file. That line has the
+full form. `off` sends no line. `/memory log` and `/skills log` show the changes, with an Undo
+for each.
 
 `/memory delete`, `/memory tidy`, and a saved held write send a card in the full form, with
 ↩ Undo (↩ Undo all for two or more items) and Undo one ›, each on its own row. After an Undo,
@@ -690,8 +694,9 @@ schemas as its parent and the session id of its parent as the cache key, so the 
 hits. It can use only the `memory`, `skill_view`, and `skill_manage` tools. A review sends one silent line after the answer, with
 all its memory and skill changes (`memory.notifications`). A review write to the user profile needs a quote of the
 owner's words, and a review cannot write an owner rule. A review makes at most 3 skill
-changes (`skills.review_max_changes`). It cannot change a bundled skill or a skill from the
-hub. Before each skill change, the program copies the skill folder to
+changes (`skills.review_max_changes`). A review, a cron run, and a `delegate_task` child of a
+cron run cannot change a bundled skill or a skill from the hub. Before each skill change, the program copies the
+skill folder to
 `skills/.history/`, so `/skills undo` can restore it.
 
 Cron runs, child runs, and reviews do not start reviews.

@@ -94,7 +94,8 @@ review. `/skills log` and `/skills undo` undo a change. The review has these lim
   `skills/.history/`. `/skills log` shows the copies, 10 a page, and `/skills undo` restores one.
 - A review makes at most 3 skill changes (`skills.review_max_changes`). The next change is
   refused before it runs.
-- A review cannot change a bundled skill or a skill from the hub. A chat turn can, when you ask.
+- A review, a cron run, and a `delegate_task` child of a cron run cannot change a bundled skill or a skill
+  from the hub. A chat turn can, when you ask.
 - A review cannot create a skill when a similar skill exists or is archived. It patches the
   existing skill. A chat turn can create it, and the result names the similar skills.
 - The review writes each pitfall as one rule with one clause of why, with no PR numbers, no
@@ -321,15 +322,30 @@ The report lists a file that it did not scan.
 | A skill that the agent writes | Refused. The findings go back to the agent, so it can write the skill again. | Saved. The findings go into the tool result. |
 | A skill in an external folder | Skipped. The program logs a warning. | Loaded. |
 | A bootstrap skill | Not scanned. These skills are trusted. | Not scanned. |
-| A local skill at the load | Not scanned. `tether doctor` gives a warning. | Not scanned. |
+| A local skill at the load | Not scanned. The gateway scans it in the background and sends you a message. `tether doctor` gives a warning. | Not scanned. |
 
-`skills.guard: false` turns off these scans. It does not turn off the scan of an install.
+`skills.guard: false` turns off these scans and the message of the gateway. It does not turn off
+the scan of an install.
 
 The check `skills` of `tether doctor` scans each local skill, also when `skills.guard` is `false`.
 It gives a warning for a skill with the verdict `dangerous`, unless the lockfile has an owner
-override for the present content of the skill. A skill that you or the agent wrote by hand has no
-lockfile entry, so the warning stays until you remove the dangerous content or the skill.
-`tether restore` does not scan the skills of an archive. Run `tether doctor` after a restore.
+override for the present content of the skill. A skill that the guard cannot scan, for example
+a skill over the size limit, gets the warning too. A skill that you or the agent wrote by hand
+has no lockfile entry, so the warning stays until you remove the dangerous content or the skill.
+
+When `skills.guard` is `true`, the gateway runs the same scan in the background, at most one
+time in 5 minutes. For the new results, you get one message in your private chat:
+
+    ⚠️ **Skill guard**
+    These skills have content that the guard rates dangerous, with no owner override. The agent can still load them:
+    • <name> (skills/<path>): <rule>
+
+    Read the files, or remove the skill. tether doctor lists them too.
+
+The list also has each skill that the guard cannot scan, with the rule `cannot scan: <reason>`.
+It has at most 20 skills, and a last line `• and <n> more` gives the count of the others. The
+gateway sends a skill again only after its content changes. The skill still loads. After a
+restore, `tether restore` scans the skills and prints the same list.
 
 ### Install policy
 

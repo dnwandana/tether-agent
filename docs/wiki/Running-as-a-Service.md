@@ -184,9 +184,10 @@ Under systemd, a restart from `/restart` or `SIGUSR1` ends the process with exit
 systemd starts it again. Without systemd, the process starts itself again in place.
 
 After a `/restart`, the chat that sent it gets a message that the session continues. After an
-update to a new version, the home chat gets a message with the old and the new version.
-After the first update to a version with the new default modes, the message also names the new
-defaults one time. After a rollback, it gets the rollback message. See [The rollback guard](#the-rollback-guard).
+update to a new version, the home chat gets a message with the old and the new version. After a
+rollback, it gets the rollback message. See [The rollback guard](#the-rollback-guard). When
+`approvals.chat_mode` is `full`, your private chat gets one message about the approval modes,
+one time for each install. See [Security](Security#modes-for-a-chat-or-a-topic).
 
 `SIGINT` and `SIGTERM` stop the gateway with the same drain steps.
 
@@ -391,9 +392,13 @@ The restore does these steps:
    `config.yaml`. It also has the key variable of each preset entry with no `api_key`, for
    example `OPENROUTER_API_KEY`. If a variable is missing, the list starts with
    `config.yaml needs these variables in .env:`.
-6. When the archive has skills, it prints
-   `The restore did not scan the skills. Run "tether doctor" to scan them.` The restore trusts
-   its archive and runs no skill guard.
+6. It scans the restored skills with the skill guard. When a skill has dangerous content and no
+   owner override, or the guard cannot scan it, it prints
+   `Warning: <n> skills have content that the guard rates dangerous, with no owner override: <list>. Read the files, or remove the skill.`
+   The rule of a skill that the guard cannot scan is `cannot scan: <reason>`. The restore does
+   not remove the skill, and it still ends with success. With no such skill, it prints no line
+   about the skills. When the scan fails, it prints
+   `restore: cannot scan the skills: <error>. Run "tether doctor" to scan them.` to stderr.
 
 ### Restore a snapshot
 
