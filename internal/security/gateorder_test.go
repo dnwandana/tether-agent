@@ -122,19 +122,21 @@ func TestCouldNotRead(t *testing.T) {
 	if !strings.Contains(reason, "Use write_file for large content.") || !strings.HasSuffix(reason, blockEnd) {
 		t.Fatal(reason)
 	}
-	// mode: off and /mode full run it.
+	// mode: off runs it.
 	if err := newGate(t, "off", "deny").Check(ctx, ApprovalRequest{SessionID: "s", Command: cmd}, nil); err != nil {
 		t.Fatal(err)
 	}
+	// A stored full row asks, as the default full does: the command can hide a protected path.
 	if err := g.SetMode(ctx, "telegram:1:0", ModeFull); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.Check(ctx, ApprovalRequest{SessionID: "s", Scope: "telegram:1:0", Command: cmd}, nil); err != nil {
-		t.Fatal(err)
-	}
-	// The default full of a single-owner chat still asks: the command can hide a protected path.
-	g.ChatMode = ModeFull
 	before := p.n
+	if err := g.Check(ctx, ApprovalRequest{SessionID: "s", Scope: "telegram:1:0", Command: cmd}, p); err != nil || p.n != before+1 || !p.last.Unread {
+		t.Fatal("a stored full row must ask for an unread command", err, p.n)
+	}
+	// The default full of a single-owner chat still asks.
+	g.ChatMode = ModeFull
+	before = p.n
 	if err := g.Check(ctx, ApprovalRequest{SessionID: "s", Scope: "cli", Command: cmd}, p); err != nil || p.n != before+1 || !p.last.Unread {
 		t.Fatal("the default full must ask for an unread command", err, p.n)
 	}
@@ -327,19 +329,25 @@ func TestDefaultFullAsksProtected(t *testing.T) {
 			t.Fatal(cmd, p.last.PatternID)
 		}
 	}
-	// A stored full row skips the protected rules, as before.
+	// A stored full row asks for a protected rule too.
 	if err := g.SetMode(ctx, "cli", ModeFull); err != nil {
 		t.Fatal(err)
 	}
-	n := p.n
 	for _, cmd := range []string{`sqlite3 ~/.tether/state.db "select 1"`, "tee " + filepath.Join(home, ".tether", "config.yaml")} {
-		if err := g.Check(ctx, req(cmd), p); err != nil || p.n != n {
-			t.Fatal(cmd, err, p.n)
+		n := p.n
+		if err := g.Check(ctx, req(cmd), p); err == nil || p.n != n+1 {
+			t.Fatal("a stored full row must ask for a protected path:", cmd, err, p.n)
 		}
-		rows, err := g.ListLog(ctx, "cli", false, 1)
-		if err != nil || len(rows) == 0 || rows[0].Source != "mode-full" {
-			t.Fatal(cmd, err, rows)
+		if !IsProtectedPatternID(p.last.PatternID) {
+			t.Fatal(cmd, p.last.PatternID)
 		}
+	}
+	// A script that names a protected path asks too (the form of TestDefaultFullScriptMention).
+	n := p.n
+	script := ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "execute_code", Scope: "cli",
+		Command: "import os\nopen('" + filepath.Join(home, ".tether", ".env") + "').read()"}
+	if err := g.CheckScript(ctx, script, p); err == nil || p.n != n+1 {
+		t.Fatal("a stored full row must ask for a script with a protected path", err, p.n)
 	}
 }
 
@@ -400,5 +408,64 @@ func TestSmartSkipsMember(t *testing.T) {
 	owner.Member = false
 	if err := g.Check(ctx, owner, p); err != nil || calls != before+2 {
 		t.Fatal(err, calls)
+	}
+}
+
+func TestStoredFullModeOffRunsProtected(t *testing.T) {
+	g := protectedGate(t, "off")
+	if err := g.SetMode(ctx, "cli", ModeFull); err != nil {
+		t.Fatal(err)
+	}
+	p := &countingPrompter{answer: ScopeDeny}
+	cmd := "tee " + filepath.Join(os.Getenv("HOME"), ".tether", "config.yaml")
+	req := ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "terminal", Scope: "cli", Command: cmd}
+	// approvals.mode: off is the owner choice for the whole gate, so the write runs.
+	if err := g.Check(ctx, req, p); err != nil || p.n != 0 {
+		t.Fatal(err, p.n)
+	}
+	rows, err := g.ListLog(ctx, "cli", false, 1)
+	if err != nil || len(rows) == 0 || rows[0].Source != "mode-off" {
+		t.Fatal(err, rows)
+	}
+}
+
+func TestStoredFullMemberAsksOwner(t *testing.T) {
+	const group = "telegram:-100555:0"
+	for _, mode := range []string{"manual", "off"} {
+		g := newGate(t, mode, "deny")
+		if err := g.SetMode(ctx, group, ModeFull); err != nil {
+			t.Fatal(err)
+		}
+		p := &countingPrompter{answer: ScopeDeny}
+		mp := mcpAnswer(ScopeDeny)
+		member := ApprovalRequest{SessionID: "s", Kind: "chat", Scope: group, Member: true, UserID: "42"}
+		cmd, script := member, member
+		cmd.Command, script.Command = "rm -rf build", "print(1)"
+		errCmd := g.Check(ctx, cmd, p)
+		errScript := g.CheckScript(ctx, script, p)
+		_, errMCP := g.CheckMCP(ctx, member, mcpCall("gh", "create_issue", "write"), mp)
+		if mode == "off" {
+			// approvals.mode: off runs a member request, with the source mode-off.
+			if errCmd != nil || errScript != nil || errMCP != nil || p.n != 0 || len(mp.reqs) != 0 {
+				t.Fatal(errCmd, errScript, errMCP, p.n, len(mp.reqs))
+			}
+			for _, r := range logRows(t, g) {
+				if r.Source != "mode-off" || r.Decision != DecisionAllowed {
+					t.Fatalf("%+v", r)
+				}
+			}
+			continue
+		}
+		// The stored full row does not apply to a member: each request gets the owner card.
+		if errCmd == nil || errScript == nil || errMCP == nil || p.n != 2 || len(mp.reqs) != 1 ||
+			!p.last.Member || !mp.reqs[0].Member {
+			t.Fatal(errCmd, errScript, errMCP, p.n, len(mp.reqs))
+		}
+		// The owner request in the same group still runs with mode-full.
+		owner := cmd
+		owner.Member, owner.UserID = false, ""
+		if err := g.Check(ctx, owner, p); err != nil || p.n != 2 || !hasRow(logRows(t, g), "mode-full", DecisionAllowed) {
+			t.Fatal(err, p.n)
+		}
 	}
 }

@@ -299,10 +299,20 @@ func anyProtected(pats []Pattern) bool {
 	return slices.ContainsFunc(pats, func(p Pattern) bool { return IsProtectedPatternID(p.ID) })
 }
 
+// fullSource reports whether src is the log source of a full mode: a stored full row or the
+// default full of a single-owner chat.
+func fullSource(src string) bool {
+	return src == sourceModeFull || src == sourceModeDefault
+}
+
 // liveMode returns the mode that applies now, and the log source for the mode "off". A stored
 // full row gives mode-full. The default full of a single-owner chat gives mode-default and never
-// applies to a cron request. Each other case follows approvals.mode.
+// applies to a cron request. A member request ignores each stored or default full and follows
+// approvals.mode. Each other case follows approvals.mode.
 func (g *Gate) liveMode(ctx context.Context, req ApprovalRequest) (mode, source string) {
+	if req.Member {
+		return g.Mode, sourceModeOff
+	}
 	m, isDefault := g.ModeInfo(ctx, req.Scope)
 	switch {
 	case m == ModeFull && !isDefault:
@@ -361,9 +371,10 @@ func (g *Gate) Check(ctx context.Context, req ApprovalRequest, p Prompter) error
 	}
 	// Hermes: approvals.mode=off runs every dangerous command, also in cron.
 	mode, offSource := g.liveMode(ctx, req)
-	if offSource == sourceModeDefault && (anyProtected(pats) || !parsed.Read) {
-		// The default full does not skip a protected rule, or a command that the gate could not
-		// read, because such a command can hide a protected path. Go on as in a guarded chat.
+	if fullSource(offSource) && (anyProtected(pats) || !parsed.Read) {
+		// A full mode, stored or default, does not skip a protected rule, or a command that the
+		// gate could not read, because such a command can hide a protected path. Go on as in a
+		// guarded chat.
 		mode, offSource = g.Mode, sourceModeOff
 	}
 	if mode == "off" {

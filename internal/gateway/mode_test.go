@@ -14,13 +14,25 @@ import (
 const (
 	modeHelpWant     = "Set the approval mode of this chat or topic: /mode [read-only | guarded | full]"
 	guardedManual    = "the approval gate asks for dangerous commands (approvals.mode: manual)."
-	modeConfirmWant  = "⚠️ **Full mode** runs dangerous commands in this topic with no question. Confirm?"
+	modeConfirmWant  = "⚠️ **Full mode** runs dangerous commands in this topic with no question. A protected path that the gate can see still asks. Confirm?"
+	modeAskWant      = "Full mode runs dangerous commands in this topic with no question. A protected path that the gate can see still asks. Confirm?"
 	modeCLILine      = "\n\nSend /mode read-only, /mode guarded, or /mode full.\n"
 	guardedSmart     = "the smart judge checks dangerous commands first, then asks you (approvals.mode: smart)."
+	guardedOff       = "dangerous commands run with no question (approvals.mode: off). Hardline and human-only rules still apply."
 	defaultLineOwner = "The default comes from approvals.chat_mode."
 	defaultLineGroup = "A group or forum topic starts at guarded."
 	saveFailWant     = "⚠️ Could not save the mode. This chat stays full. Set approvals.chat_mode: guarded in config.yaml and restart Tether Agent."
 )
+
+// fullLineWant returns the line of full in the menu for the guarded line of an approvals.mode
+// value. With approvals.mode: off, the line names no exception.
+func fullLineWant(guarded string) string {
+	if guarded == guardedOff {
+		return "no approval prompts in this topic. Hardline and human-only rules still apply."
+	}
+	return "no approval prompts in this topic. A protected path, a command that the gate cannot read, " +
+		"and a request of a group member still ask. Hardline and human-only rules still apply."
+}
 
 // modeText returns the /mode reply for the title, the guarded line, and the default line.
 // An empty defaultLine adds no default line.
@@ -28,7 +40,7 @@ func modeText(title, guarded, defaultLine string) string {
 	text := "🧭 **Mode of this topic: " + title + "**\n\n" +
 		"**read-only**: the agent reads, searches, and answers. It cannot write files, run commands, or change memory, skills, or cron jobs.\n" +
 		"**guarded**: " + guarded + "\n" +
-		"**full**: no approval prompts in this topic. Hardline and human-only rules still apply."
+		"**full**: " + fullLineWant(guarded)
 	if defaultLine != "" {
 		text += "\n\n" + defaultLine
 	}
@@ -151,7 +163,7 @@ func TestModeCommandCLI(t *testing.T) {
 	if got := gate.ModeOf(ctx, "cli"); got != security.ModeFull || out.String() != modeText("full", guardedSmart, "")+modeCLILine {
 		t.Fatalf("%q\n%s", got, out)
 	}
-	const q = "Full mode runs dangerous commands in this topic with no question. Confirm?"
+	const q = modeAskWant
 	if !slices.Equal(asked, []string{q, q}) {
 		t.Fatalf("%q", asked)
 	}
@@ -162,7 +174,7 @@ func TestModeGuardedLineFollowsApprovalsMode(t *testing.T) {
 	for mode, line := range map[string]string{
 		"manual": "the approval gate asks for dangerous commands (approvals.mode: manual).",
 		"smart":  "the smart judge checks dangerous commands first, then asks you (approvals.mode: smart).",
-		"off":    "dangerous commands run with no question (approvals.mode: off). Hardline and human-only rules still apply.",
+		"off":    guardedOff,
 	} {
 		c, sent := interactiveCtx(t)
 		c.Session = topicSession("s1")
@@ -170,6 +182,46 @@ func TestModeGuardedLineFollowsApprovalsMode(t *testing.T) {
 		run(t, c, "/mode")
 		if r := lastSent(t, sent); r.Text != modeText("guarded (default)", line, defaultLineGroup) {
 			t.Fatalf("%s:\n%s", mode, r.Text)
+		}
+	}
+}
+
+func TestModeFullTextsFollowApprovalsMode(t *testing.T) {
+	const (
+		confirmOff = "⚠️ **Full mode** runs dangerous commands in this topic with no question. Confirm?"
+		askOff     = "Full mode runs dangerous commands in this topic with no question. Confirm?"
+	)
+	registerTestCommand(t, ModeCommand(&security.Gate{DB: openTestDB(t)}))
+	for mode, want := range map[string]struct{ confirm, ask, guarded string }{
+		"manual": {modeConfirmWant, modeAskWant, guardedManual},
+		"smart":  {modeConfirmWant, modeAskWant, guardedSmart},
+		"off":    {confirmOff, askOff, guardedOff},
+	} {
+		c, sent := interactiveCtx(t)
+		c.Session = topicSession("s1")
+		c.Deps.Cfg.Approvals.Mode = mode
+		run(t, c, "/mode full")
+		if r := lastSent(t, sent); r.Text != want.confirm {
+			t.Fatalf("%s confirm:\n%s", mode, r.Text)
+		}
+		run(t, c, "/mode")
+		if r := lastSent(t, sent); r.Text != modeText("guarded (default)", want.guarded, defaultLineGroup) {
+			t.Fatalf("%s menu:\n%s", mode, r.Text)
+		}
+		// The CLI with no Confirm hook gives the typed command after the confirm text.
+		cli, out := cmdCtx(t, "cli:t")
+		cli.Session = &sessions.Session{ID: "s1", Key: "cli:t", Source: "cli"}
+		cli.Deps.Cfg.Approvals.Mode = mode
+		run(t, cli, "/mode full")
+		if got := out.String(); got != want.confirm+"\nSend /mode full confirm to confirm.\n" {
+			t.Fatalf("%s CLI confirm: %q", mode, got)
+		}
+		// The y/N question of the CLI.
+		var asked string
+		cli.Confirm = func(p string) bool { asked = p; return false }
+		run(t, cli, "/mode full")
+		if asked != want.ask {
+			t.Fatalf("%s ask: %q", mode, asked)
 		}
 	}
 }

@@ -294,7 +294,7 @@ describe("SecurityPage", () => {
         title: "Set Full for the Dashboard?",
         body:
           "Now: Guarded.\n" +
-          "Dangerous commands run with no question in this scope. Human-only rules still ask.\n" +
+          "Dangerous commands run with no question in this scope. A protected path that the gate can see and human-only rules still ask.\n" +
           "A script can then add a dashboard session.",
         confirmLabel: "Set Full",
         danger: true,

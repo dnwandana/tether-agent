@@ -12,7 +12,8 @@ import (
 // cron run, each script follows approvals.cron_mode. A script never reads or writes
 // approval_grants. A member request reads no earlier answer and saves none. A script is Python,
 // so the gate does not read it as a shell command. A script that names a protected path asks
-// each time, and the card names the path.
+// each time, and the card names the path. A full mode asks for a script that names a protected
+// path, and a member request ignores a full mode.
 func (g *Gate) CheckScript(ctx context.Context, req ApprovalRequest, p Prompter) error {
 	if rule, _, err := g.floorRule(req, g.SudoPasswordSet, Parsed{}); err != nil {
 		req.PatternID = rule
@@ -33,8 +34,9 @@ func (g *Gate) CheckScript(ctx context.Context, req ApprovalRequest, p Prompter)
 		return g.humanOnlyAsk(ctx, req, p)
 	}
 	mode, offSource := g.liveMode(ctx, req)
-	if offSource == sourceModeDefault && anyProtected(pats) {
-		// The default full does not skip a protected rule. Go on as in a guarded chat.
+	if fullSource(offSource) && anyProtected(pats) {
+		// A full mode, stored or default, does not skip a protected rule. Go on as in a guarded
+		// chat.
 		mode, offSource = g.Mode, sourceModeOff
 	}
 	if mode == "off" {
