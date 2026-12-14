@@ -48,8 +48,7 @@ const continuationSubgoalsTemplate = ContinuationPrefix + "\n" +
 	"If you are blocked and need input from the user, say so clearly " +
 	"and stop."
 
-// continuationGateTemplate is the Hermes CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE with the
-// untrusted block in place of the code fence.
+// continuationGateTemplate is the Hermes CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE with the untrusted block in place of the Hermes code fence.
 const continuationGateTemplate = "[Continuing toward your standing goal — a quality gate failed]\n" +
 	"Goal: {goal}\n\n" +
 	"The quality gate command below must pass before this goal can be " +
@@ -352,14 +351,10 @@ func numbered(items []string) string {
 func ContinuationPrompt(st State, gate *GateFailure) string {
 	switch {
 	case gate != nil:
-		output := gate.Output
-		if output == "" {
-			output = "(no output)"
-		}
-		// A short output gets no block from WrapUntrusted. It keeps the code fence.
-		block := security.WrapUntrusted("goal gate", output)
-		if block == output {
-			block = "```\n" + output + "\n```"
+		// Tether Agent writes "(no output)", so it stays outside the block.
+		block := "(no output)"
+		if gate.Output != "" {
+			block = security.WrapUntrustedAlways("goal gate", gate.Output)
 		}
 		return fill(continuationGateTemplate,
 			"goal", st.Goal,

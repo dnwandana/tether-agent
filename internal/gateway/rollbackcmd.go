@@ -155,10 +155,12 @@ func rollbackClean(s string) string {
 	}, s)
 }
 
-// rollbackCleanLabel cleans a project name or a turn label for a note. The note puts these
-// texts between quotes and outside the untrusted block, so the text must not close the quote
-// or the note. It does the work of rollbackClean, replaces each `"` with `'`, and removes
-// "[" and "]". A file name keeps its brackets, so the file list uses rollbackClean.
+// rollbackCleanLabel cleans a project name or a turn label for a note. The restore note puts
+// these texts between quotes in an untrusted block, and the undo note puts the project
+// between quotes outside a block. The text must not close the quote or end the note early,
+// because OwnerWords ends the note at the first "]\n\n". It does the work of rollbackClean,
+// replaces each `"` with `'`, and removes "[" and "]". A file name keeps its brackets, so the
+// file list uses rollbackClean.
 func rollbackCleanLabel(s string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
@@ -196,12 +198,15 @@ func rollbackNoteFiles(files []string) string {
 	return list
 }
 
-// rollbackNote returns the note of a restore for the next turn of the session.
+// rollbackNote returns the note of a restore for the next turn of the session. The model can
+// select the project and the label, so both go into one untrusted block.
 func rollbackNote(project, label string, files []string) string {
 	list := rollbackNoteFiles(files)
-	return agent.RollbackNotePrefix + "the owner restored " + rollbackFiles(len(files)) + ` in "` +
-		rollbackCleanLabel(project) + `" to the state before the turn "` + rollbackCleanLabel(label) +
-		`". The changes of that turn are gone from these files: ` +
+	return agent.RollbackNotePrefix + "the owner restored " + rollbackFiles(len(files)) +
+		" to the state before a turn. The project and the turn: " +
+		security.WrapUntrustedAlways("checkpoint", `project "`+rollbackCleanLabel(project)+
+			`", turn "`+rollbackCleanLabel(label)+`"`) +
+		". The changes of that turn are gone from these files: " +
 		security.WrapUntrusted("restored file names", list) + "]"
 }
 

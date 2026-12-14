@@ -277,7 +277,7 @@ func TestPreScriptOutputInPrompt(t *testing.T) {
 	writeScript(t, r, "count.sh", "echo count=5")
 	o := r.Run(bg, cron.Job{ID: "j1", Name: "n", Prompt: "Report the count", Script: "count.sh"}, false)
 	u := firstUser(t, fp.reqs()[0])
-	if !o.Send || !strings.HasPrefix(u, "Script output:\ncount=5\n\nReport the count") {
+	if !o.Send || !strings.HasPrefix(u, "Script output:\n"+cronBlock("count=5")+"\n\nReport the count") {
 		t.Fatalf("%q", u)
 	}
 }
@@ -682,8 +682,9 @@ func TestWatchChangeGivesDiffBlock(t *testing.T) {
 		t.Fatalf("%+v", o)
 	}
 	u := firstUser(t, f.fp.reqs()[0])
-	want := "Watch change: the script output changed since the last run.\nDiff:\n@@ -1,1 +1,1 @@\n-v1\n+v2\n\n" +
-		"New output:\nv2\n\nReport the change"
+	want := "Watch change: the script output changed since the last run.\nDiff:\n" +
+		cronBlock("@@ -1,1 +1,1 @@\n-v1\n+v2") + "\n\n" +
+		"New output:\n" + cronBlock("v2") + "\n\nReport the change"
 	if !strings.HasPrefix(u, want) || strings.Contains(u, "Script output:") {
 		t.Fatalf("%q", u)
 	}
@@ -773,7 +774,7 @@ func TestWakeGateIgnoredWithoutWatch(t *testing.T) {
 	if o.Skipped || !o.Send || o.Status != "ok" || o.Text != "feed report" || o.WatchHash != "" || len(f.fp.reqs()) != 1 {
 		t.Fatalf("%+v", o)
 	}
-	if u := firstUser(t, f.fp.reqs()[0]); !strings.HasPrefix(u, "Script output:\nitem\n{\"wakeAgent\": false}\n\nReport the feed") {
+	if u := firstUser(t, f.fp.reqs()[0]); !strings.HasPrefix(u, "Script output:\n"+cronBlock("item\n{\"wakeAgent\": false}")+"\n\nReport the feed") {
 		t.Fatalf("%q", u)
 	}
 }
@@ -825,6 +826,11 @@ func continuityHeader(at time.Time) string {
 	return "Your previous run's output (" + at.In(time.Local).Format("2006-01-02 15:04") + ")\n"
 }
 
+// cronBlock returns text in the untrusted block of the cron data script.
+func cronBlock(text string) string {
+	return security.WrapUntrustedAlways(security.UntrustedCronSource, text)
+}
+
 // The block uses the newest run that is ok and delivered. Silent, failed, and held runs do not count.
 func TestContinuityUsesLastDelivered(t *testing.T) {
 	f := newFixture(t, say("done"))
@@ -837,7 +843,7 @@ func TestContinuityUsesLastDelivered(t *testing.T) {
 	insertRun(t, f, "j1", "ok", cron.DeliveryHeld, "held", at.Add(5*time.Hour))
 	f.r.Run(bg, cron.Job{ID: "j1", Name: "n", Prompt: "p", Continuity: true}, false)
 	u := firstUser(t, f.fp.reqs()[0])
-	if want := continuityHeader(at.Add(time.Hour)) + "second report\n\np"; !strings.HasPrefix(u, want) {
+	if want := continuityHeader(at.Add(time.Hour)) + cronBlock("second report") + "\n\np"; !strings.HasPrefix(u, want) {
 		t.Fatalf("%q", u)
 	}
 }
@@ -878,7 +884,7 @@ func TestContinuityBeforeWatchBlock(t *testing.T) {
 	j.Continuity = true
 	f.r.Run(bg, j, false)
 	u := firstUser(t, f.fp.reqs()[0])
-	if !strings.HasPrefix(u, continuityHeader(at)+"v1 was new\n\nWatch change: ") {
+	if !strings.HasPrefix(u, continuityHeader(at)+cronBlock("v1 was new")+"\n\nWatch change: ") {
 		t.Fatalf("%q", u)
 	}
 }

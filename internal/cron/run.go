@@ -489,7 +489,8 @@ func (r *Runner) buildText(ctx context.Context, j Job, sr *scriptRun, sessionID 
 
 // writeContinuity writes the output of the last delivered run of a job with continuity, as
 // untrusted data (Hermes continuity, cron/job_args.py). With no such run, or with a nil Jobs,
-// it writes nothing.
+// it writes nothing. A short output also goes into the block, because a short outside text can
+// steer the run.
 func (r *Runner) writeContinuity(ctx context.Context, b *strings.Builder, j Job) error {
 	if !j.Continuity || r.Jobs == nil {
 		return nil
@@ -503,7 +504,7 @@ func (r *Runner) writeContinuity(ctx context.Context, b *strings.Builder, j Job)
 	}
 	fmt.Fprintf(b, "Your previous run's output (%s)\n%s\n\n",
 		run.StartedAt.In(time.Local).Format("2006-01-02 15:04"),
-		security.WrapUntrusted(security.UntrustedCronSource, run.Output))
+		security.WrapUntrustedAlways(security.UntrustedCronSource, run.Output))
 	return nil
 }
 
@@ -558,9 +559,10 @@ func watchText(stdout string) string {
 }
 
 // writeWatch writes the Watch change block of a woken watch job. It replaces the Script output
-// block, so the model does not get the same text two times.
+// block, so the model does not get the same text two times. A short output also goes into the
+// block, because a short outside text can steer the run.
 func (r *Runner) writeWatch(b *strings.Builder, j Job, res ScriptResult) {
-	wrap := func(t string) string { return security.WrapUntrusted(security.UntrustedCronSource, t) }
+	wrap := func(t string) string { return security.WrapUntrustedAlways(security.UntrustedCronSource, t) }
 	text := watchText(res.Stdout)
 	newText := strings.TrimRight(text, "\n")
 	if strings.TrimSpace(newText) == "" {
@@ -634,7 +636,8 @@ func (r *Runner) writeSkills(ctx context.Context, b *strings.Builder, j Job, ses
 
 // writeScript writes the stdout of the data script as untrusted data inside the untrusted block. A failure
 // goes into the prompt too, so that the model reports it (Hermes). It returns true when it
-// wrote a "Script error:" block.
+// wrote a "Script error:" block. A short output also goes into the block, because a short
+// outside text can steer the run.
 func (r *Runner) writeScript(b *strings.Builder, j Job, sr scriptRun) (failed bool) {
 	if sr.err != nil {
 		fmt.Fprintf(b, "Script error: the data-collection script did not run. Report this to the user.\n%v\n\n", sr.err)
@@ -644,14 +647,14 @@ func (r *Runner) writeScript(b *strings.Builder, j Job, sr scriptRun) (failed bo
 	if res.TimedOut || res.ExitCode != 0 {
 		alert, _ := ScriptJobMessage(j, res, r.Script)
 		fmt.Fprintf(b, "Script error: the data-collection script failed. Report this to the user.\n%s\n\n",
-			security.WrapUntrusted(security.UntrustedCronSource, alert))
+			security.WrapUntrustedAlways(security.UntrustedCronSource, alert))
 		return true
 	}
 	out := strings.TrimRight(res.Stdout, "\n")
 	if strings.TrimSpace(out) == "" {
 		out = "(the script printed nothing)"
 	}
-	fmt.Fprintf(b, "Script output:\n%s\n\n", security.WrapUntrusted(security.UntrustedCronSource, out))
+	fmt.Fprintf(b, "Script output:\n%s\n\n", security.WrapUntrustedAlways(security.UntrustedCronSource, out))
 	return false
 }
 

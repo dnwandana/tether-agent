@@ -18,12 +18,18 @@ const untrustedMinRunes = 32
 var untrustedTag = regexp.MustCompile("(?i)untrusted_tool_result")
 
 // WrapUntrusted puts the result of a tool that reads outside content into a block that marks it
-// as data. The text of the block is the Hermes text (agent/tool_dispatch_helpers.py in
-// hermes-agent at commit 91cb42b).
+// as data. A text under untrustedMinRunes stays as it is. The text of the block is the Hermes
+// text (agent/tool_dispatch_helpers.py in hermes-agent at commit 91cb42b).
 func WrapUntrusted(source, content string) string {
 	if utf8.RuneCountInString(content) < untrustedMinRunes {
 		return content
 	}
+	return WrapUntrustedAlways(source, content)
+}
+
+// WrapUntrustedAlways puts content into the block of WrapUntrusted, also when it is short. Use it
+// where a short outside text can steer the model, for example the output of a goal gate.
+func WrapUntrustedAlways(source, content string) string {
 	content = untrustedTag.ReplaceAllString(content, "untrusted-tool-result")
 	src := strings.Map(func(r rune) rune {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '.' || r == ':' || r == '-' || r == ' ' {
