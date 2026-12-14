@@ -673,6 +673,34 @@ func TestCLIStartLineDefault(t *testing.T) {
 	}
 }
 
+func TestCLIModesLineOnce(t *testing.T) {
+	const line = "Mode: full. A dangerous command runs with no question. Send /mode guarded to turn the approval prompts on.\n"
+	calls := 0
+	once := func(context.Context) bool { calls++; return calls == 1 }
+	d := testDeps(t, &fakeProv{})
+	d.SecurityGate = &security.Gate{ChatMode: security.ModeFull}
+	d.ModeOf = func(context.Context, string) string { return security.ModeFull }
+	d.ModesNoticeOnce = once
+	// The first start prints the line one time.
+	if out := runCLI(t, d, ""); strings.Count(out, line) != 1 {
+		t.Fatalf("first start: %q", out)
+	}
+	// The key is set, so the next start prints nothing.
+	if out := runCLI(t, d, ""); strings.Contains(out, "Mode:") || calls != 2 {
+		t.Fatalf("second start: %q, %d calls", out, calls)
+	}
+	// A mode that is not the full default does not read the key.
+	d.SecurityGate = &security.Gate{ChatMode: security.ModeGuarded}
+	if out := runCLI(t, d, ""); !strings.Contains(out, "Mode: full. Send /mode guarded to turn the approval prompts on again.\n") || calls != 2 {
+		t.Fatalf("stored full in a guarded default: %q, %d calls", out, calls)
+	}
+	d.SecurityGate = &security.Gate{ChatMode: security.ModeFull}
+	d.ModeOf = func(context.Context, string) string { return security.ModeGuarded }
+	if out := runCLI(t, d, ""); strings.Contains(out, line) || calls != 2 {
+		t.Fatalf("guarded row: %q, %d calls", out, calls)
+	}
+}
+
 func TestCLISinkToolLineUsesToolIcon(t *testing.T) {
 	var out bytes.Buffer
 	s := &CLISink{W: &out}

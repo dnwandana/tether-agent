@@ -222,6 +222,13 @@ func TestGoalDepsGateFlags(t *testing.T) {
 	}
 }
 
+func TestGoalDepsWorkdir(t *testing.T) {
+	a := newApp(t)
+	if d := a.goalDeps(); d.Workdir == "" || d.Workdir != a.WorkDir {
+		t.Fatalf("the goal deps must have the folder of the process: %q, want %q", d.Workdir, a.WorkDir)
+	}
+}
+
 // NewEnv gives the same SessionState for a session across turns, so a running turn and the
 // /todo command read one list.
 func TestNewEnvKeepsTheSessionState(t *testing.T) {

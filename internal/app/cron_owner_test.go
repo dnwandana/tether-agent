@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/dnwandana/tether-agent/internal/cron"
 )
@@ -185,5 +187,126 @@ func TestSchedulerOwnerAlertWiring(t *testing.T) {
 	<-done
 	if count("sendMessage") != 6 || count("sendDocument") != 1 {
 		t.Fatalf("a file that grows above 1 MB sends no document: %v", calls())
+	}
+}
+
+// AddTelegram sets the cron target rule. It refuses only the origin group that a non-empty
+// telegram.allowed_chats does not hold. The redirected output goes to the job maker first.
+func TestCronTargetRuleWiring(t *testing.T) {
+	url, _ := ownerBot(t)
+	a := gatewayApp(t, url, ownerTelegram+"  allowed_users: [\"5\", \"6\"]\n  allowed_chats: [\"-200\"]\n")
+	d := a.Sched.Deliver
+	if d.TargetAllowed != nil || d.OwnerFor != nil || d.RefusedNote != nil {
+		t.Fatal("with no Telegram channel, the deliverer has no target rule")
+	}
+	if _, err := a.AddTelegram(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if d.TargetAllowed == nil || d.OwnerFor == nil || d.RefusedNote == nil {
+		t.Fatal("AddTelegram must set the target rule, the owner chat, and the note")
+	}
+	tg := func(chat string) cron.Target { return cron.Target{Source: "telegram", ChatID: chat} }
+	for _, c := range []struct {
+		name   string
+		t      cron.Target
+		origin string
+		want   bool
+	}{
+		{"origin group out of the list", tg("-100"), "-100", false},
+		{"origin group in the list", tg("-200"), "-200", true},
+		{"explicit target, not the origin chat", tg("-100"), "-300", true},
+		{"private chat", tg("5"), "5", true},
+		{"not Telegram", cron.Target{Source: "cli", ChatID: "-100"}, "-100", true},
+	} {
+		if got := d.TargetAllowed(c.t, c.origin); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	if got, ok := d.OwnerFor(ctx, "6"); !ok || got != tg("6") {
+		t.Fatal("the job maker gets the output:", got, ok)
+	}
+	if got, ok := d.OwnerFor(ctx, ""); !ok || got != tg("5") {
+		t.Fatal("a job with no user goes to the owner chat:", got, ok)
+	}
+	want := "⚠️ The job **news\\_digest** sends to the group -100, which is not in telegram.allowed_chats, " +
+		"so this output comes to you. Add the group to telegram.allowed_chats and restart, or change the target " +
+		"of the job on the dashboard. To stop the job, delete it with /jobs."
+	if got := d.RefusedNote(ctx, cron.Job{ID: "j1", Name: "news_digest"}, tg("-100")); got != want {
+		t.Fatalf("%q", got)
+	}
+}
+
+// An empty telegram.allowed_chats and telegram.guest_mode permit the origin group.
+func TestCronTargetRuleOpenCases(t *testing.T) {
+	for name, lists := range map[string]string{
+		"empty list": "",
+		"guest mode": "  allowed_chats: [\"-200\"]\n  guest_mode: true\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			url, _ := ownerBot(t)
+			a := gatewayApp(t, url, ownerTelegram+"  allowed_users: [\"5\"]\n"+lists)
+			if _, err := a.AddTelegram(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if !a.Sched.Deliver.TargetAllowed(cron.Target{Source: "telegram", ChatID: "-100"}, "-100") {
+				t.Fatal("the rule must permit the origin group")
+			}
+		})
+	}
+}
+
+// The note escapes the job name and the group title. The held text is plain, as the card.
+func TestCronRefusedNoteEscapes(t *testing.T) {
+	want := "⚠️ The job **news\\_digest\\*** sends to the group Ops \\`team\\`, which is not in " +
+		"telegram.allowed_chats, so this output comes to you. Add the group to telegram.allowed_chats and " +
+		"restart, or change the target of the job on the dashboard. To stop the job, delete it with /jobs."
+	if got := cronRefusedNote("news_digest*", "Ops `team`"); got != want {
+		t.Fatalf("%q", got)
+	}
+	if got := heldRefusedText("Ops_team"); got != "the group Ops_team is not in telegram.allowed_chats" {
+		t.Fatalf("%q", got)
+	}
+}
+
+// A held row for a group out of the list is refused for good. The row of a deleted job is
+// checked by its target only. An explicit target of a job is sent.
+func TestSendHeldChecksTheTarget(t *testing.T) {
+	url, calls := ownerBot(t)
+	a := gatewayApp(t, url, ownerTelegram+"  allowed_users: [\"5\"]\n  allowed_chats: [\"-200\"]\n")
+	if _, err := a.AddTelegram(ctx); err != nil {
+		t.Fatal(err)
+	}
+	j, err := a.Cron.Create(ctx, cron.Job{Name: "n", Schedule: "every 2h", Prompt: "p", Enabled: true,
+		Origin: cron.Origin{Source: "telegram", ChatID: "-100", UserID: "5"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []struct{ id, job, target string }{
+		{"h1", j.ID, "telegram:-100"},   // the origin group of the job
+		{"h2", "gone", "telegram:-300"}, // a deleted job: checked by the target only
+		{"h3", j.ID, "telegram:-300"},   // an explicit target of the job
+	} {
+		if err := a.Sched.Deliver.Held.Insert(ctx, cron.HeldSend{ID: r.id, Kind: "hold", JobID: r.job,
+			Target: r.target, TargetTitle: "Family_ops", Text: "report", Reason: "r", CreatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"h1", "h2"} {
+		got, err := a.resolveHeld(ctx, id, "post")
+		if !errors.Is(err, cron.ErrHeldRefused) ||
+			got != "Not sent: the group Family_ops is not in telegram.allowed_chats. Drop it." {
+			t.Fatalf("%s: %q %v", id, got, err)
+		}
+		if _, ok, err := a.Sched.Deliver.Held.Get(ctx, id); err != nil || !ok {
+			t.Fatalf("%s: a refused row stays until Drop: %v %v", id, ok, err)
+		}
+	}
+	for _, c := range calls() {
+		if strings.Contains(c, `"chat_id":-100`) || strings.Contains(c, `"chat_id":-300`) {
+			t.Fatal("a refused row must not go out:", c)
+		}
+	}
+	if got, err := a.resolveHeld(ctx, "h3", "post"); err != nil || got != "Sent." {
+		t.Fatal(got, err)
 	}
 }

@@ -157,6 +157,18 @@ type App struct {
 	heldCards *telegram.HeldCards
 	// Telegram is the Telegram channel. AddTelegram sets it in the gateway role.
 	Telegram *telegram.Channel
+	// ownerSend replaces the owner send of sendOwnerText in tests. Nil uses a.Telegram.SendOwnerReply.
+	ownerSend func(ctx context.Context, text string) error
+	// skillScans counts the running scans of the local skills. Close waits for them, because a
+	// scan writes to the DB.
+	skillScans sync.WaitGroup
+	// skillScanMu guards skillScanStopped and skillScanCancel. A tick takes it before it adds
+	// a scan, so no scan starts after Close.
+	skillScanMu      sync.Mutex
+	skillScanStopped bool
+	// skillScanCancel ends the context of the running scans. Close calls it, so a scan in a
+	// slow send does not hold the stop.
+	skillScanCancel context.CancelFunc
 	// Dashboard is the dashboard channel. AddDashboard sets it in the gateway role.
 	Dashboard *dashboard.Channel
 	// Doctor runs the in-process doctor for /doctor. cmd/tether sets it in the gateway role,
@@ -272,6 +284,7 @@ func (a *App) goalDeps() goals.Deps {
 
 		InGateway:       a.Gate.InGateway,
 		SudoPasswordSet: a.Gate.SudoPasswordSet,
+		Workdir:         a.WorkDir,
 	}
 	if a.role == RoleGateway {
 		d.RunningBatches = a.Batches.Running
@@ -528,6 +541,18 @@ func (a *App) tightenDBModes(dir string, report bool) {
 	}
 }
 
+// modesNoticeOnce reports true when the key of the modes notice is not set, and then sets
+// it. A read error gives false, so a broken state.db does not print the line at each start.
+func (a *App) modesNoticeOnce(ctx context.Context) bool {
+	if _, ok, err := a.DB.KVGet(ctx, defaultModesKey); err != nil || ok {
+		return false
+	}
+	if err := a.DB.KVSet(ctx, defaultModesKey, "1"); err != nil {
+		a.Log.Warn("modes notice: cannot set the key", "err", err.Error())
+	}
+	return true
+}
+
 // Deps returns the parts that the channels and the slash commands use.
 func (a *App) Deps() *gateway.Deps {
 	d := &gateway.Deps{
@@ -551,9 +576,12 @@ func (a *App) Deps() *gateway.Deps {
 		// The skill commands read the skill folders at the start of a turn, never in New.
 		Skills: a.Skills.Load,
 		// The skill commands show the status of each env name of a skill.
-		EnvStatus:    func(names []string) []string { return envStatus(a.Cfg, a.DotEnv, names) },
-		ModeOf:       a.Gate.ModeOf,
-		SecurityGate: a.Gate,
+		EnvStatus:       func(names []string) []string { return envStatus(a.Cfg, a.DotEnv, names) },
+		ModeOf:          a.Gate.ModeOf,
+		ModesNoticeOnce: a.modesNoticeOnce,
+		SecurityGate:    a.Gate,
+		// A raw error in the reply of a failed turn goes through the redactor of the process.
+		Redact: a.Redactor.Redact,
 	}
 	// Only the gateway role has a doctor. In the chat role the hook stays nil, so /doctor
 	// replies at once. The hook reads a.Doctor at call time, so the order of the setup calls
@@ -697,6 +725,7 @@ func (a *App) Close() error {
 		a.Browser.Close()
 		a.Browser = nil
 	}
+	a.stopSkillScans()
 	if a.DB != nil {
 		errs = append(errs, a.DB.Close())
 		a.DB = nil

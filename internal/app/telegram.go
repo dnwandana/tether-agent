@@ -26,7 +26,8 @@ const alertScriptMax = 1 << 20
 
 // AddTelegram checks the bot token with getMe, builds the Telegram channel, and adds it to
 // the gateway. A network error or a 5xx answer of getMe gets a retry with no limit. Only a
-// bad token stops the start. It also gives the cron deliverer its send function and its home channel.
+// bad token stops the start. It also gives the cron deliverer its send function, its home channel,
+// and the target rule of telegram.allowed_chats.
 // Only the gateway role calls it: the chat role never polls Telegram.
 func (a *App) AddTelegram(ctx context.Context) (*telegram.Channel, error) {
 	cfg := a.Cfg.Telegram
@@ -146,6 +147,27 @@ func (a *App) AddTelegram(ctx context.Context) (*telegram.Channel, error) {
 				return cron.Target{}, false
 			}
 			return cron.Target{Source: "telegram", ChatID: strconv.FormatInt(id, 10)}, true
+		}
+		a.Sched.Deliver.TargetAllowed = a.cronTargetAllowed
+		a.Sched.Deliver.OwnerFor = func(ctx context.Context, userID string) (cron.Target, bool) {
+			// OwnerChat falls back to HomeOwnerChat when the user has no private chat of an owner.
+			id, ok := ch.OwnerChat(ctx, userID)
+			if !ok {
+				return cron.Target{}, false
+			}
+			return cron.Target{Source: "telegram", ChatID: strconv.FormatInt(id, 10)}, true
+		}
+		a.Sched.Deliver.RefusedNote = func(ctx context.Context, j cron.Job, t cron.Target) string {
+			name := j.Name
+			if name == "" {
+				name = j.ID
+			}
+			title := a.cronTargetInfo(ctx, t).Title
+			if title == "" {
+				title = t.ChatID
+			}
+			// The note escapes the values, so the exact-match redactor must run before it.
+			return cronRefusedNote(a.Redactor.Redact(name), a.Redactor.Redact(title))
 		}
 		a.Sched.Deliver.Home = func(ctx context.Context, forCron bool) (cron.Target, bool) {
 			t, ok := telegram.HomeTarget(ctx, a.DB, a.Cfg.Telegram, forCron)

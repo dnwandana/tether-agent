@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/gateway"
+	"github.com/dnwandana/tether-agent/internal/telegram"
 	"github.com/dnwandana/tether-agent/internal/update"
 )
 
@@ -123,7 +124,36 @@ func TestBootNoticeMatrix(t *testing.T) {
 	}
 }
 
-const bootDefaultModes = "New defaults: the CLI, the dashboard, and your private chat run in /mode full. A dangerous command runs there with no question, except a protected path or a command that the gate cannot read. Groups stay guarded and use the smart judge. To ask as before, set approvals.chat_mode: guarded and approvals.mode: manual in config.yaml, then restart."
+const bootModesNotice = "🧭 **Approval modes**\n" +
+	"The CLI, the dashboard, and your private chat run in /mode full. A dangerous command runs there with no question. " +
+	"Unless approvals.mode is off, a protected path and a command that the gate cannot read still ask. Groups stay guarded.\n\n" +
+	"To ask each time, send /mode guarded. To change the default, set approvals.chat_mode: guarded in config.yaml, then restart."
+
+// ownerRec records the owner sends of an App. err is the result of each send.
+type ownerRec struct {
+	texts []string
+	err   error
+}
+
+// recordOwner replaces the owner send of a with a recorder.
+func recordOwner(a *App) *ownerRec {
+	r := &ownerRec{}
+	a.ownerSend = func(_ context.Context, text string) error {
+		r.texts = append(r.texts, text)
+		return r.err
+	}
+	return r
+}
+
+// modesKeySet reports whether the key of the modes notice is set.
+func modesKeySet(t *testing.T, a *App) bool {
+	t.Helper()
+	_, ok, err := a.DB.KVGet(ctx, "notice_default_modes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ok
+}
 
 func TestBootNoticeDefaultModes(t *testing.T) {
 	home := gateway.Target{Source: "telegram", ChatID: "100"}
@@ -131,83 +161,90 @@ func TestBootNoticeDefaultModes(t *testing.T) {
 	updated := "♻ Tether updated from 0.6.3 to 0.6.4 and restarted."
 	restarted := "♻ The gateway restarted on tether 0.6.4 (before: 0.6.3). Your session continues."
 
-	// A version change with no key: the home chat gets the paragraph, and the key is set.
+	// An upgrade with no key: the notice is its own message to the owner. The lines get no suffix.
 	a, rec := bootApp(t, true)
-	if err := a.DB.KVSet(ctx, LastVersionKey, "0.6.3"); err != nil {
-		t.Fatal(err)
-	}
-	a.BootNotice(ctx, "0.6.4")
-	if got := rec.sent[home]; got != updated+"\n\n"+bootDefaultModes {
-		t.Fatalf("home: %q", got)
-	}
-	if _, ok, _ := a.DB.KVGet(ctx, "notice_default_modes"); !ok {
-		t.Fatal("the key is not set")
-	}
-
-	// A second version change does not add the paragraph.
-	rec.sent = nil
-	a.BootNotice(ctx, "0.6.5")
-	if got := rec.sent[home]; got != "♻ Tether updated from 0.6.4 to 0.6.5 and restarted." {
-		t.Fatalf("second change: %q", got)
-	}
-
-	// The /restart chat gets the paragraph too, and the home chat gets its own copy.
-	a, rec = bootApp(t, true)
+	own := recordOwner(a)
 	setNotify(t, a, req, time.Minute)
 	if err := a.DB.KVSet(ctx, LastVersionKey, "0.6.3"); err != nil {
 		t.Fatal(err)
 	}
 	a.BootNotice(ctx, "0.6.4")
-	if rec.sent[req] != restarted+"\n\n"+bootDefaultModes || rec.sent[home] != updated+"\n\n"+bootDefaultModes {
-		t.Fatalf("restart chat: %q", rec.sent)
+	if !slices.Equal(own.texts, []string{bootModesNotice}) || rec.sent[req] != restarted || rec.sent[home] != updated {
+		t.Fatalf("owner %q, chats %q", own.texts, rec.sent)
 	}
-
-	// A new install (no last version) gets no notice and sets no key.
-	a, rec = bootApp(t, true)
+	if !modesKeySet(t, a) {
+		t.Fatal("the key is not set after a send that worked")
+	}
+	// The next start sends no notice.
 	a.BootNotice(ctx, "0.6.4")
-	if rec.n != 0 {
-		t.Fatalf("sent %q", rec.sent)
-	}
-	if _, ok, _ := a.DB.KVGet(ctx, "notice_default_modes"); ok {
-		t.Fatal("a new install must not set the key")
+	if len(own.texts) != 1 {
+		t.Fatalf("second start: %q", own.texts)
 	}
 
-	// With no home chat, the key waits, so the next version change can still tell the owner.
-	a, _ = bootApp(t, false)
-	if err := a.DB.KVSet(ctx, LastVersionKey, "0.6.3"); err != nil {
+	// A new install (no last version) gets the notice.
+	a, rec = bootApp(t, true)
+	own = recordOwner(a)
+	a.BootNotice(ctx, "0.6.4")
+	if !slices.Equal(own.texts, []string{bootModesNotice}) || rec.n != 0 || !modesKeySet(t, a) {
+		t.Fatalf("new install: %q %d", own.texts, rec.n)
+	}
+
+	// An install that has the key (it got the old text) gets no notice at this upgrade.
+	a, _ = bootApp(t, true)
+	own = recordOwner(a)
+	if err := a.DB.KVSet(ctx, "notice_default_modes", "1"); err != nil {
 		t.Fatal(err)
 	}
-	a.BootNotice(ctx, "0.6.4")
-	if _, ok, _ := a.DB.KVGet(ctx, "notice_default_modes"); ok {
-		t.Fatal("the key must wait until a chat gets the paragraph")
-	}
-
-	// A boot that sends only the rollback text does not add the paragraph or set the key.
-	a, rec = bootApp(t, true)
-	if err := a.DB.KVSet(ctx, LastVersionKey, "0.27.0"); err != nil {
+	if err := a.DB.KVSet(ctx, LastVersionKey, "0.33.0"); err != nil {
 		t.Fatal(err)
 	}
-	writeRolledBack(t, a, update.Probation{From: "0.26.1", To: "0.27.0", At: time.Now().UnixMilli()})
-	a.BootNotice(ctx, "0.26.1")
-	if rec.n != 1 || rec.sent[home] != rollbackText {
-		t.Fatalf("rollback: %d %q", rec.n, rec.sent)
-	}
-	if _, ok, _ := a.DB.KVGet(ctx, "notice_default_modes"); ok {
-		t.Fatal("the rollback text has no paragraph, so the key must wait")
+	a.BootNotice(ctx, "0.33.1")
+	if len(own.texts) != 0 {
+		t.Fatalf("key set: %q", own.texts)
 	}
 
-	// With approvals.chat_mode: guarded, the paragraph is false: no paragraph, and the key is set.
-	a, rec = bootApp(t, true)
+	// With approvals.chat_mode: guarded, the text is false: no text, and the key is set.
+	a, _ = bootApp(t, true)
 	a.Cfg.Approvals.ChatMode = "guarded"
-	if err := a.DB.KVSet(ctx, LastVersionKey, "0.6.3"); err != nil {
+	own = recordOwner(a)
+	a.BootNotice(ctx, "0.6.4")
+	if len(own.texts) != 0 || !modesKeySet(t, a) {
+		t.Fatalf("guarded: %q", own.texts)
+	}
+}
+
+func TestBootNoticeModesRetry(t *testing.T) {
+	// A send error keeps the key unset, and the next start sends again.
+	a, _ := bootApp(t, true)
+	own := recordOwner(a)
+	own.err = errors.New("boom")
+	a.BootNotice(ctx, "0.6.4")
+	if len(own.texts) != 1 || modesKeySet(t, a) {
+		t.Fatalf("send error: %q", own.texts)
+	}
+	own.err = nil
+	a.BootNotice(ctx, "0.6.4")
+	if len(own.texts) != 2 || !modesKeySet(t, a) {
+		t.Fatalf("retry: %q", own.texts)
+	}
+
+	// No owner chat (before the pairing) keeps the key unset.
+	a, _ = bootApp(t, true)
+	own = recordOwner(a)
+	own.err = telegram.ErrNoOwnerChat
+	a.BootNotice(ctx, "0.6.4")
+	if len(own.texts) != 1 || modesKeySet(t, a) {
+		t.Fatalf("no owner chat: %q", own.texts)
+	}
+
+	// With no hook and no Telegram channel, sendOwnerText gives ErrNoOwnerChat, and the key waits.
+	a, _ = bootApp(t, true)
+	if err := a.sendOwnerText(ctx, "x"); !errors.Is(err, telegram.ErrNoOwnerChat) {
 		t.Fatal(err)
 	}
 	a.BootNotice(ctx, "0.6.4")
-	if got := rec.sent[home]; got != updated {
-		t.Fatalf("guarded: %q", got)
-	}
-	if _, ok, _ := a.DB.KVGet(ctx, "notice_default_modes"); !ok {
-		t.Fatal("the key must be set when the paragraph does not apply")
+	if modesKeySet(t, a) {
+		t.Fatal("a nil Telegram channel must keep the key unset")
 	}
 }
 
@@ -493,5 +530,22 @@ func TestProbationEndsAtACleanStop(t *testing.T) {
 	a.EndProbation("0.27.0")
 	if probationOpen(t, a) {
 		t.Fatal("a clean stop of the new release must end the probation")
+	}
+}
+
+func TestModesNoticeOnceSharesKey(t *testing.T) {
+	a := newApp(t)
+	d := a.Deps()
+	if d.ModesNoticeOnce == nil {
+		t.Fatal("Deps.ModesNoticeOnce is nil in the chat role")
+	}
+	if !d.ModesNoticeOnce(ctx) {
+		t.Fatal("the first call must be true")
+	}
+	if d.ModesNoticeOnce(ctx) {
+		t.Fatal("the second call must be false")
+	}
+	if _, ok, err := a.DB.KVGet(ctx, "notice_default_modes"); err != nil || !ok {
+		t.Fatal("the hook must set the key of the modes notice", ok, err)
 	}
 }

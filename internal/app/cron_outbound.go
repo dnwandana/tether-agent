@@ -230,10 +230,46 @@ func (a *App) publishHeld(id string) {
 	a.publishDashboard("held", map[string]any{"id": id})
 }
 
+// cronTargetAllowed reports whether a cron output can go to t for a job whose origin chat is
+// originChat. It refuses only an origin group that a non-empty telegram.allowed_chats does not
+// hold. With telegram.guest_mode, the inbound gate still serves such a group, so the rule
+// permits it. With no Telegram channel, it permits each target.
+func (a *App) cronTargetAllowed(t cron.Target, originChat string) bool {
+	if a.Telegram == nil {
+		return true
+	}
+	if t.Source != "telegram" {
+		return true
+	}
+	if id, err := strconv.ParseInt(t.ChatID, 10, 64); err != nil || id >= 0 {
+		return true
+	}
+	if t.ChatID != originChat {
+		return true
+	}
+	if a.Telegram.Cfg.GuestMode {
+		return true
+	}
+	return telegram.ChatAllowed(a.Telegram.Cfg, t.ChatID)
+}
+
 // sendHeld sends a held row to its target. A row of kind "original" skips the channel scan.
+// A row whose target the cron target rule refuses is refused for good, with cron.HeldRefused.
 func (a *App) sendHeld(ctx context.Context, h cron.HeldSend) error {
 	src, rest, _ := strings.Cut(h.Target, ":")
 	chat, thread, _ := strings.Cut(rest, ":")
+	t := cron.Target{Source: src, ChatID: chat, ThreadID: thread}
+	origin := chat
+	if j, err := a.Cron.Get(ctx, h.JobID); err == nil {
+		origin = j.Origin.ChatID
+	}
+	if !a.cronTargetAllowed(t, origin) {
+		title := h.TargetTitle
+		if title == "" {
+			title = chat
+		}
+		return cron.HeldRefused(heldRefusedText(title))
+	}
 	return a.Telegram.Send(ctx, gateway.Target{Source: src, ChatID: chat, ThreadID: thread},
 		gateway.Outbound{Text: h.Text, Raw: h.Kind == "original"})
 }
@@ -261,12 +297,14 @@ type tickTask struct {
 // newTickTasks returns the tasks of the tick in run order. The weekly copy comes first, so a
 // failed claim of the held sends cannot skip it.
 func (a *App) newTickTasks() []tickTask {
+	skillScan := &throttle{every: skillScanEvery}
 	return []tickTask{
 		{"snapshot", func(ctx context.Context) {
 			a.startWeeklySnapshot(ctx, time.Now(), func() bool { return len(a.Gateway().BusyKeys()) > 0 })
 		}},
 		{"learn", a.sweepLearn},
 		{"curator", func(ctx context.Context) { a.curatorTick(ctx, a.now()) }},
+		{"skillscan", func(ctx context.Context) { a.skillScanTick(ctx, skillScan) }},
 		{"ckprune", a.pruneCheckpoints},
 		{"held", a.sweepHeldSends},
 	}

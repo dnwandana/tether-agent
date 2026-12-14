@@ -3,7 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"strings"
+	"errors"
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/gateway"
@@ -17,21 +17,24 @@ const LastVersionKey = "gateway.last_version"
 // restartNotifyMaxAge is the age after which a saved /restart chat gets no message.
 const restartNotifyMaxAge = 10 * time.Minute
 
-// defaultModesKey is the kv key that marks the notice of the new defaults as sent.
+// defaultModesKey is the kv key that marks the notice of the approval modes as sent.
 const defaultModesKey = "notice_default_modes"
 
-// defaultModesNotice tells the owner about the default /mode full and approvals.mode smart.
-const defaultModesNotice = "New defaults: the CLI, the dashboard, and your private chat run in /mode full. A dangerous command runs there with no question, except a protected path or a command that the gate cannot read. Groups stay guarded and use the smart judge. To ask as before, set approvals.chat_mode: guarded and approvals.mode: manual in config.yaml, then restart."
+// defaultModesNotice tells the owner about /mode full and the approvals.mode rules.
+const defaultModesNotice = "🧭 **Approval modes**\n" +
+	"The CLI, the dashboard, and your private chat run in /mode full. A dangerous command runs there with no question. " +
+	"Unless approvals.mode is off, a protected path and a command that the gate cannot read still ask. Groups stay guarded.\n\n" +
+	"To ask each time, send /mode guarded. To change the default, set approvals.chat_mode: guarded in config.yaml, then restart."
 
 // BootNotice tells the chats that the gateway is back. The chat that sent /restart can be a
 // Telegram chat or the dashboard, and it gets one message. The home chat is Telegram only and
 // gets one message when the version changed, or the rollback notice after the start script
 // put the old binary back. A chat that is both gets only the first message. The function
 // sends nothing to a channel that is off. A send error is logged. The two kv keys are
-// updated in every case. After a version change, it adds the notice of the new defaults one
-// time, to the /restart message and to the update line of the home chat. It adds the notice
-// only when approvals.chat_mode is full. The key of the notice is set only after a message
-// with the notice went out, or when the notice does not apply.
+// updated in every case. The notice of the approval modes is its own message to the private
+// chat of the owner. It goes out at each start until a send works, when approvals.chat_mode
+// is full. The key of the notice is set after a send that worked, or with no text when the
+// notice does not apply.
 func (a *App) BootNotice(ctx context.Context, version string) {
 	// channelOf returns the channel of source. Telegram counts only when telegram.enabled is
 	// true, because a test or an old run can leave a channel in the map.
@@ -50,15 +53,6 @@ func (a *App) BootNotice(ctx context.Context, version string) {
 	}
 	last, _, _ := a.DB.KVGet(ctx, LastVersionKey)
 	changed := last != "" && last != version
-	_, noticed, _ := a.DB.KVGet(ctx, defaultModesKey)
-	pending := changed && !noticed
-	// The paragraph says that the private chats run in full. It is false when the owner set
-	// approvals.chat_mode: guarded, so the key is set with no paragraph.
-	notice := pending && a.Cfg.Approvals.ChatMode == security.ModeFull
-	suffix := ""
-	if notice {
-		suffix = "\n\n" + defaultModesNotice
-	}
 	// The rollback record comes from the start script of the unit. Its notice goes to the
 	// home chat also when the version did not change, and it replaces the "updated" line.
 	rollback, rolled := a.rollbackNotice()
@@ -83,15 +77,9 @@ func (a *App) BootNotice(ctx context.Context, version string) {
 		home, haveHome = telegram.HomeTarget(ctx, a.DB, a.Cfg.Telegram, false)
 	}
 
-	// told is true after a message with the paragraph of the new defaults went out.
-	told := false
 	send := func(ch gateway.Channel, to gateway.Target, text string) {
 		if err := ch.Send(ctx, to, gateway.Outbound{Text: text}); err != nil {
 			a.Log.Warn("gateway: cannot send the boot notice", "source", to.Source, "chat", to.ChatID, "err", err.Error())
-			return
-		}
-		if suffix != "" && strings.HasSuffix(text, suffix) {
-			told = true
 		}
 	}
 	if haveReq {
@@ -99,24 +87,15 @@ func (a *App) BootNotice(ctx context.Context, version string) {
 		if changed {
 			text = "♻ The gateway restarted on tether " + version + " (before: " + last + "). Your session continues."
 		}
-		send(reqCh, req, text+suffix)
+		send(reqCh, req, text)
 	}
 	switch {
 	case rolled && haveHome:
 		send(tgCh, home, rollback)
 	case changed && haveHome && !(haveReq && sameChat(req, home)):
-		send(tgCh, home, "♻ Tether updated from "+last+" to "+version+" and restarted."+suffix)
+		send(tgCh, home, "♻ Tether updated from "+last+" to "+version+" and restarted.")
 	}
-	if notice {
-		a.Log.Info(defaultModesNotice)
-	}
-	// The key waits for a message with the paragraph, so a boot that sends only the rollback
-	// text, or no text, keeps the paragraph for the next version change.
-	if pending && (told || !notice) {
-		if err := a.DB.KVSet(ctx, defaultModesKey, "1"); err != nil {
-			a.Log.Warn("gateway: cannot save the default modes notice", "err", err.Error())
-		}
-	}
+	a.sendModesNotice(ctx)
 
 	if _, err := a.DB.ExecContext(ctx, "DELETE FROM kv WHERE key=?", RestartNotifyKey); err != nil {
 		a.Log.Warn("gateway: cannot clear the restart notice", "err", err.Error())
@@ -124,6 +103,46 @@ func (a *App) BootNotice(ctx context.Context, version string) {
 	if err := a.DB.KVSet(ctx, LastVersionKey, version); err != nil {
 		a.Log.Warn("gateway: cannot save the version", "err", err.Error())
 	}
+}
+
+// sendModesNotice sends the notice of the approval modes to the owner, when it is due. It sets
+// the key after a send that worked, or when the notice does not apply.
+func (a *App) sendModesNotice(ctx context.Context) {
+	// A read error counts as a set key, so a broken DB does not send the notice at each start.
+	if _, ok, err := a.DB.KVGet(ctx, defaultModesKey); err != nil || ok {
+		return
+	}
+	setKey := func() {
+		if err := a.DB.KVSet(ctx, defaultModesKey, "1"); err != nil {
+			a.Log.Warn("gateway: cannot save the default modes notice", "err", err.Error())
+		}
+	}
+	// The text says that the private chats run in full. It is false for another chat_mode.
+	if a.Cfg.Approvals.ChatMode != security.ModeFull {
+		setKey()
+		return
+	}
+	err := a.sendOwnerText(ctx, defaultModesNotice)
+	switch {
+	case err == nil:
+		setKey()
+	case errors.Is(err, telegram.ErrNoOwnerChat):
+		a.Log.Info(defaultModesNotice)
+	default:
+		a.Log.Warn("gateway: cannot send the approval modes notice", "err", err.Error())
+	}
+}
+
+// sendOwnerText sends text to the private chat of the owner, with the default send class. It
+// returns telegram.ErrNoOwnerChat when the Telegram channel is off or no owner chat exists.
+func (a *App) sendOwnerText(ctx context.Context, text string) error {
+	if a.ownerSend != nil {
+		return a.ownerSend(ctx, text)
+	}
+	if a.Telegram == nil {
+		return telegram.ErrNoOwnerChat
+	}
+	return a.Telegram.SendOwnerReply(ctx, gateway.Reply{Text: text})
 }
 
 // sameChat reports whether two targets are the same channel, chat, and thread.

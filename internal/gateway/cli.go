@@ -596,7 +596,8 @@ func (c *CLI) logger() *slog.Logger {
 }
 
 // printModeLine prints one line at the start when the mode of the CLI differs from the
-// default mode of its scope.
+// default mode of its scope. When both are full, it prints a one-time line about the full
+// default.
 func (c *CLI) printModeLine(ctx context.Context, sess *sessions.Session) {
 	d := c.Deps
 	if d.ModeOf == nil {
@@ -608,6 +609,9 @@ func (c *CLI) printModeLine(ctx context.Context, sess *sessions.Session) {
 		mode = security.ModeGuarded
 	}
 	if mode == d.SecurityGate.DefaultMode(ctx, scope) { // a nil gate gives guarded
+		if mode == security.ModeFull && d.ModesNoticeOnce != nil && d.ModesNoticeOnce(ctx) {
+			fmt.Fprintln(c.Out, "Mode: full. A dangerous command runs with no question. Send /mode guarded to turn the approval prompts on.")
+		}
 		return
 	}
 	switch mode {

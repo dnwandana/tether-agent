@@ -62,7 +62,7 @@ func TestTickTaskOrder(t *testing.T) {
 	for _, k := range a.newTickTasks() {
 		names = append(names, k.name)
 	}
-	if want := []string{"snapshot", "learn", "curator", "ckprune", "held"}; !slices.Equal(names, want) {
+	if want := []string{"snapshot", "learn", "curator", "skillscan", "ckprune", "held"}; !slices.Equal(names, want) {
 		t.Fatal(names)
 	}
 }
