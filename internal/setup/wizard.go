@@ -88,9 +88,24 @@ func (w *Wizard) hc() *http.Client {
 
 func (w *Wizard) say(format string, args ...any) { fmt.Fprintf(w.Out, format+"\n", args...) }
 
+// wizardModesText is the paragraph about the approval modes at the end of a first setup.
+const wizardModesText = "Approvals: the CLI, the dashboard, and your private chat run in /mode full. " +
+	"A dangerous command runs there with no question. Groups stay guarded. " +
+	"To ask each time, set approvals.chat_mode: guarded in config.yaml."
+
+// chatMode returns the effective approvals.chat_mode: the value of config.yaml, else the
+// default of the config.
+func (w *Wizard) chatMode() string {
+	if m := w.cfg.get("approvals", "chat_mode"); m != "" {
+		return m
+	}
+	return config.Default().Approvals.ChatMode
+}
+
 // Run runs the setup steps: the provider, the fallback list, Telegram, the host
 // programs, and the systemd unit. It saves config.yaml and .env after each step that
-// changes them.
+// changes them. A first setup with the full chat mode ends with the paragraph about the
+// approval modes.
 func (w *Wizard) Run(ctx context.Context) error {
 	if err := os.MkdirAll(w.DataDir, 0o700); err != nil {
 		return fmt.Errorf("setup: cannot make the data folder %s: %w", w.DataDir, err)
@@ -99,6 +114,7 @@ func (w *Wizard) Run(ctx context.Context) error {
 	if w.cfg, err = readConfigDoc(w.configPath()); err != nil {
 		return err
 	}
+	first := !w.cfg.has("providers", "primary")
 	if w.dotenv, err = security.LoadDotEnv(w.envPath()); err != nil {
 		return fmt.Errorf("setup: %w", err)
 	}
@@ -136,6 +152,9 @@ func (w *Wizard) Run(ctx context.Context) error {
 	w.say("\nStep 5 of 5: the systemd service (optional)")
 	if err := w.serviceStep(); err != nil {
 		return err
+	}
+	if first && w.chatMode() == security.ModeFull {
+		w.say("\n" + wizardModesText)
 	}
 	w.say("\nThe setup is complete. Run tether doctor to check everything.")
 	return nil

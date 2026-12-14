@@ -504,6 +504,43 @@ func TestRerunKeepsValuesAndWritesBak(t *testing.T) {
 	}
 }
 
+func TestWizardModesParagraphFirstSetup(t *testing.T) {
+	const para = "Approvals: the CLI, the dashboard, and your private chat run in /mode full. " +
+		"A dangerous command runs there with no question. Groups stay guarded. " +
+		"To ask each time, set approvals.chat_mode: guarded in config.yaml."
+	prov := newFakeProvider(t)
+	first := func() *bufio.Reader {
+		return answers("12", "openai", prov.URL, "sk-test-123", "glm-4.7", "n", "n")
+	}
+	// A first setup prints the paragraph before the last line.
+	dir := t.TempDir()
+	w, out := wizard(t, dir, first())
+	if err := w.Run(ctx); err != nil {
+		t.Fatal(err, out.String())
+	}
+	if !strings.Contains(out.String(), "\n"+para+"\n\nThe setup is complete.") {
+		t.Fatalf("first setup: %s", out.String())
+	}
+	// A rerun: providers.primary is set, so no paragraph.
+	w, out = wizard(t, dir, answers())
+	if err := w.Run(ctx); err != nil {
+		t.Fatal(err, out.String())
+	}
+	if strings.Contains(out.String(), para) {
+		t.Fatalf("rerun: %s", out.String())
+	}
+	// A first setup with approvals.chat_mode: guarded prints no paragraph.
+	dir = t.TempDir()
+	writeConfig(t, dir, "approvals:\n  chat_mode: guarded\n")
+	w, out = wizard(t, dir, first())
+	if err := w.Run(ctx); err != nil {
+		t.Fatal(err, out.String())
+	}
+	if strings.Contains(out.String(), para) {
+		t.Fatalf("guarded: %s", out.String())
+	}
+}
+
 func TestProviderTestFailureReasksOnce(t *testing.T) {
 	dir := t.TempDir()
 	down := downProvider(t)
