@@ -12,11 +12,13 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/dnwandana/tether-agent/internal/agent"
 	"github.com/dnwandana/tether-agent/internal/gateway"
 )
 
@@ -76,6 +78,8 @@ type Channel struct {
 	readyOne sync.Once
 	stopping atomic.Bool
 	inflight atomic.Int64
+	// statusSeq makes the ids of the status notices.
+	statusSeq atomic.Uint64
 }
 
 var (
@@ -291,6 +295,38 @@ func (c *Channel) Send(ctx context.Context, to gateway.Target, msg gateway.Outbo
 	return nil
 }
 
+// SendStatus shows a status message as a notice with a new id and returns the id.
+func (c *Channel) SendStatus(ctx context.Context, to gateway.Target, text string) (string, error) {
+	if to.Source != ChannelName {
+		return "", fmt.Errorf("dashboard: the target %q is not a dashboard target", to.Source)
+	}
+	ref := "status-" + strconv.FormatUint(c.statusSeq.Add(1), 10)
+	c.publishStatus(ref, text)
+	return ref, nil
+}
+
+// EditStatus replaces the text of the status notice ref.
+func (c *Channel) EditStatus(ctx context.Context, to gateway.Target, ref, text string) error {
+	if to.Source != ChannelName {
+		return fmt.Errorf("dashboard: the target %q is not a dashboard target", to.Source)
+	}
+	c.publishStatus(ref, text)
+	return nil
+}
+
+// EndStatus shows the end text in the status notice ref. The dashboard has no cleanup setting,
+// so end does not change the result.
+func (c *Channel) EndStatus(ctx context.Context, to gateway.Target, ref, text string, end agent.BatchEnd) error {
+	return c.EditStatus(ctx, to, ref, text)
+}
+
+// publishStatus stores the status notice and sends the notice.update event. The gateway already
+// redacts the text.
+func (c *Channel) publishStatus(ref, text string) {
+	n := Notice{ID: ref, Text: text, At: time.Now()}
+	c.hub.publishWith(Event{Name: "notice.update", Data: n}, func() { c.hub.UpsertNotice(n) })
+}
+
 // notFound writes the 404 JSON body.
 func notFound(w http.ResponseWriter, r *http.Request) {
 	authError(w, http.StatusNotFound, textNotFound)
@@ -355,7 +391,7 @@ func (c *Channel) events(w http.ResponseWriter, r *http.Request) {
 	}
 	c.hub.handler(func() Snapshot {
 		return Snapshot{Turn: c.turn.View(), Cards: c.cards.Open(), Status: status,
-			Notices: c.hub.Notices(), Answered: c.hub.Answered(), BuildID: BuildID()}
+			Notices: c.hub.Notices(), Answered: c.hub.Answered(), BuildID: BuildID(), Now: time.Now()}
 	}, fill)(w, r)
 }
 

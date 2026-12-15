@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 type Mod = typeof import("./turn")
 let t: Mod
@@ -79,6 +79,7 @@ describe("turn store", () => {
     expect(v.tools).toEqual([
       {
         ...tool,
+        started_at: "",
         preview: '[2/3] browser_navigate "https://example.com"',
         state: "error",
         duration_ms: 4200,
@@ -145,5 +146,59 @@ describe("turn store", () => {
     t.applyTurnEvents([{ name: "delta", data: { text: "Next" } }])
     expect(t.turn.done).toBeNull()
     expect(t.turn.view?.text).toBe("Next")
+  })
+})
+
+const helloAt = (started_at?: string) => ({
+  name: "hello",
+  data: {
+    now: "2026-12-15T09:00:00Z",
+    cards: [],
+    turn: {
+      running: true,
+      text: "",
+      plan: [],
+      queue: [],
+      tools: [{ ...tool, state: "running", duration_ms: 0, text: "", cut: false, started_at }],
+    },
+  },
+})
+
+describe("the start of a tool", () => {
+  afterEach(() => vi.useRealTimers())
+
+  it("counts a live tool from the arrival of tool.start, and keeps started_at", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-12-15T10:00:00Z"))
+    const start = { ...tool, name: "execute_code", started_at: "2026-12-15T09:00:00Z" }
+    t.applyTurnEvents([{ name: "tool.start", data: start }])
+    expect(t.turn.view!.tools[0].started_at).toBe("2026-12-15T09:00:00Z")
+    expect(t.turn.view!.tools[0].since).toBe(Date.parse("2026-12-15T10:00:00Z"))
+    vi.setSystemTime(new Date("2026-12-15T10:00:30Z"))
+    t.applyTurnEvents([
+      {
+        name: "tool.end",
+        data: { ...start, state: "done", duration_ms: 30000, text: "ok", cut: false },
+      },
+    ])
+    expect(t.turn.view!.tools[0].started_at).toBe("2026-12-15T09:00:00Z")
+    expect(t.turn.view!.tools[0].since).toBe(Date.parse("2026-12-15T10:00:00Z"))
+  })
+
+  it("gives no start to a tool with no started_at", () => {
+    t.applyTurnEvents([{ name: "tool.start", data: tool }])
+    expect(t.turn.view!.tools[0].since).toBeUndefined()
+  })
+
+  it("counts a tool of the hello snapshot from snapshot.now, never below 0", () => {
+    vi.useFakeTimers()
+    // The browser clock is 1 h ahead of the server clock.
+    vi.setSystemTime(new Date("2026-12-15T10:00:00Z"))
+    t.applyTurnEvents([helloAt("2026-12-15T08:57:30Z")])
+    expect(t.turn.view!.tools[0].since).toBe(Date.now() - 150_000)
+    t.applyTurnEvents([helloAt("2026-12-15T09:00:05Z")])
+    expect(t.turn.view!.tools[0].since).toBe(Date.now())
+    t.applyTurnEvents([helloAt(undefined)])
+    expect(t.turn.view!.tools[0].since).toBeUndefined()
   })
 })

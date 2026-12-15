@@ -101,6 +101,37 @@ func TestRendererDeltaRedaction(t *testing.T) {
 	expectQuiet(t, ev, 100*time.Millisecond)
 }
 
+// A running tool line carries its start time, except for a tool that waits for the user.
+func TestRendererToolStartedAt(t *testing.T) {
+	r, turn, ev, _ := rendererFixture(t)
+	r.TurnContext(context.Background())
+	before := time.Now()
+	r.ToolStart("execute_code", "import json")
+	e := nextEvent(t, ev)
+	start := toolView(t, e, "tool.start")
+	if start.StartedAt.IsZero() || start.StartedAt.Before(before.Add(-time.Millisecond)) || start.StartedAt.After(time.Now()) {
+		t.Fatalf("started_at %v is not the start of the call", start.StartedAt)
+	}
+	if v := turn.View(); len(v.Tools) != 1 || !v.Tools[0].StartedAt.Equal(start.StartedAt) {
+		t.Fatalf("the turn state keeps the start time: %+v", v.Tools)
+	}
+	r.ToolStart("terminal", "go test ./...")
+	if v := toolView(t, nextEvent(t, ev), "tool.start"); v.StartedAt.IsZero() {
+		t.Fatal("terminal also gets a start time, because the dashboard shows no tail")
+	}
+	for _, name := range []string{"clarify", "request_secret"} {
+		r.ToolStart(name, "")
+		e := nextEvent(t, ev)
+		if v := toolView(t, e, "tool.start"); !v.StartedAt.IsZero() || strings.Contains(string(e.Data), "started_at") {
+			t.Fatalf("%s waits for the user and shows no time: %s", name, e.Data)
+		}
+	}
+	r.ToolEnd("execute_code", false)
+	if end := toolView(t, nextEvent(t, ev), "tool.end"); !end.StartedAt.Equal(start.StartedAt) {
+		t.Fatalf("tool.end keeps the start time: %v, want %v", end.StartedAt, start.StartedAt)
+	}
+}
+
 func TestRendererToolLines(t *testing.T) {
 	r, turn, ev, _ := rendererFixture(t)
 	r.TurnContext(context.Background())
@@ -108,6 +139,10 @@ func TestRendererToolLines(t *testing.T) {
 	d.ToolCall("c1", "terminal", json.RawMessage(`{"command":"echo `+testSecret+`"}`))
 	r.ToolStart("terminal", "echo "+testSecret)
 	start := toolView(t, nextEvent(t, ev), "tool.start")
+	if start.StartedAt.IsZero() {
+		t.Fatal("a running terminal line has a start time")
+	}
+	start.StartedAt = time.Time{}
 	if !reflect.DeepEqual(start, ToolView{Call: "c1", Name: "terminal", Emoji: "💻", Preview: "echo «API_KEY»",
 		Args: `{"command":"echo «API_KEY»"}`, State: "running"}) {
 		t.Fatalf("%+v", start)

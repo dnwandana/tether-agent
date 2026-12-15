@@ -20,6 +20,9 @@ type Snapshot struct {
 	Notices       []Notice       `json:"notices"`
 	Answered      []AnsweredCard `json:"answered"`
 	BuildID       string         `json:"build_id"`
+	// Now is the server time of the snapshot. The page counts the time of a running tool from it,
+	// because the browser clock can differ.
+	Now time.Time `json:"now"`
 }
 
 // SessionView is the header data of the session. It is also the data of the session event.
@@ -60,8 +63,11 @@ type ToolView struct {
 	Args       string `json:"args"`
 	State      string `json:"state"` // running, done, error, interrupted
 	DurationMS int64  `json:"duration_ms"`
-	Text       string `json:"text"`
-	Cut        bool   `json:"cut"`
+	// StartedAt is the start of a running call. The page counts the time from it. A tool
+	// that waits for the user has none.
+	StartedAt time.Time `json:"started_at,omitzero"`
+	Text      string    `json:"text"`
+	Cut       bool      `json:"cut"`
 	// Calls holds the inner tool calls of an execute_code call. Only the tool route fills it.
 	Calls []CodeCallView `json:"calls,omitempty"`
 }
@@ -152,6 +158,8 @@ type Status struct {
 
 // Notice is a message that went to no live renderer.
 type Notice struct {
+	// ID is set for a status message, which the next notice with the same id replaces.
+	ID   string    `json:"id,omitempty"`
 	Text string    `json:"text"`
 	At   time.Time `json:"at"`
 }

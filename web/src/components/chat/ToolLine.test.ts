@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { render, screen } from "@testing-library/vue"
 import userEvent from "@testing-library/user-event"
 import ToolLine from "./ToolLine.vue"
+import { applyTurnEvents, turn } from "../../stores/turn"
 
 const tool = (over = {}) => ({
   call: "c1",
@@ -104,4 +105,79 @@ it("uses lib/format for the run time", () => {
   const src = readFileSync(join(import.meta.dirname, "ToolLine.vue"), "utf8")
   expect(src).not.toMatch(/function seconds\(/)
   expect(src).not.toMatch(/\/ 1000\)\.toFixed\(1\)/)
+})
+
+const running = (over = {}) =>
+  tool({
+    name: "execute_code",
+    state: "running",
+    text: "",
+    started_at: "2026-12-15T10:00:00Z",
+    since: Date.now(),
+    ...over,
+  })
+const descText = () => desc(screen.getByRole("button")).textContent!.replace(/\s+/g, " ").trim()
+
+const hello = (started_at: string) => ({
+  name: "hello",
+  data: {
+    now: "2026-12-15T09:00:00Z",
+    cards: [],
+    turn: {
+      running: true,
+      text: "",
+      plan: [],
+      queue: [],
+      tools: [running({ since: undefined, started_at })],
+    },
+  },
+})
+
+describe("ToolLine time", () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-12-15T10:00:00Z"))
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it("shows the time of a running call after 10 s, as plain text", async () => {
+    render(ToolLine, { props: { tool: running() } })
+    expect(descText()).toBe("running")
+    await vi.advanceTimersByTimeAsync(9_000)
+    expect(descText()).toBe("running")
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(descText()).toBe("running · 10s")
+    await vi.advanceTimersByTimeAsync(150_000)
+    expect(descText()).toBe("running · 2m40s")
+    expect(screen.getByRole("button").querySelector("[aria-live]")).toBeNull()
+    expect(screen.queryByRole("status")).toBeNull()
+  })
+
+  it("shows no time with no started_at", async () => {
+    render(ToolLine, { props: { tool: running({ started_at: "", since: undefined }) } })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(descText()).toBe("running")
+  })
+
+  it("shows the time from snapshot.now after a reload, never below 0", async () => {
+    applyTurnEvents([hello("2026-12-15T08:57:30Z")])
+    const r = render(ToolLine, { props: { tool: turn.view!.tools[0] } })
+    expect(descText()).toBe("running · 2m30s")
+    r.unmount()
+    applyTurnEvents([hello("2026-12-15T09:00:30Z")])
+    render(ToolLine, { props: { tool: turn.view!.tools[0] } })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(descText()).toBe("running")
+  })
+
+  it("runs the clock only while the call runs", async () => {
+    const r = render(ToolLine, { props: { tool: running() } })
+    expect(vi.getTimerCount()).toBe(1)
+    await r.rerender({ tool: running({ state: "done", duration_ms: 12_000, text: "ok" }) })
+    expect(vi.getTimerCount()).toBe(0)
+    await r.rerender({ tool: running() })
+    expect(vi.getTimerCount()).toBe(1)
+    r.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
 })

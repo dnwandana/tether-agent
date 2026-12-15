@@ -1,28 +1,33 @@
 import { shallowReactive } from "vue"
 import type { AckView, PlanItem, QueueItem, ToolView, TurnDone, TurnView } from "../api/types.gen"
 
+// LiveTool is a tool line of the running turn. since is the start of the call on the browser
+// clock, in ms. It is undefined when the server sent no started_at.
+export type LiveTool = ToolView & { since?: number }
+export type LiveTurn = Omit<TurnView, "tools"> & { tools: LiveTool[] }
+
 type Batch = { name: string; data: unknown }[]
 
 const MAX_ACKS = 5
 
 export const turn = shallowReactive({
-  view: null as TurnView | null,
+  view: null as LiveTurn | null,
   acks: [] as AckView[],
   queue: [] as QueueItem[],
   done: null as TurnDone | null,
 })
 
-function emptyView(): TurnView {
+function emptyView(): LiveTurn {
   return { running: true, text: "", tools: [], plan: [], queue: [] }
 }
 
 // Applies the events of one batch. It assigns turn.view once at the end.
 export function applyTurnEvents(batch: Batch): void {
-  let v: TurnView | null = turn.view
+  let v: LiveTurn | null = turn.view
     ? { ...turn.view, tools: [...turn.view.tools], plan: [...turn.view.plan] }
     : null
   let changed = false
-  const live = (): TurnView => {
+  const live = (): LiveTurn => {
     if (!v) v = emptyView()
     changed = true
     turn.done = null
@@ -31,9 +36,20 @@ export function applyTurnEvents(batch: Batch): void {
   for (const e of batch) {
     switch (e.name) {
       case "hello": {
-        const d = e.data as { turn: TurnView | null }
+        const d = e.data as { turn: TurnView | null; now?: string }
+        // Count from the server clock, so a browser clock that is off does not matter.
+        const serverNow = Date.parse(d.now ?? "")
+        const since = (t: ToolView): number | undefined => {
+          const at = Date.parse(t.started_at ?? "")
+          if (Number.isNaN(at) || Number.isNaN(serverNow)) return undefined
+          return Date.now() - Math.max(0, serverNow - at)
+        }
         v = d.turn
-          ? { ...d.turn, tools: [...(d.turn.tools ?? [])], plan: [...(d.turn.plan ?? [])] }
+          ? {
+              ...d.turn,
+              tools: (d.turn.tools ?? []).map((t) => ({ ...t, since: since(t) })),
+              plan: [...(d.turn.plan ?? [])],
+            }
           : null
         changed = true
         turn.queue = d.turn?.queue ?? []
@@ -61,6 +77,8 @@ export function applyTurnEvents(batch: Batch): void {
           duration_ms: 0,
           text: "",
           cut: false,
+          started_at: d.started_at ?? "",
+          since: d.started_at ? Date.now() : undefined,
         })
         break
       }
@@ -76,6 +94,7 @@ export function applyTurnEvents(batch: Batch): void {
             duration_ms: d.duration_ms,
             text: d.text,
             cut: d.cut,
+            started_at: d.started_at ?? x.tools[i].started_at,
           }
         }
         break

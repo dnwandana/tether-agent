@@ -202,6 +202,10 @@ func (r *renderer) ToolStart(name, preview string) {
 	}
 	rec := &toolRec{begin: time.Now(), v: ToolView{Call: c.id, Name: name, Emoji: tools.Emoji(name),
 		Preview: r.d.Redact(preview), Args: c.args, State: "running"}}
+	if tools.TimerOf(name) != tools.TimerNone {
+		// UTC drops the monotonic clock reading, so a value that goes through JSON stays equal.
+		rec.v.StartedAt = rec.begin.UTC()
+	}
 	r.tools = append(r.tools, rec)
 	v := rec.v
 	r.publishLocked(Event{Name: "tool.start", Data: v}, func(t *TurnState) { t.addTool(v) })

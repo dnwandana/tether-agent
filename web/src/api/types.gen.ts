@@ -583,6 +583,7 @@ export interface ModelsView {
 }
 
 export interface Notice {
+  id?: string;
   text: string;
   at: string;
 }
@@ -867,6 +868,7 @@ export interface Snapshot {
   notices: Notice[];
   answered: AnsweredCard[];
   build_id: string;
+  now: string;
 }
 
 export interface Status {
@@ -906,6 +908,7 @@ export interface ToolView {
   args: string;
   state: string;
   duration_ms: number;
+  started_at: string;
   text: string;
   cut: boolean;
   calls?: CodeCallView[];

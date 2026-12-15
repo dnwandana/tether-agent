@@ -455,8 +455,12 @@ func (a *SessionsAPI) scriptNoRow(w http.ResponseWriter, r *http.Request, id, ca
 		fail(w, a.D.Log, a.D.Redact, err)
 		return
 	}
-	respondJSON(w, http.StatusOK, ToolView{Call: call, Name: "execute_code", Emoji: tools.Emoji("execute_code"),
-		Preview: redactText(a.D.Redact, tools.ArgPreview("execute_code", args, 0)), Args: redactText(a.D.Redact, args), State: state, Calls: calls})
+	v := ToolView{Call: call, Name: "execute_code", Emoji: tools.Emoji("execute_code"),
+		Preview: redactText(a.D.Redact, tools.ArgPreview("execute_code", args, 0)), Args: redactText(a.D.Redact, args), State: state, Calls: calls}
+	if state == "running" {
+		v.StartedAt = at
+	}
+	respondJSON(w, http.StatusOK, v)
 }
 
 func (a *SessionsAPI) export(w http.ResponseWriter, r *http.Request) {

@@ -514,14 +514,14 @@ func TestToolRouteScriptWithNoToolRow(t *testing.T) {
 	var tv ToolView
 	if code := sessGet(t, mux, path, &tv); code != 200 || tv.Call != "call_0" || tv.Name != "execute_code" ||
 		tv.State != "interrupted" || tv.Text != "" || !strings.Contains(tv.Args, "print(1)") ||
-		len(tv.Calls) != 2 || tv.Calls[1].Tool != "patch" {
+		len(tv.Calls) != 2 || tv.Calls[1].Tool != "patch" || !tv.StartedAt.IsZero() {
 		t.Fatalf("%d %+v", code, tv)
 	}
 	if err := st.UpsertMarker(ctx, SessionKey, sess.ID, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	tv = ToolView{}
-	if code := sessGet(t, mux, path, &tv); code != 200 || tv.State != "running" || len(tv.Calls) != 2 {
+	if code := sessGet(t, mux, path, &tv); code != 200 || tv.State != "running" || len(tv.Calls) != 2 || !tv.StartedAt.Equal(time.UnixMilli(at(1))) {
 		t.Fatalf("%d %+v", code, tv)
 	}
 	for _, call := range []string{"c9", "nope"} {

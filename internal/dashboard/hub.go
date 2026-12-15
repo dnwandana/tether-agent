@@ -231,6 +231,25 @@ func (h *Hub) AddNotice(text string) {
 	}
 }
 
+// UpsertNotice replaces the notice with the same ID in place. Else it appends n. The buffer holds
+// the last noticeMax. The caller publishes the notice.update event.
+func (h *Hub) UpsertNotice(n Notice) {
+	h.noticeMu.Lock()
+	defer h.noticeMu.Unlock()
+	if n.ID != "" {
+		for i := range h.notices {
+			if h.notices[i].ID == n.ID {
+				h.notices[i] = n
+				return
+			}
+		}
+	}
+	h.notices = append(h.notices, n)
+	if l := len(h.notices); l > noticeMax {
+		h.notices = append([]Notice(nil), h.notices[l-noticeMax:]...)
+	}
+}
+
 // Notices returns a copy of the notice buffer, oldest first.
 func (h *Hub) Notices() []Notice {
 	h.noticeMu.Lock()
