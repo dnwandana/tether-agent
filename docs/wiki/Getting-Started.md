@@ -461,7 +461,9 @@ tether chat
 ```
 
 Type a message and press Enter. The answer streams into the terminal. Each tool call shows as
-one dim line.
+one dim line. A tool call that runs for one minute or more adds one dim line at each whole
+minute, for example `┊ ⏳ execute_code still runs · 2 min`. While the chat asks you a question,
+it writes no such line.
 
 - To stop a running answer, press **Ctrl-C**. The session stays, and you can type the next
   message. Ctrl-C also pauses an active goal.

@@ -373,6 +373,25 @@ In the gateway, `background: true` returns a batch id at once. The parent can co
 When the batch ends, the results come back as a new turn with the text
 `[Background delegation <id> finished]`. `/stop` cancels the children.
 
+A batch that runs for 3 minutes or more shows one status message in the chat of the session.
+The message has no sound. It shows the run time and the count of finished tasks, and it
+changes each minute. At the end, it shows the end line:
+
+```text
+⏳ Background delegation still runs · 6 min · 3 of 4 tasks done
+✅ Background delegation done · 10 min · 4 of 4 tasks
+```
+
+- A batch with a failed task ends with `· 1 failed`, with the count of failed tasks.
+- `/stop` changes the message to `⏹ Background delegation stopped · 6 min · 2 of 4 tasks done`.
+- When you delete the message, the bot does not update it again. The results still come.
+- When the gateway stops, the message shows "stopped: the gateway stops". A crash of the
+  gateway leaves the last text.
+- The status message is for you only. The agent does not see it, and it does not start a turn.
+
+On Telegram, `telegram.tool_progress: off` turns off the status message. See
+[Telegram](Telegram#typing-and-tool-status-lines).
+
 ### Coding agents
 
 `acp_delegate` gives a coding task to an external coding agent, for example Claude Code. The

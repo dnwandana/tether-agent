@@ -99,7 +99,7 @@ Use `delegate_task` to give a separate task to a child agent.
 - A child starts with no history. Put all the facts that it needs into `context`.
 - A child cannot use `delegate_task`, `clarify`, `memory`, `execute_code`, or `cronjob`.
 - A child stops after 50 tool rounds or 600 seconds. A child that uses all its rounds returns a summary that ends with `[stopped: max tool rounds reached]`. If the child cannot write a summary, you get its partial text with that marker.
-- Set `background: true` to continue your turn. The results come back later.
+- Set `background: true` to continue your turn. The results come back later. After 3 minutes, the user sees a status message with the run time and the count of finished tasks, so do not send a "still running" text.
 - You see only the summary of each child.
 
 ## Goals

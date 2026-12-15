@@ -2216,6 +2216,8 @@ rules keep a secret out of it:
 - It shows at most 2 lines of 80 characters.
 - `telegram.tool_progress: off` sends no output lines. A subagent, a `background` call, and a
   call from an `execute_code` script send none.
+- The other tools of the main agent and of a subagent show only a run time on their line, with no output.
+- The status message of a background delegation shows only fixed words, a time, and counts of tasks. The gateway runs the redactor on its text before the channel sends it. `telegram.tool_progress: off` turns it off.
 
 ## Skill guard
 

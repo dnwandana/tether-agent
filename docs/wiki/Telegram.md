@@ -336,21 +336,47 @@ The status lines have these rules:
 - The bot edits the status message a maximum of one time every 1.5 seconds (`telegram.status_interval_s`).
 - After a streamed answer, the next tool line starts a new status message below the answer.
 - A status message that gets too long continues in a new message.
-- A `terminal` call of the main agent that runs for 10 seconds or more shows its run time
-  after its line, and the last 2 lines of its output under the line. The bot updates them
-  each 10 seconds in a private chat, and each 20 seconds in a group. When the call ends,
-  the time and the output lines go away.
+- A tool call of the main agent that runs for 10 seconds or more shows its run time after its
+  line. A `terminal` call also shows the last 2 lines of its output under the line. The bot
+  updates them each 10 seconds in a private chat, and each 20 seconds in a group. When the call
+  ends, the time and the output lines go away.
+- `clarify` and `request_secret` show no run time, because they wait for your answer. When two
+  calls of one tool run at the same time, their line shows the time of the oldest call.
 - The output lines are redacted, and each line has a maximum of 80 characters. A line that
   can start in the middle of a secret, and a private key with no end line, do not show.
   The end of a private key whose start line is not in the shown output also does not show.
-- A `terminal` call of a subagent shows only its run time. A call with `background: true`
-  and a call from an `execute_code` script show neither.
+- A tool call of a subagent shows only its run time, on the line of the subagent. A `terminal`
+  call with `background: true` and a call from an `execute_code` script show neither. The
+  `execute_code` line shows the run time of the whole script.
 
 ```text
 💻 terminal: "go test ./..." · 4m10s
   ok   internal/gateway  48.9s
   === RUN TestStartupUnder100ms
+🐍 execute_code: "import json …" · 2m40s
 ```
+
+A background `delegate_task` batch that runs for 3 minutes or more sends one status message
+with no sound. The bot edits the message each minute with the run time and the count of
+finished tasks. At the end, the message shows the end line:
+
+```text
+⏳ Background delegation still runs · 6 min · 3 of 4 tasks done
+✅ Background delegation done · 10 min · 4 of 4 tasks · 1 failed
+⏹ Background delegation stopped · 6 min · 2 of 4 tasks done
+```
+
+- Each batch has its own status message. The message shows no goal and no output.
+- A task is done when it ends, except when `/stop`, `/new`, or `/reset` cancels it. A
+  task that ends with an error or a timeout counts as failed.
+- A batch that ends in less than 3 minutes sends no status message.
+- When you delete the message, the bot does not update it again. The results still come as
+  a new turn.
+- When the gateway stops, the message shows
+  `⏹ Background delegation stopped: the gateway stops · 6 min · 2 of 4 tasks done`. A crash
+  of the gateway leaves the last text.
+- In a busy group, the bot can skip the update of one minute, because all topics of the
+  group share one budget of edits.
 
 `telegram.tool_progress` sets the detail:
 
@@ -361,9 +387,9 @@ The status lines have these rules:
 | `all` | One line per tool, with a count. This is the default. |
 | `verbose` | Each call, with the argument names and the arguments as JSON on the next line. |
 
-With `off`, the run time and the output lines of a long `terminal` call do not show either.
+With `off`, the run times, the output lines, and the status message of a background delegation do not show either.
 
-Set `telegram.cleanup_progress: true` to delete the status message after a successful run.
+Set `telegram.cleanup_progress: true` to delete the status message after a successful run. The status message of a background delegation goes too, when the delegation ends done with no failed task. A stopped or failed delegation keeps its end line.
 
 ### Goal and plan messages
 

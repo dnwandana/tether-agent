@@ -83,7 +83,9 @@ The `make bench*` targets and `BENCH_PROFILE` are in `docs/wiki/Benchmarks.md`.
      `coreCallableOrder` or `allCallableOrder`. Give the row its draft-only rule (`Draft`):
      `DraftAllow` only when the tool cannot send data to a destination that the model selects,
      else `DraftDeny`. A row with no rule fails a test, and a draft-only cron run refuses the
-     tool.
+     tool. Set the `Timer` rule of the row: `TimerOwn` when the tool shows its own run time,
+     as `terminal` does, and `TimerNone` when the tool waits for the user. The zero value
+     `TimerShow` shows the run time of a long call.
   3. Check `agent.ChildBlockedTools` and `agent.ReviewAllowedTools`.
   4. Generate `docs/TOOLS.md` again.
   5. Give the tool an icon in `tools` of `web/src/lib/glyphs.json` when its row has an `Emoji`
@@ -116,6 +118,11 @@ The `make bench*` targets and `BENCH_PROFILE` are in `docs/wiki/Benchmarks.md`.
   1. A direct reply to the user uses `replyClient`.
   2. A send with no turn, for example a cron delivery, keeps the default class.
   3. A status or preview message uses `queueClient` or `interimClient`.
+- A channel that can edit a sent message implements the optional `gateway.StatusChannel`.
+  `Gateway.ShowStatus` finds the channel and the target of a key, runs the redactor, and calls
+  it. A status text holds no model text and no tool output, so the channel does not mask it.
+  Send text with model text or tool output through `Channel.Send`. A status message writes no
+  `messages` row.
 - A change to a struct in an `internal/dashboard/api*.go` file needs
   `go run ./cmd/tether gen-dashboard-types` and then `make web`. A named string type with a
   fixed set of values registers its values with `registerEnum` in

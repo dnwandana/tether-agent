@@ -133,6 +133,12 @@ each channel.
 An answered card leaves a one-line record in the chat. The record lasts until the gateway
 restarts. The approval log keeps the permanent record.
 
+A running tool line shows its run time after 10 seconds, for example `running · 2m40s`. The
+`delegate_task` line shows the time of the whole delegation. `clarify` and `request_secret`
+show no time. A background delegation that runs for 3 minutes or more shows one status line
+below the messages. The line changes each minute and shows the end, so the end line shows below
+the answer with the results.
+
 The memory change line shows as text. A `/memory delete`, `/memory tidy`, or saved held write
 card shows as text with command lines, for example `Undo: /notice undo 42.a3f1`. The skill
 curator card and the held memory writes go to Telegram only. With no Telegram, `/memory held`

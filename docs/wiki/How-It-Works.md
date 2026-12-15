@@ -85,6 +85,17 @@ flowchart LR
 The dashboard gets the same turn as an event stream: text deltas, tool lines, cards, and the
 cost footer. A page that connects during a turn gets a snapshot first.
 
+Each tool call that runs for 10 seconds or more shows its run time. `tools.Registry.Dispatch`
+starts a time-only entry for each tool whose `Timer` rule is `TimerShow`. `terminal` starts
+its own entry with its output lines, and `clarify` and `request_secret` show no time.
+
+A background `delegate_task` batch that runs for 3 minutes or more shows one status message in
+the chat of its session key. The batch calls `Batches.ShowStatus`, which the app sets to
+`Gateway.ShowStatus` in the gateway role. The gateway finds the channel and the target of the
+key with the rule of a result turn, and runs the redactor on the text. Then it calls the optional
+`gateway.StatusChannel` interface of the channel. Telegram and the dashboard implement it. A
+channel without it gets the first text one time with `Channel.Send`, and no more.
+
 `/now` or the **⚡ Do this now** button stops the running turn. It also stops a goal judge
 call that runs. The waiting steer then runs first, and then the queue. `/stop` drops the
 waiting steer and clears the queue. See [Commands](Commands#stop-or-take-over).
