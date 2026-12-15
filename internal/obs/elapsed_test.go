@@ -28,3 +28,21 @@ func TestFormatElapsed(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatMinutes(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		-5 * time.Second:                "1 min",
+		0:                               "1 min",
+		10 * time.Second:                "1 min",
+		3*time.Minute + 59*time.Second:  "3 min",
+		45 * time.Minute:                "45 min",
+		59*time.Minute + 59*time.Second: "59 min",
+		time.Hour + 5*time.Minute + 30*time.Second: "1 h 5 min",
+		90 * time.Minute: "1 h 30 min",
+		3 * time.Hour:    "3 h",
+	} {
+		if got := FormatMinutes(d); got != want {
+			t.Errorf("FormatMinutes(%v) = %q, want %q", d, got, want)
+		}
+	}
+}

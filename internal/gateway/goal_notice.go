@@ -3,9 +3,9 @@ package gateway
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/dnwandana/tether-agent/internal/goals"
+	"github.com/dnwandana/tether-agent/internal/obs"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 )
 
@@ -53,7 +53,7 @@ func FormatNotice(n goals.Notice) Reply {
 	case goals.NoticeTurnFailed:
 		text = "⏸ Goal paused — the last turn failed: " + EscapeMarkdown(n.Err) + "." + goOnText
 	case goals.NoticeRestartPause:
-		text = "⏸ Goal paused — the gateway was down for " + formatDown(n.Down) + "." + goOnText
+		text = "⏸ Goal paused — the gateway was down for " + obs.FormatMinutes(n.Down) + "." + goOnText
 	case goals.NoticeLoopPause:
 		text = "⏸ Goal paused — " + reason + "." + goOnText
 	default:
@@ -64,20 +64,6 @@ func FormatNotice(n goals.Notice) Reply {
 		rep.Buttons = StopButtons()
 	}
 	return rep
-}
-
-// formatDown returns d in whole minutes, rounded down: "N min" under 1 hour (at least
-// "1 min"), else "H h" or "H h M min".
-func formatDown(d time.Duration) string {
-	mins := max(int(d/time.Minute), 1)
-	if mins < 60 {
-		return fmt.Sprintf("%d min", mins)
-	}
-	h, m := mins/60, mins%60
-	if m == 0 {
-		return fmt.Sprintf("%d h", h)
-	}
-	return fmt.Sprintf("%d h %d min", h, m)
 }
 
 // sendGoalNotice sends a goal notice to the owner of key. A turn renderer r shows it in the

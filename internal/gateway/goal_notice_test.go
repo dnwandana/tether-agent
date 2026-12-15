@@ -60,16 +60,6 @@ func TestFormatNoticeTexts(t *testing.T) {
 	}
 }
 
-func TestFormatDown(t *testing.T) {
-	for d, want := range map[time.Duration]string{
-		10 * time.Second: "1 min", 45 * time.Minute: "45 min", 90 * time.Minute: "1 h 30 min", 3 * time.Hour: "3 h",
-	} {
-		if got := formatDown(d); got != want {
-			t.Errorf("formatDown(%v) = %q, want %q", d, got, want)
-		}
-	}
-}
-
 func TestStopButtons(t *testing.T) {
 	want := [][]Button{{{Text: "Resume", Data: "/goal resume"}, {Text: "Clear", Data: "/goal clear"}}}
 	if got := StopButtons(); !reflect.DeepEqual(got, want) {

@@ -21,3 +21,18 @@ func FormatElapsed(d time.Duration) string {
 		return fmt.Sprintf("%dh%02dm", total/3600, total%3600/60)
 	}
 }
+
+// FormatMinutes returns d in whole minutes, rounded down: "N min" under 1 hour (at least
+// "1 min"), else "H h" or "H h M min". A goal notice and the status message of a background
+// delegation use it.
+func FormatMinutes(d time.Duration) string {
+	mins := max(int(d/time.Minute), 1)
+	if mins < 60 {
+		return fmt.Sprintf("%d min", mins)
+	}
+	h, m := mins/60, mins%60
+	if m == 0 {
+		return fmt.Sprintf("%d h", h)
+	}
+	return fmt.Sprintf("%d h %d min", h, m)
+}
