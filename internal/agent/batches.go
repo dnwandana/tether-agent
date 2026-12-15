@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/config"
@@ -23,6 +24,16 @@ const (
 	BatchDone      = "done"
 	BatchCancelled = "cancelled"
 	BatchLost      = "lost"
+)
+
+// The schedule of the status message of a background batch.
+const (
+	batchStatusFirst     = 3 * time.Minute  // the first status
+	batchStatusEvery     = time.Minute      // each later update
+	batchStatusCallLimit = 10 * time.Second // one running status call
+
+	batchStatusEndLimit  = 70 * time.Second // the end call: one group window of the Telegram pace and a margin
+	batchStatusStopLimit = 5 * time.Second  // the end call when the gateway stops
 )
 
 // Batches runs the background batches of delegate_task. A batch row is in
@@ -44,12 +55,141 @@ type Batches struct {
 	// writes no end state and enqueues no turn. Its row stays "running", so RecoverLost
 	// reports it at the next start. Nil uses context.Background().
 	Ctx context.Context
+	// ShowStatus shows the status message of a running batch in the chat of s.Key, and
+	// returns the ref of the message. The app sets it in the gateway role. Nil shows
+	// nothing.
+	ShowStatus func(ctx context.Context, s BatchStatus) (ref string, err error)
+	// Now and After are the clock of the status message. Nil uses time.Now and time.After.
+	Now   func() time.Time
+	After func(time.Duration) <-chan time.Time
 
 	mu sync.Mutex
 	// wg counts the batch goroutines, for Wait.
 	wg sync.WaitGroup
 	// running holds the cancel function of each running batch, by session key and batch id.
 	running map[string]map[string]context.CancelFunc
+}
+
+// batchWatch is the status state of one background batch. The children add to done and
+// failed. Only the goroutine of the batch reads and writes the other fields.
+type batchWatch struct {
+	key, id  string
+	total    int
+	start    time.Time
+	done     atomic.Int32 // children that ended with a status other than ChildCancelled
+	failed   atomic.Int32 // children that ended with ChildError or ChildTimeout
+	ref      string       // the ref of the status message, "" before the first send
+	off      bool         // the timer stopped; the batch makes no later status call
+	sendErrs int          // failed first sends
+	errs     int          // failed calls, for the log level
+}
+
+// count adds the result of one child to the counts.
+func (w *batchWatch) count(r ChildResult) {
+	switch r.Status {
+	case ChildCancelled:
+	case ChildError, ChildTimeout:
+		w.done.Add(1)
+		w.failed.Add(1)
+	default:
+		w.done.Add(1)
+	}
+}
+
+// watch runs the status timer of the batch until ended closes.
+func (b *Batches) watch(w *batchWatch, ended <-chan struct{}) {
+	wait := batchStatusFirst
+	for {
+		if b.ShowStatus == nil || w.off {
+			<-ended
+			return
+		}
+		select {
+		case <-ended:
+			return
+		case <-b.after(wait):
+		}
+		select { // the end wins over a timer event at the same moment
+		case <-ended:
+			return
+		default:
+		}
+		b.showRunning(w)
+		wait = batchStatusEvery
+	}
+}
+
+// showRunning makes one running status call and applies the error rules.
+func (b *Batches) showRunning(w *batchWatch) {
+	ctx, cancel := context.WithTimeout(b.base(), batchStatusCallLimit)
+	defer cancel()
+	text := FormatBatchRunning(b.now().Sub(w.start), int(w.done.Load()), w.total)
+	ref, err := b.ShowStatus(ctx, BatchStatus{Key: w.key, Ref: w.ref, Text: text})
+	switch {
+	case err == nil:
+		if w.ref == "" {
+			w.ref = ref
+		}
+		return
+	case errors.Is(err, ErrStatusOff):
+		w.off = true
+		return
+	case errors.Is(err, ErrStatusHeld):
+		return
+	}
+	w.errs++
+	if w.errs == 1 {
+		b.logger().Warn("agent: cannot show the status of a background delegation", "batch", w.id, "key", w.key, "err", err.Error())
+	} else {
+		b.logger().Debug("agent: cannot show the status of a background delegation", "batch", w.id, "key", w.key, "err", err.Error())
+	}
+	if w.ref == "" {
+		w.sendErrs++
+		// A send that timed out can still arrive, so a new send can make a second message.
+		if w.sendErrs >= 2 || errors.Is(err, context.DeadlineExceeded) {
+			w.off = true
+		}
+	}
+}
+
+// showEnd makes the end call of the batch in ctx. It does nothing when the batch has no
+// ref or when ErrStatusOff stopped its status.
+func (b *Batches) showEnd(ctx context.Context, w *batchWatch, end BatchEnd) {
+	if b.ShowStatus == nil || w.ref == "" || w.off {
+		return
+	}
+	text := FormatBatchEnd(b.now().Sub(w.start), int(w.done.Load()), w.total, int(w.failed.Load()), end)
+	_, err := b.ShowStatus(ctx, BatchStatus{Key: w.key, Ref: w.ref, Text: text, End: end})
+	if err != nil && !errors.Is(err, ErrStatusOff) && !errors.Is(err, ErrStatusHeld) {
+		b.logger().Warn("agent: cannot show the end of a background delegation", "batch", w.id, "key", w.key, "err", err.Error())
+	}
+}
+
+// endKind returns the end kind of a batch whose children all ended. stopped is true
+// when CancelKey ended the batch.
+func (w *batchWatch) endKind(stopped bool) BatchEnd {
+	switch {
+	case stopped:
+		return BatchEndStopped
+	case w.failed.Load() > 0:
+		return BatchEndFailed
+	}
+	return BatchEndDone
+}
+
+// now and after return the clock of the status message.
+func (b *Batches) now() time.Time {
+	if b.Now == nil {
+		return time.Now()
+	}
+	return b.Now()
+}
+
+func (b *Batches) after(d time.Duration) <-chan time.Time {
+	if b.After == nil {
+		return time.After(d)
+	}
+	return b.After(d)
 }
 
 // batchTask is one task in the tasks column.
@@ -121,6 +261,7 @@ func (b *Batches) Start(ctx context.Context, parentKey, parentSessionID string, 
 	b.running[parentKey][id] = cancel
 	b.mu.Unlock()
 
+	w := &batchWatch{key: parentKey, id: id, total: len(tasks), start: b.now()}
 	go func() {
 		defer b.wg.Done()
 		defer stopAfter()
@@ -132,9 +273,15 @@ func (b *Batches) Start(ctx context.Context, parentKey, parentSessionID string, 
 			go func() {
 				defer wg.Done()
 				results[i] = run(bctx, tasks[i])
+				w.count(results[i])
 			}()
 		}
-		wg.Wait()
+		ended := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(ended)
+		}()
+		b.watch(w, ended)
 		status := BatchDone
 		if bctx.Err() != nil {
 			status = BatchCancelled
@@ -148,9 +295,26 @@ func (b *Batches) Start(ctx context.Context, parentKey, parentSessionID string, 
 		if base.Err() != nil {
 			b.logger().Info("agent: the process stops, so the background delegation stopped; the next start reports it as lost",
 				"batch", id, "key", parentKey)
+			sctx, scancel := context.WithTimeout(context.WithoutCancel(base), batchStatusStopLimit)
+			defer scancel()
+			b.showEnd(sctx, w, BatchEndGatewayStop)
 			return
 		}
 		b.finish(id, status, results)
+		// The end call runs after the result turn is queued, in its own goroutine. So the
+		// channel never delays the turn, and Wait still waits for the call.
+		defer func() {
+			if w.ref == "" || w.off {
+				return
+			}
+			// status holds the stop check, so a stop after it does not change the end text.
+			kind := w.endKind(status == BatchCancelled)
+			b.wg.Go(func() {
+				ectx, ecancel := context.WithTimeout(base, batchStatusEndLimit)
+				defer ecancel()
+				b.showEnd(ectx, w, kind)
+			})
+		}()
 		if b.Enqueue == nil {
 			b.logger().Warn("agent: background delegation finished, but no channel can receive the results", "batch", id, "key", parentKey)
 			return
@@ -445,7 +609,8 @@ func (d *Delegator) StartBackground(ctx context.Context, env *tools.Env, specs [
 	// A background child runs after the end of the parent turn, so it begins its own
 	// checkpoint turn.
 	quiet.CheckpointTurn = ""
-	// A background batch has no status message, so its children show no time either.
+	// A background batch shows one status message for the batch, so its children show no
+	// time for each tool call.
 	quiet.ChildTime = nil
 	tasks := make([]ChildSpec, len(specs))
 	for i, s := range specs {

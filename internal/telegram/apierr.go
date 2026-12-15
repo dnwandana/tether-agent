@@ -60,6 +60,17 @@ func isNotModified(err error) bool {
 	return errors.As(err, &ae) && strings.Contains(strings.ToLower(ae.Description), "not modified")
 }
 
+// isMessageGone reports whether err says that the message to edit or to delete is not in
+// the chat, for example because the user deleted it.
+func isMessageGone(err error) bool {
+	var ae *APIError
+	if !errors.As(err, &ae) {
+		return false
+	}
+	d := strings.ToLower(ae.Description)
+	return strings.Contains(d, "message to edit not found") || strings.Contains(d, "message to delete not found")
+}
+
 // isTransient reports whether err is a network error and not a reply from
 // Telegram. The next call can work.
 func isTransient(err error) bool {

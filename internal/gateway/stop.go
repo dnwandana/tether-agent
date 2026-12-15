@@ -59,34 +59,22 @@ func (g *Gateway) NotifyStopping(ctx context.Context, text, skipKey string) {
 		to  Target
 	}
 	var dests []dest
-	var lookup []string
-	// Collect the targets under the lock. Do not send and do not read the store here.
+	var keys []string
+	// Collect the busy keys under the lock. Do not send and do not read the store here.
 	g.mu.Lock()
 	for key, ks := range g.keys {
-		if !ks.busy || key == skipKey {
-			continue
-		}
-		if ks.current == nil {
-			lookup = append(lookup, key)
-			continue
-		}
-		in := ks.current.in
-		to := in.Target
-		if to == (Target{}) {
-			to = Target{Source: in.Source, ChatID: in.ChatID, ThreadID: in.ThreadID}
-		}
-		if ch, ok := g.Channels[in.Source]; ok {
-			dests = append(dests, dest{key, ch, to})
+		if ks.busy && key != skipKey {
+			keys = append(keys, key)
 		}
 	}
 	g.mu.Unlock()
-	for _, key := range lookup {
-		in, _, err := g.sendRenderer(ctx, key)
+	for _, key := range keys {
+		ch, to, err := g.keyRoute(ctx, key)
 		if err != nil {
 			g.logger().Warn("gateway: cannot send the stop notice", "key", key, "err", err)
 			continue
 		}
-		dests = append(dests, dest{key, g.Channels[in.Source], in.Target})
+		dests = append(dests, dest{key, ch, to})
 	}
 	sort.Slice(dests, func(i, j int) bool { return dests[i].key < dests[j].key })
 	for _, d := range dests {
@@ -115,6 +103,7 @@ var restartAckWait = 2 * time.Second
 // StopStarted sets the time of the marker of each busy key at the start of the stop, so the
 // next gateway finds the markers fresh.
 func (g *Gateway) StopStarted() {
+	g.statusOff.Store(true)
 	var keys []string
 	g.mu.Lock()
 	for key, ks := range g.keys {

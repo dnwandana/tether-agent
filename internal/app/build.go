@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -238,7 +239,8 @@ func (b *builder) cronStore(_ context.Context) error {
 }
 
 // gatewayParts needs a.Gate, a.Skills (newScheduler copies Skills.Load), a.Cron, and a.role.
-// It runs only for RoleGateway. It sets a.Sched, a.Gate.InGateway, a.Batches, and the command /restart.
+// It runs only for RoleGateway. It sets a.Sched, a.Gate.InGateway, a.Batches (with its ShowStatus),
+// and the command /restart.
 func (b *builder) gatewayParts(_ context.Context) error {
 	a := b.a
 	if a.role != RoleGateway {
@@ -265,6 +267,11 @@ func (b *builder) gatewayParts(_ context.Context) error {
 			}
 			return nil
 		},
+		// The status message of a batch goes to the chat of its key.
+		ShowStatus: func(ctx context.Context, s agent.BatchStatus) (string, error) {
+			ref, err := a.Gateway().ShowStatus(ctx, s)
+			return ref, statusErr(err)
+		},
 		// RecoverLost reports only the batches of the channels of this process.
 		Owns: func(key string) bool {
 			src, _, _ := strings.Cut(key, ":")
@@ -273,6 +280,14 @@ func (b *builder) gatewayParts(_ context.Context) error {
 		},
 	}
 	return nil
+}
+
+// statusErr maps gateway.ErrStopping to agent.ErrStatusOff, so the batch stops its timer while the gateway stops.
+func statusErr(err error) error {
+	if errors.Is(err, gateway.ErrStopping) {
+		return agent.ErrStatusOff
+	}
+	return err
 }
 
 // cronCommands needs a.Cron and a.Sched. It sets the commands /jobs and /brief.

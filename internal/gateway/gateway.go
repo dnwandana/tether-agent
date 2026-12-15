@@ -191,6 +191,9 @@ type Gateway struct {
 	// stopping is set by BeginStopping, under mu. Then the gateway takes no new work, and
 	// no queued turn starts.
 	stopping atomic.Bool
+	// statusOff is set by StopStarted. Then ShowStatus sends no new status message and no
+	// running edit, so no status message comes after the stop notice.
+	statusOff atomic.Bool
 	// waker wakes the parked goals. Use GoalWaker.
 	waker     *GoalWaker
 	wakerOnce sync.Once
