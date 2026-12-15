@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/tools"
@@ -91,6 +92,11 @@ type CLIAsk struct {
 	Out io.Writer
 
 	mu sync.Mutex
+	// prompting is true while a question is open. setPrompting changes it under pmu.
+	prompting atomic.Bool
+	// pmu orders a change of prompting with a minute line of CLISink. The sink holds pmu
+	// while it checks prompting and writes, so no minute line prints after a question opens.
+	pmu sync.Mutex
 	// read reads one line through the REPL. CLI.Run sets it.
 	read func(ctx context.Context, prompt string) (string, error)
 	// Save saves a secret value to .env. Nil refuses each AskSecret.
@@ -116,6 +122,8 @@ var (
 func (c *CLIAsk) PromptApproval(ctx context.Context, req security.ApprovalRequest) (security.Scope, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.setPrompting(true)
+	defer c.setPrompting(false)
 	out := c.out()
 	pin := req.PinName != ""
 	prompt, retry, session, always, redacted := approvalChoices(req)
@@ -316,6 +324,8 @@ func (c *CLIAsk) Ask(ctx context.Context, q tools.Question) (tools.Answer, error
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.setPrompting(true)
+	defer c.setPrompting(false)
 	out := c.out()
 	fmt.Fprintf(out, "❓ %s\n", q.Text)
 	for i, ch := range q.Choices {
@@ -396,6 +406,8 @@ func (e userError) Error() string { return string(e) }
 func (c *CLIAsk) AskSecret(ctx context.Context, q tools.SecretQuestion) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.setPrompting(true)
+	defer c.setPrompting(false)
 	busy := userError(fmt.Sprintf("The CLI is busy. Ask the owner to type /secrets set %s at the prompt.", q.Name))
 	if c.readSecret == nil || c.Save == nil {
 		return false, busy
@@ -432,6 +444,17 @@ func (c *CLIAsk) AskSecret(ctx context.Context, q tools.SecretQuestion) (bool, e
 	}
 	fmt.Fprintf(out, "✅ Saved %s.\n", q.Name)
 	return true, nil
+}
+
+// Prompting reports whether a question is open on the terminal. It does not take c.mu, so a
+// writer can call it while a question waits.
+func (c *CLIAsk) Prompting() bool { return c.prompting.Load() }
+
+// setPrompting sets prompting under pmu.
+func (c *CLIAsk) setPrompting(v bool) {
+	c.pmu.Lock()
+	c.prompting.Store(v)
+	c.pmu.Unlock()
 }
 
 // readLine reads one answer line. The caller holds c.mu.

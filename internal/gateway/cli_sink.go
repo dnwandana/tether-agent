@@ -6,7 +6,9 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/dnwandana/tether-agent/internal/obs"
 	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
@@ -23,6 +25,19 @@ type CLISink struct {
 	W io.Writer
 	// Line returns the progress line of a tool call. Nil uses tools.ToolLine with the default limit.
 	Line func(tool, preview string) string
+	// After is the clock of the minute lines. Nil uses time.After. Tests give a fake.
+	After func(time.Duration) <-chan time.Time
+	// Prompting reports an open CLIAsk prompt. A minute line waits for no prompt, so the
+	// sink skips that minute. Nil means no prompt. It must not block, because the sink
+	// calls it with mu held.
+	Prompting func() bool
+
+	// promptMu is CLIAsk.pmu. The timer holds it while it checks Prompting and writes. Nil
+	// takes no lock.
+	promptMu *sync.Mutex
+
+	// timers counts the running timers of the minute lines.
+	timers sync.WaitGroup
 
 	mu sync.Mutex
 	// midLine is true when the last text that W got does not end with a newline.
@@ -118,11 +133,65 @@ func (s *CLISink) Finish() {
 }
 
 func (s *CLISink) dimLine(text string) {
-	text = strings.ReplaceAll(termSafe(text), "\n", " ")
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.writeDim(text)
+}
+
+// writeDim ends the open line and writes text as a dim line. The caller holds mu.
+func (s *CLISink) writeDim(text string) {
+	text = strings.ReplaceAll(termSafe(text), "\n", " ")
 	s.endLine()
 	_, _ = io.WriteString(s.W, ansiDim+text+ansiReset+"\n")
+}
+
+// Tail writes the minute lines of a running terminal call. The CLI shows no output lines,
+// so it ignores read.
+func (s *CLISink) Tail(read func() ([]byte, bool)) (stop func()) { return s.ToolTime("terminal") }
+
+// ToolTime writes the dim line "┊ ⏳ <tool> still runs · N min" at each whole minute of a
+// running tool call. An open prompt skips the minute. stop sets a flag under mu, and the
+// timer checks the flag under mu before it writes, so no line prints after stop.
+func (s *CLISink) ToolTime(tool string) (stop func()) {
+	after := s.After
+	if after == nil {
+		after = time.After
+	}
+	done := make(chan struct{})
+	stopped := false // guarded by s.mu
+	s.timers.Go(func() {
+		for n := 1; ; n++ {
+			select {
+			case <-done:
+				return
+			case <-after(time.Minute):
+			}
+			s.mu.Lock()
+			if stopped {
+				s.mu.Unlock()
+				return
+			}
+			if s.promptMu != nil {
+				s.promptMu.Lock()
+			}
+			if s.Prompting == nil || !s.Prompting() {
+				s.writeDim(fmt.Sprintf("┊ ⏳ %s still runs · %s", tool, obs.FormatMinutes(time.Duration(n)*time.Minute)))
+			}
+			if s.promptMu != nil {
+				s.promptMu.Unlock()
+			}
+			s.mu.Unlock()
+		}
+	})
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			stopped = true
+			s.mu.Unlock()
+			close(done)
+		})
+	}
 }
 
 // reEscape matches an ANSI escape sequence: CSI (ESC [ ... final byte), OSC (ESC ] ... BEL

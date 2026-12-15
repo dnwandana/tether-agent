@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -482,5 +483,25 @@ func TestCLIPromptRedactedNeedsFindings(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "[o]nce / [d]eny: Type o or d.\n") || strings.Contains(out.String(), "Found:") {
 		t.Fatalf("%q", out.String())
+	}
+}
+
+// TestCLIAskPrompting checks that Prompting is true while each kind of question reads its
+// answer, and false after.
+func TestCLIAskPrompting(t *testing.T) {
+	var c *CLIAsk
+	var seen []bool
+	read := func(context.Context, string) (string, error) { seen = append(seen, c.Prompting()); return "d", nil }
+	readSecret := func(context.Context, string) (string, error) { seen = append(seen, c.Prompting()); return "", io.EOF }
+	c = &CLIAsk{Save: func(string, string) error { return nil }}
+	defer c.attach(io.Discard, read, readSecret)()
+	if c.Prompting() {
+		t.Fatal("no question is open")
+	}
+	_, _ = c.Ask(context.Background(), tools.Question{Text: "x"})
+	_, _ = c.PromptApproval(context.Background(), security.ApprovalRequest{Command: "rm -rf /tmp/x", Description: "recursive delete"})
+	_, _ = c.AskSecret(context.Background(), tools.SecretQuestion{Name: "K"})
+	if !slices.Equal(seen, []bool{true, true, true}) || c.Prompting() {
+		t.Fatalf("seen %v, after %v", seen, c.Prompting())
 	}
 }

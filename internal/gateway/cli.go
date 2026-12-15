@@ -552,12 +552,22 @@ func (c *CLI) skillCommand(ctx context.Context, sess *sessions.Session, name, te
 	return sess
 }
 
+// newSink returns the sink of one CLI turn. The minute lines wait while a CLIAsk prompt is open.
+func (c *CLI) newSink(out io.Writer) *CLISink {
+	s := &CLISink{W: out, Line: c.Deps.toolLine}
+	if c.Deps.CLIAsk != nil {
+		s.Prompting = c.Deps.CLIAsk.Prompting
+		s.promptMu = &c.Deps.CLIAsk.pmu
+	}
+	return s
+}
+
 // AgentTurn runs one agent turn with tools. It streams the answer and the dim tool
 // progress lines to out. The fixed text of a turn with no summary does not stream, so
 // AgentTurn prints it.
 func (c *CLI) AgentTurn(ctx context.Context, sess *sessions.Session, text string, out io.Writer) (agent.TurnResult, error) {
 	d := c.Deps
-	sink := &CLISink{W: out, Line: d.toolLine}
+	sink := c.newSink(out)
 	// A review notice, for example "💾 Memory updated", shows after the answer. A summary
 	// with several lines prints one dim line for each line.
 	notify, release := agent.HoldNotices(sink.Notices)

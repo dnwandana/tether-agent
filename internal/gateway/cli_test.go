@@ -28,6 +28,133 @@ import (
 	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
+var (
+	_ agent.TailSink = (*CLISink)(nil)
+	_ agent.TimeSink = (*CLISink)(nil)
+)
+
+// fakeAfter returns an After function that the test fires. ticks gets the channel of each
+// After call, in call order.
+func fakeAfter(t *testing.T) (func(time.Duration) <-chan time.Time, chan chan time.Time) {
+	ticks := make(chan chan time.Time, 16)
+	return func(d time.Duration) <-chan time.Time {
+		if d != time.Minute {
+			t.Errorf("wait %v, want 1 min", d)
+		}
+		c := make(chan time.Time, 1)
+		ticks <- c
+		return c
+	}, ticks
+}
+
+const (
+	cliMin1 = "\x1b[2m┊ ⏳ execute_code still runs · 1 min\x1b[0m\n"
+	cliMin2 = "\x1b[2m┊ ⏳ execute_code still runs · 2 min\x1b[0m\n"
+)
+
+func TestCLISinkToolTimeEachMinute(t *testing.T) {
+	var out syncBuffer
+	after, ticks := fakeAfter(t)
+	s := &CLISink{W: &out, After: after}
+	stop := s.ToolTime("execute_code")
+	(<-ticks) <- time.Time{}
+	next := <-ticks // the timer wrote the line of minute 1
+	if got := out.String(); got != cliMin1 {
+		t.Fatalf("got %q, want %q", got, cliMin1)
+	}
+	next <- time.Time{}
+	<-ticks
+	stop()
+	s.timers.Wait()
+	if got := out.String(); got != cliMin1+cliMin2 {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestCLISinkTailUsesTerminal(t *testing.T) {
+	var out syncBuffer
+	after, ticks := fakeAfter(t)
+	s := &CLISink{W: &out, After: after}
+	stop := s.Tail(func() ([]byte, bool) { return []byte("output"), false })
+	(<-ticks) <- time.Time{}
+	<-ticks
+	stop()
+	s.timers.Wait()
+	if got, want := out.String(), "\x1b[2m┊ ⏳ terminal still runs · 1 min\x1b[0m\n"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// TestCLISinkNoLineWhilePrompting checks that an open prompt skips the minute.
+func TestCLISinkNoLineWhilePrompting(t *testing.T) {
+	var out syncBuffer
+	var prompting atomic.Bool
+	prompting.Store(true)
+	after, ticks := fakeAfter(t)
+	s := &CLISink{W: &out, After: after, Prompting: prompting.Load}
+	stop := s.ToolTime("execute_code")
+	defer stop()
+	(<-ticks) <- time.Time{}
+	next := <-ticks
+	if got := out.String(); got != "" {
+		t.Fatalf("no line while a prompt is open: %q", got)
+	}
+	prompting.Store(false)
+	next <- time.Time{}
+	<-ticks
+	if got := out.String(); got != cliMin2 {
+		t.Fatalf("got %q, want only the line of minute 2", got)
+	}
+}
+
+// TestCLISinkNoLineAfterPromptOpens checks a minute that fires while a question opens: the
+// sink waits for pmu, sees the open question, and writes no line.
+func TestCLISinkNoLineAfterPromptOpens(t *testing.T) {
+	var out syncBuffer
+	ask := &CLIAsk{}
+	after, ticks := fakeAfter(t)
+	s := &CLISink{W: &out, After: after, Prompting: ask.Prompting, promptMu: &ask.pmu}
+	stop := s.ToolTime("execute_code")
+	defer stop()
+	ask.pmu.Lock() // setPrompting(true) has the lock
+	(<-ticks) <- time.Time{}
+	ask.prompting.Store(true)
+	ask.pmu.Unlock()
+	<-ticks // the timer waits for the next minute
+	if got := out.String(); got != "" {
+		t.Fatalf("no line after a question opens: %q", got)
+	}
+}
+
+// TestCLISinkNoLineAfterStop checks a call that ends at the moment its minute fires: no
+// line prints after stop returns.
+func TestCLISinkNoLineAfterStop(t *testing.T) {
+	for range 50 {
+		var out syncBuffer
+		after, ticks := fakeAfter(t)
+		s := &CLISink{W: &out, After: after}
+		stop := s.ToolTime("execute_code")
+		(<-ticks) <- time.Time{} // the minute fires
+		stop()                   // and the call ends at the same moment
+		before := out.String()
+		s.timers.Wait()
+		if got := out.String(); got != before {
+			t.Fatalf("a line printed after stop: %q", got[len(before):])
+		}
+	}
+}
+
+func TestCLISinkGetsPrompting(t *testing.T) {
+	ask := &CLIAsk{}
+	c := &CLI{Deps: &Deps{CLIAsk: ask}}
+	if s := c.newSink(io.Discard); s.Prompting == nil || s.promptMu != &ask.pmu {
+		t.Fatal("a CLI with a CLIAsk must give the sink its Prompting and its pmu")
+	}
+	if (&CLI{Deps: &Deps{}}).newSink(io.Discard).Prompting != nil {
+		t.Fatal("a CLI with no CLIAsk gives no Prompting")
+	}
+}
+
 // fixtureText is the answer text in openai_text_stream.sse.
 const fixtureText = "Hello, world."
 
