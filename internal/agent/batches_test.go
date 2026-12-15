@@ -1,9 +1,12 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -254,7 +257,7 @@ func TestStartBackgroundClearsChildTime(t *testing.T) {
 	dl.Batches.Enqueue = q.fn
 	parent, _ := a.Store.Create(ctx, sessionsFor("telegram:dm:1"))
 	env := &tools.Env{SessionID: parent.ID, SessionKey: parent.Key,
-		ChildTime: func(uint64, string) func() { t.Error("no child time after the turn"); return func() {} }}
+		ChildTime: func(uint64, string, string) func() { t.Error("no child time after the turn"); return func() {} }}
 	tools.SetTurnTools(env, all(), nil)
 	spec := tools.ChildSpecLite{Goal: "x", Name: "1/1", ParentEnv: env,
 		OnToolStart: func(string, string) {}, OnToolEnd: func(string) {}}
@@ -581,5 +584,520 @@ func TestWaitTimeout(t *testing.T) {
 	go func() { time.Sleep(5 * time.Millisecond); wg.Done() }()
 	if !waitTimeout(&wg, time.Second) {
 		t.Fatal("the end of the last member gives true")
+	}
+}
+
+const statusKey = "telegram:dm:1"
+
+// statusClock is a fake clock for the status timer of a batch. After records each wait.
+// advance moves the time and ends the open waits.
+type statusClock struct {
+	mu    sync.Mutex
+	now   time.Time
+	waits []statusWait
+}
+
+// statusWait is one open wait of After.
+type statusWait struct {
+	d  time.Duration
+	ch chan time.Time
+}
+
+func newStatusClock() *statusClock {
+	return &statusClock{now: time.Date(2026, 12, 15, 23, 47, 9, 0, time.UTC)}
+}
+
+func (c *statusClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *statusClock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ch := make(chan time.Time, 1)
+	c.waits = append(c.waits, statusWait{d: d, ch: ch})
+	return ch
+}
+
+// open returns the number of open waits.
+func (c *statusClock) open() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.waits)
+}
+
+// advance waits until n waits are open, checks that each one waits d, moves the time by d,
+// and ends the n waits.
+func (c *statusClock) advance(t *testing.T, d time.Duration, n int) {
+	t.Helper()
+	waitUntil(t, func() bool { return c.open() >= n })
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.waits) != n {
+		t.Fatalf("%d open waits, want %d", len(c.waits), n)
+	}
+	c.now = c.now.Add(d)
+	for _, w := range c.waits {
+		if w.d != d {
+			t.Fatalf("a wait of %v, want %v", w.d, d)
+		}
+		w.ch <- c.now
+	}
+	c.waits = nil
+}
+
+// statusCalls records the ShowStatus calls of a Batches. Call i returns errs[i], or nil past
+// the end of errs. A first send with no error gets the ref "m1", then "m2", and so on.
+type statusCalls struct {
+	mu    sync.Mutex
+	errs  []error
+	got   []BatchStatus
+	left  []time.Duration // the time from the call to the deadline of its context
+	sends int
+}
+
+func (s *statusCalls) fn(ctx context.Context, st BatchStatus) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := len(s.got)
+	s.got = append(s.got, st)
+	dl, _ := ctx.Deadline()
+	s.left = append(s.left, time.Until(dl))
+	if i < len(s.errs) && s.errs[i] != nil {
+		return "", s.errs[i]
+	}
+	if st.Ref != "" {
+		return st.Ref, nil
+	}
+	s.sends++
+	return fmt.Sprintf("m%d", s.sends), nil
+}
+
+func (s *statusCalls) list() []BatchStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]BatchStatus(nil), s.got...)
+}
+
+func (s *statusCalls) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.got)
+}
+
+func (s *statusCalls) limit(i int) time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.left[i]
+}
+
+// gatedRun returns a child run that ends with the next result on ch, or with
+// ChildCancelled when ctx ends.
+func gatedRun(ch <-chan ChildResult) func(context.Context, ChildSpec) ChildResult {
+	return func(c context.Context, _ ChildSpec) ChildResult {
+		select {
+		case r := <-ch:
+			return r
+		case <-c.Done():
+			return ChildResult{Status: ChildCancelled, Error: "the child was cancelled"}
+		}
+	}
+}
+
+// statusBatches returns a Batches with a fake clock and a fake ShowStatus. At the end of
+// the test, it cancels the batches of statusKey and waits for them.
+func statusBatches(t *testing.T, errs ...error) (*Batches, *statusClock, *statusCalls, *enqueued) {
+	t.Helper()
+	clk, sc, q := newStatusClock(), &statusCalls{errs: errs}, &enqueued{}
+	b := &Batches{DB: openTestDB(t), Enqueue: q.fn, ShowStatus: sc.fn, Now: clk.Now, After: clk.After}
+	t.Cleanup(func() {
+		b.CancelKey(statusKey)
+		b.Wait(5 * time.Second)
+	})
+	return b, clk, sc, q
+}
+
+// statusUntil advances the clock one minute at a time until the newest status text holds
+// want, at most 5 times. A child counts just after its run returns, so one minute can
+// still show the old count.
+func statusUntil(t *testing.T, clk *statusClock, sc *statusCalls, want string) {
+	t.Helper()
+	for range 5 {
+		waitUntil(t, func() bool { return clk.open() == 1 })
+		n := sc.count()
+		clk.advance(t, batchStatusEvery, 1)
+		waitUntil(t, func() bool { return sc.count() == n+1 })
+		if strings.Contains(sc.list()[n].Text, want) {
+			return
+		}
+	}
+	t.Fatalf("no status text holds %q: %+v", want, sc.list())
+}
+
+func TestBatchStatusNotBeforeThreeMinutes(t *testing.T) {
+	b, clk, sc, q := statusBatches(t)
+	ch := make(chan ChildResult)
+	if _, err := b.Start(ctx, statusKey, "s1", specs(2), gatedRun(ch)); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool { return clk.open() == 1 })
+	clk.mu.Lock()
+	first := clk.waits[0].d
+	clk.mu.Unlock()
+	if first != 3*time.Minute || batchStatusFirst != 3*time.Minute {
+		t.Fatalf("the first status waits %v, want 3 min", first)
+	}
+	ch <- ChildResult{Status: ChildOK}
+	ch <- ChildResult{Status: ChildOK}
+	waitUntil(t, func() bool { return len(q.list()) == 1 })
+	if n := sc.count(); n != 0 {
+		t.Fatalf("a batch that ends before 3 min shows no status: %d calls", n)
+	}
+}
+
+func TestBatchStatusEachMinute(t *testing.T) {
+	b, clk, sc, _ := statusBatches(t)
+	ch := make(chan ChildResult)
+	if _, err := b.Start(ctx, statusKey, "s1", specs(4), gatedRun(ch)); err != nil {
+		t.Fatal(err)
+	}
+	clk.advance(t, batchStatusFirst, 1)
+	waitUntil(t, func() bool { return sc.count() == 1 })
+	want := BatchStatus{Key: statusKey, Text: "⏳ Background delegation still runs · 3 min · 0 of 4 tasks done"}
+	if got := sc.list()[0]; got != want {
+		t.Fatalf("%+v, want %+v", got, want)
+	}
+	if l := sc.limit(0); l <= 9*time.Second || l > 10*time.Second || batchStatusCallLimit != 10*time.Second {
+		t.Fatalf("a running call has a limit of 10 s: %v", l)
+	}
+	for range 3 {
+		clk.advance(t, batchStatusEvery, 1)
+	}
+	waitUntil(t, func() bool { return sc.count() == 4 })
+	got := sc.list()
+	for _, st := range got[1:4] {
+		if st.Ref != "m1" || st.End != BatchEndNone || st.Key != statusKey {
+			t.Fatalf("each later minute edits the first message: %+v", got)
+		}
+	}
+	if got[3].Text != "⏳ Background delegation still runs · 6 min · 0 of 4 tasks done" || batchStatusEvery != time.Minute {
+		t.Fatalf("%q", got[3].Text)
+	}
+}
+
+func TestBatchStatusCounts(t *testing.T) {
+	b, clk, sc, _ := statusBatches(t)
+	ch := make(chan ChildResult)
+	if _, err := b.Start(ctx, statusKey, "s1", specs(4), gatedRun(ch)); err != nil {
+		t.Fatal(err)
+	}
+	clk.advance(t, batchStatusFirst, 1)
+	ch <- ChildResult{Status: ChildOK}
+	statusUntil(t, clk, sc, "· 1 of 4 tasks done")
+	ch <- ChildResult{Status: ChildTimeout}
+	statusUntil(t, clk, sc, "· 2 of 4 tasks done")
+	ch <- ChildResult{Status: ChildError}
+	statusUntil(t, clk, sc, "· 3 of 4 tasks done")
+}
+
+func TestBatchStatusErrors(t *testing.T) {
+	netErr := errors.New("network down")
+	for _, tc := range []struct {
+		name    string
+		errs    []error
+		minutes int      // the minute events after the first event at 3 min
+		refs    []string // the Ref of each call
+		stopped bool     // the timer stops after the last call
+	}{
+		{"off stops the timer", []error{fmt.Errorf("telegram: %w", ErrStatusOff)}, 0, []string{""}, true},
+		{"off on an edit stops the timer", []error{nil, ErrStatusOff}, 1, []string{"", "m1"}, true},
+		{"held skips a minute", []error{ErrStatusHeld, nil, fmt.Errorf("pace: %w", ErrStatusHeld), nil}, 3, []string{"", "", "m1", "m1"}, false},
+		{"held is not a failure", []error{ErrStatusHeld, netErr, nil}, 2, []string{"", "", ""}, false},
+		{"a failed first send gets one retry", []error{netErr, nil, nil}, 2, []string{"", "", "m1"}, false},
+		{"a second failed send stops the timer", []error{netErr, netErr}, 1, []string{"", ""}, true},
+		{"a timed-out first send stops the timer", []error{fmt.Errorf("send: %w", context.DeadlineExceeded)}, 0, []string{""}, true},
+		{"a failed edit keeps the ref", []error{nil, netErr, netErr, nil}, 3, []string{"", "m1", "m1", "m1"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, clk, sc, q := statusBatches(t, tc.errs...)
+			ch := make(chan ChildResult)
+			if _, err := b.Start(ctx, statusKey, "s1", specs(1), gatedRun(ch)); err != nil {
+				t.Fatal(err)
+			}
+			clk.advance(t, batchStatusFirst, 1)
+			for range tc.minutes {
+				clk.advance(t, batchStatusEvery, 1)
+			}
+			waitUntil(t, func() bool { return sc.count() == len(tc.refs) })
+			if !tc.stopped {
+				waitUntil(t, func() bool { return clk.open() == 1 })
+			}
+			ch <- ChildResult{Status: ChildOK}
+			waitUntil(t, func() bool { return len(q.list()) == 1 })
+			got := sc.list()
+			for i, ref := range tc.refs {
+				if got[i].Ref != ref {
+					t.Fatalf("call %d has the ref %q, want %q: %+v", i, got[i].Ref, ref, got)
+				}
+			}
+			if tc.stopped && (clk.open() != 0 || len(got) != len(tc.refs)) {
+				t.Fatalf("the timer must stop: %d open waits, %d calls", clk.open(), len(got))
+			}
+		})
+	}
+}
+
+func TestBatchStatusLogsTheFirstFailureAtWarn(t *testing.T) {
+	b, clk, sc, _ := statusBatches(t, nil, errors.New("network down"), errors.New("network down"))
+	var logs bytes.Buffer
+	b.Log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	ch := make(chan ChildResult)
+	id, err := b.Start(ctx, statusKey, "s1", specs(1), gatedRun(ch))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk.advance(t, batchStatusFirst, 1)
+	clk.advance(t, batchStatusEvery, 1)
+	clk.advance(t, batchStatusEvery, 1)
+	waitUntil(t, func() bool { return sc.count() == 3 })
+	ch <- ChildResult{Status: ChildOK}
+	if !b.Wait(5 * time.Second) {
+		t.Fatal("the batch did not end")
+	}
+	var levels []string
+	for line := range strings.Lines(logs.String()) {
+		if !strings.Contains(line, `err="network down"`) {
+			continue
+		}
+		if !strings.Contains(line, "batch="+id) || !strings.Contains(line, "key="+statusKey) {
+			t.Fatalf("the log line names the batch and the key: %s", line)
+		}
+		level, _, _ := strings.Cut(strings.SplitN(line, "level=", 2)[1], " ")
+		levels = append(levels, level)
+	}
+	if !slices.Equal(levels, []string{"WARN", "DEBUG"}) {
+		t.Fatalf("the first failure logs at Warn, a later one at Debug: %q\n%s", levels, logs.String())
+	}
+}
+
+// A batch that ends at the moment of the 3 min timer shows no status. Both channels are
+// ready when the goroutine selects, so it must check the end before it calls ShowStatus.
+func TestBatchStatusNoFirstSendAfterTheEnd(t *testing.T) {
+	d := openTestDB(t)
+	for i := range 20 {
+		sc, q := &statusCalls{}, &enqueued{}
+		ch := make(chan ChildResult, 1)
+		b := &Batches{DB: d, Enqueue: q.fn, ShowStatus: sc.fn, Now: time.Now,
+			After: func(time.Duration) <-chan time.Time {
+				ch <- ChildResult{Status: ChildOK} // the child ends now
+				time.Sleep(50 * time.Millisecond)  // the end of the child closes the done channel
+				fired := make(chan time.Time, 1)
+				fired <- time.Now()
+				return fired
+			}}
+		if _, err := b.Start(ctx, statusKey, "s1", specs(1), gatedRun(ch)); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, func() bool { return len(q.list()) == 1 })
+		if !b.Wait(5 * time.Second) {
+			t.Fatal("the batch did not end")
+		}
+		if n := sc.count(); n != 0 {
+			t.Fatalf("run %d: %d status calls after the end of the batch", i, n)
+		}
+	}
+}
+
+// Two batches of one key each send their own message and edit it with their own ref.
+func TestBatchStatusTwoBatchesOfOneKey(t *testing.T) {
+	b, clk, sc, _ := statusBatches(t)
+	ch := make(chan ChildResult)
+	for range 2 {
+		if _, err := b.Start(ctx, statusKey, "s1", specs(1), gatedRun(ch)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clk.advance(t, batchStatusFirst, 2)
+	clk.advance(t, batchStatusEvery, 2)
+	waitUntil(t, func() bool { return sc.count() == 4 })
+	got := sc.list()
+	if got[0].Ref != "" || got[1].Ref != "" {
+		t.Fatalf("each batch sends its own first message: %+v", got)
+	}
+	refs := []string{got[2].Ref, got[3].Ref}
+	slices.Sort(refs)
+	if !slices.Equal(refs, []string{"m1", "m2"}) {
+		t.Fatalf("each batch edits its own message: %+v", got)
+	}
+}
+
+// The end call comes after the result turn, with the end text and a limit of 70 s.
+func TestBatchStatusEndAfterEnqueue(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		last ChildResult
+		end  BatchEnd
+		text string
+	}{
+		{"done", ChildResult{Status: ChildOK}, BatchEndDone, "✅ Background delegation done · 10 min · 4 of 4 tasks"},
+		{"failed", ChildResult{Status: ChildTimeout}, BatchEndFailed, "✅ Background delegation done · 10 min · 4 of 4 tasks · 1 failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, clk, sc, q := statusBatches(t)
+			var mu sync.Mutex
+			var seen []string
+			b.ShowStatus = func(c context.Context, s BatchStatus) (string, error) {
+				mu.Lock()
+				seen = append(seen, fmt.Sprintf("end=%d running=%d enqueued=%d", s.End, b.Running(s.Key), len(q.list())))
+				mu.Unlock()
+				return sc.fn(c, s)
+			}
+			ch := make(chan ChildResult)
+			if _, err := b.Start(ctx, statusKey, "s1", specs(4), gatedRun(ch)); err != nil {
+				t.Fatal(err)
+			}
+			clk.advance(t, batchStatusFirst, 1)
+			for range 7 {
+				clk.advance(t, batchStatusEvery, 1)
+			}
+			waitUntil(t, func() bool { return clk.open() == 1 })
+			for _, r := range []ChildResult{{Status: ChildOK}, {Status: ChildOK}, {Status: ChildOK}, tc.last} {
+				ch <- r
+			}
+			waitUntil(t, func() bool { return sc.count() == 9 })
+			want := BatchStatus{Key: statusKey, Ref: "m1", Text: tc.text, End: tc.end}
+			if got := sc.list()[8]; got != want {
+				t.Fatalf("%+v, want %+v", got, want)
+			}
+			if l := sc.limit(8); l <= 65*time.Second || l > 70*time.Second || batchStatusEndLimit != 70*time.Second {
+				t.Fatalf("the end call has a limit of 70 s: %v", l)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if seen[0] != "end=0 running=1 enqueued=0" || seen[8] != fmt.Sprintf("end=%d running=0 enqueued=1", tc.end) {
+				t.Fatalf("Running stays 1 until Enqueue, and the end call comes after Enqueue: %q", seen)
+			}
+		})
+	}
+}
+
+// CancelKey gives the stopped text, and Batches.Wait waits for the end call.
+func TestBatchStatusStoppedAfterCancelKey(t *testing.T) {
+	b, clk, sc, q := statusBatches(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	b.ShowStatus = func(c context.Context, s BatchStatus) (string, error) {
+		if s.End != BatchEndNone {
+			close(entered)
+			<-release
+		}
+		return sc.fn(c, s)
+	}
+	ch := make(chan ChildResult)
+	if _, err := b.Start(ctx, statusKey, "s1", specs(4), gatedRun(ch)); err != nil {
+		t.Fatal(err)
+	}
+	clk.advance(t, batchStatusFirst, 1)
+	ch <- ChildResult{Status: ChildOK}
+	ch <- ChildResult{Status: ChildError}
+	for range 3 {
+		clk.advance(t, batchStatusEvery, 1)
+	}
+	waitUntil(t, func() bool { return clk.open() == 1 })
+	b.CancelKey(statusKey)
+	<-entered
+	if len(q.list()) != 1 {
+		t.Fatal("the result turn does not wait for the end call")
+	}
+	if b.Wait(50 * time.Millisecond) {
+		t.Fatal("Batches.Wait must wait for the end call")
+	}
+	close(release)
+	if !b.Wait(5 * time.Second) {
+		t.Fatal("the end call did not end")
+	}
+	want := BatchStatus{Key: statusKey, Ref: "m1", Text: "⏹ Background delegation stopped · 6 min · 2 of 4 tasks done", End: BatchEndStopped}
+	if got := sc.list(); len(got) != 5 || got[4] != want {
+		t.Fatalf("%+v, want %+v last", got, want)
+	}
+}
+
+// When the gateway stops, the batch goroutine makes one end call with a limit of 5 s, and
+// enqueues no turn.
+func TestBatchStatusGatewayStop(t *testing.T) {
+	b, clk, sc, q := statusBatches(t)
+	base, shutdown := context.WithCancel(ctx)
+	defer shutdown()
+	b.Ctx = base
+	var endErr error
+	b.ShowStatus = func(c context.Context, s BatchStatus) (string, error) {
+		if s.End == BatchEndGatewayStop {
+			endErr = c.Err()
+		}
+		return sc.fn(c, s)
+	}
+	ch := make(chan ChildResult)
+	if _, err := b.Start(ctx, statusKey, "s1", specs(4), gatedRun(ch)); err != nil {
+		t.Fatal(err)
+	}
+	clk.advance(t, batchStatusFirst, 1)
+	ch <- ChildResult{Status: ChildOK}
+	ch <- ChildResult{Status: ChildOK}
+	for range 3 {
+		clk.advance(t, batchStatusEvery, 1)
+	}
+	waitUntil(t, func() bool { return clk.open() == 1 })
+	shutdown()
+	if !b.Wait(5 * time.Second) {
+		t.Fatal("the batch did not stop")
+	}
+	want := BatchStatus{Key: statusKey, Ref: "m1",
+		Text: "⏹ Background delegation stopped: the gateway stops · 6 min · 2 of 4 tasks done", End: BatchEndGatewayStop}
+	got := sc.list()
+	if len(got) != 5 || got[4] != want {
+		t.Fatalf("%+v, want %+v last", got, want)
+	}
+	if l := sc.limit(4); l <= 4*time.Second || l > 5*time.Second || batchStatusStopLimit != 5*time.Second {
+		t.Fatalf("the stop call has a limit of 5 s: %v", l)
+	}
+	if endErr != nil {
+		t.Fatal("the stop call must not use the ended base context:", endErr)
+	}
+	if len(q.list()) != 0 {
+		t.Fatal("a stopped process starts no result turn:", q.list())
+	}
+}
+
+// ErrStatusOff on an edit stops the status of the batch: no end call at any end.
+func TestBatchStatusNoEndCallAfterOff(t *testing.T) {
+	for _, how := range []string{"done", "cancel", "gateway stop"} {
+		t.Run(how, func(t *testing.T) {
+			b, clk, sc, _ := statusBatches(t, nil, ErrStatusOff)
+			base, shutdown := context.WithCancel(ctx)
+			defer shutdown()
+			b.Ctx = base
+			ch := make(chan ChildResult)
+			if _, err := b.Start(ctx, statusKey, "s1", specs(1), gatedRun(ch)); err != nil {
+				t.Fatal(err)
+			}
+			clk.advance(t, batchStatusFirst, 1)
+			clk.advance(t, batchStatusEvery, 1)
+			waitUntil(t, func() bool { return sc.count() == 2 })
+			switch how {
+			case "done":
+				ch <- ChildResult{Status: ChildOK}
+			case "cancel":
+				b.CancelKey(statusKey)
+			case "gateway stop":
+				shutdown()
+			}
+			if !b.Wait(5 * time.Second) {
+				t.Fatal("the batch did not end")
+			}
+			if n := sc.count(); n != 2 {
+				t.Fatalf("no end call after ErrStatusOff: %+v", sc.list())
+			}
+		})
 	}
 }

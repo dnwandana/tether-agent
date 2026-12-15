@@ -330,7 +330,8 @@ func normalizeRole(r string) string {
 
 // runForeground runs the children with at most MaxConcurrent at the same time, and returns
 // the results in task order. The tool starts of the children go to env.Progress one at a
-// time. A terminal call of a child also gets the time entry of env.ChildTime until it ends.
+// time. A tool call of a child with a timer rule other than TimerNone also gets the time
+// entry of env.ChildTime until it ends.
 // All children of the call get one new batch number.
 func (t DelegateTool) runForeground(ctx context.Context, env *Env, specs []ChildSpecLite) []ChildResultLite {
 	var progressMu sync.Mutex
@@ -349,13 +350,15 @@ func (t DelegateTool) runForeground(ctx context.Context, env *Env, specs []Child
 		endTime := func() {}
 		if progress != nil || childTime != nil {
 			var timeMu sync.Mutex
-			var stop func()
+			stops := map[string][]func(){} // the running stops of each tool, oldest first
 			endTime = func() {
 				timeMu.Lock()
 				defer timeMu.Unlock()
-				if stop != nil {
-					stop()
-					stop = nil
+				for name, list := range stops {
+					for _, stop := range list {
+						stop()
+					}
+					delete(stops, name)
 				}
 			}
 			spec.OnToolStart = func(name, preview string) {
@@ -364,20 +367,24 @@ func (t DelegateTool) runForeground(ctx context.Context, env *Env, specs []Child
 					progress(spec.Batch, spec.Name, name, preview)
 					progressMu.Unlock()
 				}
-				if name == "terminal" && childTime != nil {
+				if childTime != nil && TimerOf(name) != TimerNone {
 					timeMu.Lock()
 					defer timeMu.Unlock()
-					if stop != nil {
-						stop()
-					}
-					stop = childTime(spec.Batch, spec.Name)
+					stops[name] = append(stops[name], childTime(spec.Batch, spec.Name, name))
 				}
 			}
 			if childTime != nil {
 				spec.OnToolEnd = func(name string) {
-					if name == "terminal" {
-						endTime()
+					timeMu.Lock()
+					list := stops[name]
+					if len(list) == 0 {
+						timeMu.Unlock()
+						return
 					}
+					stop := list[0]
+					stops[name] = list[1:]
+					timeMu.Unlock()
+					stop()
 				}
 			}
 		}

@@ -267,58 +267,92 @@ func TestForegroundBatchNumbers(t *testing.T) {
 
 // childTimes records the ChildTime calls of an env and the calls of their stops.
 type childTimes struct {
-	mu     sync.Mutex
-	starts []string
-	stops  int
+	mu      sync.Mutex
+	starts  []string // "batch|child|tool" of each call, in start order
+	stopped []int    // the index in starts of each stopped call, in stop order
 }
 
-func (c *childTimes) fn(batch uint64, child string) func() {
+func (c *childTimes) fn(batch uint64, child, tool string) func() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.starts = append(c.starts, fmt.Sprintf("%d|%s", batch, child))
+	i := len(c.starts)
+	c.starts = append(c.starts, fmt.Sprintf("%d|%s|%s", batch, child, tool))
 	return func() {
 		c.mu.Lock()
-		c.stops++
+		c.stopped = append(c.stopped, i)
 		c.mu.Unlock()
 	}
 }
 
-func (c *childTimes) get() ([]string, int) {
+func (c *childTimes) get() ([]string, []int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return slices.Clone(c.starts), c.stops
+	return slices.Clone(c.starts), slices.Clone(c.stopped)
 }
 
-// TestForegroundChildTerminalTime checks that only a terminal call of a foreground child
-// gets the time entry, also with no progress function.
-func TestForegroundChildTerminalTime(t *testing.T) {
+// TestForegroundChildToolTime checks that each tool call of a foreground child gets the
+// time entry, except a tool with TimerNone, also with no progress function.
+func TestForegroundChildToolTime(t *testing.T) {
 	r := &slowRunner{script: map[string][][2]string{
 		"1/2": {{"terminal", "make"}, {"read_file", "a"}},
-		"2/2": {{"read_file", "b"}},
+		"2/2": {{"web_search", "b"}, {"request_secret", "K"}, {"clarify", "q"}},
 	}}
 	env := envDepth(0)
 	ct := &childTimes{}
 	env.ChildTime = ct.fn
 	runToolEnv(t, delegateTool(r), `{"tasks":[{"goal":"a"},{"goal":"b"}]}`, env)
 	b := strconv.FormatUint(r.specs[0].Batch, 10)
-	if starts, stops := ct.get(); !slices.Equal(starts, []string{b + "|1/2"}) || stops != 1 {
-		t.Fatalf("starts %q, stops %d, want one start for 1/2 and one stop", starts, stops)
+	starts, stopped := ct.get()
+	slices.Sort(starts) // the two children run at the same time
+	want := []string{b + "|1/2|read_file", b + "|1/2|terminal", b + "|2/2|web_search"}
+	if !slices.Equal(starts, want) || len(stopped) != 3 {
+		t.Fatalf("starts %q, stopped %v, want %q and 3 stops", starts, stopped, want)
 	}
 }
 
-// TestForegroundChildTimeStopsAtTheEnd checks that a child that ends during a terminal
-// call still stops its time entry.
+// TestForegroundChildOneStopForEachCall checks a parallel round of a child: the end of a
+// call stops the oldest running call of that tool only.
+func TestForegroundChildOneStopForEachCall(t *testing.T) {
+	ct := &childTimes{}
+	var batch uint64
+	runner := fakeRunnerFunc(func(_ context.Context, spec ChildSpecLite) ChildResultLite {
+		batch = spec.Batch
+		spec.OnToolStart("web_search", "a")
+		spec.OnToolStart("web_search", "b")
+		spec.OnToolStart("read_file", "c")
+		spec.OnToolEnd("web_search")
+		if _, stopped := ct.get(); !slices.Equal(stopped, []int{0}) {
+			t.Errorf("stopped %v after the first end, want [0]", stopped)
+		}
+		spec.OnToolEnd("read_file")
+		spec.OnToolEnd("web_search")
+		return ChildResultLite{Status: "ok"}
+	})
+	env := envDepth(0)
+	env.ChildTime = ct.fn
+	dispatch(t, DelegateTool{Runner: runner, MaxConcurrent: 5, MaxDepth: 1}, `{"goal":"x"}`, env)
+	b := strconv.FormatUint(batch, 10)
+	starts, stopped := ct.get()
+	want := []string{b + "|1/1|web_search", b + "|1/1|web_search", b + "|1/1|read_file"}
+	if !slices.Equal(starts, want) || !slices.Equal(stopped, []int{0, 2, 1}) {
+		t.Fatalf("starts %q, stopped %v, want %q and [0 2 1]", starts, stopped, want)
+	}
+}
+
+// TestForegroundChildTimeStopsAtTheEnd checks that a child that ends during two calls
+// stops both time entries.
 func TestForegroundChildTimeStopsAtTheEnd(t *testing.T) {
 	runner := fakeRunnerFunc(func(_ context.Context, spec ChildSpecLite) ChildResultLite {
-		spec.OnToolStart("terminal", "make") // the child ends before the end of the call
+		spec.OnToolStart("terminal", "make") // the child ends before the end of the calls
+		spec.OnToolStart("web_search", "q")
 		return ChildResultLite{Status: "cancelled", Error: "the child was cancelled"}
 	})
 	env := envDepth(0)
 	ct := &childTimes{}
 	env.ChildTime = ct.fn
 	dispatch(t, DelegateTool{Runner: runner, MaxConcurrent: 5, MaxDepth: 1}, `{"goal":"x"}`, env)
-	if starts, stops := ct.get(); len(starts) != 1 || stops != 1 {
-		t.Fatalf("starts %q, stops %d, want 1 and 1", starts, stops)
+	if starts, stopped := ct.get(); len(starts) != 2 || len(stopped) != 2 {
+		t.Fatalf("starts %q, stopped %v, want 2 and 2", starts, stopped)
 	}
 }
 

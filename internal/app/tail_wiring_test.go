@@ -21,7 +21,7 @@ func TestTelegramTailWiring(t *testing.T) {
 	if env.ChildTime == nil {
 		t.Fatal("a Telegram env must have the child time")
 	}
-	env.ChildTime(1, "1/2")() // no running turn: the stop does nothing
+	env.ChildTime(1, "1/2", "terminal")() // no running turn: the stop does nothing
 	if cli := a.NewEnv(&sessions.Session{ID: "s2", Key: "cli:t", Kind: "chat"}, "cli"); cli.ChildTime != nil {
 		t.Fatal("the CLI shows no child time")
 	}

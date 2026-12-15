@@ -110,8 +110,8 @@ func (a *App) NewTurnEnv(sess *sessions.Session, channel, userID string) *tools.
 		env.Progress = func(batch uint64, child, tool, preview string) {
 			ch.Progress(key, batch, child, tool, preview)
 		}
-		env.ChildTime = func(batch uint64, child string) func() {
-			return ch.ChildTime(key, batch, child)
+		env.ChildTime = func(batch uint64, child, tool string) func() {
+			return ch.ChildTime(key, batch, child, tool)
 		}
 	case channel == "dashboard" && a.Dashboard != nil:
 		// The dashboard has one owner, so every prompt is an owner prompt.

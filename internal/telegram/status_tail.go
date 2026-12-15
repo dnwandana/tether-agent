@@ -13,30 +13,33 @@ import (
 func (s *Status) tailDecor() map[int]*tailEntry {
 	var out map[int]*tailEntry
 	for _, e := range s.tails {
-		i, ok := s.lineIdx[e.src]
+		i, ok := s.lineIdx[groupKey{src: e.src, tool: e.tool}]
 		if !ok || e.elapsed == "" {
 			continue
 		}
 		if out == nil {
 			out = map[int]*tailEntry{}
 		}
-		out[i] = e
+		if _, seen := out[i]; !seen { // the oldest entry of a line wins
+			out[i] = e
+		}
 	}
 	return out
 }
 
-// detachTails returns the plain line of each source with a running tail in the open
+// detachTails returns the plain line of each source and tool with a running tail in the open
 // bubble, in line order, and removes the line indexes. The closed bubble then keeps the
 // plain lines. s.mu is held.
 func (s *Status) detachTails() []movedLine {
 	var out []movedLine
 	for _, e := range s.tails {
-		if i, ok := s.lineIdx[e.src]; ok && i < len(s.lines) {
-			out = append(out, movedLine{src: e.src, idx: i, line: s.lines[i]})
+		key := groupKey{src: e.src, tool: e.tool}
+		if i, ok := s.lineIdx[key]; ok && i < len(s.lines) {
+			out = append(out, movedLine{key: key, idx: i, line: s.lines[i]})
 		}
 	}
 	slices.SortFunc(out, func(a, b movedLine) int { return a.idx - b.idx })
-	out = slices.CompactFunc(out, func(a, b movedLine) bool { return a.src == b.src })
+	out = slices.CompactFunc(out, func(a, b movedLine) bool { return a.key == b.key })
 	s.lineIdx = nil
 	return out
 }
@@ -46,16 +49,17 @@ func (s *Status) detachTails() []movedLine {
 func (s *Status) reattach(moved []movedLine) {
 	for _, m := range moved {
 		s.lines = append(s.lines, m.line)
-		s.setLineIdx(m.src, len(s.lines)-1)
+		s.setLineIdx(m.key, len(s.lines)-1)
 	}
 }
 
-// StartTail shows the elapsed time of a running terminal call of src after 10 s, and the
-// last output lines from read under the newest line of src. A nil read shows the time
-// only. The time and the lines update each TailEvery through the flush, so the edit pacing
+// StartTail shows the elapsed time of a running tool call of src after 10 s, and the
+// last output lines from read. Both go on the newest line of src and tool. The entry shows
+// no time while the open bubble has no such line. Two entries on one line show the time of
+// the oldest entry. A nil read shows the time only. The time and the lines update each TailEvery through the flush, so the edit pacing
 // and the pace holds stay the same. stop removes both, and the line is the same as before.
 // "off" mode and a message that cannot be edited show nothing.
-func (s *Status) StartTail(ctx context.Context, src Source, read func() ([]byte, bool)) (stop func()) {
+func (s *Status) StartTail(ctx context.Context, src Source, tool string, read func() ([]byte, bool)) (stop func()) {
 	if s.mode() == "off" {
 		return func() {}
 	}
@@ -68,7 +72,7 @@ func (s *Status) StartTail(ctx context.Context, src Source, read func() ([]byte,
 		s.flushCtx = context.WithoutCancel(ctx)
 	}
 	now := s.now()
-	e := &tailEntry{src: src, read: read, start: now, due: now.Add(tailFirst)}
+	e := &tailEntry{src: src, tool: tool, read: read, start: now, due: now.Add(tailFirst)}
 	s.tails = append(s.tails, e)
 	s.armTail()
 	var once sync.Once

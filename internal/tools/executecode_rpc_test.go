@@ -159,6 +159,36 @@ func TestRPCClearsTail(t *testing.T) {
 	}
 }
 
+// toolTimeProbe is a script-callable tool that records whether its env has a ToolTime.
+type toolTimeProbe struct {
+	echoTool
+	hadTime *bool
+}
+
+func (p toolTimeProbe) Run(_ context.Context, _ json.RawMessage, env *Env) (string, error) {
+	*p.hadTime = env.ToolTime != nil
+	return "ok", nil
+}
+
+// TestRPCClearsToolTime checks that a call from an execute_code script shows no second time. The
+// execute_code line already shows the time.
+func TestRPCClearsToolTime(t *testing.T) {
+	had := true
+	rec := &recToolTime{}
+	env := &Env{ToolTime: rec.fn}
+	s := &RPCServer{Reg: regWith(toolTimeProbe{echoTool: echoTool{name: "web_fetch"}, hadTime: &had}), Env: env, Visible: vis("web_fetch")}
+	sock := listenRPC(t, s)
+	if resp := rpc(t, sock, `{"id":1,"tool":"web_fetch","args":{}}`); !resp.OK {
+		t.Fatal(resp)
+	}
+	if tools, _ := rec.counts(); had || len(tools) != 0 {
+		t.Fatalf("a script call must show no time: had %v, entries %v", had, tools)
+	}
+	if env.ToolTime == nil {
+		t.Fatal("the copy must not change the env of the execute_code call")
+	}
+}
+
 func TestRPCRefusesNonCallable(t *testing.T) {
 	s := &RPCServer{Reg: regWith(echoAs("memory")), Env: &Env{}, Visible: vis("memory"), MaxCalls: 50}
 	sock := listenRPC(t, s)

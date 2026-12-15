@@ -46,10 +46,16 @@ type TailRegistry interface {
 	Start(read func() ([]byte, bool)) (stop func())
 }
 
-// ChildTimeFunc registers the elapsed time of a terminal call of a foreground
-// delegate_task child. batch and child name the child. The caller calls stop when the
-// call ends.
-type ChildTimeFunc func(batch uint64, child string) (stop func())
+// ChildTimeFunc registers the elapsed time of a tool call of a foreground delegate_task
+// child. batch and child name the child, and tool names the tool of the call. The caller
+// calls stop when the call ends. It must be safe for concurrent use.
+type ChildTimeFunc func(batch uint64, child, tool string) (stop func())
+
+// ToolTimeFunc shows the elapsed time of a running foreground tool call of the main agent.
+// tool is the name of the tool. Dispatch calls stop when the call ends. The function and each
+// stop must be safe for concurrent use, because a parallel round calls them from several
+// goroutines.
+type ToolTimeFunc func(tool string) (stop func())
 
 // Env is the per-call context of a tool.
 type Env struct {
@@ -69,9 +75,12 @@ type Env struct {
 	// Tail shows the output of a running foreground terminal call. Nil shows no output.
 	// Only a turn whose sink shows a tail sets it.
 	Tail TailRegistry
-	// ChildTime shows the elapsed time of a terminal call of a foreground child. Nil
+	// ChildTime shows the elapsed time of a tool call of a foreground child. Nil
 	// shows no time.
 	ChildTime ChildTimeFunc
+	// ToolTime shows the elapsed time of a running tool call. Nil shows no time. Dispatch
+	// calls it only for a tool with TimerShow. Only a turn whose sink shows the time sets it.
+	ToolTime ToolTimeFunc
 	// Session is the state of the session that lives across turns. Use session() to read
 	// it. It is created on first use.
 	Session *SessionState
@@ -447,6 +456,11 @@ func (r *Registry) Dispatch(ctx context.Context, name string, args json.RawMessa
 	// The checkpoint runs after the read-only check and before the tool. The approval gate of
 	// a command runs inside t.Run, so a denied command leaves one unused checkpoint.
 	cpDur = r.checkpoint(ctx, env, name, args)
+	// The time covers the whole call, also an approval wait inside the tool. execute_code runs
+	// through RunOutsideNote, so the start comes before the three-way branch.
+	if env.ToolTime != nil && TimerOf(name) == TimerShow {
+		defer env.ToolTime(name)()
+	}
 	var (
 		out     string
 		err     error

@@ -33,7 +33,8 @@ const (
 	// the holds can continue for ever. A later hold drops the waiting edit
 	// or the queued message.
 	closedHoldLimit = 5 * time.Minute
-	// tailFirst is the run time of a terminal call before its time and its lines show.
+	// tailFirst is the run time of a tool call before its time shows. A terminal call also
+	// shows its lines then.
 	tailFirst = 10 * time.Second
 	// defaultTailEvery is the time between two tail updates in a private chat.
 	defaultTailEvery = 10 * time.Second
@@ -97,10 +98,11 @@ type queuedSend struct {
 	deletable bool
 }
 
-// tailEntry is one running terminal call that shows its elapsed time, and its last output
+// tailEntry is one running tool call that shows its elapsed time, and its last output
 // lines when read is not nil. elapsed is "" until the first update.
 type tailEntry struct {
 	src        Source
+	tool       string
 	read       func() ([]byte, bool)
 	start, due time.Time
 	elapsed    string
@@ -109,7 +111,7 @@ type tailEntry struct {
 
 // movedLine is a line with a running tail that a split moves into the new bubble.
 type movedLine struct {
-	src  Source
+	key  groupKey
 	idx  int
 	line string
 }
@@ -117,7 +119,7 @@ type movedLine struct {
 // Status is the tool progress message of one run. All lines go
 // into one message that is edited in place, at most once per Interval. A
 // timer sends a pending edit when no new line arrives. The methods are safe
-// for concurrent use. A running terminal call can also show its elapsed time and its last
+// for concurrent use. A running tool call can also show its elapsed time and its last
 // output lines (StartTail).
 type Status struct {
 	C        *Client
@@ -159,11 +161,11 @@ type Status struct {
 	timerGen   uint64      // the generation of the pending timer, for onTimer
 	flushCtx   context.Context
 	closed     bool
-	closedAt   time.Time      // the time of Close
-	tails      []*tailEntry   // the running terminal calls with a tail, oldest first
-	lineIdx    map[Source]int // the newest line of each source in the open bubble
-	tailTimer  func() bool    // the stop function of the tail timer, nil when none waits
-	tailGen    uint64         // the generation of the tail timer, for onTail
+	closedAt   time.Time        // the time of Close
+	tails      []*tailEntry     // the running tool calls with a tail, oldest first
+	lineIdx    map[groupKey]int // the newest line of each source and tool in the open bubble
+	tailTimer  func() bool      // the stop function of the tail timer, nil when none waits
+	tailGen    uint64           // the generation of the tail timer, for onTail
 	// tailAfter starts the tail timer. Nil means time.AfterFunc. Tests replace it.
 	tailAfter func(d time.Duration, f func()) (stop func() bool)
 }
@@ -219,7 +221,7 @@ func (s *Status) Add(ctx context.Context, src Source, tool, preview, args string
 		if s.fits(s.lines) {
 			g.count++
 			s.groups[key] = g
-			s.setLineIdx(src, g.idx)
+			s.setLineIdx(key, g.idx)
 			s.flush(ctx, false)
 			return
 		}
@@ -241,17 +243,17 @@ func (s *Status) Add(ctx context.Context, src Source, tool, preview, args string
 		s.groups[key] = statusGroup{idx: len(s.lines), count: 1}
 	}
 	s.lines = append(s.lines, line)
-	s.setLineIdx(src, len(s.lines)-1)
+	s.setLineIdx(key, len(s.lines)-1)
 	s.flush(ctx, false)
 }
 
-// setLineIdx records that line i of the open bubble is the newest line of src. s.mu is
+// setLineIdx records that line i of the open bubble is the newest line of key. s.mu is
 // held.
-func (s *Status) setLineIdx(src Source, i int) {
+func (s *Status) setLineIdx(key groupKey, i int) {
 	if s.lineIdx == nil {
-		s.lineIdx = map[Source]int{}
+		s.lineIdx = map[groupKey]int{}
 	}
-	s.lineIdx[src] = i
+	s.lineIdx[key] = i
 }
 
 // SetGoalLine sends the goal line of the turn as its own silent message in each mode. The

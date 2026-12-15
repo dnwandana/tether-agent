@@ -401,8 +401,10 @@ func (s *RPCServer) run(ctx context.Context, tool string, args json.RawMessage) 
 	}
 	env.ScriptCall = true
 	env.ScriptOutside = &s.outside
-	// A script call shows no terminal output. The execute_code line keeps its own text.
+	// A script call shows no terminal output and no second time. The execute_code line keeps
+	// its own text and time.
 	env.Tail = nil
+	env.ToolTime = nil
 	start = time.Now()
 	res = s.Reg.Dispatch(ctx, tool, args, &env, s.Visible)
 	d = max(time.Since(start)-res.CheckpointDur, 0)

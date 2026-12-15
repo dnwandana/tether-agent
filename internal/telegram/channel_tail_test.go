@@ -12,6 +12,7 @@ import (
 )
 
 var _ agent.TailSink = (*tgRenderer)(nil)
+var _ agent.TimeSink = (*tgRenderer)(nil)
 
 // tailChannel returns a channel over a fake Bot API whose redactor masks one value.
 func tailChannel(t *testing.T) (*Channel, *fakeBot) {
@@ -76,7 +77,7 @@ func TestRendererTailStartsAndStops(t *testing.T) {
 
 func TestChildTimeUsesTheActiveRenderer(t *testing.T) {
 	ch, api := tailChannel(t)
-	stop := ch.ChildTime("telegram:dm:5", 1, "1/2")
+	stop := ch.ChildTime("telegram:dm:5", 1, "1/2", "terminal")
 	if stop == nil {
 		t.Fatal("no running turn must give a stop function that does nothing")
 	}
@@ -90,7 +91,7 @@ func TestChildTimeUsesTheActiveRenderer(t *testing.T) {
 	ch.setActive(r)
 	defer ch.clearActive(r)
 	r.status.Add(ctx, Source{Batch: 1, Child: "1/2"}, "terminal", "make", "")
-	stop = ch.ChildTime("telegram:dm:5", 1, "1/2")
+	stop = ch.ChildTime("telegram:dm:5", 1, "1/2", "terminal")
 	defer stop()
 	clk.Advance(10 * time.Second)
 	if !fireTail(r.status) {
@@ -98,6 +99,73 @@ func TestChildTimeUsesTheActiveRenderer(t *testing.T) {
 	}
 	if got := lastEditOf(api, firstBubble); got != `🔀 [1/2] terminal "make" · 10s` {
 		t.Fatal(got)
+	}
+}
+
+// TestRendererToolTimeOnItsLine checks that a tool call of the main agent shows its time
+// on the line of its tool, with no output lines.
+func TestRendererToolTimeOnItsLine(t *testing.T) {
+	ch, api := tailChannel(t)
+	clk := newFakeClock()
+	r := ch.newRenderer(ctx, 5, "", true)
+	r.status.Now = clk.Now
+	tailWaits(r.status)
+	r.status.Add(ctx, Source{}, "execute_code", "import json", "")
+	r.status.Add(ctx, Source{}, "web_search", "go 1.26", "")
+	stop := r.ToolTime("execute_code")
+	clk.Advance(10 * time.Second)
+	if !fireTail(r.status) {
+		t.Fatal("no tail timer")
+	}
+	want := "🐍 execute_code: \"import json\" · 10s\n🔍 web_search: \"go 1.26\""
+	if got := lastEditOf(api, firstBubble); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	stop()
+	r.status.mu.Lock()
+	n := len(r.status.tails)
+	r.status.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d tails after stop, want 0", n)
+	}
+}
+
+// TestRendererToolTimeOffMode checks that tool_progress off shows no time.
+func TestRendererToolTimeOffMode(t *testing.T) {
+	ch, api := tailChannel(t)
+	ch.Cfg.ToolProgress = "off"
+	r := ch.newRenderer(ctx, 5, "", true)
+	tailWaits(r.status)
+	stop := r.ToolTime("execute_code")
+	stop()
+	if r.status.tailTimer != nil || len(api.all()) != 0 {
+		t.Fatal("off mode must show nothing:", api.methods())
+	}
+}
+
+// TestChildTimeOnTheLineOfItsTool checks that the time of a child call goes on the child
+// line of its tool, not on the newest line of the child.
+func TestChildTimeOnTheLineOfItsTool(t *testing.T) {
+	ch, api := tailChannel(t)
+	clk := newFakeClock()
+	r := ch.newRenderer(ctx, 5, "", true)
+	r.key = "telegram:dm:5"
+	r.status.Now = clk.Now
+	tailWaits(r.status)
+	ch.setActive(r)
+	defer ch.clearActive(r)
+	child := Source{Batch: 1, Child: "1/2"}
+	r.status.Add(ctx, child, "web_search", "go 1.26", "")
+	r.status.Add(ctx, child, "read_file", "a.go", "")
+	stop := ch.ChildTime("telegram:dm:5", 1, "1/2", "web_search")
+	defer stop()
+	clk.Advance(10 * time.Second)
+	if !fireTail(r.status) {
+		t.Fatal("no tail timer")
+	}
+	want := "🔀 [1/2] web_search \"go 1.26\" · 10s\n🔀 [1/2] read_file \"a.go\""
+	if got := lastEditOf(api, firstBubble); got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }
 

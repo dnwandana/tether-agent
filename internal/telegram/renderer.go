@@ -62,6 +62,7 @@ var (
 	_ gateway.ReplyRenderer = (*tgRenderer)(nil)
 	_ agent.PlanSink        = (*tgRenderer)(nil)
 	_ agent.TailSink        = (*tgRenderer)(nil)
+	_ agent.TimeSink        = (*tgRenderer)(nil)
 )
 
 func (ch *Channel) newRenderer(ctx context.Context, chatID int64, threadID string, isDM bool) *tgRenderer {
@@ -72,7 +73,7 @@ func (ch *Channel) newRenderer(ctx context.Context, chatID int64, threadID strin
 	sm := &Streamer{C: ch.C, ChatID: chatID, ThreadID: threadID, IsDM: isDM, Cfg: ch.Cfg.Streaming,
 		OnFirstMessage: st.Reset, Log: ch.Log}
 	r := &tgRenderer{ch: ch, ctx: rctx, chatID: chatID, threadID: threadID, status: st, stream: sm}
-	// The tail of a long terminal call updates each 10 s in a private chat. All topics of a
+	// The time and the tail of a long tool call update each 10 s in a private chat. All topics of a
 	// group share one Telegram budget, so a group gets each 20 s.
 	st.TailEvery = 10 * time.Second
 	if !isDM {
@@ -117,7 +118,14 @@ func (r *tgRenderer) maskOut(text string) string {
 // main agent in the status message. The agent calls it only for a sink that implements
 // agent.TailSink.
 func (r *tgRenderer) Tail(read func() ([]byte, bool)) (stop func()) {
-	return r.status.StartTail(r.ctx, Source{}, read)
+	return r.status.StartTail(r.ctx, Source{}, "terminal", read)
+}
+
+// ToolTime shows the elapsed time of a running tool call of the main agent on the line of
+// its tool. It shows no output lines. The agent calls it only for a sink that implements
+// agent.TimeSink.
+func (r *tgRenderer) ToolTime(tool string) (stop func()) {
+	return r.status.StartTail(r.ctx, Source{}, tool, nil)
 }
 
 // TurnContext ends the wait of an answer message for the send queue when ctx ends, for
@@ -474,18 +482,18 @@ func (ch *Channel) Progress(key string, batch uint64, child, tool, preview strin
 	}
 }
 
-// ChildTime shows the elapsed time of a terminal call of a delegate_task child on its line
-// in the status message of the running turn of the session key. batch and child are the
-// source of the call. With no running turn, it does nothing. The caller calls stop when
+// ChildTime shows the elapsed time of a tool call of a delegate_task child on the line of
+// its tool in the status message of the running turn of the session key. batch and child
+// are the source of the call, and tool is the name of the tool. With no running turn, it does nothing. The caller calls stop when
 // the call ends.
-func (ch *Channel) ChildTime(key string, batch uint64, child string) (stop func()) {
+func (ch *Channel) ChildTime(key string, batch uint64, child, tool string) (stop func()) {
 	ch.activeMu.Lock()
 	r := ch.active[key]
 	ch.activeMu.Unlock()
 	if r == nil {
 		return func() {}
 	}
-	return r.status.StartTail(r.ctx, Source{Batch: batch, Child: child}, nil)
+	return r.status.StartTail(r.ctx, Source{Batch: batch, Child: child}, tool, nil)
 }
 
 func (ch *Channel) setActive(r *tgRenderer) {

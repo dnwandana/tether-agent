@@ -221,7 +221,7 @@ func childEnv(parent *tools.Env, sess *sessions.Session, lim tools.TodoLimits) *
 	env := &tools.Env{SessionID: sess.ID, SessionKey: sess.Key, Kind: sess.Kind, Channel: sess.Source, Session: tools.NewSessionState(lim)}
 	if parent != nil {
 		env.WorkDir, env.DataDir, env.Gate, env.Log, env.Progress = parent.WorkDir, parent.DataDir, parent.Gate, parent.Log, parent.Progress
-		// A child shows the elapsed time of its terminal calls, but never their output.
+		// A child shows the elapsed time of its tool calls, but never their output.
 		env.ChildTime = parent.ChildTime
 		env.RootKind = parent.RunRootKind()
 		env.Member = parent.Member

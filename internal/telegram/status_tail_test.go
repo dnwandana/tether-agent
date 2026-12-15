@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 // fireTail runs the pending tail timer now. It returns false when no tail timer waits.
@@ -49,7 +51,7 @@ func TestTailShowsTimeAndLines(t *testing.T) {
 	waits := tailWaits(s)
 	s.TailLines = rawLines
 	s.Add(ctx, Source{}, "terminal", "go test ./...", "{}")
-	stop := s.StartTail(ctx, Source{}, readText("ok   internal/gateway  48.9s\n=== RUN TestStartupUnder100ms\n"))
+	stop := s.StartTail(ctx, Source{}, "terminal", readText("ok   internal/gateway  48.9s\n=== RUN TestStartupUnder100ms\n"))
 	if api.count("editMessageText") != 0 {
 		t.Fatal("the tail must wait 10 s:", api.methods())
 	}
@@ -90,7 +92,7 @@ func TestTailVerboseTimeOnTheToolLine(t *testing.T) {
 	tailWaits(s)
 	s.TailLines = rawLines
 	s.Add(ctx, Source{}, "terminal", "go test ./...", `{"command":"go test ./..."}`)
-	stop := s.StartTail(ctx, Source{}, readText("ok   internal/gateway\n"))
+	stop := s.StartTail(ctx, Source{}, "terminal", readText("ok   internal/gateway\n"))
 	defer stop()
 	clk.Advance(10 * time.Second)
 	if !fireTail(s) {
@@ -107,7 +109,7 @@ func TestTailEvery20sInGroup(t *testing.T) {
 	waits := tailWaits(s)
 	s.TailEvery = 20 * time.Second
 	s.Add(ctx, Source{}, "terminal", "make", "{}")
-	stop := s.StartTail(ctx, Source{}, readText("x\n"))
+	stop := s.StartTail(ctx, Source{}, "terminal", readText("x\n"))
 	defer stop()
 	clk.Advance(10 * time.Second)
 	fireTail(s)
@@ -123,7 +125,7 @@ func TestTailNoOutputShowsTimeOnly(t *testing.T) {
 	tailWaits(s)
 	s.TailLines = func(raw []byte, mid bool) []string { return TailText(raw, mid, nil, nil, nil) }
 	s.Add(ctx, Source{}, "terminal", "sleep 600", "{}")
-	stop := s.StartTail(ctx, Source{}, func() ([]byte, bool) { return nil, false })
+	stop := s.StartTail(ctx, Source{}, "terminal", func() ([]byte, bool) { return nil, false })
 	defer stop()
 	for i, want := range []string{"10s", "20s", "30s"} {
 		clk.Advance(10 * time.Second)
@@ -148,7 +150,7 @@ func TestTailPaceHoldSendsNewestText(t *testing.T) {
 	s.TailLines = rawLines
 	s.Add(ctx, Source{}, "terminal", "make", "{}") // the first send goes out at once
 	out := "step 1\n"
-	stop := s.StartTail(ctx, Source{}, func() ([]byte, bool) { return []byte(out), false })
+	stop := s.StartTail(ctx, Source{}, "terminal", func() ([]byte, bool) { return []byte(out), false })
 	defer stop()
 	clk.Advance(10 * time.Second)
 	takeSlot(t, s)
@@ -172,7 +174,7 @@ func TestTailNewModeShowsUnderTheFirstLine(t *testing.T) {
 	s.TailLines = rawLines
 	s.Add(ctx, Source{}, "terminal", "a", "{}")
 	s.Add(ctx, Source{}, "terminal", "b", "{}") // no line of its own in "new" mode
-	stop := s.StartTail(ctx, Source{}, readText("x\n"))
+	stop := s.StartTail(ctx, Source{}, "terminal", readText("x\n"))
 	defer stop()
 	clk.Advance(10 * time.Second)
 	fireTail(s)
@@ -184,7 +186,7 @@ func TestTailNewModeShowsUnderTheFirstLine(t *testing.T) {
 func TestTailOffAndNoEdit(t *testing.T) {
 	s, api, _ := statusWithFakeAPI(t, "off")
 	tailWaits(s)
-	stop := s.StartTail(ctx, Source{}, readText("x\n"))
+	stop := s.StartTail(ctx, Source{}, "terminal", readText("x\n"))
 	stop()
 	if s.tailTimer != nil || len(api.all()) != 0 {
 		t.Fatal("off mode must show nothing:", api.methods())
@@ -197,7 +199,7 @@ func TestTailOffAndNoEdit(t *testing.T) {
 	s2.mu.Lock()
 	s2.noEdit = true
 	s2.mu.Unlock()
-	stop2 := s2.StartTail(ctx, Source{}, readText("x\n"))
+	stop2 := s2.StartTail(ctx, Source{}, "terminal", readText("x\n"))
 	defer stop2()
 	clk2.Advance(10 * time.Second)
 	if fireTail(s2) {
@@ -225,7 +227,7 @@ func TestTailSplitMovesTheSlot(t *testing.T) {
 		s.Add(ctx, Source{}, fmt.Sprintf("t%d", i), strings.Repeat("p", 30), "{}")
 	}
 	s.Add(ctx, Source{}, "terminal", "make", "{}")
-	stop := s.StartTail(ctx, Source{}, readText("x\n"))
+	stop := s.StartTail(ctx, Source{}, "terminal", readText("x\n"))
 	clk.Advance(10 * time.Second)
 	fireTail(s)
 	sends := api.textsOf("sendMessage")
@@ -249,7 +251,7 @@ func TestTailChildTimeOnly(t *testing.T) {
 	s.TailLines = rawLines
 	child := Source{Batch: 1, Child: "1/2"}
 	s.Add(ctx, child, "terminal", "make", "")
-	stop := s.StartTail(ctx, child, nil)
+	stop := s.StartTail(ctx, child, "terminal", nil)
 	defer stop()
 	clk.Advance(10 * time.Second)
 	fireTail(s)
@@ -262,7 +264,7 @@ func TestTailCloseStopsTheTimer(t *testing.T) {
 	s, api, _ := statusWithFakeAPI(t, "all")
 	tailWaits(s)
 	s.Add(ctx, Source{}, "terminal", "make", "{}")
-	stop := s.StartTail(ctx, Source{}, readText("x\n"))
+	stop := s.StartTail(ctx, Source{}, "terminal", readText("x\n"))
 	s.Close(ctx, false)
 	s.mu.Lock()
 	timer, n := s.tailTimer, len(s.tails)
@@ -274,5 +276,114 @@ func TestTailCloseStopsTheTimer(t *testing.T) {
 	stop()
 	if len(api.all()) != calls {
 		t.Fatal("a stop after Close must send nothing:", api.methods())
+	}
+}
+
+// padBubble adds one "pad" line, so that the open bubble has room free UTF-16 units.
+func padBubble(t *testing.T, s *Status, room int) {
+	t.Helper()
+	s.mu.Lock()
+	n := UTF16Len(s.textOf(s.lines))
+	s.mu.Unlock()
+	base := UTF16Len(tools.ToolLine("all", "pad", "x", "{}", 0)) - 1 // the line with no preview characters
+	k := statusTextLimit - room - n - 1 - base                       // 1 for the newline
+	if k < 1 {
+		t.Fatalf("setup: no room for the pad line: %d", k)
+	}
+	old := s.PreviewChars
+	s.PreviewChars = k
+	s.Add(ctx, Source{}, "pad", strings.Repeat("p", k), "{}")
+	s.PreviewChars = old
+}
+
+// TestTailOnTheLineOfItsTool checks that the tail goes on the line of its tool, also when
+// a newer line of the same source exists.
+func TestTailOnTheLineOfItsTool(t *testing.T) {
+	s, api, clk := statusWithFakeAPI(t, "all")
+	tailWaits(s)
+	s.TailLines = rawLines
+	s.Add(ctx, Source{}, "terminal", "make", "{}")
+	s.Add(ctx, Source{}, "read_file", "a.go", "{}")
+	stop := s.StartTail(ctx, Source{}, "terminal", readText("x\n"))
+	defer stop()
+	clk.Advance(10 * time.Second)
+	if !fireTail(s) {
+		t.Fatal("no tail timer")
+	}
+	want := "💻 terminal: \"make\" · 10s\n  x\n📖 read_file: \"a.go\""
+	if got := lastEditOf(api, firstBubble); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// TestTailNoTimeWithoutItsToolLine checks that an entry shows no time while the open bubble
+// has no line of its tool, and that it shows the time when such a line comes.
+func TestTailNoTimeWithoutItsToolLine(t *testing.T) {
+	s, api, clk := statusWithFakeAPI(t, "all")
+	tailWaits(s)
+	s.Add(ctx, Source{}, "read_file", "a.go", "{}")
+	stop := s.StartTail(ctx, Source{}, "execute_code", nil)
+	defer stop()
+	clk.Advance(10 * time.Second)
+	fireTail(s)
+	for _, txt := range append(api.textsOf("sendMessage"), api.textsOf("editMessageText")...) {
+		if strings.Contains(txt, tailSep) {
+			t.Fatalf("no line of execute_code, so no time: %q", txt)
+		}
+	}
+	s.Add(ctx, Source{}, "execute_code", "x", "{}")
+	clk.Advance(10 * time.Second)
+	fireTail(s)
+	want := "📖 read_file: \"a.go\"\n🐍 execute_code: \"x\" · 20s"
+	if got := lastEditOf(api, firstBubble); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// TestTailTwoEntriesShowTheOldest checks that one (×2) line shows the time of its oldest
+// running call, and the time of the other call after the oldest ends.
+func TestTailTwoEntriesShowTheOldest(t *testing.T) {
+	s, api, clk := statusWithFakeAPI(t, "all")
+	tailWaits(s)
+	s.Add(ctx, Source{}, "execute_code", "a", "{}")
+	stopA := s.StartTail(ctx, Source{}, "execute_code", nil)
+	clk.Advance(5 * time.Second)
+	s.Add(ctx, Source{}, "execute_code", "b", "{}")
+	stopB := s.StartTail(ctx, Source{}, "execute_code", nil)
+	defer stopB()
+	for range 3 { // t = 10 s, 15 s, 20 s
+		clk.Advance(5 * time.Second)
+		fireTail(s)
+	}
+	if got := lastEditOf(api, firstBubble); got != `🐍 execute_code: "b" (×2) · 20s` {
+		t.Fatal("the line must show the time of the oldest call:", got)
+	}
+	stopA()
+	fireTimerAfter(s, clk)
+	if got := lastEditOf(api, firstBubble); got != `🐍 execute_code: "b" (×2) · 10s` {
+		t.Fatal("after the oldest call ends, the line shows the next call:", got)
+	}
+}
+
+// TestTailSplitKeepsEachToolOnItsLine checks a split with two tools of one parallel round:
+// each line moves into the new bubble with its own time.
+func TestTailSplitKeepsEachToolOnItsLine(t *testing.T) {
+	s, api, clk := statusWithFakeAPI(t, "all")
+	tailWaits(s)
+	s.Add(ctx, Source{}, "execute_code", "import json", "{}")
+	s.Add(ctx, Source{}, "web_search", "go 1.26", "{}")
+	padBubble(t, s, 8) // one time (6 units) fits, two times do not
+	stopA := s.StartTail(ctx, Source{}, "execute_code", nil)
+	stopB := s.StartTail(ctx, Source{}, "web_search", nil)
+	defer stopA()
+	defer stopB()
+	clk.Advance(10 * time.Second)
+	fireTail(s)
+	want := "🐍 execute_code: \"import json\" · 10s\n🔍 web_search: \"go 1.26\" · 10s"
+	if sends := api.textsOf("sendMessage"); len(sends) != 2 || sends[1] != want {
+		t.Fatalf("sends %q", sends)
+	}
+	if got := lastEditOf(api, firstBubble); strings.Contains(got, tailSep) {
+		t.Fatal("the closed bubble must keep the plain lines:", got[max(0, len(got)-120):])
 	}
 }

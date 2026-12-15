@@ -42,6 +42,18 @@ const (
 	CallableTierAll
 )
 
+// TimerRule tells whether a running foreground call of a tool shows its elapsed time.
+type TimerRule int
+
+const (
+	// TimerShow is the zero value. Dispatch shows the elapsed time of the call. MCP tools use it.
+	TimerShow TimerRule = iota
+	// TimerOwn marks a tool that starts its own time entry with its output (terminal).
+	TimerOwn
+	// TimerNone marks a tool that waits for the user, so it shows no time.
+	TimerNone
+)
+
 // ToolSpec holds the facts about one built-in tool that other code reads by tool name.
 type ToolSpec struct {
 	// ReadOnly is the rule of read-only mode.
@@ -58,12 +70,17 @@ type ToolSpec struct {
 	Emoji string
 	// Preview is the argument that ArgPreview shows, or "".
 	Preview string
+	// Timer is the rule of the elapsed time of a running call.
+	Timer TimerRule
 }
 
 // Specs returns a copy of the rows of the built-in tools.
 func Specs() map[string]ToolSpec { return maps.Clone(builtinSpecs) }
 
-// builtinSpecs has one row for each built-in tool. A new tool needs a row here, with a read-only rule and a draft-only rule.
+// TimerOf returns the time rule of the tool name. A tool with no row, for example an MCP tool, gets TimerShow.
+func TimerOf(name string) TimerRule { return builtinSpecs[name].Timer }
+
+// builtinSpecs has one row for each built-in tool. A new tool needs a row here, with a read-only rule and a draft-only rule. Add a Timer rule when the tool waits for the user or shows its own time.
 var builtinSpecs = map[string]ToolSpec{
 	"acp_delegate": {
 		Draft:    DraftDeny,
@@ -126,6 +143,7 @@ var builtinSpecs = map[string]ToolSpec{
 		Emoji:    "👁️", // browser_vision
 	},
 	"clarify": {
+		Timer:    TimerNone,
 		Draft:    DraftDeny,
 		ReadOnly: ReadOnlyAllow,
 		Emoji:    "❓",
@@ -179,6 +197,7 @@ var builtinSpecs = map[string]ToolSpec{
 		Preview:  "path",
 	},
 	"request_secret": {
+		Timer:    TimerNone,
 		Draft:    DraftDeny,
 		ReadOnly: ReadOnlyDeny,
 		Needs:    "a chat turn of the owner (CLI, or Telegram with interactive buttons).",
@@ -210,6 +229,7 @@ var builtinSpecs = map[string]ToolSpec{
 		Emoji:    "📚",
 	},
 	"terminal": {
+		Timer:    TimerOwn,
 		Draft:    DraftDeny,
 		ReadOnly: ReadOnlyDeny,
 		Callable: CallableTierCore,

@@ -49,3 +49,34 @@ func TestCallableOrderMatchesSpecs(t *testing.T) {
 		t.Fatal("a name is in both order slices")
 	}
 }
+
+// TestTimerRows: only terminal, clarify, and request_secret have a time rule other than TimerShow.
+func TestTimerRows(t *testing.T) {
+	want := map[string]TimerRule{"terminal": TimerOwn, "clarify": TimerNone, "request_secret": TimerNone}
+	for name, sp := range builtinSpecs {
+		if sp.Timer != want[name] {
+			t.Errorf("%s: Timer %d, want %d", name, sp.Timer, want[name])
+		}
+	}
+	if TimerShow != 0 {
+		t.Fatal("TimerShow must be the zero value, so a new row and an MCP tool show the time")
+	}
+}
+
+func TestTimerOf(t *testing.T) {
+	for name, want := range map[string]TimerRule{
+		"terminal":          TimerOwn,
+		"clarify":           TimerNone,
+		"request_secret":    TimerNone,
+		"execute_code":      TimerShow,
+		"acp_delegate":      TimerShow,
+		"delegate_task":     TimerShow,
+		"web_search":        TimerShow,
+		"mcp_github_search": TimerShow,
+		"":                  TimerShow,
+	} {
+		if got := TimerOf(name); got != want {
+			t.Errorf("TimerOf(%q) = %d, want %d", name, got, want)
+		}
+	}
+}

@@ -63,11 +63,16 @@ func (a *Agent) turnSetup(_ context.Context, run *turnRun) {
 		run.sink = nopSink{}
 	}
 	env := a.turnEnv(t)
-	// Only a sink that shows a tail gets the output of a running terminal call. The env of
-	// the caller can come from an earlier turn, so a sink with no tail clears the field.
+	// Only a sink that shows a tail gets the output of a running terminal call, and only a sink
+	// that shows the time gets the time of a tool call. The env of the caller can come from an
+	// earlier turn, so a sink with no such method clears the field.
 	env.Tail = nil
 	if ts, ok := t.Sink.(TailSink); ok {
 		env.Tail = sinkTail{ts}
+	}
+	env.ToolTime = nil
+	if ts, ok := t.Sink.(TimeSink); ok {
+		env.ToolTime = ts.ToolTime
 	}
 	tools.ResetTurn(env)
 	run.env = env

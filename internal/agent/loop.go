@@ -119,6 +119,15 @@ type sinkTail struct{ s TailSink }
 // Start calls Tail of the sink.
 func (t sinkTail) Start(read func() ([]byte, bool)) (stop func()) { return t.s.Tail(read) }
 
+// TimeSink is an optional Sink that shows the elapsed time of a running tool call of the main
+// agent. tool is the name of the tool. Dispatch calls ToolTime only for a tool with the
+// tools.TimerShow rule, and calls stop when the call ends. ToolTime and each stop must be safe
+// for concurrent use, because a parallel round calls them from several goroutines. A child run
+// never gets the time from a sink.
+type TimeSink interface {
+	ToolTime(tool string) (stop func())
+}
+
 // Agent runs the turns of all sessions. One Agent is shared by all channels.
 type Agent struct {
 	// Chains builds the chain of each session from the raw adapters. It is required.
