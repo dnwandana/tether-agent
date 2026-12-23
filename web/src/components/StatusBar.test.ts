@@ -71,6 +71,7 @@ async function mountBar() {
   const r = render(StatusBar, { global: { plugins: [router], stubs: { WaitingTray: true } } })
   return { ...r, router }
 }
+const cls = (el: Element) => el.getAttribute("class")?.split(/\s+/) ?? []
 const setup = () => userEvent.setup({ pointerEventsCheck: 0 })
 const act = (name: string) => document.querySelector<HTMLElement>(`[data-act="${name}"]`)
 const themeButton = () => screen.getByRole("button", { name: "Theme and alerts" })
@@ -162,7 +163,7 @@ describe("StatusBar", () => {
     expect(act("models")!.dataset.tone).toBe("warn")
     const fallback = act("models")!.querySelector("svg.lucide-triangle-alert")!
     expect(fallback.getAttribute("class")).toContain("text-warning")
-    expect(within(act("models")!).getByText("fallback").className).toContain("sr-only")
+    expect(within(act("models")!).getByText("Fallback").className).toContain("sr-only")
     expect(act("models")!.textContent).not.toContain("⚠")
     expect(act("models")!.textContent).toContain("deepseek-chat")
     expect(act("models")!.textContent).toContain("fallback answers · HTTP 503")
@@ -187,7 +188,7 @@ describe("StatusBar", () => {
     const fixed = bar.querySelector<HTMLElement>('[data-part="fixed"]')!
     expect(
       [...fixed.children].map((e) => e.getAttribute("data-act") ?? e.getAttribute("aria-label")),
-    ).toEqual(["offline", "palette", "Theme and alerts"])
+    ).toEqual(["offline", "palette", "Theme and alerts", "status"])
     expect(within(scroll).queryByRole("button", { name: "Theme and alerts" })).toBeNull()
   })
 
@@ -466,6 +467,78 @@ describe("StatusBar", () => {
     expect(system().textContent?.trim()).toBe("System (now light)")
     unmount()
     expect(mql.removeEventListener).toHaveBeenCalled()
+  })
+})
+
+describe("StatusBar on a phone", () => {
+  it("shows one line with no sideways scroll", async () => {
+    await mountBar()
+    const scroll = screen.getByRole("banner").querySelector<HTMLElement>('[data-part="scroll"]')!
+    expect(cls(scroll)).toContain("overflow-x-auto")
+    expect(cls(scroll)).toContain("max-tab:overflow-hidden")
+  })
+
+  it("hides the model, the spend, and the theme menu on a phone", async () => {
+    await mountBar()
+    expect(cls(act("models")!)).toContain("max-tab:hidden")
+    expect(cls(act("usage")!)).toContain("max-tab:hidden")
+    expect(cls(themeButton())).toContain("max-tab:hidden")
+    expect(cls(act("security")!)).not.toContain("max-tab:hidden")
+    expect(cls(act("system")!)).not.toContain("max-tab:hidden")
+    expect(act("system")!.textContent).toContain("2 running")
+  })
+
+  it("shows the fallback alarm as an icon and a word, with no model name", async () => {
+    Object.assign(status, {
+      fallback: true,
+      fallback_cause: "HTTP 503",
+      model: "deepseek-chat",
+    })
+    await mountBar()
+    const b = act("models")!
+    expect(cls(b)).not.toContain("max-tab:hidden")
+    expect(b.querySelector("svg.lucide-triangle-alert")).not.toBeNull()
+    const word = within(b).getByText("Fallback")
+    expect(cls(word)).toContain("sr-only")
+    expect(cls(word)).toContain("max-tab:not-sr-only")
+    expect(cls(within(b).getByText("deepseek-chat"))).toContain("max-tab:hidden")
+  })
+
+  it("keeps Full mode visible on a phone", async () => {
+    Object.assign(status, { mode: "full" })
+    await mountBar()
+    const b = act("security")!
+    expect(cls(b)).not.toContain("max-tab:hidden")
+    expect(b.dataset.tone).toBe("warn")
+    expect(b.querySelector("svg.lucide-zap")).not.toBeNull()
+    expect(b.textContent).toContain("Full")
+  })
+
+  it("shows the offline alarm as an icon and a word on a phone", async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 10, 23, 9, 1, 5))
+    Object.assign(status, {
+      stream: "reconnecting",
+      offlineSince: new Date(2026, 10, 23, 9, 0, 0).getTime(),
+    })
+    await mountBar()
+    const b = act("offline")!
+    expect(b.querySelector("svg.lucide-wifi-off")).not.toBeNull()
+    expect(b.textContent?.trim()).toBe("Offline 1:05 · Try now")
+    expect(cls(within(b).getByText(/1:05 · Try now/))).toContain("max-tab:hidden")
+    vi.useRealTimers()
+  })
+
+  it("opens the Status sheet from the Status button", async () => {
+    const user = setup()
+    await mountBar()
+    const b = screen.getByRole("button", { name: "Status" })
+    expect(b.dataset.act).toBe("status")
+    expect(cls(b)).toContain("tab:hidden")
+    expect(b.getAttribute("aria-haspopup")).toBe("dialog")
+    expect(screen.queryByRole("dialog")).toBeNull()
+    await user.click(b)
+    expect(await screen.findByRole("dialog")).toBeTruthy()
   })
 })
 

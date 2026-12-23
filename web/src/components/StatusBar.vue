@@ -29,16 +29,20 @@ import {
   GlobeIcon,
   SquareTerminalIcon,
   TriangleAlertIcon,
+  WifiOffIcon,
 } from "@lucide/vue"
 import { cn } from "@/lib/utils"
 import { usd } from "../lib/format"
 import { GLYPH_TONE_CLASS, MODES, modeDefaultMark, splitGlyph } from "../lib/glyphs"
 import { ICONS } from "../lib/icons"
+import StatusSheet from "./StatusSheet.vue"
 import { cards } from "../stores/cards"
 import { status } from "../stores/status"
 import { isSecure, prefs, setTheme, ui, type Theme } from "../stores/ui"
 
 const router = useRouter()
+// The Status sheet is for a phone. It holds the items that the line hides.
+const sheetOpen = ref(false)
 
 // The rows of the theme menu, with the icon component of each row.
 const THEME_ROWS: { value: Theme; label: string; icon: Component }[] = [
@@ -189,7 +193,10 @@ onBeforeUnmount(() => {
 
 <template>
   <header class="bg-background flex h-10 w-full items-center gap-1 border-b px-2 text-sm">
-    <div data-part="scroll" class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+    <div
+      data-part="scroll"
+      class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto max-tab:overflow-hidden"
+    >
       <Button
         v-if="status.fallback"
         variant="ghost"
@@ -200,14 +207,17 @@ onBeforeUnmount(() => {
         title="A fallback entry answers"
         @click="go('models')"
       >
-        <TriangleAlertIcon :class="GLYPH_TONE_CLASS.warn" /><span class="sr-only">fallback</span
-        ><b>{{ status.model }}</b
+        <TriangleAlertIcon :class="GLYPH_TONE_CLASS.warn" /><span
+          class="sr-only max-tab:not-sr-only"
+          >Fallback</span
+        ><b class="max-tab:hidden">{{ status.model }}</b
         ><span class="max-lg:hidden">fallback answers · {{ status.fallback_cause }}</span>
       </Button>
       <Button
         v-else
         variant="ghost"
         size="sm"
+        class="max-tab:hidden"
         data-act="models"
         title="Model of this session"
         @click="go('models')"
@@ -215,7 +225,7 @@ onBeforeUnmount(() => {
         <span class="bg-success size-2 rounded-full"></span><b>{{ status.model }}</b
         ><span class="text-muted-foreground max-tab:hidden">{{ status.entry }}</span>
       </Button>
-      <Separator orientation="vertical" class="h-4" />
+      <Separator orientation="vertical" class="h-4 max-tab:hidden" />
       <Button
         variant="ghost"
         size="sm"
@@ -262,10 +272,11 @@ onBeforeUnmount(() => {
           </template>
         </span>
       </Button>
-      <Separator orientation="vertical" class="h-4" />
+      <Separator orientation="vertical" class="h-4 max-tab:hidden" />
       <Button
         variant="ghost"
         size="sm"
+        class="max-tab:hidden"
         data-act="usage"
         :title="spendLabel"
         :aria-label="spendLabel"
@@ -285,7 +296,9 @@ onBeforeUnmount(() => {
         title="The page lost the event stream"
         @click="retryNow"
       >
-        Offline {{ offlineFor }} · Try now
+        <WifiOffIcon />Offline<span class="max-tab:hidden"
+          >{{ " " }}{{ offlineFor }} · Try now</span
+        >
       </Button>
       <Button
         variant="ghost"
@@ -301,6 +314,7 @@ onBeforeUnmount(() => {
           <Button
             variant="ghost"
             size="icon"
+            class="max-tab:hidden"
             aria-label="Theme and alerts"
             title="Theme and alerts"
           >
@@ -333,6 +347,18 @@ onBeforeUnmount(() => {
           </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>
+      <Button
+        variant="ghost"
+        size="sm"
+        class="tab:hidden"
+        data-act="status"
+        aria-haspopup="dialog"
+        title="Model, work, spend, theme, and alerts"
+        @click="sheetOpen = true"
+      >
+        Status
+      </Button>
     </div>
+    <StatusSheet v-model:open="sheetOpen" />
   </header>
 </template>
