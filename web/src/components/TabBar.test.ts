@@ -1,5 +1,9 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { createMemoryHistory, createRouter } from "vue-router"
+
+import { GROUP_LABELS, PAGES, groupPages } from "../lib/pages"
 
 const names = [
   "chat",
@@ -212,5 +216,32 @@ describe("TabBar", () => {
     cards.open = []
     await at("/chat")
     expect(tabs()[2].querySelector('[data-slot="badge"]')).toBeNull()
+  })
+
+  it("builds the tabs and the More sheet from the page registry", async () => {
+    const user = setup()
+    await at("/chat")
+    expect(tabs().map((t) => t.querySelector("span")?.textContent)).toEqual([
+      ...PAGES.filter((p) => p.tab).map((p) => p.label),
+      "Waiting",
+      "More",
+    ])
+    await user.click(tabs()[3])
+    const want = (["work", "agent", "host"] as const).flatMap((g) =>
+      [
+        ...groupPages(g).filter((p) => !p.tab),
+        ...PAGES.filter((p) => p.footer && p.group === g),
+      ].map((p) => p.label),
+    )
+    expect(
+      items()
+        .slice(1, -1)
+        .map((x) => x.textContent?.trim()),
+    ).toEqual(want)
+    for (const g of Object.values(GROUP_LABELS)) expect(within(sheet()).getByText(g)).toBeTruthy()
+    const src = readFileSync(join(import.meta.dirname, "TabBar.vue"), "utf8")
+    expect(src).not.toContain("const PARENT")
+    expect(src).not.toContain('route.name === "ops"')
+    expect(src).not.toContain('label: "Sessions"')
   })
 })

@@ -1,43 +1,22 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
 import { useRoute } from "vue-router"
-import { ICONS, type IconName } from "@/lib/icons"
+import { ICONS } from "@/lib/icons"
+import { GROUP_LABELS, PAGES, groupPages, navSection, type PageGroup } from "@/lib/pages"
 import { cn } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Separator } from "@/components/ui/separator"
 import { Kbd } from "@/components/ui/kbd"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { cards } from "../stores/cards"
 import BrandMark from "./BrandMark.vue"
 
-// The nav section of a route: a child page marks its parent.
-const PARENT: Record<string, string> = {
-  transcript: "sessions",
-  job: "jobs",
-  goal: "goals",
-  skill: "skills",
-  ops: "system",
-}
-
-const PAGES: { name: IconName; label: string }[] = [
-  { name: "chat", label: "Chat" },
-  { name: "sessions", label: "Sessions" },
-  { name: "jobs", label: "Jobs" },
-  { name: "goals", label: "Goals" },
-  { name: "security", label: "Approvals and security" },
-  { name: "skills", label: "Skills" },
-  { name: "memory", label: "Memory" },
-  { name: "usage", label: "Usage" },
-  { name: "models", label: "Models" },
-  { name: "system", label: "System" },
-  { name: "access", label: "Access" },
-]
+const GROUPS: PageGroup[] = ["work", "agent", "host"]
+const FOOTER = PAGES.filter((p) => p.footer)
 
 const route = useRoute()
-const section = computed(() => {
-  const n = String(route.name ?? "")
-  return PARENT[n] ?? n
-})
+const section = computed(() => navSection(String(route.name ?? "")))
 
 // On a tablet the name is hidden text, so the name uses sr-only there.
 const media = globalThis.matchMedia?.("(max-width: 1023px)")
@@ -74,46 +53,68 @@ function openPalette(): void {
         </TooltipTrigger>
         <TooltipContent side="right">Search (Ctrl K)</TooltipContent>
       </Tooltip>
-      <Tooltip v-for="p in PAGES" :key="p.name" :disabled="!tablet">
-        <TooltipTrigger as-child>
-          <RouterLink
-            :to="{ name: p.name }"
-            :class="
-              cn(
-                'hover:bg-accent hover:text-accent-foreground flex items-center gap-2 rounded-md px-3 py-2 text-sm',
-                section === p.name && 'bg-accent text-accent-foreground',
-              )
-            "
-            :aria-current="section === p.name ? 'page' : undefined"
-          >
-            <component :is="ICONS[p.name]" />
-            <span :class="tablet ? 'sr-only' : 'truncate'">{{ p.label }}</span>
-            <Badge v-if="p.name === 'security' && cards.open.length" variant="destructive">{{
-              cards.open.length
-            }}</Badge>
-          </RouterLink>
-        </TooltipTrigger>
-        <TooltipContent side="right">{{ p.label }}</TooltipContent>
-      </Tooltip>
+      <template v-for="(g, i) in GROUPS" :key="g">
+        <Separator v-if="tablet && i > 0" />
+        <h2
+          :id="'rail-' + g"
+          :class="
+            tablet
+              ? 'sr-only'
+              : 'text-muted-foreground px-3 pt-3 pb-1 text-xs font-medium uppercase'
+          "
+        >
+          {{ GROUP_LABELS[g] }}
+        </h2>
+        <ul :aria-labelledby="'rail-' + g" class="flex flex-col gap-1">
+          <li v-for="p in groupPages(g)" :key="p.name">
+            <Tooltip :disabled="!tablet">
+              <TooltipTrigger as-child>
+                <RouterLink
+                  :to="{ name: p.name }"
+                  :class="
+                    cn(
+                      'hover:bg-accent hover:text-accent-foreground flex items-center gap-2 rounded-md px-3 py-2 text-sm',
+                      section === p.name && 'bg-accent text-accent-foreground',
+                    )
+                  "
+                  :aria-current="section === p.name ? 'page' : undefined"
+                >
+                  <component :is="ICONS[p.icon!]" />
+                  <span :class="tablet ? 'sr-only' : 'truncate'">{{ p.label }}</span>
+                  <Badge v-if="p.name === 'security' && cards.open.length" variant="destructive">{{
+                    cards.open.length
+                  }}</Badge>
+                </RouterLink>
+              </TooltipTrigger>
+              <TooltipContent side="right">{{ p.label }}</TooltipContent>
+            </Tooltip>
+          </li>
+        </ul>
+      </template>
       <div class="mt-auto"></div>
-      <Tooltip :disabled="!tablet">
-        <TooltipTrigger as-child>
-          <RouterLink
-            :to="{ name: 'start' }"
-            :class="
-              cn(
-                'hover:bg-accent hover:text-accent-foreground flex items-center gap-2 rounded-md px-3 py-2 text-sm',
-                section === 'start' && 'bg-accent text-accent-foreground',
-              )
-            "
-            :aria-current="section === 'start' ? 'page' : undefined"
-          >
-            <component :is="ICONS.start" />
-            <span :class="tablet ? 'sr-only' : 'truncate'">Getting started</span>
-          </RouterLink>
-        </TooltipTrigger>
-        <TooltipContent side="right">Getting started</TooltipContent>
-      </Tooltip>
+      <template v-for="f in FOOTER" :key="f.name">
+        <Tooltip :disabled="!tablet">
+          <TooltipTrigger as-child>
+            <RouterLink
+              :to="{ name: f.name }"
+              :class="
+                cn(
+                  'hover:bg-accent hover:text-accent-foreground flex items-center gap-2 rounded-md px-3 py-2 text-sm',
+                  section === f.name && 'bg-accent text-accent-foreground',
+                )
+              "
+              :aria-current="section === f.name ? 'page' : undefined"
+            >
+              <component :is="ICONS[f.icon!]" />
+              <span :class="tablet ? 'sr-only' : 'truncate'">{{ f.label }}</span>
+              <Badge v-if="f.name === 'security' && cards.open.length" variant="destructive">{{
+                cards.open.length
+              }}</Badge>
+            </RouterLink>
+          </TooltipTrigger>
+          <TooltipContent side="right">{{ f.label }}</TooltipContent>
+        </Tooltip>
+      </template>
     </nav>
   </TooltipProvider>
 </template>

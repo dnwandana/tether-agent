@@ -6,50 +6,24 @@ import { CheckIcon, ChevronDownIcon, ChevronRightIcon } from "@lucide/vue"
 import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
-import { ICONS, type IconName } from "@/lib/icons"
+import { ICONS } from "@/lib/icons"
+import { GROUP_LABELS, PAGES, groupPages, navSection, type PageEntry } from "@/lib/pages"
 import { guardOutside } from "@/lib/layer"
 import { cn } from "@/lib/utils"
 import { cards } from "../stores/cards"
 import { prefs, setTheme, ui, type Theme } from "../stores/ui"
 
-// The nav section of a route: a child page marks its parent.
-const PARENT: Record<string, string> = {
-  transcript: "sessions",
-  job: "jobs",
-  goal: "goals",
-  skill: "skills",
-  ops: "system",
-}
-
+const TABS = PAGES.filter((p) => p.tab)
 // The pages that the tab bar does not show, in groups with an eyebrow label.
-const GROUPS: { label: string; pages: { name: string; label: string }[] }[] = [
-  {
-    label: "Work",
+const GROUPS: { label: string; pages: PageEntry[] }[] = (["work", "agent", "host"] as const).map(
+  (g) => ({
+    label: GROUP_LABELS[g],
     pages: [
-      { name: "sessions", label: "Sessions" },
-      { name: "goals", label: "Goals" },
+      ...groupPages(g).filter((p) => !p.tab),
+      ...PAGES.filter((p) => p.footer && p.group === g),
     ],
-  },
-  {
-    label: "Agent",
-    pages: [
-      { name: "security", label: "Approvals and security" },
-      { name: "skills", label: "Skills" },
-      { name: "memory", label: "Memory" },
-      { name: "models", label: "Models" },
-    ],
-  },
-  {
-    label: "Host",
-    pages: [
-      { name: "usage", label: "Usage" },
-      { name: "system", label: "System" },
-      { name: "ops", label: "System operations" },
-      { name: "access", label: "Access" },
-      { name: "start", label: "Getting started" },
-    ],
-  },
-]
+  }),
+)
 
 const THEMES: { value: Theme; label: string; icon: Component }[] = [
   { value: "system", label: "System", icon: ICONS.monitor },
@@ -58,12 +32,8 @@ const THEMES: { value: Theme; label: string; icon: Component }[] = [
 ]
 
 const route = useRoute()
-const section = computed(() => {
-  const n = String(route.name ?? "")
-  return PARENT[n] ?? n
-})
-// The current page for the sheet: the route name for ops, else the section.
-const current = computed(() => (route.name === "ops" ? "ops" : section.value))
+const section = computed(() => navSection(String(route.name ?? "")))
+const moreActive = computed(() => !TABS.some((p) => p.name === section.value))
 const sheetOpen = ref(false)
 const themeOpen = ref(false)
 
@@ -101,22 +71,15 @@ function themeLabel(): string {
     aria-label="Main"
   >
     <RouterLink
-      :to="{ name: 'chat' }"
+      v-for="p in TABS"
+      :key="p.name"
+      :to="{ name: p.name }"
       :class="TAB"
-      :data-active="section === 'chat' && !ui.trayOpen ? '' : undefined"
-      :aria-current="section === 'chat' ? 'page' : undefined"
+      :data-active="section === p.name && !ui.trayOpen ? '' : undefined"
+      :aria-current="section === p.name ? 'page' : undefined"
     >
-      <component :is="ICONS.chat" aria-hidden="true" />
-      <span>Chat</span>
-    </RouterLink>
-    <RouterLink
-      :to="{ name: 'jobs' }"
-      :class="TAB"
-      :data-active="section === 'jobs' && !ui.trayOpen ? '' : undefined"
-      :aria-current="section === 'jobs' ? 'page' : undefined"
-    >
-      <component :is="ICONS.jobs" aria-hidden="true" />
-      <span>Jobs</span>
+      <component :is="ICONS[p.icon!]" aria-hidden="true" />
+      <span>{{ p.label }}</span>
     </RouterLink>
     <button
       type="button"
@@ -134,8 +97,8 @@ function themeLabel(): string {
     <button
       type="button"
       :class="TAB"
-      :data-active="section !== 'chat' && section !== 'jobs' && !ui.trayOpen ? '' : undefined"
-      :aria-current="section !== 'chat' && section !== 'jobs' ? 'page' : undefined"
+      :data-active="moreActive && !ui.trayOpen ? '' : undefined"
+      :aria-current="moreActive ? 'page' : undefined"
       @click="sheetOpen = true"
     >
       <component :is="ICONS.more" aria-hidden="true" />
@@ -170,11 +133,11 @@ function themeLabel(): string {
               :to="{ name: p.name }"
               data-slot="more-item"
               :class="cn(buttonVariants({ variant: 'ghost' }), ROW)"
-              :data-active="current === p.name ? '' : undefined"
-              :aria-current="current === p.name ? 'page' : undefined"
+              :data-active="section === p.name ? '' : undefined"
+              :aria-current="section === p.name ? 'page' : undefined"
               @click="sheetOpen = false"
             >
-              <component :is="ICONS[p.name as IconName]" aria-hidden="true" />
+              <component :is="ICONS[p.icon!]" aria-hidden="true" />
               {{ p.label }}
             </RouterLink>
           </template>

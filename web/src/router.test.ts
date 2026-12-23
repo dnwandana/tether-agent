@@ -1,4 +1,7 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { PAGES } from "./lib/pages"
 
 const names = [
   "chat",
@@ -40,6 +43,44 @@ async function load() {
 }
 
 describe("router", () => {
+  it("builds one route for each entry of the page registry", async () => {
+    const r = await load()
+    for (const p of PAGES) {
+      const route = r.getRoutes().find((x) => x.name === p.name)
+      expect(route?.path, p.name).toBe(p.path)
+      expect(route?.meta.ownScroll === true, p.name).toBe(p.meta?.ownScroll === true)
+    }
+    const src = readFileSync(join(import.meta.dirname, "router.ts"), "utf8")
+    expect(src).not.toContain('"ChatPage.vue"')
+    expect(src).not.toContain('to.name !== "signin"')
+  })
+
+  it("opens only a public page with no session", async () => {
+    const r = await load()
+    await r.push("/signin")
+    expect(r.currentRoute.value.name).toBe("signin")
+    await r.push("/start")
+    expect(r.currentRoute.value.name).toBe("signin")
+  })
+
+  it("never puts a #code= hash into tether.route", async () => {
+    const r = await load()
+    const { prefs } = await import("./stores/ui")
+    await r.push("/#code=K7QF-2M9X")
+    expect(r.currentRoute.value.name).toBe("signin")
+    expect(r.currentRoute.value.hash).toBe("#code=K7QF-2M9X")
+    expect(prefs.lastRoute).toBe("")
+    localStorage.setItem("tether.session", "h1")
+    await r.push("/jobs")
+    expect(prefs.lastRoute).toBe("/jobs")
+    await r.push("/usage#code=K7QF-2M9X")
+    expect(r.currentRoute.value.name).toBe("usage")
+    expect(prefs.lastRoute).toBe("/jobs")
+    await r.push("/#code=K7QF-2M9X")
+    expect(r.currentRoute.value.name).toBe("signin")
+    expect(prefs.lastRoute).toBe("/jobs")
+  })
+
   it("shows the update banner when a page chunk does not load", async () => {
     localStorage.setItem("tether.session", "h1")
     const r = await load()

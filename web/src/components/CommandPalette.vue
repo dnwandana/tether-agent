@@ -62,7 +62,7 @@
                   <span>Show all {{ g.total }}</span>
                 </template>
                 <template v-else>
-                  <component :is="ICONS[r.row.page]" v-if="r.row.page" />
+                  <component :is="ICONS[r.row.icon]" v-if="r.row.icon" />
                   <span v-else class="w-4 shrink-0 text-center text-muted-foreground">/</span>
                   <span data-label class="font-medium">{{ r.row.label }}</span>
                   <span class="truncate text-xs text-muted-foreground">{{ r.row.desc }}</span>
@@ -106,13 +106,15 @@ import {
 import { Kbd } from "@/components/ui/kbd"
 import { guardOutside, rememberOpener, useReturnFocus } from "../lib/layer"
 import { ICONS, type IconName } from "../lib/icons"
+import { ACTIONS, PAGES, groupPages, type PageName } from "../lib/pages"
 import { ui } from "../stores/ui"
 
 interface Row {
   group: "Pages" | "Commands" | "Skills"
   label: string
   desc: string
-  page?: IconName
+  page?: PageName
+  icon?: IconName
   action?: "tray"
   more?: string
 }
@@ -125,38 +127,32 @@ const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 const router = useRouter()
 
+// The pages in rail order, with the action rows after the Chat row.
 const pageRows: Row[] = [
-  { group: "Pages", page: "chat", label: "Chat", desc: "Talk to the agent" },
-  {
+  ...groupPages("work"),
+  ...groupPages("agent"),
+  ...groupPages("host"),
+  ...PAGES.filter((x) => x.footer),
+].flatMap((x): Row[] => {
+  const row: Row = {
     group: "Pages",
-    page: "waiting",
-    action: "tray",
-    label: "Waiting for you",
-    desc: "Cards that wait for your answer",
-  },
-  { group: "Pages", page: "sessions", label: "Sessions", desc: "Past conversations" },
-  { group: "Pages", page: "jobs", label: "Jobs", desc: "Scheduled and watch jobs" },
-  { group: "Pages", page: "goals", label: "Goals", desc: "Standing goals and their state" },
-  {
-    group: "Pages",
-    page: "security",
-    label: "Approvals and security",
-    desc: "Modes, grants, and the decision log",
-  },
-  { group: "Pages", page: "skills", label: "Skills", desc: "Installed skills and the catalog" },
-  { group: "Pages", page: "memory", label: "Memory", desc: "Topics the agent remembers" },
-  { group: "Pages", page: "usage", label: "Usage", desc: "Tokens and cost over time" },
-  { group: "Pages", page: "models", label: "Models", desc: "Provider entries and health" },
-  { group: "Pages", page: "system", label: "System", desc: "Doctor, servers, and runtime" },
-  {
-    group: "Pages",
-    page: "ops",
-    label: "System operations",
-    desc: "Backup, update, restart, log, and config",
-  },
-  { group: "Pages", page: "access", label: "Access", desc: "Owners and pairing" },
-  { group: "Pages", page: "start", label: "Getting started", desc: "Setup steps" },
-]
+    page: x.name,
+    icon: x.icon ?? undefined,
+    label: x.label,
+    desc: x.desc,
+  }
+  if (x.name !== "chat") return [row]
+  return [
+    row,
+    ...ACTIONS.map((a): Row => ({
+      group: "Pages",
+      icon: a.icon,
+      action: a.action,
+      label: a.label,
+      desc: a.desc,
+    })),
+  ]
+})
 
 const query = ref("")
 // The key of the highlighted row.

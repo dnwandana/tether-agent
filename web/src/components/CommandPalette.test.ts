@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { flushPromises } from "@vue/test-utils"
 import { render, screen, waitFor, within } from "@testing-library/vue"
 import userEvent from "@testing-library/user-event"
@@ -243,5 +245,34 @@ describe("CommandPalette", () => {
     await rerender({ open: false })
     await waitFor(() => expect(document.activeElement).toBe(opener))
     opener.remove()
+  })
+
+  it("lists the pages in rail order, with Waiting after Chat", async () => {
+    const user = setup()
+    await open()
+    await user.click(screen.getByRole("option", { name: "Show all 14" }))
+    const pages = within(screen.getByRole("group", { name: "Pages" }))
+      .getAllByRole("option")
+      .map(label)
+    expect(pages).toEqual([
+      "Chat",
+      "Waiting for you",
+      "Sessions",
+      "Jobs",
+      "Goals",
+      "Approvals and security",
+      "Skills",
+      "Memory",
+      "Models",
+      "Usage",
+      "System",
+      "System operations",
+      "Access",
+      "Getting started",
+    ])
+    expect(pages).not.toContain("Transcript")
+    expect(pages).not.toContain("Sign in")
+    const src = readFileSync(join(import.meta.dirname, "CommandPalette.vue"), "utf8")
+    expect(src).not.toContain('desc: "Talk to the agent"')
   })
 })

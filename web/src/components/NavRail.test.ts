@@ -56,9 +56,10 @@ const ORDER = [
   "Approvals and security",
   "Skills",
   "Memory",
-  "Usage",
   "Models",
+  "Usage",
   "System",
+  "System operations",
   "Access",
   "Getting started",
 ]
@@ -78,6 +79,10 @@ function tablet() {
   }))
 }
 const links = () => within(screen.getByRole("navigation", { name: "Pages" })).getAllByRole("link")
+const group = (name: string) =>
+  within(screen.getByRole("list", { name }))
+    .getAllByRole("link")
+    .map((l) => l.querySelector(".truncate")?.textContent)
 const iconClass = (c: Component) =>
   render(c).container.querySelector("svg")?.getAttribute("class") ?? ""
 
@@ -107,9 +112,10 @@ describe("NavRail", () => {
       "security",
       "skills",
       "memory",
-      "usage",
       "models",
+      "usage",
       "system",
+      "ops",
       "access",
       "start",
     ] as const
@@ -128,7 +134,7 @@ describe("NavRail", () => {
     first.unmount()
     await at("/system/ops")
     const ops = links().filter((l) => l.getAttribute("aria-current") === "page")
-    expect(ops.map((l) => l.textContent?.trim())).toEqual(["System"])
+    expect(ops.map((l) => l.textContent?.trim())).toEqual(["System operations"])
   })
 
   it("shows the waiting badge on Approvals and security", async () => {
@@ -161,5 +167,30 @@ describe("NavRail", () => {
     await user.hover(screen.getByRole("link", { name: "Sessions" }))
     await new Promise((r) => setTimeout(r, 20))
     expect(screen.queryByRole("tooltip")).toBeNull()
+  })
+
+  it("puts the pages in the groups Work, Agent, and Host", async () => {
+    await at("/chat")
+    expect(group("Work")).toEqual(["Chat", "Sessions", "Jobs", "Goals"])
+    expect(group("Agent")).toEqual(["Approvals and security", "Skills", "Memory", "Models"])
+    expect(group("Host")).toEqual(["Usage", "System", "System operations", "Access"])
+    expect(screen.getAllByRole("heading").map((x) => x.textContent?.trim())).toEqual([
+      "Work",
+      "Agent",
+      "Host",
+    ])
+    const nav = screen.getByRole("navigation", { name: "Pages" })
+    expect(nav.querySelectorAll('[data-slot="separator"]')).toHaveLength(0)
+    const start = screen.getByRole("link", { name: "Getting started" })
+    expect(start.closest("ul")).toBeNull()
+  })
+
+  it("hides the group labels and draws a line between the groups on a tablet", async () => {
+    tablet()
+    await at("/chat")
+    for (const g of ["Work", "Agent", "Host"])
+      expect(screen.getByRole("heading", { name: g }).className).toContain("sr-only")
+    const nav = screen.getByRole("navigation", { name: "Pages" })
+    expect(nav.querySelectorAll('[data-slot="separator"]')).toHaveLength(2)
   })
 })
