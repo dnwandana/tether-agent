@@ -251,6 +251,65 @@ describe("useLiveData state", () => {
     expect(toast).toHaveBeenCalledWith("boom", "error")
   })
 
+  it("keeps the HTTP status of a failed first load, and clears it after a pass", async () => {
+    let fail = true
+    const { live } = host(async () => {
+      if (fail) throw new ApiError(502, "Bad Gateway")
+    })
+    await flushPromises()
+    expect(live().state.value).toBe("error")
+    expect(live().status.value).toBe(502)
+    fail = false
+    await live().refresh()
+    expect(live().state.value).toBe("ready")
+    expect(live().status.value).toBeNull()
+  })
+
+  it("gives status 0 when the gateway is offline", async () => {
+    const off = host(async () => {
+      throw new ApiError(0, "offline")
+    })
+    await flushPromises()
+    expect(off.live().status.value).toBe(0)
+    const net = host(async () => {
+      throw new TypeError("Failed to fetch")
+    })
+    await flushPromises()
+    expect(net.live().status.value).toBe(0)
+  })
+
+  it("gives no status for an error that is not an HTTP error", async () => {
+    const { live } = host(async () => {
+      throw new Error("boom")
+    })
+    await flushPromises()
+    expect(live().state.value).toBe("error")
+    expect(live().status.value).toBeNull()
+  })
+
+  it("keeps status null when a later load fails with a toast", async () => {
+    let fail = false
+    const { live } = host(async () => {
+      if (fail) throw new ApiError(503, "Service Unavailable")
+    })
+    await flushPromises()
+    fail = true
+    await live().refresh()
+    expect(live().state.value).toBe("ready")
+    expect(live().status.value).toBeNull()
+    expect(toast).toHaveBeenCalledTimes(1)
+  })
+
+  it("clears the status on reset", async () => {
+    const { live } = host(async () => {
+      throw new ApiError(404, "Not Found")
+    })
+    await flushPromises()
+    expect(live().status.value).toBe(404)
+    live().reset()
+    expect(live().status.value).toBeNull()
+  })
+
   it("shows the error state again after reset", async () => {
     let fail = false
     const { live } = host(async () => {
@@ -346,6 +405,30 @@ describe("useLoad", () => {
     expect(bad.state.value).toBe("error")
     expect(bad.error.value).toBe("boom")
     expect(toast).not.toHaveBeenCalled()
+  })
+
+  it("keeps the HTTP status of a failed run, and clears it after a pass", async () => {
+    let err: unknown = new ApiError(404, "Not Found")
+    const l = effectScope().run(() =>
+      useLoad(async () => {
+        if (err) throw err
+        return 1
+      }),
+    )!
+    expect(l.status.value).toBeNull()
+    await l.run()
+    expect(l.state.value).toBe("error")
+    expect(l.status.value).toBe(404)
+    err = new TypeError("Failed to fetch")
+    await l.run()
+    expect(l.status.value).toBe(0)
+    err = new Error("boom")
+    await l.run()
+    expect(l.status.value).toBeNull()
+    err = null
+    await l.run()
+    expect(l.state.value).toBe("ready")
+    expect(l.status.value).toBeNull()
   })
 })
 

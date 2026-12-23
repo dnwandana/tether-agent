@@ -13,6 +13,13 @@ const FOCUS_MS = 10_000
 
 type LoadState = "loading" | "ready" | "error"
 
+// Returns the HTTP status of a failed load, 0 when the gateway is offline, else null.
+function statusOf(e: unknown): number | null {
+  if (e instanceof ApiError) return e.status
+  if (e instanceof TypeError) return 0
+  return null
+}
+
 export function useLiveData(
   load: () => Promise<void>,
   opts?: { events?: string[]; filter?: (name: string, data: unknown) => boolean; focus?: boolean },
@@ -22,11 +29,13 @@ export function useLiveData(
   refresh: () => Promise<void>
   state: Ref<LoadState>
   error: Ref<string>
+  status: Ref<number | null>
   reset: () => void
 } {
   const stale = ref(false)
   const state = ref<LoadState>("loading")
   const error = ref("")
+  const status = ref<number | null>(null)
   // True after a load passed since the last reset.
   let passed = false
   const updatedAt = ref<Date | null>(null)
@@ -63,12 +72,14 @@ export function useLiveData(
         passed = true
         state.value = "ready"
         error.value = ""
+        status.value = null
       } else if (passed) {
         // The first failure shows the error state. A later failure shows a toast. The queue goes on.
         toast(friendlyError(failed.e), "error")
       } else {
         state.value = "error"
         error.value = friendlyError(failed.e)
+        status.value = statusOf(failed.e)
       }
       stale.value = false
       if (!firstDone) {
@@ -131,33 +142,38 @@ export function useLiveData(
     epoch++
     state.value = "loading"
     error.value = ""
+    status.value = null
     passed = false
   }
 
-  return { stale, updatedAt, refresh, state, error, reset }
+  return { stale, updatedAt, refresh, state, error, status, reset }
 }
 
 // Loads one source of a page and keeps its state.
 export function useLoad<T>(fn: () => Promise<T>): {
   state: Ref<LoadState>
   error: Ref<string>
+  status: Ref<number | null>
   data: Ref<T | undefined>
   run: () => Promise<void>
 } {
   const state = ref<LoadState>("loading")
   const error = ref("")
+  const status = ref<number | null>(null)
   const data = ref<T>() as Ref<T | undefined>
   async function run(): Promise<void> {
     try {
       data.value = await fn()
       state.value = "ready"
       error.value = ""
+      status.value = null
     } catch (e) {
       state.value = "error"
       error.value = friendlyError(e)
+      status.value = statusOf(e)
     }
   }
-  return { state, error, data, run }
+  return { state, error, status, data, run }
 }
 
 const LOST_TEXT = "The gateway restarted. The result of the task is lost."

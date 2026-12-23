@@ -210,7 +210,7 @@ describe("DevicesTable", () => {
     expect(cols[cols.length - 1].style.width).toBe("7rem")
   })
 
-  it("shows cards with no column widths below 1024 px", async () => {
+  it("shows list rows with no column widths below 1024 px", async () => {
     window.matchMedia = ((q: string) => ({
       matches: q === "(max-width: 1023px)",
       media: q,
@@ -218,7 +218,7 @@ describe("DevicesTable", () => {
       removeEventListener() {},
     })) as any
     const { r } = await mk()
-    expect(r.container.querySelector('[data-layout="cards"]')).not.toBeNull()
+    expect(r.container.querySelector('[data-layout="rows"]')).not.toBeNull()
     expect(r.container.querySelector("colgroup")).toBeNull()
     expect(screen.getAllByRole("button", { name: "Sign out" })).toHaveLength(2)
   })

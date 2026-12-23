@@ -110,29 +110,48 @@ describe("DataTable", () => {
     expect(emitted()["row-click"]).toEqual([[rows[1]]])
   })
 
-  it("shows Nothing to show. with no rows", () => {
+  it("shows No rows to show. in a StateBlock with no rows", () => {
     render(DataTable, {
       props: { columns, rows: [], rowKey: "id", pageKey: "t", pageLabel: "Rows" },
     })
-    const cell = screen.getByText("Nothing to show.")
-    expect(cell.getAttribute("colspan")).toBe("4")
+    const empty = screen.getByText("No rows to show.")
+    expect(empty.closest('[data-slot="empty"]')).not.toBeNull()
+    expect(screen.queryByRole("table")).toBeNull()
+    expect(screen.queryByText("Nothing to show.")).toBeNull()
   })
 
-  it("becomes a card list below cardsBelow", () => {
-    const asked: string[] = []
-    vi.stubGlobal("matchMedia", (q: string) => {
-      asked.push(q)
-      return { matches: true, media: q, addEventListener: () => {}, removeEventListener: () => {} }
-    })
+  it("shows the emptyText of the page", () => {
     render(DataTable, {
-      props: { columns, rows, rowKey: "id", pageKey: "t", cardsBelow: 1024, pageLabel: "Rows" },
+      props: {
+        columns,
+        rows: [],
+        rowKey: "id",
+        pageKey: "t",
+        pageLabel: "Rows",
+        emptyText: "No jobs match the filter.",
+      },
     })
-    expect(asked).toContain("(max-width: 1023px)")
-    expect(screen.getByRole("table").closest("[data-layout]")?.getAttribute("data-layout")).toBe(
-      "cards",
-    )
-    const cell = cellsOf(bodyRows()[0])[1]
-    expect(cell.className).toContain("before:content-[attr(data-l)]")
+    expect(
+      screen.getByText("No jobs match the filter.").closest('[data-slot="empty"]'),
+    ).not.toBeNull()
+    expect(screen.queryByText("No rows to show.")).toBeNull()
+  })
+
+  it("shows the StateBlock in place of the list below cardsBelow", () => {
+    stubCards()
+    render(DataTable, {
+      props: { columns, rows: [], rowKey: "id", pageKey: "t", pageLabel: "Rows" },
+    })
+    expect(screen.getByText("No rows to show.").closest('[data-slot="empty"]')).not.toBeNull()
+    expect(screen.queryByRole("list", { name: "Rows" })).toBeNull()
+  })
+
+  it("draws no footer with no rows", () => {
+    render(DataTable, {
+      props: { columns, rows: [], rowKey: "id", pageKey: "t", pageLabel: "Rows" },
+      slots: { footer: '<tr><td colspan="4">Total · 0 jobs</td></tr>' },
+    })
+    expect(screen.queryByText("Total · 0 jobs")).toBeNull()
   })
 })
 
@@ -426,7 +445,7 @@ describe("DataTable columns", () => {
     expect(box.className).toContain("justify-end")
   })
 
-  it("has no colgroup and no fixed layout in card mode", () => {
+  it("has no table and no colgroup in the phone layout", () => {
     stubCards()
     render(DataTable, {
       props: {
@@ -438,9 +457,8 @@ describe("DataTable columns", () => {
         pageLabel: "Rows",
       },
     })
-    expect(colWidths()).toEqual([])
-    expect(screen.getByRole("table").className).not.toContain("table-fixed")
-    expect(minWidth()).toBe("")
+    expect(document.querySelector("colgroup")).toBeNull()
+    expect(screen.queryByRole("table")).toBeNull()
   })
 
   it("is a container and shows the optional columns when the table fits", () => {
@@ -473,12 +491,203 @@ describe("DataTable columns", () => {
     expect(headers()).toEqual(["Name", "Started", "Messages", ""])
   })
 
-  it("shows the optional columns in card mode", () => {
+  it("shows the optional columns in the phone layout", () => {
     stubCards()
     h.width = 400
     render(DataTable, {
       props: { columns: optCols, rows: optRows, rowKey: "id", pageKey: "t", pageLabel: "Rows" },
     })
-    expect(cellsOf(bodyRows()[0])).toHaveLength(4)
+    expect(place(items()[0], "meta")[0].textContent).toContain("4")
+    expect(within(place(items()[0], "meta")[0]).getByText("Messages:")).toBeTruthy()
+  })
+})
+
+// The list items of the phone layout. The list has the name of pageLabel.
+const items = (label = "Rows") =>
+  within(screen.getByRole("list", { name: label })).getAllByRole("listitem")
+// The elements of one place in a list item.
+const place = (item: HTMLElement, p: string) =>
+  Array.from(item.querySelectorAll<HTMLElement>(`[data-place="${p}"]`))
+
+const phoneCols = [
+  { key: "name", label: "Name" },
+  { key: "when", label: "When", type: "date" as const },
+  { key: "state", label: "State", type: "badge" as const },
+  { key: "n", label: "Uses", align: "right" as const },
+  { key: "note", label: "Note", type: "wrap" as const },
+  { key: "tags", label: "Tags", type: "block" as const },
+  { key: "kind", label: "Kind", type: "badge" as const },
+  { key: "actions", label: "" },
+]
+const phoneRows = [
+  {
+    id: "a",
+    name: "nightly-backup",
+    when: "02:00",
+    state: "ok",
+    n: 3,
+    note: "Keeps 7 days.",
+    tags: "backup",
+    kind: "cron",
+  },
+]
+
+describe("DataTable phone rows", () => {
+  it("draws a list below cardsBelow", () => {
+    const asked: string[] = []
+    vi.stubGlobal("matchMedia", (q: string) => {
+      asked.push(q)
+      return { matches: true, media: q, addEventListener: () => {}, removeEventListener: () => {} }
+    })
+    render(DataTable, {
+      props: { columns, rows, rowKey: "id", pageKey: "t", cardsBelow: 1024, pageLabel: "Rows" },
+    })
+    expect(asked).toContain("(max-width: 1023px)")
+    expect(screen.queryByRole("table")).toBeNull()
+    expect(document.querySelector('[data-layout="rows"]')).not.toBeNull()
+    expect(items()).toHaveLength(2)
+    expect(items()[0].className).toContain("min-h-11")
+  })
+
+  it("puts each column in the place of its type", () => {
+    stubCards()
+    render(DataTable, {
+      props: { columns: phoneCols, rows: phoneRows, rowKey: "id", pageKey: "t", pageLabel: "Rows" },
+      slots: {
+        "cell-actions": "<template #cell-actions><button>Run</button></template>",
+      },
+    })
+    const [item] = items()
+    expect(place(item, "title").map(text)).toEqual(["nightly-backup"])
+    expect(place(item, "chip").map(text)).toEqual(["ok"])
+    const [meta] = place(item, "meta")
+    expect(meta.className).toContain("font-mono")
+    expect(meta.className).toContain("truncate")
+    expect(meta.textContent).toContain("02:00")
+    expect(meta.textContent).toContain("3")
+    expect(meta.textContent).toContain("cron")
+    expect(within(meta).getByText("When:").className).toContain("sr-only")
+    expect(place(item, "line").map(text)).toEqual(["Keeps 7 days.", "backup"])
+    expect(within(place(item, "end")[0]).getByRole("button", { name: "Run" })).toBeTruthy()
+  })
+
+  it("leaves out an empty slot cell and keeps a space between meta items", () => {
+    stubCards()
+    render(DataTable, {
+      props: {
+        columns: [
+          { key: "name", label: "Name" },
+          { key: "when", label: "When", phone: "meta" as const },
+          { key: "err", label: "Error", phone: "meta" as const },
+          { key: "where", label: "Where", phone: "meta" as const },
+        ],
+        rows: [{ id: "a", name: "nightly-backup", when: "02:00", err: "", where: "cron" }],
+        rowKey: "id",
+        pageKey: "t",
+        pageLabel: "Rows",
+      },
+      slots: {
+        "cell-err": '<template #cell-err="{ row }"><b v-if="row.err">{{ row.err }}</b></template>',
+      },
+    })
+    const [meta] = place(items()[0], "meta")
+    expect(meta.textContent).not.toContain("Error:")
+    expect(meta.textContent?.replace(/\s+/g, " ")).toBe("When: 02:00 · Where: cron")
+  })
+
+  it("draws the parts in place order, so a screen reader reads them in screen order", () => {
+    stubCards()
+    render(DataTable, {
+      props: {
+        columns: [
+          { key: "name", label: "Name" },
+          { key: "code", label: "Code", phone: "under" as const },
+          { key: "note", label: "Note", type: "wrap" as const },
+          { key: "when", label: "When", phone: "meta" as const },
+          { key: "state", label: "State", type: "badge" as const },
+        ],
+        rows: [{ id: "a", name: "n", code: "c", note: "x", when: "02:00", state: "ok" }],
+        rowKey: "id",
+        pageKey: "t",
+        pageLabel: "Rows",
+      },
+    })
+    const order = [...items()[0]!.querySelectorAll("[data-place]")].map((e) =>
+      e.getAttribute("data-place"),
+    )
+    expect(order).toEqual(["title", "chip", "line", "meta", "under"])
+  })
+
+  it("follows the phone field of a column", () => {
+    stubCards()
+    render(DataTable, {
+      props: {
+        columns: [
+          { key: "name", label: "Name" },
+          { key: "note", label: "Note", type: "wrap" as const, phone: "meta" as const },
+          { key: "when", label: "When", type: "date" as const, phone: "hide" as const },
+        ],
+        rows: [{ id: "a", name: "nightly-backup", note: "Keeps 7 days.", when: "02:00" }],
+        rowKey: "id",
+        pageKey: "t",
+        pageLabel: "Rows",
+      },
+    })
+    const [item] = items()
+    expect(place(item, "meta")[0].textContent).toContain("Keeps 7 days.")
+    expect(place(item, "line")).toHaveLength(0)
+    expect(item.textContent).not.toContain("02:00")
+  })
+
+  it("draws a cell with a form control or 2 buttons whole under the row", () => {
+    stubCards()
+    render(DataTable, {
+      props: {
+        columns: [
+          { key: "name", label: "Name" },
+          { key: "code", label: "Code", type: "block" as const },
+          { key: "actions", label: "" },
+        ],
+        rows: [{ id: "p1", name: "Mira K.", code: "" }],
+        rowKey: "id",
+        pageKey: "t",
+        pageLabel: "Rows",
+      },
+      slots: {
+        "cell-code":
+          '<template #cell-code><input aria-label="Code of Mira K." /><button>Approve</button><button>Deny</button></template>',
+        "cell-actions": "<template #cell-actions><button>Remove</button></template>",
+      },
+    })
+    const code = screen
+      .getByRole("textbox", { name: "Code of Mira K." })
+      .closest<HTMLElement>("[data-place]")!
+    expect(code.contains(screen.getByRole("button", { name: "Approve" }))).toBe(true)
+    expect(code.contains(screen.getByRole("button", { name: "Deny" }))).toBe(true)
+    expect(code.className).toMatch(/has-\[[^\s]*input[^\s]*\]:order-last/)
+    expect(code.className).toMatch(/has-\[[^\s]*button~button[^\s]*\]:basis-full/)
+    const end = screen.getByRole("button", { name: "Remove" }).closest<HTMLElement>("[data-place]")!
+    expect(end.getAttribute("data-place")).toBe("end")
+  })
+
+  it("emits row-click from a list item", async () => {
+    stubCards()
+    const user = userEvent.setup()
+    const { emitted } = render(DataTable, {
+      props: { columns, rows, rowKey: "id", pageKey: "t", pageLabel: "Rows" },
+    })
+    await user.click(screen.getByText("gh-digest"))
+    expect(emitted()["row-click"]).toEqual([[rows[1]]])
+  })
+
+  it("keeps the pager and the footer below the list", () => {
+    stubCards()
+    render(DataTable, {
+      props: { columns, rows: many(25), rowKey: "id", pageKey: "t", pageLabel: "Rows" },
+      slots: { footer: '<tr><td colspan="4">Total · 3 jobs</td></tr>' },
+    })
+    expect(items()).toHaveLength(20)
+    expect(screen.getByText("1–20 of 25")).toBeTruthy()
+    expect(screen.getByText("Total · 3 jobs").closest("tfoot")).not.toBeNull()
   })
 })

@@ -1,6 +1,7 @@
 <script setup lang="ts" generic="T extends object">
 import { useElementSize } from "@vueuse/core"
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import { computed, onBeforeUnmount, onMounted, ref, useSlots, watch } from "vue"
+import StateBlock from "@/components/StateBlock.vue"
 import TablePager from "@/components/TablePager.vue"
 import {
   Table,
@@ -14,7 +15,8 @@ import {
 import type { PageSize } from "@/lib/pager"
 import { clampPage, readSize, writeSize } from "@/lib/pager"
 import type { Column } from "@/lib/table"
-import { cellSlot, columnType, tableMinRem } from "@/lib/table"
+import type { PhonePlace } from "@/lib/table"
+import { cellSlot, columnType, phonePlace, tableMinRem } from "@/lib/table"
 import { cn } from "@/lib/utils"
 
 const props = withDefaults(
@@ -29,8 +31,9 @@ const props = withDefaults(
     page?: number
     size?: PageSize
     loading?: boolean
+    emptyText?: string
   }>(),
-  { cardsBelow: 600 },
+  { cardsBelow: 600, emptyText: "No rows to show." },
 )
 const emit = defineEmits<{
   "row-click": [row: T]
@@ -45,6 +48,7 @@ defineSlots<
   }
 >()
 
+const slots = useSlots()
 const server = computed(() => props.total !== undefined)
 const ownPage = ref(1)
 const ownSize = ref<PageSize>(readSize(props.pageKey))
@@ -118,10 +122,10 @@ function narrow(cardsBelow: number): boolean {
   return query(cardsBelow)?.matches ?? false
 }
 
-const cards = ref(narrow(props.cardsBelow))
+const phone = ref(narrow(props.cardsBelow))
 
 function onChange(e: MediaQueryListEvent) {
-  cards.value = e.matches
+  phone.value = e.matches
 }
 
 onMounted(() => {
@@ -140,22 +144,24 @@ function remPx(): number {
   return parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
 }
 
-// Optional columns show in card mode, before the first measure, and while the full table fits.
+// Optional columns show in the phone layout, before the first measure, and while the full table fits.
 const withOptional = computed(
   () =>
-    cards.value || width.value === 0 || width.value >= tableMinRem(props.columns, true) * remPx(),
+    phone.value || width.value === 0 || width.value >= tableMinRem(props.columns, true) * remPx(),
 )
 const minRem = computed(() => tableMinRem(props.columns, withOptional.value))
 
 const cols = computed(() =>
   props.columns
-    .filter((c) => withOptional.value || !c.optional)
-    .map((c, i) => {
+    .map((c, at) => ({ c, at }))
+    .filter(({ c }) => withOptional.value || !c.optional)
+    .map(({ c, at }, i) => {
       const type = columnType(c)
       const fixed = type === "num" || type === "date" || type === "badge"
       return {
         ...c,
         type,
+        place: phonePlace(c, at, props.columns),
         first: i === 0,
         num: type === "num",
         act: type === "act",
@@ -164,6 +170,50 @@ const cols = computed(() =>
       }
     }),
 )
+
+// The phone list parts above the meta line, in place order, so a screen reader reads them in the
+// order of the screen. The flex order classes put each part in place.
+const PLACE_RANK: Record<string, number> = { title: 1, chip: 2, end: 3, line: 4 }
+const partCols = computed(() =>
+  cols.value
+    .filter((c) => c.place in PLACE_RANK)
+    .sort((a, b) => PLACE_RANK[a.place]! - PLACE_RANK[b.place]!),
+)
+const metaCols = computed(() => cols.value.filter((c) => c.place === "meta"))
+const underCols = computed(() => cols.value.filter((c) => c.place === "under"))
+
+const PART_CLASS: Record<string, string> = {
+  title: "order-1 min-w-0 flex-1 font-medium",
+  chip: "order-2 shrink-0",
+  end: "order-3 shrink-0",
+  line: "order-4 basis-full",
+  under: "order-6 basis-full",
+}
+// A form control or 2 buttons in a cell moves the cell under the row. The page slot keeps its
+// markup, and CSS moves the cell.
+const WHOLE =
+  "has-[:is(input,select,textarea,[role=group],[role=switch],[role=checkbox],button~button)]:order-last has-[:is(input,select,textarea,[role=group],[role=switch],[role=checkbox],button~button)]:basis-full"
+
+// Returns the classes of a part of a phone list row.
+function partClass(place: PhonePlace): string {
+  const base = PART_CLASS[place] ?? ""
+  return place === "under" ? base : cn(base, WHOLE)
+}
+
+// Returns the meta cells of a row that show. A cell with no slot and an empty value is left out.
+function metaOf(row: T) {
+  return metaCols.value.filter((c) => {
+    const v = cell(row, c.key)
+    // A slot can draw a value that is not a field of the row, or a value that is not text.
+    if (slotOf(c.key)) return !(c.key in row) || (v !== null && v !== undefined && v !== "")
+    return plain(v) !== ""
+  })
+}
+
+// Returns the slot of a cell, or undefined.
+function slotOf(key: string): unknown {
+  return slots[cellSlot(key)]
+}
 
 // Returns the value of a cell. This is the only cast of the file: a column key is not always a
 // field of the row.
@@ -179,19 +229,21 @@ function plain(v: unknown): string {
 
 <template>
   <div ref="wrap" data-slot="data-table" class="@container flex flex-col gap-2">
+    <StateBlock v-if="shown.length === 0" state="empty" :text="emptyText" />
     <Table
-      :data-layout="cards ? 'cards' : 'table'"
-      :class="cn(cards ? 'block' : 'table-fixed min-w-(--table-min)')"
-      :style="cards ? undefined : { '--table-min': `${minRem}rem` }"
+      v-else-if="!phone"
+      data-layout="table"
+      class="table-fixed min-w-(--table-min)"
+      :style="{ '--table-min': `${minRem}rem` }"
     >
-      <colgroup v-if="!cards">
+      <colgroup>
         <col
           v-for="c in cols"
           :key="c.key"
           :style="c.colWidth ? { width: c.colWidth } : undefined"
         />
       </colgroup>
-      <TableHeader :class="cn(cards && 'sr-only')">
+      <TableHeader>
         <TableRow>
           <TableHead
             v-for="c in cols"
@@ -202,16 +254,10 @@ function plain(v: unknown): string {
           </TableHead>
         </TableRow>
       </TableHeader>
-      <TableBody :class="cn(cards && 'flex flex-col gap-2')">
-        <TableRow v-if="shown.length === 0">
-          <TableCell :colspan="cols.length" class="text-muted-foreground">
-            Nothing to show.
-          </TableCell>
-        </TableRow>
+      <TableBody>
         <TableRow
           v-for="row in shown"
           :key="String(row[props.rowKey])"
-          :class="cn(cards && 'flex flex-col gap-1 rounded-lg border! p-3')"
           @click="emit('row-click', row)"
         >
           <TableCell
@@ -228,14 +274,10 @@ function plain(v: unknown): string {
             :class="
               cn(
                 c.num && 'text-right tabular-nums',
-                !cards && c.type === 'text' && 'overflow-hidden text-ellipsis',
-                !cards && c.type === 'wrap' && 'overflow-hidden whitespace-normal',
-                !cards && c.type === 'block' && 'whitespace-normal',
-                !cards && c.act && 'text-right',
-                cards &&
-                  'flex min-w-0 items-baseline gap-2 border-0 p-0 whitespace-normal wrap-anywhere before:shrink-0 before:text-muted-foreground before:content-[attr(data-l)]',
-                cards && c.first && 'font-medium',
-                cards && c.act && 'justify-end',
+                c.type === 'text' && 'overflow-hidden text-ellipsis',
+                c.type === 'wrap' && 'overflow-hidden whitespace-normal',
+                c.type === 'block' && 'whitespace-normal',
+                c.act && 'text-right',
               )
             "
           >
@@ -260,6 +302,82 @@ function plain(v: unknown): string {
       </TableBody>
       <TableFooter v-if="$slots.footer"><slot name="footer" /></TableFooter>
     </Table>
+    <template v-else>
+      <ul data-layout="rows" :aria-label="pageLabel" class="flex flex-col">
+        <li
+          v-for="row in shown"
+          :key="String(row[props.rowKey])"
+          class="flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1 border-b py-2"
+          @click="emit('row-click', row)"
+        >
+          <div
+            v-for="c in partCols"
+            :key="c.key"
+            :data-place="c.place"
+            :class="
+              cn(
+                partClass(c.place),
+                c.place === 'line' && 'whitespace-normal wrap-anywhere',
+                c.num && 'tabular-nums',
+              )
+            "
+          >
+            <div v-if="c.place === 'end'" class="inline-flex items-center justify-end gap-2">
+              <slot
+                v-if="$slots[cellSlot(c.key)]"
+                :name="cellSlot(c.key)"
+                :row="row"
+                :value="cell(row, c.key)"
+              />
+              <template v-else>{{ plain(cell(row, c.key)) }}</template>
+            </div>
+            <slot
+              v-else-if="$slots[cellSlot(c.key)]"
+              :name="cellSlot(c.key)"
+              :row="row"
+              :value="cell(row, c.key)"
+            />
+            <template v-else>{{ plain(cell(row, c.key)) }}</template>
+          </div>
+          <p
+            v-if="metaOf(row).length > 0"
+            data-place="meta"
+            class="order-5 basis-full truncate font-mono text-xs text-muted-foreground"
+          >
+            <template v-for="(c, n) in metaOf(row)" :key="c.key">
+              <template v-if="n > 0"><span aria-hidden="true"> ·</span>{{ " " }}</template>
+              <span>
+                <span class="sr-only">{{ c.label }}: </span>
+                <slot
+                  v-if="$slots[cellSlot(c.key)]"
+                  :name="cellSlot(c.key)"
+                  :row="row"
+                  :value="cell(row, c.key)"
+                />
+                <template v-else>{{ plain(cell(row, c.key)) }}</template>
+              </span>
+            </template>
+          </p>
+          <div
+            v-for="c in underCols"
+            :key="c.key"
+            data-place="under"
+            :class="cn(partClass('under'), c.num && 'tabular-nums')"
+          >
+            <slot
+              v-if="$slots[cellSlot(c.key)]"
+              :name="cellSlot(c.key)"
+              :row="row"
+              :value="cell(row, c.key)"
+            />
+            <template v-else>{{ plain(cell(row, c.key)) }}</template>
+          </div>
+        </li>
+      </ul>
+      <Table v-if="$slots.footer">
+        <TableFooter><slot name="footer" /></TableFooter>
+      </Table>
+    </template>
     <TablePager
       :page="curPage"
       :size="curSize"
