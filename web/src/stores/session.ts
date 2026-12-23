@@ -1,5 +1,6 @@
 import { markRaw, reactive } from "vue"
 import { api } from "../api/client"
+import { friendlyError } from "../lib/errors"
 import type { MessagePage, MessageView, SessionRow, SessionView, Snapshot } from "../api/types.gen"
 
 type Batch = { name: string; data: unknown }[]
@@ -22,6 +23,12 @@ export const session = reactive({
   lastId: 0,
   // True when the session has saved messages before firstId.
   hasOlder: false,
+  // The state of the last message load.
+  loadState: "idle" as "idle" | "loading" | "ready" | "error",
+  // The friendly text of the last failed load. It is empty when no load failed.
+  loadError: "",
+  // The HTTP status of the last failed load, or null when the failure has no status.
+  loadStatus: null as number | null,
 })
 
 // The newest message id that the server reported.
@@ -82,8 +89,24 @@ function resetList(): void {
   session.hasOlder = false
 }
 
-function warn(e: unknown): void {
-  console.warn("session load failed", e)
+// The last failed load, kept for retryLoad. before is set when the failed load was an older page.
+let lastFailed: { before?: number } | null = null
+
+function recordOk(id: string): void {
+  if (session.id !== id) return
+  lastFailed = null
+  session.loadState = "ready"
+  session.loadError = ""
+  session.loadStatus = null
+}
+
+function recordFail(id: string, e: unknown, before?: number): void {
+  if (session.id !== id) return
+  lastFailed = { before }
+  session.loadState = "error"
+  session.loadError = friendlyError(e)
+  const status = (e as { status?: unknown } | null)?.status
+  session.loadStatus = typeof status === "number" ? status : null
 }
 
 function setFields(v: SessionView): void {
@@ -136,8 +159,14 @@ export async function loadMessages(opts?: { before?: number }): Promise<void> {
   if (opts?.before !== undefined) {
     const id = session.id
     const before = session.firstId > 0 ? Math.min(opts.before, session.firstId) : opts.before
-    const page = await api<MessagePage>("GET", base() + "before=" + before + "&limit=" + PAGE)
-    if (session.id === id) addPage(page, true)
+    try {
+      const page = await api<MessagePage>("GET", base() + "before=" + before + "&limit=" + PAGE)
+      if (session.id === id) addPage(page, true)
+      recordOk(id)
+    } catch (e) {
+      recordFail(id, e, opts.before)
+      throw e
+    }
     return
   }
   if (newerRunning) {
@@ -145,12 +174,20 @@ export async function loadMessages(opts?: { before?: number }): Promise<void> {
     return newerRunning
   }
   const run = async (): Promise<void> => {
+    // A session switch during the run queues one more pass, so record the session of the last pass.
+    let id = session.id
     try {
       do {
         newerQueued = false
-        if (session.id === "") return
+        id = session.id
+        if (id === "") return
+        if (session.messages.length === 0) session.loadState = "loading"
         await loadNewer()
       } while (newerQueued)
+      recordOk(id)
+    } catch (e) {
+      recordFail(id, e)
+      throw e
     } finally {
       newerRunning = null
     }
@@ -160,7 +197,18 @@ export async function loadMessages(opts?: { before?: number }): Promise<void> {
 }
 
 function load(): void {
-  loadMessages().catch(warn)
+  // The store keeps the error in loadState, loadError, and loadStatus.
+  loadMessages().catch(() => {})
+}
+
+/** Runs the last failed load again. The store keeps the result. */
+export async function retryLoad(): Promise<void> {
+  const before = lastFailed?.before
+  try {
+    await (before !== undefined ? loadMessages({ before }) : loadMessages())
+  } catch {
+    // The store keeps the error.
+  }
 }
 
 export function applySessionEvents(batch: Batch): void {
@@ -176,7 +224,9 @@ export function applySessionEvents(batch: Batch): void {
         }
         if (d.session?.id) setFields(d.session)
         latestKnown = d.last_message_id
-        if (session.messages.length === 0 || latestKnown > session.lastId) load()
+        // With no session there is nothing to load, so Chat shows the empty state, not a skeleton.
+        if (session.id === "") recordOk("")
+        else if (session.messages.length === 0 || latestKnown > session.lastId) load()
         break
       }
       case "session": {

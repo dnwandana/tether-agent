@@ -27,3 +27,12 @@ export function millions(n: number): string {
 export function seconds(ms: number): string {
   return (ms / 1000).toFixed(1) + " s"
 }
+
+// Returns the elapsed time like the Go function obs.FormatElapsed: "48s", "4m10s", "1h02m".
+export function elapsed(ms: number): string {
+  const s = Math.floor(ms / 1000)
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m}m${String(s % 60).padStart(2, "0")}s`
+  return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}m`
+}

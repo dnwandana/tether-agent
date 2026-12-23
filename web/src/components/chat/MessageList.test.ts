@@ -95,6 +95,7 @@ beforeEach(() => {
   ] as never
   session.lastId = 3
   turn.view = null
+  turn.done = null
 })
 
 describe("MessageList", () => {
@@ -163,7 +164,8 @@ describe("MessageList", () => {
     expect(answer.closest('[data-slot="message-content"]')).not.toBeNull()
     expect(r.container.textContent).not.toContain("raw tool row")
     expect(screen.getByText("answered by backup").getAttribute("data-slot")).toBe("badge")
-    expect(screen.getAllByRole("button", { name: /patch/ })).toHaveLength(1)
+    expect(screen.getByRole("button", { name: "1 step · done · 0.1 s" })).toBeTruthy()
+    expect(screen.queryAllByRole("button", { name: /patch/ })).toHaveLength(0)
     const img = screen.getByRole("img", { name: "shot.png" })
     expect(img.getAttribute("src")).toBe("/api/files/f1")
     expect(img.closest('[data-slot="attachment"]')).not.toBeNull()
@@ -177,9 +179,11 @@ describe("MessageList", () => {
 
   it("emits tool and marks the selected line", async () => {
     const r = render(Host, { props: { selected: "c1" } })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: "1 step · done · 0.1 s" }))
     const line = screen.getByRole("button", { name: /patch/ })
     expect(line.getAttribute("aria-expanded")).toBe("true")
-    await userEvent.setup().click(line)
+    await user.click(line)
     expect(r.emitted().tool).toEqual([[tool]])
   })
 
@@ -205,7 +209,8 @@ describe("MessageList", () => {
       queue: [],
     } as never
     render(Host, { slots: { live: () => h("p", { "data-testid": "live-slot" }, "plan") } })
-    expect(screen.getAllByRole("button", { name: /patch/ })).toHaveLength(2)
+    expect(screen.getAllByRole("button", { name: /patch/ })).toHaveLength(1)
+    expect(screen.getByRole("button", { name: /^1 step · running/ })).toBeTruthy()
     expect(document.querySelector("[data-cursor]")).not.toBeNull()
     expect(screen.getByTestId("live-slot")).toBeTruthy()
     expect(items().at(-1)!.getAttribute("data-message-id")).toBe("live")
@@ -307,5 +312,89 @@ describe("MessageList", () => {
     render(Host)
     const rows = Array.from(document.querySelectorAll('[data-slot="message"]'))
     expect(rows.map((m) => m.classList.contains("opacity-60"))).toEqual([true, true, false])
+  })
+  it("draws one steps block for a turn with 2 assistant rows", async () => {
+    session.messages = [
+      msg(1, "user", "Fix the test."),
+      msg(2, "assistant", "I will read the file.", {
+        tools: [{ ...tool, call: "c1", duration_ms: 1200 }],
+      }),
+      msg(3, "assistant", "The test passes now.", {
+        tools: [
+          { ...tool, call: "c2", name: "terminal", preview: "go test ./...", duration_ms: 3400 },
+        ],
+      }),
+    ] as never
+    const r = render(Host)
+    expect(items().map((i) => i.getAttribute("data-message-id"))).toEqual(["1", "2"])
+    const block = screen.getByRole("button", { name: "2 steps · done · 4.6 s" })
+    expect(r.container.querySelector(".typeset")!.textContent).toContain("The test passes now.")
+    expect(screen.queryByText("I will read the file.")).toBeNull()
+    await userEvent.setup().click(block)
+    expect(screen.getByText("I will read the file.")).toBeTruthy()
+    expect(screen.getAllByRole("button", { name: /patch|terminal/ })).toHaveLength(2)
+  })
+
+  it("shows no steps block for a turn with only todo_list calls", () => {
+    session.messages = [
+      msg(1, "user", "Plan it."),
+      msg(2, "assistant", "Plan made.", { tools: [{ ...tool, call: "t1", name: "todo_list" }] }),
+      msg(3, "assistant", "Done."),
+    ] as never
+    const r = render(Host)
+    expect(screen.queryByRole("button", { name: /\bsteps? · / })).toBeNull()
+    expect(r.container.textContent).toContain("Plan made.")
+    expect(r.container.textContent).toContain("Done.")
+  })
+
+  it("marks the block of the last turn with the turn error", () => {
+    turn.done = { message_id: 3, error: "The provider failed.", cost: {}, context: null } as never
+    render(Host)
+    expect(screen.getByRole("button", { name: "1 step · error · 0.1 s" })).toBeTruthy()
+  })
+
+  it("shows a block with the drawn steps of a turn cut at the top", () => {
+    session.messages = [
+      msg(5, "assistant", "Step one.", { tools: [tool] }),
+      msg(6, "assistant", "All done."),
+    ] as never
+    const r = render(Host)
+    expect(screen.getByRole("button", { name: "1 step · done · 0.1 s" })).toBeTruthy()
+    expect(r.container.querySelector(".typeset")!.textContent).toContain("All done.")
+  })
+
+  it("keeps the live block while tools arrive", async () => {
+    const live = (n: number) =>
+      ({
+        running: true,
+        text: "",
+        tools: Array.from({ length: n }, (_, i) => ({
+          ...tool,
+          call: "l" + i,
+          state: "running",
+          text: "",
+        })),
+        plan: [],
+        queue: [],
+      }) as never
+    turn.view = live(1)
+    render(Host)
+    const sel = '[data-message-id="live"] [data-slot="steps-block"]'
+    const block = document.querySelector(sel)
+    expect(block).not.toBeNull()
+    turn.view = live(2)
+    await nextTick()
+    expect(document.querySelector(sel)).toBe(block)
+  })
+
+  it("does not write to console.warn when an older load fails", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    vi.mocked(api).mockRejectedValueOnce(Object.assign(new Error("HTTP 502"), { status: 502 }))
+    session.hasOlder = true
+    render(Host)
+    await userEvent.setup().click(screen.getByRole("button", { name: "Load older messages" }))
+    await flushPromises()
+    expect(warn).not.toHaveBeenCalled()
+    warn.mockRestore()
   })
 })

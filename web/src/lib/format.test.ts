@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { millions, seconds, timeOrDash, tokens, usd } from "./format"
+import { elapsed, millions, seconds, timeOrDash, tokens, usd } from "./format"
 import { shortTime } from "./time"
 
 describe("timeOrDash", () => {
@@ -49,4 +49,13 @@ describe("seconds", () => {
     [0, "0.0 s"],
     [38000, "38.0 s"],
   ])("%s gives %s", (ms, want) => expect(seconds(ms)).toBe(want))
+})
+
+describe("elapsed", () => {
+  it("gives seconds, minutes, and hours like obs.FormatElapsed", () => {
+    expect(elapsed(48_000)).toBe("48s")
+    expect(elapsed(160_000)).toBe("2m40s")
+    expect(elapsed(250_000)).toBe("4m10s")
+    expect(elapsed(3_720_000)).toBe("1h02m")
+  })
 })

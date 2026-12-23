@@ -15,9 +15,9 @@ import { Marker, MarkerIcon } from "@/components/ui/marker"
 import { Message, MessageContent, MessageHeader } from "@/components/ui/message"
 import { MessageScrollerItem } from "@/components/ui/message-scroller"
 import { Spinner } from "@/components/ui/spinner"
-import { Trace } from "@/components/ui/trace"
+import StepsBlock from "./StepsBlock.vue"
 import StreamText from "./StreamText.vue"
-import ToolLine from "./ToolLine.vue"
+import { groupTurns, visibleTools, type StepItem, type TurnGroup } from "./turns"
 
 defineProps<{ selected?: string }>()
 const emit = defineEmits<{ tool: [view: ToolView] }>()
@@ -32,6 +32,27 @@ function shown(m: MessageView): boolean {
 }
 
 const list = computed(() => session.messages.filter(shown).slice(-drawn.value))
+const groups = computed(() => groupTurns(list.value))
+
+// The distinct non-empty answered_by values of the rows of a turn.
+function answeredBy(g: TurnGroup): string[] {
+  return [...new Set(g.rows.map((r) => r.answered_by).filter((v) => v !== ""))]
+}
+
+// The files of all rows of a turn, in row order.
+function turnFiles(g: TurnGroup): FileRef[] {
+  return g.rows.flatMap((r) => r.files)
+}
+
+// True for the last group with rows, when the turn ended with an error and no turn runs.
+function turnError(i: number): boolean {
+  if (turn.view || !turn.done?.error) return false
+  let last = -1
+  groups.value.forEach((g, n) => {
+    if (g.rows.length > 0) last = n
+  })
+  return i === last
+}
 
 // The server flag tells if older rows exist. A page with tool calls merges to fewer rows, so
 // the count of loaded rows cannot tell it.
@@ -50,8 +71,8 @@ async function older(): Promise<void> {
   if (!first) return
   try {
     await loadMessages({ before: first.id })
-  } catch (e) {
-    console.warn("older messages load failed", e)
+  } catch {
+    // The session store keeps the error, and the chat page shows it.
     return
   }
   if (session.messages.length === before) more.value = false
@@ -66,6 +87,9 @@ function html(src: string): string {
 }
 
 const live = computed(() => turn.view)
+const liveSteps = computed<StepItem[]>(() =>
+  visibleTools(live.value?.tools ?? []).map((tool) => ({ kind: "tool", tool })),
+)
 
 // The ids of the user messages that steer a running turn. The server does not mark a steer, so
 // the list marks it. The page loads the first user message of a turn at the first live event, so
@@ -106,93 +130,157 @@ watch(
   <MessageScrollerItem v-if="canOlder" message-id="older">
     <Button variant="ghost" size="sm" data-act="older" @click="older">Load older messages</Button>
   </MessageScrollerItem>
-  <MessageScrollerItem
-    v-for="m in list"
-    :key="m.id"
-    :message-id="String(m.id)"
-    :scroll-anchor="m.role === 'user' && !steered.has(m.id)"
-  >
-    <Collapsible v-if="m.role === 'summary'" v-slot="{ open }">
-      <Marker variant="separator">
-        <MarkerIcon><FoldVerticalIcon /></MarkerIcon>
-        <CollapsibleTrigger as-child>
-          <Button variant="ghost" size="sm"
-            >Compacted summary<ChevronDownIcon v-if="open" /><ChevronRightIcon v-else
-          /></Button>
-        </CollapsibleTrigger>
-      </Marker>
-      <CollapsibleContent class="px-3 pt-2 text-sm whitespace-pre-wrap text-muted-foreground">{{
-        m.text
-      }}</CollapsibleContent>
-    </Collapsible>
-    <Message v-else-if="m.role === 'user'" align="end" :class="cn(m.compacted && 'opacity-60')">
-      <Bubble variant="muted" align="end">
-        <BubbleContent class="whitespace-pre-wrap">{{ m.text }}</BubbleContent>
-      </Bubble>
-    </Message>
-    <Message v-else :class="cn(m.compacted && 'opacity-60')">
-      <MessageContent>
-        <MessageHeader class="gap-2">
-          <span>Tether</span>
-          <span v-if="m.model">{{ m.model }}</span>
-          <Badge v-if="m.answered_by" variant="outline" class="text-warning"
-            >answered by {{ m.answered_by }}</Badge
-          >
-        </MessageHeader>
-        <slot name="reasoning" :message="m" />
-        <Trace v-if="m.tools.length > 0">
-          <ToolLine
-            v-for="t in m.tools"
-            :key="t.call"
-            :tool="t"
-            :selected="selected === t.call"
-            @select="emit('tool', t)"
+  <template v-for="(g, i) in groups" :key="(g.user ?? g.rows[0]).id">
+    <MessageScrollerItem
+      v-if="g.user"
+      :key="g.user.id"
+      :message-id="String(g.user.id)"
+      :scroll-anchor="!steered.has(g.user.id)"
+    >
+      <Message align="end" :class="cn(g.user.compacted && 'opacity-60')">
+        <Bubble variant="muted" align="end">
+          <BubbleContent class="whitespace-pre-wrap">{{ g.user.text }}</BubbleContent>
+        </Bubble>
+      </Message>
+    </MessageScrollerItem>
+    <MessageScrollerItem
+      v-if="g.rows[0]?.role === 'summary'"
+      :key="g.rows[0].id"
+      :message-id="String(g.rows[0].id)"
+      :scroll-anchor="false"
+    >
+      <Collapsible v-slot="{ open }">
+        <Marker variant="separator">
+          <MarkerIcon><FoldVerticalIcon /></MarkerIcon>
+          <CollapsibleTrigger as-child>
+            <Button variant="ghost" size="sm"
+              >Compacted summary<ChevronDownIcon v-if="open" /><ChevronRightIcon v-else
+            /></Button>
+          </CollapsibleTrigger>
+        </Marker>
+        <CollapsibleContent class="px-3 pt-2 text-sm whitespace-pre-wrap text-muted-foreground">{{
+          g.rows[0].text
+        }}</CollapsibleContent>
+      </Collapsible>
+    </MessageScrollerItem>
+    <MessageScrollerItem
+      v-else-if="g.steps.length > 0 && g.answer"
+      :key="'turn-' + g.rows[0].id"
+      :message-id="String(g.rows[0].id)"
+      :scroll-anchor="false"
+    >
+      <Message :class="cn(g.answer.compacted && 'opacity-60')">
+        <MessageContent>
+          <MessageHeader class="gap-2">
+            <span>Tether</span>
+            <span v-if="g.answer.model">{{ g.answer.model }}</span>
+            <Badge v-for="a in answeredBy(g)" :key="a" variant="outline" class="text-warning"
+              >answered by {{ a }}</Badge
+            >
+          </MessageHeader>
+          <template v-for="r in g.rows" :key="r.id">
+            <slot name="reasoning" :message="r" />
+          </template>
+          <StepsBlock
+            :steps="g.steps"
+            :running="false"
+            :error="turnError(i)"
+            :selected="selected ?? null"
+            @tool="(t) => emit('tool', t)"
           />
-        </Trace>
-        <!-- eslint-disable-next-line vue/no-v-html -- renderMarkdown output only -->
-        <div v-if="m.text !== ''" class="typeset typeset-chat" v-html="html(m.text)" />
-        <template v-for="f in m.files" :key="f.id">
-          <Attachment v-if="f.kind === 'image'" orientation="vertical">
-            <AttachmentMedia variant="image">
-              <img :src="fileUrl(f)" :alt="f.name" />
-            </AttachmentMedia>
-          </Attachment>
-          <audio v-else-if="f.kind === 'audio'" controls :src="fileUrl(f)" />
-          <video v-else-if="f.kind === 'video'" controls :src="fileUrl(f)" />
-          <Attachment v-else-if="f.kind === 'blocked'" state="error">
-            <AttachmentTitle>[blocked file]</AttachmentTitle>
-          </Attachment>
-          <Attachment v-else-if="f.kind === 'missing'" state="error">
-            <AttachmentTitle>[missing file]</AttachmentTitle>
-          </Attachment>
-          <Attachment v-else>
-            <AttachmentTitle>
-              <a :href="fileUrl(f)" download class="inline-flex items-center gap-1"
-                ><PaperclipIcon class="size-4 shrink-0" />{{ f.name }}</a
+          <!-- eslint-disable-next-line vue/no-v-html -- renderMarkdown output only -->
+          <div
+            v-if="g.answer.text !== ''"
+            class="typeset typeset-chat"
+            v-html="html(g.answer.text)"
+          />
+          <template v-for="f in turnFiles(g)" :key="f.id">
+            <Attachment v-if="f.kind === 'image'" orientation="vertical">
+              <AttachmentMedia variant="image">
+                <img :src="fileUrl(f)" :alt="f.name" />
+              </AttachmentMedia>
+            </Attachment>
+            <audio v-else-if="f.kind === 'audio'" controls :src="fileUrl(f)" />
+            <video v-else-if="f.kind === 'video'" controls :src="fileUrl(f)" />
+            <Attachment v-else-if="f.kind === 'blocked'" state="error">
+              <AttachmentTitle>[blocked file]</AttachmentTitle>
+            </Attachment>
+            <Attachment v-else-if="f.kind === 'missing'" state="error">
+              <AttachmentTitle>[missing file]</AttachmentTitle>
+            </Attachment>
+            <Attachment v-else>
+              <AttachmentTitle>
+                <a :href="fileUrl(f)" download class="inline-flex items-center gap-1"
+                  ><PaperclipIcon class="size-4 shrink-0" />{{ f.name }}</a
+                >
+              </AttachmentTitle>
+            </Attachment>
+          </template>
+          <slot name="footer" :message="g.answer" />
+        </MessageContent>
+      </Message>
+    </MessageScrollerItem>
+    <template v-else>
+      <MessageScrollerItem
+        v-for="m in g.rows.filter((r) => r.role === 'assistant')"
+        :key="m.id"
+        :message-id="String(m.id)"
+        :scroll-anchor="false"
+      >
+        <Message :class="cn(m.compacted && 'opacity-60')">
+          <MessageContent>
+            <MessageHeader class="gap-2">
+              <span>Tether</span>
+              <span v-if="m.model">{{ m.model }}</span>
+              <Badge v-if="m.answered_by" variant="outline" class="text-warning"
+                >answered by {{ m.answered_by }}</Badge
               >
-            </AttachmentTitle>
-          </Attachment>
-        </template>
-        <slot name="footer" :message="m" />
-      </MessageContent>
-    </Message>
-  </MessageScrollerItem>
+            </MessageHeader>
+            <slot name="reasoning" :message="m" />
+            <!-- eslint-disable-next-line vue/no-v-html -- renderMarkdown output only -->
+            <div v-if="m.text !== ''" class="typeset typeset-chat" v-html="html(m.text)" />
+            <template v-for="f in m.files" :key="f.id">
+              <Attachment v-if="f.kind === 'image'" orientation="vertical">
+                <AttachmentMedia variant="image">
+                  <img :src="fileUrl(f)" :alt="f.name" />
+                </AttachmentMedia>
+              </Attachment>
+              <audio v-else-if="f.kind === 'audio'" controls :src="fileUrl(f)" />
+              <video v-else-if="f.kind === 'video'" controls :src="fileUrl(f)" />
+              <Attachment v-else-if="f.kind === 'blocked'" state="error">
+                <AttachmentTitle>[blocked file]</AttachmentTitle>
+              </Attachment>
+              <Attachment v-else-if="f.kind === 'missing'" state="error">
+                <AttachmentTitle>[missing file]</AttachmentTitle>
+              </Attachment>
+              <Attachment v-else>
+                <AttachmentTitle>
+                  <a :href="fileUrl(f)" download class="inline-flex items-center gap-1"
+                    ><PaperclipIcon class="size-4 shrink-0" />{{ f.name }}</a
+                  >
+                </AttachmentTitle>
+              </Attachment>
+            </template>
+            <slot name="footer" :message="m" />
+          </MessageContent>
+        </Message>
+      </MessageScrollerItem>
+    </template>
+  </template>
   <MessageScrollerItem v-if="live || $slots.live" message-id="live">
     <Message v-if="live">
       <MessageContent>
         <MessageHeader class="gap-2"><span>Tether</span></MessageHeader>
-        <Trace v-if="live.tools.length > 0">
-          <ToolLine
-            v-for="t in live.tools"
-            :key="t.call"
-            :tool="t"
-            :selected="selected === t.call"
-            @select="emit('tool', t)"
-          />
-        </Trace>
+        <StepsBlock
+          v-if="liveSteps.length > 0"
+          :steps="liveSteps"
+          :running="live.running"
+          :selected="selected ?? null"
+          @tool="(t) => emit('tool', t)"
+        />
         <StreamText v-if="live.text !== ''" :text="live.text" :running="live.running" />
         <div
-          v-else-if="live.running && live.tools.length === 0"
+          v-else-if="live.running && liveSteps.length === 0"
           class="flex items-center gap-2 text-muted-foreground"
         >
           <Spinner aria-hidden="true" />

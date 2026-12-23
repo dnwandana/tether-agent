@@ -10,8 +10,12 @@ vi.mock("../api/client", () => ({
   ApiError: class extends Error {},
 }))
 vi.mock("../stores/ui", () => ({ toast: vi.fn(), confirm: vi.fn() }))
+vi.mock("../stores/session", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../stores/session")>()),
+  retryLoad: vi.fn(() => Promise.resolve()),
+}))
 import { runCommand } from "../api/client"
-import { session } from "../stores/session"
+import { session, retryLoad } from "../stores/session"
 import { turn } from "../stores/turn"
 import { cards } from "../stores/cards"
 import { status } from "../stores/status"
@@ -87,7 +91,11 @@ beforeEach(() => {
     context: null,
     messages: [],
     lastId: 0,
+    loadState: "ready",
+    loadError: "",
+    loadStatus: null,
   })
+  vi.mocked(retryLoad).mockClear()
   turn.view = null
   cards.open = []
   cards.answered = []
@@ -347,5 +355,73 @@ describe("ChatPage", () => {
     expect(rows.map((e) => e.dataset.messageId)).toEqual(["notice-0", "plan", "rec-a", "card-c"])
     expect(rows.every((e) => e.dataset.scrollAnchor === "false")).toBe(true)
     expect(rows[0].textContent).toContain("🔔 The gateway started.")
+  })
+})
+
+describe("ChatPage load states", () => {
+  it.each(["idle", "loading"] as const)(
+    "shows the loading state while the load state is %s",
+    (s) => {
+      session.loadState = s
+      const { container } = mk()
+      expect(screen.getByRole("status", { name: "Loading" })).toBeTruthy()
+      expect(screen.queryByRole("heading", { level: 2, name: "New session" })).toBeNull()
+      expect(items(container).map((e) => e.dataset.messageId)).toEqual(["loading"])
+    },
+  )
+
+  it("shows New session, not the loading state, when the load state is ready with no rows", () => {
+    session.loadState = "ready"
+    const { container } = mk()
+    expect(screen.queryByRole("status", { name: "Loading" })).toBeNull()
+    expect(screen.getByRole("heading", { level: 2, name: "New session" })).toBeTruthy()
+    expect(items(container).map((e) => e.dataset.messageId)).not.toContain("loading")
+  })
+
+  it("shows the error state with the friendly text, the HTTP status, and Retry", async () => {
+    Object.assign(session, {
+      loadState: "error",
+      loadError: "The gateway failed. See the log on System operations.",
+      loadStatus: 502,
+    })
+    const user = userEvent.setup()
+    const { container } = mk()
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toContain("The gateway failed. See the log on System operations.")
+    expect(alert.textContent).toContain("HTTP 502")
+    expect(alert.textContent).not.toContain("/api/sessions")
+    expect(items(container).map((e) => e.dataset.messageId)).toEqual(["load-error"])
+    vi.mocked(retryLoad).mockClear()
+    await user.click(within(alert).getByRole("button", { name: "Retry" }))
+    expect(retryLoad).toHaveBeenCalledTimes(1)
+  })
+
+  it("shows no HTTP status for an error with no status", () => {
+    Object.assign(session, {
+      loadState: "error",
+      loadError: "Cannot reach the gateway. Check the network, then try again.",
+      loadStatus: null,
+    })
+    mk()
+    expect(screen.getByRole("alert").textContent).not.toContain("HTTP")
+  })
+
+  it("keeps the message list and shows the error above it when a load fails and rows exist", () => {
+    session.messages = [{ id: 1, role: "user", text: "hi" } as any]
+    Object.assign(session, { loadState: "error", loadError: "x", loadStatus: 500 })
+    mk()
+    expect(screen.getByRole("alert")).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "pick c1" })).toBeTruthy()
+  })
+
+  it("loads the messages through the store on mount only when no rows exist", () => {
+    mk()
+    expect(retryLoad).toHaveBeenCalledTimes(1)
+    cleanup()
+    vi.mocked(retryLoad).mockClear()
+    session.messages = [{ id: 1, role: "user", text: "hi" } as any]
+    mk()
+    expect(retryLoad).not.toHaveBeenCalled()
   })
 })

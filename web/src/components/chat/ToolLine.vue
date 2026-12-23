@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue"
 import type { ToolView } from "../../api/types.gen"
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, XIcon } from "@lucide/vue"
 import { toolIcon } from "../../lib/glyphs"
-import { seconds } from "../../lib/format"
+import { elapsed, seconds } from "../../lib/format"
 import { TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace"
 
 const props = defineProps<{ tool: ToolView & { since?: number }; selected?: boolean }>()
@@ -32,14 +32,6 @@ watch(
 )
 onBeforeUnmount(stopTick)
 
-// Returns the elapsed time like the Go function obs.FormatElapsed: "48s", "4m10s", "1h02m".
-function elapsed(ms: number): string {
-  const s = Math.floor(ms / 1000)
-  if (s < 60) return `${s}s`
-  const m = Math.floor(s / 60)
-  if (m < 60) return `${m}m${String(s % 60).padStart(2, "0")}s`
-  return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}m`
-}
 const runTime = computed(() => {
   if (props.tool.since === undefined) return ""
   const ms = Math.max(0, now.value - props.tool.since)
@@ -60,7 +52,7 @@ function stateOf(t: ToolView): { ok: boolean; word: string } {
   <button
     v-if="props.tool.name !== 'todo_list'"
     type="button"
-    class="rounded-md px-1 data-[selected=true]:bg-muted"
+    class="rounded-md px-1 data-[selected=true]:bg-primary/10"
     :aria-expanded="!!props.selected"
     :data-selected="props.selected || undefined"
     @click="emit('select')"
@@ -79,7 +71,7 @@ function stateOf(t: ToolView): { ok: boolean; word: string } {
         {{ props.tool.name }}
         <template v-if="props.tool.preview !== ''"> "{{ props.tool.preview }}"</template>
       </TraceTitle>
-      <TraceDescription>
+      <TraceDescription class="font-mono">
         <template v-if="props.tool.state === 'running'"
           >running<template v-if="runTime !== ''"> · {{ runTime }}</template></template
         >

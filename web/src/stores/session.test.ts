@@ -317,3 +317,114 @@ describe("session store", () => {
     expect(s.session.hasOlder).toBe(false)
   })
 })
+
+describe("session load state", () => {
+  // An API error by shape: the module of the client is a mock in this file.
+  const apiErr = (status: number, message: string) =>
+    Object.assign(new Error(message), { status, serverText: null })
+
+  it("starts idle", () => {
+    expect(s.session.loadState).toBe("idle")
+    expect(s.session.loadError).toBe("")
+    expect(s.session.loadStatus).toBeNull()
+  })
+
+  it("is ready after a hello with no session", () => {
+    s.applySessionEvents([hello("", 0)])
+    expect(s.session.loadState).toBe("ready")
+    expect(api).not.toHaveBeenCalled()
+  })
+
+  it("is loading during the first load and ready after it", async () => {
+    let done: (v: unknown) => void = () => {}
+    api.mockImplementation((_m: string, path: string) =>
+      path === "/api/sessions/s1"
+        ? Promise.resolve({ id: "s1", title: "T" })
+        : new Promise((r) => (done = r)),
+    )
+    s.applySessionEvents([hello("s1", 3)])
+    expect(s.session.loadState).toBe("loading")
+    done(pg(range(1, 3)))
+    await flushPromises()
+    expect(s.session.loadState).toBe("ready")
+    expect(s.session.loadError).toBe("")
+    expect(s.session.loadStatus).toBeNull()
+  })
+
+  it("keeps the friendly text and the status of a failed load", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    s.session.id = "s1"
+    api.mockRejectedValueOnce(apiErr(502, "HTTP 502"))
+    await expect(s.loadMessages()).rejects.toBeTruthy()
+    expect(s.session.loadState).toBe("error")
+    expect(s.session.loadError).toBe("The gateway failed. See the log on System operations.")
+    expect(s.session.loadStatus).toBe(502)
+    expect(s.session.loadError).not.toContain("/api/")
+    warn.mockRestore()
+  })
+
+  it("gives the status 0 and the offline text when the gateway is offline", async () => {
+    s.session.id = "s1"
+    api.mockRejectedValueOnce(apiErr(0, "offline"))
+    await expect(s.loadMessages()).rejects.toBeTruthy()
+    expect(s.session.loadError).toBe("Cannot reach the gateway. Check the network, then try again.")
+    expect(s.session.loadStatus).toBe(0)
+  })
+
+  it("does not write to console.warn when a load from an event fails", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    api.mockRejectedValue(apiErr(500, "HTTP 500"))
+    s.applySessionEvents([hello("s1", 3)])
+    await flushPromises()
+    expect(s.session.loadState).toBe("error")
+    expect(warn).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it("retries the failed load", async () => {
+    s.session.id = "s1"
+    api.mockRejectedValueOnce(apiErr(502, "HTTP 502")).mockResolvedValueOnce(pg(range(1, 3)))
+    await expect(s.loadMessages()).rejects.toBeTruthy()
+    await s.retryLoad()
+    expect(api.mock.calls.map((c) => c[1])).toEqual([
+      "/api/sessions/s1/messages?limit=50",
+      "/api/sessions/s1/messages?limit=50",
+    ])
+    expect(s.session.messages.map((m) => m.id)).toEqual([1, 2, 3])
+    expect(s.session.loadState).toBe("ready")
+    expect(s.session.loadStatus).toBeNull()
+  })
+
+  it("records a failed older page and retries it", async () => {
+    s.session.id = "s1"
+    s.session.messages = [msg(20)]
+    s.session.lastId = 20
+    s.session.firstId = 20
+    let done: (v: unknown) => void = () => {}
+    api.mockImplementationOnce(() => new Promise((_r, rej) => (done = rej)))
+    const p = s.loadMessages({ before: 20 })
+    expect(s.session.loadState).not.toBe("loading")
+    done(apiErr(503, "HTTP 503"))
+    await expect(p).rejects.toBeTruthy()
+    expect(s.session.loadState).toBe("error")
+    expect(s.session.loadStatus).toBe(503)
+    api.mockResolvedValueOnce(pg([msg(18), msg(19)]))
+    await s.retryLoad()
+    expect(api).toHaveBeenLastCalledWith("GET", "/api/sessions/s1/messages?before=20&limit=50")
+    expect(s.session.messages.map((m) => m.id)).toEqual([18, 19, 20])
+    expect(s.session.loadState).toBe("ready")
+  })
+
+  it("keeps the state while newer pages load under shown messages", async () => {
+    s.session.id = "s1"
+    s.session.messages = [msg(7)]
+    s.session.lastId = 7
+    let done: (v: unknown) => void = () => {}
+    api.mockImplementationOnce(() => new Promise((r) => (done = r)))
+    const p = s.loadMessages()
+    expect(s.session.loadState).toBe("idle")
+    done(pg([msg(8)]))
+    await p
+    expect(s.session.loadState).toBe("ready")
+  })
+})

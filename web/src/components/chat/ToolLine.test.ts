@@ -99,6 +99,14 @@ describe("ToolLine", () => {
     const todo = render(ToolLine, { props: { tool: tool({ name: "todo_list", emoji: "📋" }) } })
     expect(todo.container.querySelector("button")).toBeNull()
   })
+
+  it("marks the selected line with bg-primary/10 and shows the time in mono", () => {
+    render(ToolLine, { props: { tool: tool(), selected: true } })
+    const b = screen.getByRole("button")
+    expect(b.className).toContain("data-[selected=true]:bg-primary/10")
+    expect(b.className).not.toContain("bg-muted")
+    expect(desc(b).className).toContain("font-mono")
+  })
 })
 
 it("uses lib/format for the run time", () => {

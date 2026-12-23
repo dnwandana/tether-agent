@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue"
 import type { ToolView } from "../api/types.gen"
-import { session, loadMessages } from "../stores/session"
+import { session, retryLoad } from "../stores/session"
 import { turn } from "../stores/turn"
 import { cards } from "../stores/cards"
 import { status } from "../stores/status"
@@ -10,6 +10,7 @@ import { renderSystemText } from "../lib/markdown"
 import { MODES, buttonLabel, modeDefaultMark } from "../lib/glyphs"
 import { PaperclipIcon } from "@lucide/vue"
 import ButtonLabel from "../components/ButtonLabel.vue"
+import StateBlock from "../components/StateBlock.vue"
 import { useCommand } from "../lib/command"
 import MessageList from "../components/chat/MessageList.vue"
 import ReasoningBlock from "../components/chat/ReasoningBlock.vue"
@@ -70,6 +71,14 @@ const selected = ref<ToolView | null>(null)
 const drawerOpen = ref(false)
 
 const empty = computed(() => session.messages.length === 0 && !turn.view)
+// True while the first load of the messages has not ended and no row is on the screen.
+const firstLoad = computed(
+  () => empty.value && (session.loadState === "idle" || session.loadState === "loading"),
+)
+// True when the load failed and no row is on the screen.
+const loadFailed = computed(() => empty.value && session.loadState === "error")
+// True when the load failed and rows are on the screen, for example a failed "Load older".
+const olderFailed = computed(() => !empty.value && session.loadState === "error")
 // The icon and the label of the current mode. An unknown mode shows as typed.
 const mode = computed(() => MODES[status.mode] ?? null)
 const chatCards = computed(() => cards.open.filter((c) => c.kind !== "signin"))
@@ -122,9 +131,9 @@ function onReplyOpen(open: boolean): void {
   if (!open) closeReply()
 }
 
+// The store keeps the load state and the error, so the page only starts the load.
 onMounted(() => {
-  if (session.messages.length === 0)
-    loadMessages().catch((e) => console.warn("messages load failed", e))
+  if (session.messages.length === 0) void retryLoad()
 })
 </script>
 
@@ -139,7 +148,20 @@ onMounted(() => {
             <MessageScrollerContent
               class="mx-auto w-full max-w-[760px] px-4 pt-6 pb-[calc(var(--dock-h,96px)+24px)]"
             >
-              <MessageScrollerItem v-if="empty" message-id="empty">
+              <MessageScrollerItem v-if="firstLoad" message-id="loading">
+                <StateBlock state="loading" shape="list" />
+              </MessageScrollerItem>
+              <MessageScrollerItem v-else-if="loadFailed" message-id="load-error">
+                <StateBlock
+                  state="error"
+                  title="Could not load the messages"
+                  :text="session.loadError"
+                  :status="session.loadStatus"
+                  action="Retry"
+                  @action="retryLoad"
+                />
+              </MessageScrollerItem>
+              <MessageScrollerItem v-else-if="empty" message-id="empty">
                 <div class="flex flex-col items-center gap-3 py-10 text-center">
                   <h2 class="text-xl font-semibold tracking-tight">New session</h2>
                   <p class="text-sm text-muted-foreground">
@@ -194,21 +216,33 @@ onMounted(() => {
                   </Popover>
                 </div>
               </MessageScrollerItem>
-              <MessageList v-else :selected="selected?.call" @tool="onToolSelect">
-                <template #reasoning="{ message }">
-                  <ReasoningBlock
-                    v-if="message.reasoning"
-                    :text="message.reasoning"
-                    :tokens="message.reasoning_tokens"
+              <template v-else>
+                <MessageScrollerItem v-if="olderFailed" message-id="load-error">
+                  <StateBlock
+                    state="error"
+                    title="Could not load the messages"
+                    :text="session.loadError"
+                    :status="session.loadStatus"
+                    action="Retry"
+                    @action="retryLoad"
                   />
-                </template>
-                <template #footer="{ message }">
-                  <CostFooter
-                    v-if="turn.done && message.id === lastAnswerId && !turn.view?.running"
-                    :cost="turn.done.cost"
-                  />
-                </template>
-              </MessageList>
+                </MessageScrollerItem>
+                <MessageList :selected="selected?.call" @tool="onToolSelect">
+                  <template #reasoning="{ message }">
+                    <ReasoningBlock
+                      v-if="message.reasoning"
+                      :text="message.reasoning"
+                      :tokens="message.reasoning_tokens"
+                    />
+                  </template>
+                  <template #footer="{ message }">
+                    <CostFooter
+                      v-if="turn.done && message.id === lastAnswerId && !turn.view?.running"
+                      :cost="turn.done.cost"
+                    />
+                  </template>
+                </MessageList>
+              </template>
               <MessageScrollerItem
                 v-for="(n, i) in notices.list"
                 :key="'notice-' + i"
