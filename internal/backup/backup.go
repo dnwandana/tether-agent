@@ -61,6 +61,9 @@ var testHookAfterPrepare func()
 // other folders. Tests set it.
 var testHookBeforeFolders func()
 
+// testHookBeforeMemoryLock runs just before the wait for the shared memory lock. Tests set it.
+var testHookBeforeMemoryLock func()
+
 // checkCopy runs the integrity check on the DB copy. Tests replace it.
 var checkCopy = func(ctx context.Context, d *db.DB) error { return d.Check(ctx) }
 
@@ -393,6 +396,9 @@ func lockMemory(ctx context.Context, dataDir string) (release func(), err error)
 		return none, nil
 	}
 	path := filepath.Join(dir, memory.LockFileName)
+	if testHookBeforeMemoryLock != nil {
+		testHookBeforeMemoryLock()
+	}
 	h, err := fsutil.Lock(ctx, path, fsutil.LockOptions{
 		Shared: true, ReadOnly: true, MissingOK: true,
 		Wait: fsutil.WaitForever, PollEvery: memoryLockPoll,

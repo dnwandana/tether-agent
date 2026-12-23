@@ -704,12 +704,23 @@ func TestCreateStopsWhileWaitingForMemoryLock(t *testing.T) {
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// A fixed sleep is not enough on a busy machine: the copy of the DB can still run, and then
+	// the cancel stops the copy, not the wait. The hook tells when the wait starts.
+	waiting := make(chan struct{})
+	testHookBeforeMemoryLock = func() { close(waiting) }
+	t.Cleanup(func() { testHookBeforeMemoryLock = nil })
 	done := make(chan error, 1)
 	go func() {
 		_, err := Create(cctx, createOpts(dir))
 		done <- err
 	}()
-	time.Sleep(300 * time.Millisecond)
+	select {
+	case <-waiting:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Create did not reach the wait for the memory lock")
+	}
+	// The lock is held, so Create polls it now.
+	time.Sleep(50 * time.Millisecond)
 	cancel()
 	start := time.Now()
 	select {
