@@ -41,6 +41,7 @@ vi.mock("../lib/live", async () => {
       h.live = { load, opts, refresh: async () => {} }
       const state = ref<"loading" | "ready" | "error">("loading")
       const error = ref("")
+      const status = ref<number | null>(null)
       let passed = false
       const refresh = async () => {
         try {
@@ -48,10 +49,15 @@ vi.mock("../lib/live", async () => {
           state.value = "ready"
           error.value = ""
           passed = true
+          status.value = null
         } catch (e) {
           if (passed) toast(friendlyError(e), "error")
           else {
             state.value = "error"
+            status.value =
+              typeof (e as { status?: unknown }).status === "number"
+                ? (e as { status: number }).status
+                : null
             error.value = friendlyError(e)
           }
         }
@@ -59,6 +65,7 @@ vi.mock("../lib/live", async () => {
       h.live.refresh = refresh
       onMounted(() => void refresh())
       return {
+        status,
         stale: ref(false),
         updatedAt: ref(null),
         refresh,
@@ -78,7 +85,7 @@ vi.mock("../lib/live", async () => {
     },
   }
 })
-import { api } from "../api/client"
+import { ApiError, api } from "../api/client"
 import { confirm, isSecure, listLink, toast, ui } from "../stores/ui"
 import SkillsPage from "./SkillsPage.vue"
 import { shortTime } from "../lib/time"
@@ -180,7 +187,7 @@ async function mk(path = "/skills") {
   await router.push(path)
   const user = userEvent.setup()
   const r = render(SkillsPage, {
-    global: { plugins: [router], stubs: { LiveHeader: true, ResultNote: NoteStub } },
+    global: { plugins: [router], stubs: { ResultNote: NoteStub } },
   })
   await flushPromises()
   return { ...r, router, user }
@@ -717,10 +724,35 @@ describe("SkillsPage", () => {
     expect(nameCell.children[0].contains(name)).toBe(true)
   })
 
+  it("shows the page title and Check for updates in the page header", async () => {
+    await mk()
+    expect(screen.getByRole("heading", { level: 1, name: "Skills" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Check for updates" })).toBeTruthy()
+  })
+
+  it("shows the HTTP status of a failed first load", async () => {
+    vi.mocked(api).mockRejectedValueOnce(
+      Object.assign(new (ApiError as any)("bad gateway"), { status: 502 }),
+    )
+    await mk()
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toContain("HTTP 502")
+    expect(alert.textContent).toContain("bad gateway")
+  })
+
+  it("shows the Installed and the Archived skills sections with their counts", async () => {
+    archivedOf = [archivedRow]
+    await mk()
+    const instHead = screen.getByRole("heading", { name: /^Installed/ })
+    expect(within(instHead).getByText(String(rowsOf.length))).toBeTruthy()
+    const arch = screen.getByRole("heading", { name: /^Archived skills/ })
+    expect(within(arch).getByText("1")).toBeTruthy()
+  })
+
   it("shows the archived skills and restores one", async () => {
     archivedOf = [archivedRow]
     const { user } = await mk()
-    screen.getByRole("heading", { name: "Archived skills" })
+    screen.getByRole("heading", { name: /^Archived skills/ })
     const r = rowOf("old-one")
     expect(r.textContent).toContain("research/old-one")
     await user.click(within(r).getByRole("button", { name: "Restore" }))

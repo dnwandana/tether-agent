@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue"
-import { ChevronLeftIcon, PauseIcon } from "@lucide/vue"
+import { ChevronLeftIcon } from "@lucide/vue"
 import { useRoute, useRouter } from "vue-router"
 import { api, ApiError } from "../api/client"
 import type { GoalDetail } from "../api/types.gen"
@@ -9,14 +9,13 @@ import { useLiveData } from "../lib/live"
 import { timeOrDash } from "../lib/format"
 import { fullTime } from "../lib/time"
 import { confirm, toast } from "../stores/ui"
-import LiveHeader from "../components/LiveHeader.vue"
+import DetailLayout from "../components/DetailLayout.vue"
 import StateBlock from "../components/StateBlock.vue"
 import DataTable from "../components/DataTable.vue"
 import SidePanel from "../components/SidePanel.vue"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Progress } from "@/components/ui/progress"
@@ -33,6 +32,7 @@ const setText = ref("")
 const gateFull = ref("")
 const gateText = ref("")
 const subText = ref("")
+const tab = ref("contract")
 const waitOpen = ref(false)
 const pid = ref("")
 const reason = ref("")
@@ -92,6 +92,57 @@ const gateRows = computed(() =>
   })),
 )
 
+const CHIP_TONE: Record<string, "ok" | "warn" | "danger" | "neutral"> = {
+  active: "ok",
+  parked: "warn",
+  paused: "warn",
+  done: "ok",
+  cleared: "neutral",
+}
+// The chip shows "parked" for an active goal that waits, else the status.
+const chip = computed<{ text: string; tone: "ok" | "warn" | "danger" | "neutral" } | undefined>(
+  () => {
+    const g = d.value
+    if (!g) return undefined
+    const text = parked.value ? "parked" : g.row.status
+    return { text, tone: CHIP_TONE[text] ?? "neutral" }
+  },
+)
+// The facts line. The "Waits on" fact is the alarm of a parked goal, so it shows outside the tabs.
+const facts = computed<{ label: string; value: string; tone?: "warn" | "danger" }[]>(() => {
+  const g = d.value
+  if (!g) return []
+  const list: { label: string; value: string; tone?: "warn" | "danger" }[] = [
+    { label: "Turns", value: `${g.row.turns_used} / ${g.row.max_turns}` },
+    {
+      label: "Last verdict",
+      value: (g.last_verdict || "—") + (g.last_reason ? ` · ${g.last_reason}` : ""),
+    },
+    { label: "Session", value: `${g.row.title} · ${label.value}` },
+  ]
+  if (parked.value) list.push({ label: "Waits on", value: g.row.wait_target, tone: "warn" })
+  return list
+})
+const tabs = computed<{ id: string; label: string; count?: number }[]>(() => [
+  { id: "contract", label: "Contract" },
+  { id: "subgoals", label: "Subgoals", count: d.value?.subgoals.length ?? 0 },
+  { id: "gates", label: "Gates", count: d.value?.gates.length ?? 0 },
+  { id: "times", label: "Times" },
+])
+// The menu has the less used actions. Clear is last.
+const menu = computed<{ label: string; act: string; danger?: boolean }[]>(() => {
+  if (own.value) {
+    const list: { label: string; act: string; danger?: boolean }[] = []
+    if (parked.value) list.push({ label: "Unwait", act: "unwait" })
+    list.push({ label: "Wait…", act: "wait" })
+    list.push({ label: hasContract.value ? "Draft again" : "Draft", act: "draft" })
+    list.push({ label: "Clear", act: "clear", danger: true })
+    return list
+  }
+  if (remote.value) return [{ label: "Clear", act: "clear", danger: true }]
+  return []
+})
+
 async function load(): Promise<void> {
   try {
     d.value = await api<GoalDetail>("GET", `/api/goals/${encodeURIComponent(sid.value)}`)
@@ -107,7 +158,7 @@ async function load(): Promise<void> {
   }
 }
 
-const { stale, updatedAt, refresh, state, error, reset } = useLiveData(load, {
+const { stale, updatedAt, refresh, state, error, status, reset } = useLiveData(load, {
   events: ["goal.state"],
   filter: (_n, data) => (data as { session_id?: string }).session_id === sid.value,
 })
@@ -202,6 +253,13 @@ async function addSubgoal(): Promise<void> {
   await command(`/subgoal ${t}`)
 }
 
+function onMenu(act: string): void {
+  if (act === "unwait") void unwait()
+  else if (act === "wait") waitOpen.value = true
+  else if (act === "draft") void draft()
+  else if (act === "clear") void clearGoal()
+}
+
 function closeWait(): void {
   waitOpen.value = false
   pid.value = ""
@@ -235,153 +293,90 @@ watch(
 
 <template>
   <div class="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 md:p-6">
-    <RouterLink
-      class="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
-      :to="{ name: 'goals' }"
-      ><ChevronLeftIcon class="size-4" />Goals</RouterLink
-    >
-    <StateBlock v-if="state === 'loading'" state="loading" />
-    <StateBlock
-      v-else-if="missing"
-      state="empty"
-      :text="error"
-      action="Back to Goals"
-      @action="router.push({ name: 'goals' })"
-    />
-    <StateBlock v-else-if="state === 'error' || !d" state="error" :text="error" @action="refresh" />
-    <div v-else class="flex flex-col gap-6" :aria-busy="stale || undefined">
-      <div class="flex flex-wrap items-center gap-2">
-        <h1 class="text-xl font-semibold tracking-tight">{{ d.row.goal }}</h1>
-        <LiveHeader :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
-        <template v-if="own">
-          <Button v-if="d.row.status === 'paused'" variant="secondary" @click="resume">
-            Resume (new budget)
-          </Button>
-          <Button v-else-if="d.row.status === 'active'" variant="secondary" @click="pause">
-            Pause
-          </Button>
-          <Button v-if="parked" variant="secondary" @click="unwait">Unwait</Button>
-          <Button variant="secondary" @click="waitOpen = true">Wait…</Button>
-          <Button variant="secondary" @click="draft">
-            {{ hasContract ? "Draft again" : "Draft" }}
-          </Button>
-          <Button variant="destructive" @click="clearGoal">Clear</Button>
+    <template v-if="!d || state === 'loading' || missing || state === 'error'">
+      <RouterLink
+        class="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+        :to="{ name: 'goals' }"
+        ><ChevronLeftIcon class="size-4" />Goals</RouterLink
+      >
+      <StateBlock v-if="state === 'loading'" state="loading" shape="cards" />
+      <StateBlock
+        v-else-if="missing"
+        state="empty"
+        :text="error"
+        action="Back to Goals"
+        @action="router.push({ name: 'goals' })"
+      />
+      <StateBlock
+        v-else
+        state="error"
+        :text="error"
+        :status="status"
+        action="Retry"
+        @action="refresh"
+      />
+    </template>
+    <div v-else :aria-busy="stale || undefined">
+      <DetailLayout
+        v-model:tab="tab"
+        parent="goals"
+        :title="d.row.goal"
+        :chip="chip"
+        :facts="facts"
+        :tabs="tabs"
+        :menu="menu.length ? menu : undefined"
+        :updated-at="updatedAt"
+        :stale="stale"
+        @refresh="refresh"
+        @menu="onMenu"
+      >
+        <template #action>
+          <template v-if="own">
+            <Button v-if="d.row.status === 'paused'" variant="secondary" @click="resume">
+              Resume (new budget)
+            </Button>
+            <Button v-else-if="d.row.status === 'active'" variant="secondary" @click="pause">
+              Pause
+            </Button>
+          </template>
+          <template v-else-if="remote">
+            <Button v-if="d.row.status === 'active'" variant="secondary" @click="pause">
+              Pause
+            </Button>
+          </template>
+          <Badge v-else variant="outline">read-only</Badge>
         </template>
-        <template v-else-if="remote">
-          <Button v-if="d.row.status === 'active'" variant="secondary" @click="pause">
-            Pause
-          </Button>
-          <Button variant="destructive" @click="clearGoal">Clear</Button>
+        <template #aside>
+          <Progress :model-value="pct" aria-label="Turns used" />
+          <div v-if="own" class="flex gap-2">
+            <Input
+              v-model="setText"
+              aria-label="New goal"
+              placeholder="A new goal text"
+              @keydown.enter="setGoal"
+            />
+            <Button variant="secondary" size="sm" @click="setGoal">Set</Button>
+          </div>
+          <Alert v-if="remote">
+            <AlertDescription>To resume, set, or wait, send /goal in that chat.</AlertDescription>
+          </Alert>
+          <Alert v-else-if="cli">
+            <AlertDescription>This goal runs in tether chat. Change it there.</AlertDescription>
+          </Alert>
         </template>
-        <Badge v-else variant="outline">read-only</Badge>
-      </div>
-      <div v-if="own" class="flex gap-2">
-        <Input
-          v-model="setText"
-          aria-label="New goal"
-          placeholder="A new goal text"
-          @keydown.enter="setGoal"
-        />
-        <Button variant="secondary" size="sm" @click="setGoal">Set</Button>
-      </div>
-      <Alert v-if="remote">
-        <AlertDescription>To resume, set, or wait, send /goal in that chat.</AlertDescription>
-      </Alert>
-      <Alert v-else-if="cli">
-        <AlertDescription>This goal runs in tether chat. Change it there.</AlertDescription>
-      </Alert>
-      <div class="grid gap-4 tab:grid-cols-3">
-        <Card>
-          <CardContent class="flex flex-col gap-1">
-            <span class="text-xs text-muted-foreground">Turns</span>
-            <span class="text-lg font-semibold"
-              >{{ d.row.turns_used }} / {{ d.row.max_turns }}</span
-            >
-            <Progress :model-value="pct" />
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent class="flex flex-col gap-1">
-            <span class="text-xs text-muted-foreground">Last verdict</span>
-            <span class="text-lg font-semibold">{{ d.last_verdict || "—" }}</span>
-            <span class="text-xs text-muted-foreground">{{ d.last_reason }}</span>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent class="flex flex-col gap-1">
-            <span class="text-xs text-muted-foreground">Session</span>
-            <span class="text-lg font-semibold">{{ d.row.title }}</span>
-            <span class="text-xs text-muted-foreground">{{ label }}</span>
-          </CardContent>
-        </Card>
-      </div>
-      <Alert v-if="parked" class="text-warning">
-        <PauseIcon />
-        <AlertDescription>Parked: waits on {{ d.row.wait_target }}.</AlertDescription>
-      </Alert>
-      <div class="grid gap-4 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle>Contract</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <dl v-if="hasContract" class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
-              <template v-for="[k, v] in contract" :key="k">
-                <dt class="text-muted-foreground">{{ k }}</dt>
-                <dd>{{ v }}</dd>
-              </template>
-            </dl>
-            <p v-else class="text-sm text-muted-foreground">No contract.</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle>Times</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
-              <dt class="text-muted-foreground">Last turn</dt>
-              <dd>
-                <span class="whitespace-nowrap" :title="fullTime(d.row.last_turn_at)">{{
-                  timeOrDash(d.row.last_turn_at)
-                }}</span>
-              </dd>
-              <dt class="text-muted-foreground">Changed</dt>
-              <dd>
-                <span class="whitespace-nowrap" :title="fullTime(d.row.updated_at)">{{
-                  timeOrDash(d.row.updated_at)
-                }}</span>
-              </dd>
-              <template v-if="parked">
-                <dt class="text-muted-foreground">Waits on</dt>
-                <dd>{{ d.row.wait_target }}</dd>
-                <dt class="text-muted-foreground">Reason</dt>
-                <dd>{{ d.waiting_reason || "—" }}</dd>
-                <dt class="text-muted-foreground">Since</dt>
-                <dd>
-                  <span class="whitespace-nowrap" :title="fullTime(d.waiting_since)">{{
-                    timeOrDash(d.waiting_since)
-                  }}</span>
-                </dd>
-                <dt class="text-muted-foreground">Ends at the latest</dt>
-                <dd>
-                  <span class="whitespace-nowrap" :title="fullTime(d.waiting_until)">{{
-                    timeOrDash(d.waiting_until)
-                  }}</span>
-                </dd>
-              </template>
-            </dl>
-          </CardContent>
-        </Card>
-      </div>
-      <Card>
-        <CardHeader>
-          <CardTitle>Subgoals</CardTitle>
-          <CardAction v-if="(own || remote) && d.subgoals.length > 0">
+        <div v-if="tab === 'contract'">
+          <dl v-if="hasContract" class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
+            <template v-for="[k, v] in contract" :key="k">
+              <dt class="text-muted-foreground">{{ k }}</dt>
+              <dd>{{ v }}</dd>
+            </template>
+          </dl>
+          <StateBlock v-else state="empty" text="No contract." />
+        </div>
+        <div v-else-if="tab === 'subgoals'" class="flex flex-col gap-2">
+          <div v-if="(own || remote) && d.subgoals.length > 0" class="flex justify-end">
             <Button variant="ghost" size="sm" @click="clearSubgoals">Clear all</Button>
-          </CardAction>
-        </CardHeader>
-        <CardContent class="flex flex-col gap-2">
+          </div>
           <div v-for="(s, i) in d.subgoals" :key="i" class="flex items-center gap-2">
             <span class="text-muted-foreground">{{ i + 1 }}</span>
             <span class="flex-1">{{ s }}</span>
@@ -393,79 +388,114 @@ watch(
             <Input v-model="subText" placeholder="Add a subgoal" @keydown.enter="addSubgoal" />
             <Button variant="secondary" size="sm" @click="addSubgoal">Add</Button>
           </div>
-        </CardContent>
-      </Card>
-      <div class="flex flex-wrap items-baseline gap-2">
-        <h2 class="text-lg font-semibold">Gates</h2>
-        <span class="text-sm text-muted-foreground"
-          >Commands that must pass before the judge can say “done”.</span
-        >
-        <Button
-          v-if="(own || remote) && d.gates.length > 0"
-          variant="ghost"
-          size="sm"
-          @click="clearGates"
-        >
-          Clear all
-        </Button>
-      </div>
-      <DataTable
-        :columns="gateCols"
-        :rows="gateRows"
-        row-key="n"
-        page-key="goal-gates"
-        page-label="Gates"
-      >
-        <template #cell-command="{ row }"
-          ><code class="block truncate font-mono text-sm" :title="String(row.command)">{{
-            row.command
-          }}</code></template
-        >
-        <template #cell-exit="{ row }">
-          <span :class="cn(row.exit !== null && row.exit !== 0 && 'text-destructive')">{{
-            row.exit === null ? "—" : row.exit
-          }}</span>
-        </template>
-        <template #cell-tail="{ row }">
-          <span class="font-mono whitespace-pre-wrap">{{
-            String(row.tail ?? "")
-              .split("\n")
-              .slice(-2)
-              .join("\n")
-          }}</span>
-          <Button
-            v-if="String(row.tail ?? '').split('\n').length > 2"
-            variant="ghost"
-            size="sm"
-            @click="gateFull = String(row.tail ?? '')"
+        </div>
+        <div v-else-if="tab === 'gates'" class="flex flex-col gap-3">
+          <div class="flex flex-wrap items-baseline gap-2">
+            <span class="text-sm text-muted-foreground"
+              >Commands that must pass before the judge can say “done”.</span
+            >
+            <Button
+              v-if="(own || remote) && d.gates.length > 0"
+              variant="ghost"
+              size="sm"
+              @click="clearGates"
+            >
+              Clear all
+            </Button>
+          </div>
+          <DataTable
+            :columns="gateCols"
+            :rows="gateRows"
+            row-key="n"
+            page-key="goal-gates"
+            page-label="Gates"
           >
-            Show all
-          </Button>
+            <template #cell-command="{ row }"
+              ><code class="block truncate font-mono text-sm" :title="String(row.command)">{{
+                row.command
+              }}</code></template
+            >
+            <template #cell-exit="{ row }">
+              <span :class="cn(row.exit !== null && row.exit !== 0 && 'text-destructive')">{{
+                row.exit === null ? "—" : row.exit
+              }}</span>
+            </template>
+            <template #cell-tail="{ row }">
+              <span class="font-mono whitespace-pre-wrap">{{
+                String(row.tail ?? "")
+                  .split("\n")
+                  .slice(-2)
+                  .join("\n")
+              }}</span>
+              <Button
+                v-if="String(row.tail ?? '').split('\n').length > 2"
+                variant="ghost"
+                size="sm"
+                @click="gateFull = String(row.tail ?? '')"
+              >
+                Show all
+              </Button>
+            </template>
+            <template #cell-actions="{ row }">
+              <Button
+                v-if="own || remote"
+                variant="ghost"
+                size="sm"
+                @click="removeGate(Number(row.n) - 1)"
+              >
+                Remove
+              </Button>
+            </template>
+          </DataTable>
+          <div v-if="own" class="flex gap-2">
+            <Input
+              v-model="gateText"
+              class="font-mono"
+              placeholder="Add a gate, for example: go vet ./..."
+              @keydown.enter="addGate"
+            />
+            <Button variant="secondary" size="sm" @click="addGate">Add gate</Button>
+          </div>
+        </div>
+        <dl v-else-if="tab === 'times'" class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
+          <dt class="text-muted-foreground">Last turn</dt>
+          <dd>
+            <span class="whitespace-nowrap" :title="fullTime(d.row.last_turn_at)">{{
+              timeOrDash(d.row.last_turn_at)
+            }}</span>
+          </dd>
+          <dt class="text-muted-foreground">Changed</dt>
+          <dd>
+            <span class="whitespace-nowrap" :title="fullTime(d.row.updated_at)">{{
+              timeOrDash(d.row.updated_at)
+            }}</span>
+          </dd>
+          <template v-if="parked">
+            <dt class="text-muted-foreground">Waits on</dt>
+            <dd>{{ d.row.wait_target }}</dd>
+            <dt class="text-muted-foreground">Reason</dt>
+            <dd>{{ d.waiting_reason || "—" }}</dd>
+            <dt class="text-muted-foreground">Since</dt>
+            <dd>
+              <span class="whitespace-nowrap" :title="fullTime(d.waiting_since)">{{
+                timeOrDash(d.waiting_since)
+              }}</span>
+            </dd>
+            <dt class="text-muted-foreground">Ends at the latest</dt>
+            <dd>
+              <span class="whitespace-nowrap" :title="fullTime(d.waiting_until)">{{
+                timeOrDash(d.waiting_until)
+              }}</span>
+            </dd>
+          </template>
+        </dl>
+        <template #after>
+          <p class="text-xs text-muted-foreground">
+            Parse failures {{ d.parse_failures }} · transport failures {{ d.transport_failures }} ·
+            turn failures {{ d.turn_failures }}
+          </p>
         </template>
-        <template #cell-actions="{ row }">
-          <Button
-            v-if="own || remote"
-            variant="ghost"
-            size="sm"
-            @click="removeGate(Number(row.n) - 1)"
-          >
-            Remove
-          </Button>
-        </template>
-      </DataTable>
-      <div v-if="own" class="flex gap-2">
-        <Input
-          v-model="gateText"
-          class="font-mono"
-          placeholder="Add a gate, for example: go vet ./..."
-          @keydown.enter="addGate"
-        />
-        <Button variant="secondary" size="sm" @click="addGate">Add gate</Button>
-      </div>
-      <p class="text-xs text-muted-foreground">
-        Parse failures {{ d.parse_failures }} · transport failures {{ d.transport_failures }} · turn
-        failures {{ d.turn_failures }}
-      </p>
+      </DetailLayout>
       <SidePanel :open="gateFull !== ''" title="Gate output" @close="gateFull = ''">
         <pre class="overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 font-mono text-sm">{{
           gateFull

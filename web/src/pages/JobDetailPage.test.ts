@@ -23,6 +23,7 @@ import JobDetailPage from "./JobDetailPage.vue"
 import { ApiError } from "../api/client"
 import { emitEvents } from "../lib/bus"
 import { shortTime } from "../lib/time"
+import { timeOrDash } from "../lib/format"
 const notFound = () =>
   Object.assign(Object.create(ApiError.prototype), {
     status: 404,
@@ -106,7 +107,7 @@ const detail = {
   runs_total: 38,
 }
 
-async function mk() {
+async function mk(path = "/jobs/j2", stubs: Record<string, unknown> = {}) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -115,10 +116,41 @@ async function mk() {
       { path: "/sessions/:id", name: "transcript", component: Blank },
     ],
   })
-  await router.push("/jobs/j2")
-  const r = render(JobDetailPage, { global: { plugins: [router], stubs: { JobForm } } })
+  await router.push(path)
+  const r = render(JobDetailPage, {
+    global: { plugins: [router], stubs: { JobForm, ...stubs } },
+  })
   await flushPromises()
   return { ...r, router }
+}
+// Keeps the last props of DetailLayout and draws its slots.
+const seenLayout: { props: Record<string, any> | null } = { props: null }
+const LayoutSpy = defineComponent({
+  name: "DetailLayout",
+  props: ["parent", "title", "chip", "facts", "tabs", "menu", "updatedAt", "stale", "tab"],
+  emits: ["refresh", "menu", "update:tab"],
+  setup(p, { slots }) {
+    return () => {
+      seenLayout.props = { ...p }
+      return h("div", [slots.action?.(), slots.aside?.(), slots.default?.(), slots.after?.()])
+    }
+  },
+})
+const apiErr = (status: number, text: string) =>
+  Object.assign(Object.create(ApiError.prototype), {
+    status,
+    serverText: text,
+    message: text,
+  })
+const tab = (name: RegExp) => screen.getByRole("tab", { name })
+async function openTab(user: ReturnType<typeof userEvent.setup>, name: RegExp) {
+  await user.click(tab(name))
+  await flushPromises()
+}
+async function pick(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.click(screen.getByRole("button", { name: "More actions" }))
+  await user.click(await screen.findByRole("menuitem", { name }))
+  await flushPromises()
 }
 const alertWith = (text: string) =>
   screen.getAllByRole("alert").find((a) => a.textContent!.includes(text))!
@@ -170,9 +202,7 @@ describe("JobDetailPage", () => {
     expect(screen.getByRole("button", { name: "Pause" })).toBeTruthy()
     const back = screen.getByRole("link", { name: "Jobs" })
     expect(back.getAttribute("href")).toBe("/jobs")
-    expect(back.querySelector("svg.lucide-chevron-left")).not.toBeNull()
-    const runsHead = screen.getByRole("heading", { level: 2, name: "Runs" })
-    expect(runsHead.querySelector("svg.lucide-scroll-text")).not.toBeNull()
+    expect(tab(/Runs/).getAttribute("aria-selected")).toBe("true")
     expect(screen.getByText(/4 of 7 OK · \$0\.0192/)).toBeTruthy()
     expect(screen.getByText("1–20 of 38")).toBeTruthy()
     await user.click(screen.getByRole("button", { name: "Next Page" }))
@@ -181,7 +211,7 @@ describe("JobDetailPage", () => {
 
   it("shows the fail streak with the limit and survives null lists", async () => {
     withDetail({ skills: null, toolsets: null, fail_limit: 5 })
-    await mk()
+    await mk("/jobs/j2?tab=health")
     expect(screen.getByText(/3 \(pauses at 5\)/)).toBeTruthy()
   })
 
@@ -214,8 +244,7 @@ describe("JobDetailPage", () => {
       if (p === "/api/jobs/j2" && vi.mocked(runCommand).mock.calls.length >= 2) throw notFound()
       return (p === "/api/jobs/j2" ? detail : [run(1), run(2)]) as any
     })
-    await user.click(screen.getByRole("button", { name: "Delete…" }))
-    await flushPromises()
+    await pick(user, "Delete…")
     expect(runCommand).toHaveBeenNthCalledWith(1, "/jobs delete j2")
     expect(confirm).toHaveBeenCalledWith(
       expect.objectContaining({ title: "Delete gh-notify?", confirmLabel: "🗑 Delete" }),
@@ -225,6 +254,7 @@ describe("JobDetailPage", () => {
   })
 
   it("shows the bad schedule banner", async () => {
+    const user = userEvent.setup()
     vi.mocked(api).mockImplementation(
       async (_m: string, p: string) =>
         (p === "/api/jobs/j2"
@@ -248,14 +278,14 @@ describe("JobDetailPage", () => {
     expect(paused.textContent).not.toContain("⏸")
     expect(paused.querySelector("svg.lucide-pause")).not.toBeNull()
     expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy()
-    expect((screen.getByRole("button", { name: "Run now" }) as HTMLButtonElement).disabled).toBe(
-      true,
-    )
+    await openTab(user, /Health/)
     expect(screen.getByText("The schedule is not valid")).toBeTruthy()
-    expect(screen.getByText("Resume the job first.")).toBeTruthy()
+    await user.click(screen.getByRole("button", { name: "More actions" }))
+    expect(screen.queryByRole("menuitem", { name: "Run now" })).toBeNull()
   })
 
   it("shows the pause reason of a changed script and of a removed user", async () => {
+    const user = userEvent.setup()
     for (const [reason, text] of [
       ["script", "Paused: its script changed after you approved it."],
       ["owner", "Paused: the user who made it is no longer an owner."],
@@ -276,6 +306,7 @@ describe("JobDetailPage", () => {
       expect(paused.textContent).not.toContain("⏸")
       expect(paused.querySelector("svg.lucide-pause")).not.toBeNull()
       expect(screen.queryByText(/Failing/)).toBeNull()
+      await openTab(user, /Health/)
       expect(screen.getByText(text, { selector: "dd" })).toBeTruthy()
       expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy()
       cleanup()
@@ -294,9 +325,8 @@ describe("JobDetailPage", () => {
 
   it("shows the script of a no-agent job and the deliver label", async () => {
     withDetail({ no_agent: true, script: "disk.sh", deliver_label: "Ops chat" })
-    await mk()
-    const def = screen.getByText("Definition").closest('[data-slot="card"]')!
-    const text = def.textContent!
+    await mk("/jobs/j2?tab=definition")
+    const text = screen.getByRole("tabpanel").textContent!
     expect(text).toContain("Script")
     expect(text).toContain("disk.sh")
     expect(text).not.toContain("Prompt")
@@ -310,7 +340,7 @@ describe("JobDetailPage", () => {
       watch_limit_hit: true,
       job: { ...detail.job, enabled: false, pause_reason: "failures" },
     })
-    await mk()
+    await mk("/jobs/j2?tab=health")
     expect(screen.getByText("3 new issues")).toBeTruthy()
     expect(screen.getByText("The watch limit is reached.")).toBeTruthy()
     expect(screen.getByText("Paused after 3 failures")).toBeTruthy()
@@ -318,7 +348,7 @@ describe("JobDetailPage", () => {
 
   it("keeps an unknown lead emoji of the model text in the last output", async () => {
     withDetail({ last_output: "🚀 Deployed v1" })
-    await mk()
+    await mk("/jobs/j2?tab=health")
     expect(screen.getByText("🚀 Deployed v1")).toBeTruthy()
   })
 
@@ -397,7 +427,7 @@ describe("JobDetailPage", () => {
   it("keeps the open form mounted on a live reload and passes its dirty state", async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 })
     await mk()
-    await user.click(screen.getByRole("button", { name: "Edit" }))
+    await pick(user, "Edit")
     await user.click(screen.getByRole("button", { name: "Make the form dirty" }))
     const dlg = screen.getByRole("dialog", { name: "Edit gh-notify" })
     await user.click(within(dlg).getByRole("button", { name: "Close" }))
@@ -408,37 +438,29 @@ describe("JobDetailPage", () => {
     expect(mounts).toBe(1)
   })
 
-  it("shows the 7-day cost of the job, the state glyph, and a stopped run", async () => {
+  it("shows the 7-day cost of the job, the state chip, and a stopped run", async () => {
     withDetail({
       job: { ...detail.job, icon: "" },
       last7: [{ ...run(1), status: "stopped" }, ...detail.last7.slice(1)],
     })
-    await mk()
+    await mk("/jobs/j2?tab=health")
     expect(screen.getByText(/4 of 7 OK · \$0\.0192/)).toBeTruthy()
-    const h1 = screen.getByRole("heading", { level: 1 })
-    expect(h1.textContent).not.toContain("⚠")
-    expect(h1.querySelector("svg.lucide-triangle-alert")!.classList).toContain("text-warning")
-    expect(within(h1).getByText("failing").classList).toContain("sr-only")
-    expect(h1.textContent).toContain("gh-notify")
+    expect(screen.getByRole("heading", { level: 1 }).textContent!.trim()).toBe("gh-notify")
+    expect(document.body.textContent).toContain("failing")
     const bars = document.querySelectorAll("[data-bar]")
     expect(bars[bars.length - 1].getAttribute("data-bar")).toBe("stop")
   })
 
-  it("shows a dash for a cost that is not known, and done as muted text", async () => {
+  it("shows a dash for a cost that is not known, and no Pause for a done job", async () => {
     withDetail({ job: { ...detail.job, state: "done", enabled: false, cost_7d_known: false } })
     await mk()
     expect(screen.getByText(/4 of 7 OK · —/)).toBeTruthy()
-    const h1 = screen.getByRole("heading", { level: 1 })
-    expect(h1.parentElement!.querySelector('[data-slot="badge"]')).toBeNull()
-    expect(h1.querySelector("svg.lucide-check")).not.toBeNull()
-    const doneText = within(h1.parentElement!)
-      .getAllByText("done")
-      .find((e) => !e.classList.contains("sr-only"))!
-    expect(doneText.classList).toContain("text-muted-foreground")
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull()
     expect(screen.queryByRole("button", { name: "Pause" })).toBeNull()
   })
 
   it("shows the Go text of an error, an output, and a delivery error with no lead mark", async () => {
+    const user = userEvent.setup()
     withDetail(
       {
         last_error: "⚠ Cron job gh-notify failed: HTTP 401",
@@ -450,7 +472,6 @@ describe("JobDetailPage", () => {
     const failing = alertWith("Failing · 3 in a row.")
     expect(failing.textContent).toContain("Cron job gh-notify failed: HTTP 401")
     expect(failing.textContent).not.toContain("⚠")
-    expect(screen.getByText("Cron job gh-notify is paused.")).toBeTruthy()
     const err = screen.getByText("telegram: chat not found")
     expect(err.getAttribute("title")).toBe("telegram: chat not found")
     const row = screen
@@ -459,6 +480,94 @@ describe("JobDetailPage", () => {
     expect(row.querySelector("svg.lucide-circle-dollar-sign")!.classList).toContain("text-warning")
     expect(within(row).getByText("cost alert").classList).toContain("sr-only")
     expect(row.textContent).not.toContain("💸")
+    await openTab(user, /Health/)
+    expect(screen.getByText("Cron job gh-notify is paused.")).toBeTruthy()
+  })
+
+  it("passes the chip, the facts, the tabs, and the menu to DetailLayout", async () => {
+    await mk("/jobs/j2", { DetailLayout: LayoutSpy })
+    expect(seenLayout.props).toMatchObject({
+      parent: "jobs",
+      title: "gh-notify",
+      chip: { text: "failing", tone: "warn" },
+      tabs: [
+        { id: "runs", label: "Runs", count: 38 },
+        { id: "health", label: "Health" },
+        { id: "definition", label: "Definition" },
+      ],
+      menu: [
+        { label: "Run now", act: "run" },
+        { label: "Edit", act: "edit" },
+        { label: "Delete…", act: "delete", danger: true },
+      ],
+    })
+    expect(seenLayout.props!.facts).toEqual([
+      { label: "Schedule", value: expect.any(String) },
+      { label: "Next run", value: timeOrDash("0001-01-01T00:00:00Z") },
+      { label: "Last run", value: timeOrDash("2026-11-20T07:00:00Z") + " · error" },
+      { label: "This week", value: "4 of 7 OK · $0.0192" },
+    ])
+    expect(screen.getByRole("button", { name: "Pause" })).toBeTruthy()
+  })
+
+  it("shows draft only in the facts on the Runs tab", async () => {
+    withDetail({ job: { ...detail.job, draft_only: true } })
+    await mk("/jobs/j2", { DetailLayout: LayoutSpy })
+    expect(seenLayout.props!.facts).toContainEqual({
+      label: "Delivery",
+      value: "draft only",
+      tone: "warn",
+    })
+    cleanup()
+    await mk()
+    expect(tab(/Runs/).getAttribute("aria-selected")).toBe("true")
+    expect(document.body.textContent).toContain("draft only")
+  })
+
+  it("shows Resume, a warn chip, and no Run now for a job with a pause reason", async () => {
+    withDetail({
+      last_error: "",
+      job: { ...detail.job, enabled: false, state: "paused", pause_reason: "script" },
+    })
+    await mk("/jobs/j2", { DetailLayout: LayoutSpy })
+    expect(seenLayout.props!.chip).toEqual({ text: "paused", tone: "warn" })
+    expect(seenLayout.props!.menu).toEqual([
+      { label: "Edit", act: "edit" },
+      { label: "Delete…", act: "delete", danger: true },
+    ])
+    expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy()
+  })
+
+  it("shows a done job with an ok chip and no main action", async () => {
+    withDetail({ job: { ...detail.job, state: "done", enabled: false } })
+    await mk("/jobs/j2", { DetailLayout: LayoutSpy })
+    expect(seenLayout.props!.chip).toEqual({ text: "done", tone: "ok" })
+    expect(screen.queryByRole("button", { name: "Pause" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull()
+  })
+
+  it("keeps the selected tab in the tab query", async () => {
+    const user = userEvent.setup()
+    const { router } = await mk()
+    expect(tab(/Runs/).getAttribute("aria-selected")).toBe("true")
+    await openTab(user, /Health/)
+    expect(router.currentRoute.value.query.tab).toBe("health")
+    expect(screen.getByRole("tabpanel").textContent).toContain("Fail streak")
+  })
+
+  it("opens the tab of the tab query", async () => {
+    await mk("/jobs/j2?tab=definition")
+    expect(tab(/Definition/).getAttribute("aria-selected")).toBe("true")
+    expect(screen.getByRole("tabpanel").textContent).toContain("Deliver to")
+  })
+
+  it("shows the HTTP status of a failed first load, with no request path", async () => {
+    vi.mocked(api).mockRejectedValueOnce(apiErr(502, "Bad gateway"))
+    await mk()
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toContain("HTTP 502")
+    expect(alert.textContent).not.toContain("/api/jobs")
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy()
   })
 
   it("drops a late reply of an older runs request", async () => {
@@ -503,7 +612,7 @@ describe("JobDetailPage", () => {
     await user.click(screen.getByRole("button", { name: "Next Page" }))
     await flushPromises()
     expect(api).toHaveBeenCalledWith("GET", "/api/jobs/j2/runs?offset=0&limit=20")
-    expect(screen.queryByText("Nothing to show.")).toBeNull()
+    expect(screen.queryByText("No rows to show.")).toBeNull()
   })
 
   it("reads the stored size of the runs and keeps a new size", async () => {
@@ -526,7 +635,7 @@ describe("JobDetailPage", () => {
     vi.mocked(api).mockImplementation(answer)
     await user.click(screen.getByRole("button", { name: "Retry" }))
     await flushPromises()
-    expect(screen.getByRole("heading", { level: 2, name: "Runs" })).toBeTruthy()
+    expect(tab(/Runs/)).toBeTruthy()
   })
 
   it("keeps the data and shows a toast when a reload fails", async () => {
@@ -534,7 +643,7 @@ describe("JobDetailPage", () => {
     vi.mocked(api).mockRejectedValue(new Error("boom"))
     emitEvents([{ name: "job.run", data: { job_id: "j2" } }])
     await flushPromises()
-    expect(screen.getByRole("heading", { level: 2, name: "Runs" })).toBeTruthy()
+    expect(tab(/Runs/)).toBeTruthy()
     expect(screen.queryByText("boom")).toBeNull()
     expect(toast).toHaveBeenCalledWith("boom", "error")
   })
@@ -545,7 +654,7 @@ describe("JobDetailPage", () => {
     emitEvents([{ name: "job.run", data: { job_id: "j2" } }])
     await flushPromises()
     expect(screen.getByRole("alert").textContent).toContain("No job with this id.")
-    expect(screen.queryByRole("heading", { level: 2, name: "Runs" })).toBeNull()
+    expect(screen.queryByRole("tab", { name: /Runs/ })).toBeNull()
   })
 })
 

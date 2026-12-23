@@ -8,7 +8,8 @@ import { api } from "../api/client"
 import type { CronUsageView, DailyView, UsageAll, UsageModelRow, UsageView } from "../api/types.gen"
 import DataTable from "../components/DataTable.vue"
 import DailyCostChart from "../components/usage/DailyCostChart.vue"
-import LiveHeader from "../components/LiveHeader.vue"
+import ListSection from "../components/ListSection.vue"
+import PageHeader from "../components/PageHeader.vue"
 import StateBlock from "../components/StateBlock.vue"
 import type { Column } from "../lib/table"
 import { useLiveData } from "../lib/live"
@@ -49,7 +50,7 @@ async function load(): Promise<void> {
   }
 }
 
-const { stale, updatedAt, refresh, state, error, reset } = useLiveData(load)
+const { stale, updatedAt, refresh, state, error, status: loadStatus, reset } = useLiveData(load)
 
 function pick(r: Range): void {
   range.value = r
@@ -134,24 +135,30 @@ const cronTotal = computed(() => {
 
 <template>
   <div class="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 md:p-6">
-    <div class="flex flex-wrap items-center gap-3">
-      <h1 class="text-xl font-semibold tracking-tight">Usage</h1>
-      <LiveHeader :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
-      <ToggleGroup
-        type="single"
-        variant="outline"
-        aria-label="Range"
-        :model-value="range"
-        @update:model-value="(v) => v && pick(v as Range)"
-      >
-        <ToggleGroupItem v-for="r in ranges" :key="r.id" :value="r.id">
-          {{ r.label }}
-        </ToggleGroupItem>
-      </ToggleGroup>
-    </div>
+    <PageHeader page="usage" :updated-at="updatedAt" :stale="stale" @refresh="refresh">
+      <template #action>
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          aria-label="Range"
+          :model-value="range"
+          @update:model-value="(v) => v && pick(v as Range)"
+        >
+          <ToggleGroupItem v-for="r in ranges" :key="r.id" :value="r.id">
+            {{ r.label }}
+          </ToggleGroupItem>
+        </ToggleGroup>
+      </template>
+    </PageHeader>
 
-    <StateBlock v-if="state === 'loading'" state="loading" />
-    <StateBlock v-else-if="state === 'error'" state="error" :text="error" @action="refresh" />
+    <StateBlock v-if="state === 'loading'" state="loading" shape="cards" />
+    <StateBlock
+      v-else-if="state === 'error'"
+      state="error"
+      :text="error"
+      :status="loadStatus"
+      @action="refresh"
+    />
     <StateBlock
       v-else-if="rows.length === 0"
       state="empty"
@@ -213,59 +220,68 @@ const cronTotal = computed(() => {
         :flagged="cron.flagged"
       />
 
-      <DataTable
-        :columns="columns"
-        :rows="tableRows"
-        row-key="key"
-        page-key="usage-models"
-        page-label="Usage by model"
-      >
-        <template #cell-model="{ value }"
-          ><span class="font-mono">{{ value }}</span></template
+      <ListSection title="Usage by model" :count="tableRows.length">
+        <DataTable
+          :columns="columns"
+          :rows="tableRows"
+          row-key="key"
+          page-key="usage-models"
+          page-label="Usage by model"
         >
-      </DataTable>
+          <template #cell-model="{ value }"
+            ><span class="font-mono">{{ value }}</span></template
+          >
+        </DataTable>
+      </ListSection>
 
       <template v-if="range !== 'session'">
-        <section aria-labelledby="usage-cron" class="flex flex-col gap-2">
-          <h2 id="usage-cron" class="text-lg font-semibold">Cron cost by job</h2>
-          <DataTable
-            :columns="cronColumns"
-            :rows="cronRows"
-            row-key="job_id"
-            page-key="usage-cron"
-            page-label="Cron cost by job"
+        <section aria-label="Cron cost by job" class="flex flex-col gap-2">
+          <ListSection
+            title="Cron cost by job"
+            :count="cronRows.length"
+            empty-text="No cron cost in this range."
           >
-            <template #cell-name="{ row }">
-              <span v-if="row.deleted" class="text-muted-foreground">Deleted job</span>
-              <router-link v-else :to="{ name: 'job', params: { id: String(row.job_id) } }">{{
-                row.name
-              }}</router-link>
-            </template>
-            <template #cell-flagged="{ value }"
-              ><span v-if="Number(value) > 0" class="inline-flex items-center gap-1"
-                ><CircleDollarSignIcon class="size-3.5 text-warning" /><span class="sr-only">{{
-                  "cost alert "
-                }}</span
-                >{{ value }}</span
-              ><template v-else>—</template></template
+            <DataTable
+              :columns="cronColumns"
+              :rows="cronRows"
+              row-key="job_id"
+              page-key="usage-cron"
+              page-label="Cron cost by job"
             >
-            <template v-if="cronRows.length" #footer>
-              <TableRow>
-                <TableCell
-                  ><b>{{ cronTotal.name }}</b></TableCell
-                >
-                <TableCell class="text-right tabular-nums">{{ cronTotal.cost }}</TableCell>
-                <TableCell class="text-right tabular-nums"
-                  ><span v-if="Number(cronTotal.flagged) > 0" class="inline-flex items-center gap-1"
-                    ><CircleDollarSignIcon class="size-3.5 text-warning" /><span class="sr-only">{{
-                      "cost alert "
-                    }}</span
-                    >{{ cronTotal.flagged }}</span
-                  ><template v-else>—</template></TableCell
-                >
-              </TableRow>
-            </template>
-          </DataTable>
+              <template #cell-name="{ row }">
+                <span v-if="row.deleted" class="text-muted-foreground">Deleted job</span>
+                <router-link v-else :to="{ name: 'job', params: { id: String(row.job_id) } }">{{
+                  row.name
+                }}</router-link>
+              </template>
+              <template #cell-flagged="{ value }"
+                ><span v-if="Number(value) > 0" class="inline-flex items-center gap-1"
+                  ><CircleDollarSignIcon class="size-3.5 text-warning" /><span class="sr-only">{{
+                    "cost alert "
+                  }}</span
+                  >{{ value }}</span
+                ><template v-else>—</template></template
+              >
+              <template v-if="cronRows.length" #footer>
+                <TableRow>
+                  <TableCell
+                    ><b>{{ cronTotal.name }}</b></TableCell
+                  >
+                  <TableCell class="text-right tabular-nums">{{ cronTotal.cost }}</TableCell>
+                  <TableCell class="text-right tabular-nums"
+                    ><span
+                      v-if="Number(cronTotal.flagged) > 0"
+                      class="inline-flex items-center gap-1"
+                      ><CircleDollarSignIcon class="size-3.5 text-warning" /><span
+                        class="sr-only"
+                        >{{ "cost alert " }}</span
+                      >{{ cronTotal.flagged }}</span
+                    ><template v-else>—</template></TableCell
+                  >
+                </TableRow>
+              </template>
+            </DataTable>
+          </ListSection>
         </section>
 
         <Card v-if="cron.flagged.length > 0" role="region" aria-labelledby="usage-flagged">

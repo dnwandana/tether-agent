@@ -15,7 +15,7 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { api } from "../api/client"
 import type { BackupView, BootstrapView, ConfigView, TaskView, UpdateInfo } from "../api/types.gen"
 import DataTable from "../components/DataTable.vue"
-import LiveHeader from "../components/LiveHeader.vue"
+import PageHeader from "../components/PageHeader.vue"
 import LogViewer from "../components/LogViewer.vue"
 import ResultNote from "../components/ResultNote.vue"
 import type { Column } from "../lib/table"
@@ -36,6 +36,7 @@ const LOST_TEXT = "The gateway restarted. The result of the task is lost."
 const {
   state: configState,
   error: configError,
+  status: configStatus,
   data: config,
   run: loadConfig,
 } = useLoad(() => api<ConfigView>("GET", "/api/config"))
@@ -290,10 +291,7 @@ const cols: Column[] = [
 
 <template>
   <div class="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 md:p-6">
-    <div class="flex flex-wrap items-center gap-3">
-      <h1 class="text-xl font-semibold tracking-tight">System</h1>
-      <LiveHeader :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
-    </div>
+    <PageHeader page="ops" :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
     <Tabs
       v-model="tab"
       :tabs="[
@@ -316,11 +314,12 @@ const cols: Column[] = [
         </CardAction>
       </CardHeader>
       <CardContent>
-        <StateBlock v-if="configState === 'loading'" state="loading" />
+        <StateBlock v-if="configState === 'loading'" state="loading" shape="list" />
         <StateBlock
           v-else-if="configState === 'error'"
           state="error"
           :text="configError"
+          :status="configStatus"
           action="Retry"
           @action="loadConfig"
         />

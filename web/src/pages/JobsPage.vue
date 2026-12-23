@@ -24,7 +24,7 @@ import { cn } from "@/lib/utils"
 import ButtonLabel from "../components/ButtonLabel.vue"
 import DataTable from "../components/DataTable.vue"
 import JobForm from "../components/JobForm.vue"
-import LiveHeader from "../components/LiveHeader.vue"
+import PageHeader from "../components/PageHeader.vue"
 import SidePanel from "../components/SidePanel.vue"
 import StateBlock from "../components/StateBlock.vue"
 import { replyKind, useCommand } from "../lib/command"
@@ -119,7 +119,7 @@ async function load(): Promise<void> {
 }
 
 const { run } = useCommand()
-const { stale, updatedAt, refresh, state, error } = useLiveData(load, {
+const { stale, updatedAt, refresh, state, error, status } = useLiveData(load, {
   events: ["held", "job.run"],
 })
 
@@ -163,20 +163,21 @@ async function saved(): Promise<void> {
 
 <template>
   <div class="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 md:p-6">
-    <div class="flex flex-wrap items-center gap-2">
-      <h1 class="text-xl font-semibold tracking-tight">Jobs</h1>
-      <LiveHeader :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
-      <Button variant="secondary" type="button" @click="router.push({ name: 'chat' })">
-        Ask in chat
-      </Button>
-      <Button type="button" @click="formOpen = true">New job</Button>
-    </div>
+    <PageHeader page="jobs" :updated-at="updatedAt" :stale="stale" @refresh="refresh">
+      <template #action>
+        <Button variant="secondary" type="button" @click="router.push({ name: 'chat' })">
+          Ask in chat
+        </Button>
+        <Button type="button" @click="formOpen = true">New job</Button>
+      </template>
+    </PageHeader>
 
-    <StateBlock v-if="state === 'loading'" state="loading" />
+    <StateBlock v-if="state === 'loading'" state="loading" shape="list" />
     <StateBlock
       v-else-if="state === 'error'"
       state="error"
       :text="error"
+      :status="status"
       action="Retry"
       @action="refresh"
     />

@@ -17,7 +17,8 @@ vi.mock("../stores/ui", async (importOriginal) => ({
   toast: vi.fn(),
   confirm: vi.fn(),
 }))
-import { api, runCommand } from "../api/client"
+import { api, ApiError, runCommand } from "../api/client"
+import { timeOrDash } from "../lib/format"
 import TranscriptPage from "./TranscriptPage.vue"
 import { fullTime, shortTime } from "../lib/time"
 import { rememberListQuery, toast } from "../stores/ui"
@@ -122,7 +123,7 @@ const pg = (
     has_newer: o.newer ?? false,
   }
 }
-async function mk(path = "/sessions/s2") {
+async function mk(path = "/sessions/s2", stubs: Record<string, unknown> = {}) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -132,10 +133,25 @@ async function mk(path = "/sessions/s2") {
     ],
   })
   await router.push(path)
-  const r = render(TranscriptPage, { global: { plugins: [router], stubs: { ToolResult } } })
+  const r = render(TranscriptPage, {
+    global: { plugins: [router], stubs: { ToolResult, ...stubs } },
+  })
   await flushPromises()
   return { ...r, router, c: r.container as HTMLElement }
 }
+// Keeps the last props of DetailLayout and draws its slots.
+const seenLayout: { props: Record<string, any> | null } = { props: null }
+const LayoutSpy = defineComponent({
+  name: "DetailLayout",
+  props: ["parent", "title", "chip", "facts", "tabs", "menu", "updatedAt", "stale", "tab"],
+  emits: ["refresh", "menu", "update:tab"],
+  setup(p, { slots }) {
+    return () => {
+      seenLayout.props = { ...p }
+      return h("div", [slots.action?.(), slots.aside?.(), slots.default?.(), slots.after?.()])
+    }
+  },
+})
 const item = (c: Element, id: number) => c.querySelector(`[data-message-id="${id}"]`) as HTMLElement
 const btn = (name: string) => screen.queryByRole("button", { name })
 
@@ -157,6 +173,60 @@ afterEach(() => {
 })
 
 describe("TranscriptPage", () => {
+  it("passes the title, the kind chip, and the facts to DetailLayout, with no tabs", async () => {
+    await mk(undefined, { DetailLayout: LayoutSpy })
+    expect(seenLayout.props).toMatchObject({
+      parent: "sessions",
+      title: "Photos",
+      chip: { text: "chat", tone: "neutral" },
+    })
+    expect(seenLayout.props!.tabs).toBeUndefined()
+    expect(seenLayout.props!.menu).toBeUndefined()
+    expect(seenLayout.props!.facts).toEqual([
+      { label: "Source", value: "Telegram › DM" },
+      { label: "Messages", value: "51" },
+      { label: "Cost", value: "$0.3104" },
+      { label: "Started", value: timeOrDash("2026-11-19T09:00:00Z") },
+      { label: "Children", value: "0" },
+    ])
+  })
+
+  it("shows the facts in place of the stat cards and keeps the message list", async () => {
+    const { c } = await mk()
+    expect(screen.queryByRole("tablist")).toBeNull()
+    expect(c.querySelector('[data-slot="card"]')).toBeNull()
+    expect(c.textContent).toContain("$0.3104")
+    expect(within(item(c, 12)).getByText("Runs() had no offset.")).toBeTruthy()
+  })
+
+  it("puts Fork into dashboard and Export JSONL in the actions of a read-only chat", async () => {
+    await mk(undefined, { DetailLayout: LayoutSpy })
+    expect(btn("Fork into dashboard")).not.toBeNull()
+    expect(btn("Export JSONL")).not.toBeNull()
+    const note = screen.getByText("Read-only. This session belongs to Telegram › DM.")
+    expect(within(note.closest('[role="alert"]') as HTMLElement).queryByRole("button")).toBeNull()
+  })
+
+  it("puts Resume in the actions of a session that is not read-only", async () => {
+    vi.mocked(api).mockImplementation(
+      async (_m: string, p: string) =>
+        (p === "/api/sessions/s2" ? { ...info, read_only: false } : pg(msgs)) as any,
+    )
+    await mk()
+    expect(btn("Resume")).not.toBeNull()
+    expect(btn("Export JSONL")).not.toBeNull()
+    expect(btn("Fork into dashboard")).toBeNull()
+  })
+
+  it("shows the HTTP status of a failed first load", async () => {
+    vi.mocked(api).mockRejectedValueOnce(new ApiError(503, "Unavailable", "Unavailable"))
+    await mk()
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toContain("HTTP 503")
+    expect(alert.textContent).not.toContain("/api/sessions")
+    expect(btn("Retry")).not.toBeNull()
+  })
+
   it("loads the session and the last page of messages", async () => {
     const { c } = await mk()
     expect(api).toHaveBeenCalledWith("GET", "/api/sessions/s2")
@@ -211,6 +281,7 @@ describe("TranscriptPage", () => {
     await mk()
     const note = screen.getByText("Read-only. This session belongs to Telegram › DM.")
     expect(note.closest('[role="alert"]')!.querySelector("svg.lucide-eye")).not.toBeNull()
+    expect(within(note.closest('[role="alert"]') as HTMLElement).queryByRole("button")).toBeNull()
     await user.click(btn("Fork into dashboard")!)
     expect(runCommand).toHaveBeenCalledWith("/fork from s2")
   })
@@ -453,9 +524,8 @@ describe("TranscriptPage", () => {
     expect(t.textContent?.trim()).toBe(shortTime("2026-11-20T09:05:00Z"))
     expect(t.getAttribute("title")).toBe(fullTime("2026-11-20T09:05:00Z"))
     expect(t.getAttribute("datetime")).toBe("2026-11-20T09:05:00Z")
-    const started = screen.getByText(shortTime("2026-11-19T09:00:00Z"))
-    expect(started.getAttribute("title")).toBe(fullTime("2026-11-19T09:00:00Z"))
-    expect(started.classList.contains("whitespace-nowrap")).toBe(true)
+    // The facts line holds plain text, so the start time has no title.
+    expect(c.textContent).toContain(shortTime("2026-11-19T09:00:00Z"))
   })
 
   it("stacks the parts of each message in one column", async () => {
@@ -485,9 +555,6 @@ describe("TranscriptPage", () => {
       expect(screen.getByRole("link", { name: "Sessions" }).getAttribute("href")).toBe(
         "/sessions?src=cli&page=2",
       )
-      expect(
-        screen.getByRole("link", { name: "Sessions" }).querySelector("svg.lucide-chevron-left"),
-      ).not.toBeNull()
     } finally {
       rememberListQuery("sessions", {})
     }

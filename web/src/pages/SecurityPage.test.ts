@@ -15,7 +15,7 @@ vi.mock("../stores/ui", async (importOriginal) => ({
   toast: vi.fn(),
   confirm: vi.fn(),
 }))
-import { api, runCommand } from "../api/client"
+import { api, runCommand, ApiError } from "../api/client"
 import { confirm, toast, ui } from "../stores/ui"
 import { emitEvents } from "../lib/bus"
 import SecurityPage from "./SecurityPage.vue"
@@ -505,6 +505,20 @@ describe("SecurityPage", () => {
     await flushPromises()
     expect(screen.queryByRole("alert")).toBeNull()
     expect(screen.getByText(/Process mode/)).toBeTruthy()
+  })
+
+  it("shows the registry title in the page header", async () => {
+    await mk()
+    expect(screen.getByRole("heading", { level: 1, name: "Approvals and security" })).toBeTruthy()
+  })
+
+  it("shows the friendly text and the HTTP status of a failed first load", async () => {
+    vi.mocked(api).mockRejectedValueOnce(new ApiError(502, "Bad Gateway"))
+    await mk()
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toContain("The gateway failed. See the log on System operations.")
+    expect(alert.textContent).toContain("HTTP 502")
+    expect(alert.textContent).not.toContain("/api/security")
   })
 
   it("keeps the data and shows a toast when a reload fails", async () => {

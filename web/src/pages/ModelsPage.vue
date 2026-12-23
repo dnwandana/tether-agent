@@ -4,7 +4,8 @@ import { CheckIcon, TriangleAlertIcon, XIcon } from "@lucide/vue"
 import { api } from "../api/client"
 import type { HealthView, ModelEntryRow, ModelsView } from "../api/types.gen"
 import DataTable from "../components/DataTable.vue"
-import LiveHeader from "../components/LiveHeader.vue"
+import ListSection from "../components/ListSection.vue"
+import PageHeader from "../components/PageHeader.vue"
 import StateBlock from "../components/StateBlock.vue"
 import type { Column } from "../lib/table"
 import { useLiveData } from "../lib/live"
@@ -143,10 +144,10 @@ const columns: Column[] = [
   { key: "preset", label: "Preset · format", type: "text", optional: true },
   { key: "model", label: "Model", type: "wrap" },
   { key: "base_url", label: "Base URL", type: "wrap", optional: true },
-  { key: "vision", label: "Vision", type: "badge", width: "5rem", optional: true },
+  { key: "vision", label: "Vision", type: "badge", width: "5rem", optional: true, phone: "meta" },
   { key: "context", label: "Context", type: "badge", width: "5rem" },
   { key: "effort", label: "Effort", type: "badge", width: "6rem", optional: true },
-  { key: "status", label: "Status", type: "wrap" },
+  { key: "status", label: "Status", type: "wrap", phone: "chip" },
 ]
 const rows = computed(() =>
   (view.value?.entries ?? []).map((e) => ({
@@ -189,7 +190,14 @@ function st(v: unknown): { text: string; tone: Tone } {
   return v as { text: string; tone: Tone }
 }
 
-const { stale, updatedAt, refresh, state, error } = useLiveData(load, {
+const {
+  stale,
+  updatedAt,
+  refresh,
+  state,
+  error,
+  status: loadStatus,
+} = useLiveData(load, {
   events: ["status"],
   filter: changed,
 })
@@ -198,12 +206,15 @@ onBeforeUnmount(stopTimer)
 
 <template>
   <div class="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 md:p-6">
-    <div class="flex flex-wrap items-center gap-3">
-      <h1 class="text-xl font-semibold tracking-tight">Models</h1>
-      <LiveHeader :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
-    </div>
-    <StateBlock v-if="state === 'loading'" state="loading" />
-    <StateBlock v-else-if="state === 'error'" state="error" :text="error" @action="refresh" />
+    <PageHeader page="models" :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
+    <StateBlock v-if="state === 'loading'" state="loading" shape="list" />
+    <StateBlock
+      v-else-if="state === 'error'"
+      state="error"
+      :text="error"
+      :status="loadStatus"
+      @action="refresh"
+    />
     <StateBlock
       v-else-if="rows.length === 0"
       state="empty"
@@ -232,56 +243,59 @@ onBeforeUnmount(stopTimer)
           </li>
         </template>
       </ol>
-      <DataTable
-        :columns="columns"
-        :rows="rows"
-        row-key="name"
-        page-key="models"
-        page-label="Model entries"
-      >
-        <template #cell-name="{ value, row }"
-          ><b class="font-medium">{{ value }}</b
-          ><template v-if="isUnused(row)"
-            >{{ " " }}<Badge variant="outline">not used</Badge></template
-          ></template
+      <ListSection title="Entries" :count="rows.length">
+        <DataTable
+          :columns="columns"
+          :rows="rows"
+          row-key="name"
+          page-key="models"
+          page-label="Model entries"
         >
-        <template #cell-model="{ value }"
-          ><span class="font-mono wrap-anywhere">{{ value }}</span></template
-        >
-        <template #cell-base_url="{ value }"
-          ><span class="font-mono wrap-anywhere">{{ value }}</span></template
-        >
-        <template #cell-status="{ value }">
-          <span
-            :data-tone="st(value).tone"
-            :class="['inline-flex items-center gap-1', TONE[st(value).tone]]"
-            ><component :is="TONE_ICON[st(value).tone]" class="size-3.5 shrink-0" />{{
-              st(value).text
-            }}</span
+          <template #cell-name="{ value, row }"
+            ><b class="font-medium">{{ value }}</b
+            ><template v-if="isUnused(row)"
+              >{{ " " }}<Badge variant="outline">not used</Badge></template
+            ></template
           >
-        </template>
-      </DataTable>
-      <h2 class="text-base font-semibold">Roles</h2>
-      <DataTable
-        :columns="roleColumns"
-        :rows="roleRows"
-        row-key="key"
-        page-key="model-roles"
-        page-label="Model roles"
-      >
-        <template #cell-key="{ value }"
-          ><span class="font-mono" :title="String(value)">{{ value }}</span></template
+          <template #cell-model="{ value }"
+            ><span class="font-mono wrap-anywhere">{{ value }}</span></template
+          >
+          <template #cell-base_url="{ value }"
+            ><span class="font-mono wrap-anywhere">{{ value }}</span></template
+          >
+          <template #cell-status="{ value }">
+            <span
+              :data-tone="st(value).tone"
+              :class="['inline-flex items-center gap-1', TONE[st(value).tone]]"
+              ><component :is="TONE_ICON[st(value).tone]" class="size-3.5 shrink-0" />{{
+                st(value).text
+              }}</span
+            >
+          </template>
+        </DataTable>
+      </ListSection>
+      <ListSection title="Roles" :count="roleRows.length">
+        <DataTable
+          :columns="roleColumns"
+          :rows="roleRows"
+          row-key="key"
+          page-key="model-roles"
+          page-label="Model roles"
         >
-        <template #cell-value="{ value, row }"
-          >{{ value
-          }}<span
-            v-if="!usable(row)"
-            data-tone="warn"
-            class="ml-1 inline-flex items-center gap-1 text-warning"
-            ><TriangleAlertIcon class="size-3.5" />entry unusable</span
-          ></template
-        >
-      </DataTable>
+          <template #cell-key="{ value }"
+            ><span class="font-mono" :title="String(value)">{{ value }}</span></template
+          >
+          <template #cell-value="{ value, row }"
+            >{{ value
+            }}<span
+              v-if="!usable(row)"
+              data-tone="warn"
+              class="ml-1 inline-flex items-center gap-1 text-warning"
+              ><TriangleAlertIcon class="size-3.5" />entry unusable</span
+            ></template
+          >
+        </DataTable>
+      </ListSection>
       <p class="text-sm text-muted-foreground">
         Entries and roles come from config.yaml. Edit the file on the host, then restart. The model
         of the dashboard session changes with the model chip in Chat.

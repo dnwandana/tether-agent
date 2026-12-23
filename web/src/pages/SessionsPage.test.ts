@@ -27,6 +27,7 @@ vi.mock("@vueuse/core", async (importOriginal) => {
 import { confirm, listLink, toast } from "../stores/ui"
 import { api, runCommand } from "../api/client"
 import { session } from "../stores/session"
+import { ApiError } from "../api/client"
 import SessionsPage from "./SessionsPage.vue"
 import { fullTime, shortTime } from "../lib/time"
 
@@ -892,4 +893,25 @@ it("uses lib/format", () => {
   const src = readFileSync(join(import.meta.dirname, "SessionsPage.vue"), "utf8")
   expect(src).not.toMatch(/function (usd|when|millions)\(/)
   expect(src).not.toMatch(/shortTime\([^)]*\) \|\| "—"/)
+})
+
+it("shows the page title and New session in the page header", async () => {
+  await mk()
+  expect(screen.getByRole("heading", { level: 1, name: "Sessions" })).toBeTruthy()
+  expect(screen.getByRole("button", { name: "+ New session" })).toBeTruthy()
+})
+
+it("shows the friendly text and the HTTP status of a failed first load", async () => {
+  vi.mocked(api).mockRejectedValueOnce(new ApiError(502, "Bad Gateway"))
+  await mk()
+  const alert = screen.getByRole("alert")
+  expect(alert.textContent).toContain("The gateway failed. See the log on System operations.")
+  expect(alert.textContent).toContain("HTTP 502")
+  expect(alert.textContent).not.toContain("/api/sessions")
+})
+
+it("shows no HTTP status for an error with no status", async () => {
+  vi.mocked(api).mockRejectedValueOnce(new Error("HTTP-less failure"))
+  await mk()
+  expect(screen.getByRole("alert").textContent).not.toMatch(/HTTP \d/)
 })

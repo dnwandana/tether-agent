@@ -13,7 +13,8 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import DataTable from "../components/DataTable.vue"
-import LiveHeader from "../components/LiveHeader.vue"
+import ListSection from "../components/ListSection.vue"
+import PageHeader from "../components/PageHeader.vue"
 import ResultNote from "../components/ResultNote.vue"
 import SidePanel from "../components/SidePanel.vue"
 import StateBlock from "../components/StateBlock.vue"
@@ -43,6 +44,7 @@ const catalogAsked = ref(false)
 const {
   state: catalogState,
   error: catalogError,
+  status: catalogStatus,
   data: catalogData,
   run: runCatalog,
 } = useLoad(() => api<CatalogRow[]>("GET", "/api/skills/catalog"))
@@ -326,7 +328,7 @@ async function copy(text: string): Promise<void> {
   }
 }
 
-const { stale, updatedAt, refresh, state, error } = useLiveData(load, {
+const { stale, updatedAt, refresh, state, error, status } = useLiveData(load, {
   events: ["task"],
   filter: isEnd,
 })
@@ -334,11 +336,13 @@ const { stale, updatedAt, refresh, state, error } = useLiveData(load, {
 
 <template>
   <div class="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 md:p-6">
-    <div class="flex flex-wrap items-center gap-3">
-      <h1 class="text-xl font-semibold tracking-tight">Skills</h1>
-      <LiveHeader :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
-      <Button variant="outline" :disabled="busy !== null" @click="check">Check for updates</Button>
-    </div>
+    <PageHeader page="skills" :updated-at="updatedAt" :stale="stale" @refresh="refresh">
+      <template #action>
+        <Button variant="outline" :disabled="busy !== null" @click="check"
+          >Check for updates</Button
+        >
+      </template>
+    </PageHeader>
     <ResultNote :note="note" @close="closeNote" />
     <div v-if="forceOffer" class="flex items-center gap-2">
       <Button variant="outline" :disabled="busy !== null" @click="installAnyway">
@@ -352,171 +356,181 @@ const { stale, updatedAt, refresh, state, error } = useLiveData(load, {
     <Tabs :tabs="tabList" v-model="tabModel" />
 
     <template v-if="tab === 'installed'">
-      <StateBlock v-if="state === 'loading'" state="loading" />
+      <StateBlock v-if="state === 'loading'" state="loading" shape="list" />
       <StateBlock
         v-else-if="state === 'error'"
         state="error"
         :text="error"
+        :status="status"
         action="Retry"
         @action="refresh"
       />
-      <StateBlock
-        v-else-if="rows.length === 0"
-        state="empty"
-        text="No skills installed."
-        action="Open the catalog"
-        @action="setTab('catalog')"
-      />
       <template v-else>
-        <Input
-          v-model="installedQuery"
-          type="search"
-          placeholder="Search the installed skills"
-          aria-label="Search the installed skills"
-        />
-        <StateBlock v-if="shownRows.length === 0" state="empty" text="No skill matches" />
-        <DataTable
-          v-else
-          :columns="columns"
-          :rows="shownRows"
-          row-key="name"
-          page-key="skills-installed"
-          page-label="Installed skills"
-          :page="page"
-          @update:page="setPage"
-        >
-          <template #cell-name="{ row }">
-            <!-- One box: a phone card puts the children of a cell in one row. -->
-            <div class="min-w-0">
-              <router-link
-                class="font-medium underline-offset-4 hover:underline"
-                :to="{ name: 'skill', params: { name: row.name } }"
-                >/{{ row.name }}</router-link
-              >
-              <div
-                class="line-clamp-2 whitespace-normal text-xs text-muted-foreground"
-                :title="row.description"
-              >
-                {{ row.description }}
+        <ListSection title="Installed" :count="rows.length">
+          <template #empty>
+            <StateBlock
+              state="empty"
+              text="No skills installed."
+              action="Open the catalog"
+              @action="setTab('catalog')"
+            />
+          </template>
+          <Input
+            v-model="installedQuery"
+            type="search"
+            placeholder="Search the installed skills"
+            aria-label="Search the installed skills"
+          />
+          <StateBlock v-if="shownRows.length === 0" state="empty" text="No skill matches" />
+          <DataTable
+            v-else
+            :columns="columns"
+            :rows="shownRows"
+            row-key="name"
+            page-key="skills-installed"
+            page-label="Installed skills"
+            :page="page"
+            @update:page="setPage"
+          >
+            <template #cell-name="{ row }">
+              <!-- One box: a phone card puts the children of a cell in one row. -->
+              <div class="min-w-0">
+                <router-link
+                  class="font-medium underline-offset-4 hover:underline"
+                  :to="{ name: 'skill', params: { name: row.name } }"
+                  >/{{ row.name }}</router-link
+                >
+                <div
+                  class="line-clamp-2 whitespace-normal text-xs text-muted-foreground"
+                  :title="row.description"
+                >
+                  {{ row.description }}
+                </div>
               </div>
-            </div>
-          </template>
-          <template #cell-trust="{ row }">
-            <Badge
-              variant="outline"
-              :class="TONE[trustTone(row.trust)]"
-              :data-tone="trustTone(row.trust)"
-              >{{ trustLabel(row.trust) }}</Badge
-            >
-          </template>
-          <template #cell-source="{ row }"
-            ><span class="font-mono text-xs">{{ row.source || "—" }}</span></template
-          >
-          <template #cell-env="{ row }">{{
-            row.required_env.length ? row.required_env.join(", ") : "—"
-          }}</template>
-          <template #cell-last_read="{ row }"
-            ><span :title="row.last_read ? fullTime(row.last_read) : undefined">{{
-              row.last_read ? shortTime(row.last_read) : "—"
-            }}</span></template
-          >
-          <template #cell-status="{ row }">
-            <Badge
-              v-if="busy && busy.name === row.name"
-              variant="outline"
-              :class="TONE.info"
-              data-tone="info"
-              >Running…</Badge
-            >
-            <template v-if="chips(row).length">
+            </template>
+            <template #cell-trust="{ row }">
               <Badge
-                v-for="ch in chips(row)"
-                :key="ch.text"
                 variant="outline"
-                :class="TONE[ch.tone]"
-                :data-tone="ch.tone"
-                >{{ ch.text }}</Badge
+                :class="TONE[trustTone(row.trust)]"
+                :data-tone="trustTone(row.trust)"
+                >{{ trustLabel(row.trust) }}</Badge
               >
             </template>
-            <span v-else-if="!(busy && busy.name === row.name)" class="text-muted-foreground"
-              >—</span
+            <template #cell-source="{ row }"
+              ><span class="font-mono text-xs">{{ row.source || "—" }}</span></template
             >
-          </template>
-          <template #cell-actions="{ row }">
-            <Button
-              v-if="canUpdate(row)"
-              variant="outline"
-              size="sm"
-              :disabled="busy !== null"
-              @click.stop="start(row.name, 'update')"
+            <template #cell-env="{ row }">{{
+              row.required_env.length ? row.required_env.join(", ") : "—"
+            }}</template>
+            <template #cell-last_read="{ row }"
+              ><span :title="row.last_read ? fullTime(row.last_read) : undefined">{{
+                row.last_read ? shortTime(row.last_read) : "—"
+              }}</span></template
             >
-              Update
-            </Button>
-            <Button
-              v-if="row.actions.includes('reset')"
-              variant="outline"
-              size="sm"
-              :disabled="busy !== null"
-              @click.stop="start(row.name, 'reset')"
-            >
-              Reset
-            </Button>
-            <Button
-              v-if="row.actions.includes('uninstall')"
-              variant="destructive"
-              size="sm"
-              :disabled="busy !== null"
-              @click.stop="start(row.name, 'uninstall')"
-            >
-              Uninstall
-            </Button>
-          </template>
-        </DataTable>
-      </template>
-      <template v-if="state === 'ready'">
-        <h2 class="text-lg font-semibold tracking-tight">Archived skills</h2>
-        <StateBlock v-if="archived.length === 0" state="empty" text="No archived skills" />
-        <DataTable
-          v-else
-          :columns="archivedColumns"
-          :rows="archived"
-          row-key="name"
-          page-key="skills-archived"
-          page-label="Archived skills"
-          :page="archivedPage"
-          @update:page="(p: number) => (archivedPage = p)"
+            <template #cell-status="{ row }">
+              <Badge
+                v-if="busy && busy.name === row.name"
+                variant="outline"
+                :class="TONE.info"
+                data-tone="info"
+                >Running…</Badge
+              >
+              <template v-if="chips(row).length">
+                <Badge
+                  v-for="ch in chips(row)"
+                  :key="ch.text"
+                  variant="outline"
+                  :class="TONE[ch.tone]"
+                  :data-tone="ch.tone"
+                  >{{ ch.text }}</Badge
+                >
+              </template>
+              <span v-else-if="!(busy && busy.name === row.name)" class="text-muted-foreground"
+                >—</span
+              >
+            </template>
+            <template #cell-actions="{ row }">
+              <Button
+                v-if="canUpdate(row)"
+                variant="outline"
+                size="sm"
+                :disabled="busy !== null"
+                @click.stop="start(row.name, 'update')"
+              >
+                Update
+              </Button>
+              <Button
+                v-if="row.actions.includes('reset')"
+                variant="outline"
+                size="sm"
+                :disabled="busy !== null"
+                @click.stop="start(row.name, 'reset')"
+              >
+                Reset
+              </Button>
+              <Button
+                v-if="row.actions.includes('uninstall')"
+                variant="destructive"
+                size="sm"
+                :disabled="busy !== null"
+                @click.stop="start(row.name, 'uninstall')"
+              >
+                Uninstall
+              </Button>
+            </template>
+          </DataTable>
+        </ListSection>
+        <ListSection
+          title="Archived skills"
+          :count="archived.length"
+          empty-text="No archived skills"
         >
-          <template #cell-name="{ row }"
-            ><b>/{{ row.name }}</b></template
+          <DataTable
+            :columns="archivedColumns"
+            :rows="archived"
+            row-key="name"
+            page-key="skills-archived"
+            page-label="Archived skills"
+            :page="archivedPage"
+            @update:page="(p: number) => (archivedPage = p)"
           >
-          <template #cell-rel_dir="{ row }"
-            ><span class="font-mono text-xs">{{ row.rel_dir }}</span></template
-          >
-          <template #cell-archived_at="{ row }"
-            ><span :title="fullTime(row.archived_at)">{{
-              shortTime(row.archived_at)
-            }}</span></template
-          >
-          <template #cell-actions="{ row }">
-            <Button
-              variant="outline"
-              size="sm"
-              :disabled="busy !== null"
-              @click.stop="start(row.name, 'restore')"
+            <template #cell-name="{ row }"
+              ><b>/{{ row.name }}</b></template
             >
-              Restore
-            </Button>
-          </template>
-        </DataTable>
+            <template #cell-rel_dir="{ row }"
+              ><span class="font-mono text-xs">{{ row.rel_dir }}</span></template
+            >
+            <template #cell-archived_at="{ row }"
+              ><span :title="fullTime(row.archived_at)">{{
+                shortTime(row.archived_at)
+              }}</span></template
+            >
+            <template #cell-actions="{ row }">
+              <Button
+                variant="outline"
+                size="sm"
+                :disabled="busy !== null"
+                @click.stop="start(row.name, 'restore')"
+              >
+                Restore
+              </Button>
+            </template>
+          </DataTable>
+        </ListSection>
       </template>
     </template>
 
     <template v-else>
-      <StateBlock v-if="catalogState === 'loading' || catalogRetrying" state="loading" />
+      <StateBlock
+        v-if="catalogState === 'loading' || catalogRetrying"
+        state="loading"
+        shape="list"
+      />
       <StateBlock
         v-else-if="catalogState === 'error'"
         state="error"
         :text="catalogError"
+        :status="catalogStatus"
         action="Retry"
         @action="retryCatalog"
       />

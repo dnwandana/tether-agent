@@ -26,10 +26,11 @@ import { cn } from "@/lib/utils"
 import { api } from "../api/client"
 import type { DoctorView, McpRow, RuntimeView, Status } from "../api/types.gen"
 import DataTable from "../components/DataTable.vue"
-import LiveHeader from "../components/LiveHeader.vue"
+import PageHeader from "../components/PageHeader.vue"
 import ResultNote from "../components/ResultNote.vue"
 import StateBlock from "../components/StateBlock.vue"
 import type { Column } from "../lib/table"
+import { PAGES } from "../lib/pages"
 import Tabs from "../components/Tabs.vue"
 import { friendlyError } from "../lib/errors"
 import { useCommand, type ResultNoteData } from "../lib/command"
@@ -49,18 +50,21 @@ const LOST_TEXT = "The gateway restarted. The result of the task is lost."
 const {
   state: doctorState,
   error: doctorError,
+  status: doctorStatus,
   data: doctor,
   run: loadDoctor,
 } = useLoad(() => api<DoctorView>("GET", "/api/doctor"))
 const {
   state: mcpState,
   error: mcpError,
+  status: mcpStatus,
   data: mcp,
   run: loadMcp,
 } = useLoad(() => api<McpRow[]>("GET", "/api/mcp"))
 const {
   state: runtimeState,
   error: runtimeError,
+  status: runtimeStatus,
   data: runtime,
   run: loadRuntime,
 } = useLoad(() => api<RuntimeView>("GET", "/api/runtime"))
@@ -100,20 +104,9 @@ const marks: Record<string, { icon: Component; cls: string; word: string }> = {
 }
 
 // Page names that a hint can link to, with the route name of each.
-const pageNames: [string, string][] = [
-  ["Approvals and security", "security"],
-  ["System operations", "ops"],
-  ["Getting started", "start"],
-  ["Sessions", "sessions"],
-  ["Jobs", "jobs"],
-  ["Goals", "goals"],
-  ["Skills", "skills"],
-  ["Memory", "memory"],
-  ["Usage", "usage"],
-  ["Models", "models"],
-  ["Access", "access"],
-  ["System", "system"],
-].sort((a, b) => b[0].length - a[0].length) as [string, string][]
+const pageNames: [string, string][] = PAGES.filter((p) => !p.parent && !p.public)
+  .map((p): [string, string] => [p.label, p.name])
+  .sort((a, b) => b[0].length - a[0].length)
 
 const tab = computed({
   get: () => "system",
@@ -318,10 +311,7 @@ const { stale, updatedAt, refresh } = useLiveData(load, {
 
 <template>
   <div class="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 md:p-6">
-    <div class="flex flex-wrap items-center gap-3">
-      <h1 class="text-xl font-semibold tracking-tight">System</h1>
-      <LiveHeader :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
-    </div>
+    <PageHeader page="system" :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
     <Tabs
       v-model="tab"
       :tabs="[
@@ -345,11 +335,12 @@ const { stale, updatedAt, refresh } = useLiveData(load, {
       </CardHeader>
       <CardContent class="flex flex-col gap-3">
         <ResultNote :note="doctorNote" @close="doctorNote = null" />
-        <StateBlock v-if="doctorState === 'loading'" state="loading" />
+        <StateBlock v-if="doctorState === 'loading'" state="loading" shape="list" />
         <StateBlock
           v-else-if="doctorState === 'error'"
           state="error"
           :text="doctorError"
+          :status="doctorStatus"
           action="Retry"
           @action="loadDoctor"
         />
@@ -410,11 +401,12 @@ const { stale, updatedAt, refresh } = useLiveData(load, {
         <Button variant="outline" :disabled="mcpBusy" @click="reloadMcp">Reload MCP</Button>
       </div>
       <ResultNote :note="mcpNote" @close="mcpNote = null" />
-      <StateBlock v-if="mcpState === 'loading'" state="loading" />
+      <StateBlock v-if="mcpState === 'loading'" state="loading" shape="list" />
       <StateBlock
         v-else-if="mcpState === 'error'"
         state="error"
         :text="mcpError"
+        :status="mcpStatus"
         action="Retry"
         @action="loadMcp"
       />
@@ -462,11 +454,12 @@ const { stale, updatedAt, refresh } = useLiveData(load, {
     </section>
 
     <h2 class="text-base font-semibold">Running work</h2>
-    <StateBlock v-if="runtimeState === 'loading'" state="loading" />
+    <StateBlock v-if="runtimeState === 'loading'" state="loading" shape="cards" />
     <StateBlock
       v-else-if="runtimeState === 'error'"
       state="error"
       :text="runtimeError"
+      :status="runtimeStatus"
       action="Retry"
       @action="loadRuntime"
     />

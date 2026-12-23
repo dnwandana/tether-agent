@@ -11,7 +11,7 @@ import { timeOrDash } from "../lib/format"
 import { fullTime } from "../lib/time"
 import { confirm } from "../stores/ui"
 import DataTable from "../components/DataTable.vue"
-import LiveHeader from "../components/LiveHeader.vue"
+import PageHeader from "../components/PageHeader.vue"
 import StateBlock from "../components/StateBlock.vue"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -119,17 +119,14 @@ function onFilter(v: unknown): void {
   if (typeof v === "string" && FILTERS.some((f) => f.key === v)) void pick(v as Filter)
 }
 
-const { stale, updatedAt, refresh, state, error, reset } = useLiveData(load, {
+const { stale, updatedAt, refresh, state, error, status, reset } = useLiveData(load, {
   events: ["goal.state"],
 })
 </script>
 
 <template>
   <div class="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 md:p-6">
-    <div class="flex flex-wrap items-center gap-2">
-      <h1 class="text-xl font-semibold tracking-tight">Goals</h1>
-      <LiveHeader :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
-    </div>
+    <PageHeader page="goals" :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
     <ToggleGroup
       type="single"
       variant="outline"
@@ -142,11 +139,12 @@ const { stale, updatedAt, refresh, state, error, reset } = useLiveData(load, {
       </ToggleGroupItem>
     </ToggleGroup>
     <p v-if="finished" class="text-sm text-muted-foreground">Last goal of each session</p>
-    <StateBlock v-if="state === 'loading'" state="loading" />
+    <StateBlock v-if="state === 'loading'" state="loading" shape="list" />
     <StateBlock
       v-else-if="state === 'error'"
       state="error"
       :text="error"
+      :status="status"
       action="Retry"
       @action="refresh"
     />

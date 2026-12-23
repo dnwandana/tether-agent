@@ -21,6 +21,7 @@ import { api, runCommand } from "../api/client"
 import { confirm, toast } from "../stores/ui"
 import { session } from "../stores/session"
 import { fullTime, shortTime } from "../lib/time"
+import { ApiError } from "../api/client"
 import GoalsPage from "./GoalsPage.vue"
 
 const Blank = { render: () => null }
@@ -315,4 +316,17 @@ it("uses lib/format for the time", () => {
   const src = readFileSync(join(import.meta.dirname, "GoalsPage.vue"), "utf8")
   expect(src).not.toMatch(/function when\(/)
   expect(src).not.toMatch(/shortTime\([^)]*\) \|\| "—"/)
+})
+
+it("shows the page title in the page header", async () => {
+  await mk()
+  expect(screen.getByRole("heading", { level: 1, name: "Goals" })).toBeTruthy()
+})
+
+it("shows the friendly text and the HTTP status of a failed first load", async () => {
+  vi.mocked(api).mockRejectedValueOnce(new ApiError(502, "Bad Gateway"))
+  await mk()
+  const alert = screen.getByRole("alert")
+  expect(alert.textContent).toContain("The gateway failed. See the log on System operations.")
+  expect(alert.textContent).toContain("HTTP 502")
 })

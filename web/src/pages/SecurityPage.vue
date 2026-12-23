@@ -13,7 +13,7 @@ import ApprovalLog from "../components/security/ApprovalLog.vue"
 import RulesTab from "../components/security/RulesTab.vue"
 import SecretsTab from "../components/security/SecretsTab.vue"
 import DevicesTable from "../components/DevicesTable.vue"
-import LiveHeader from "../components/LiveHeader.vue"
+import PageHeader from "../components/PageHeader.vue"
 import ResultNote from "../components/ResultNote.vue"
 import StateBlock from "../components/StateBlock.vue"
 import Tabs from "../components/Tabs.vue"
@@ -43,7 +43,7 @@ async function load(): Promise<void> {
 }
 
 const { run } = useCommand()
-const { stale, updatedAt, refresh, state, error } = useLiveData(load, {
+const { stale, updatedAt, refresh, state, error, status } = useLiveData(load, {
   events: ["card.done"],
   filter: (_n, d) => ["secret", "approval"].includes((d as { kind?: string }).kind ?? ""),
 })
@@ -134,15 +134,19 @@ const tabModel = computed({
 
 <template>
   <div class="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 md:p-6">
-    <div class="flex flex-wrap items-center gap-3">
-      <h1 class="text-xl font-semibold tracking-tight">Approvals and security</h1>
-      <LiveHeader :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
-    </div>
+    <PageHeader page="security" :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
     <Tabs v-model="tabModel" :tabs="tabs">
       <div :aria-busy="stale || undefined">
         <DevicesTable v-if="tab === 'devices'" />
-        <StateBlock v-else-if="state === 'loading'" state="loading" />
-        <StateBlock v-else-if="state === 'error'" state="error" :text="error" @action="refresh" />
+        <StateBlock v-else-if="state === 'loading'" state="loading" shape="list" />
+        <StateBlock
+          v-else-if="state === 'error'"
+          state="error"
+          :text="error"
+          :status="status"
+          action="Retry"
+          @action="refresh"
+        />
         <template v-else-if="view">
           <!-- Modes -->
           <div v-if="tab === 'modes'" class="flex flex-col gap-4">

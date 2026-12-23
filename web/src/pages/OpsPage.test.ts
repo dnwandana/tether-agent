@@ -82,7 +82,7 @@ vi.mock("../lib/live", async () => {
     },
   }
 })
-import { api } from "../api/client"
+import { ApiError, api } from "../api/client"
 import { confirm, isSecure, toast } from "../stores/ui"
 import OpsPage from "./OpsPage.vue"
 import { fullTime, shortTime } from "../lib/time"
@@ -127,7 +127,7 @@ async function mk(user = userEvent.setup()) {
   const r = render(OpsPage, {
     global: {
       plugins: [router],
-      stubs: { LogViewer: true, LiveHeader: true, ResultNote: NoteStub },
+      stubs: { LogViewer: true, ResultNote: NoteStub },
     },
   })
   await flushPromises()
@@ -519,5 +519,25 @@ describe("OpsPage", () => {
     await user.click(within(nav).getByRole("button", { name: "Next Page" }))
     expect(screen.getByText("11–12 of 12")).toBeTruthy()
     expect(backupRows()).toHaveLength(2)
+  })
+
+  it("shows the title System operations, not System", async () => {
+    await mk()
+    expect(screen.getByRole("heading", { level: 1, name: "System operations" })).toBeTruthy()
+    expect(screen.queryByRole("heading", { level: 1, name: "System" })).toBeNull()
+  })
+
+  it("shows the HTTP status of a failed config load", async () => {
+    const answer = vi.mocked(api).getMockImplementation()!
+    vi.mocked(api).mockImplementation(async (m: string, p: string, ...rest: unknown[]) => {
+      if (p === "/api/config")
+        throw Object.assign(new (ApiError as any)("config read failed"), { status: 502 })
+      return (answer as any)(m, p, ...rest)
+    })
+    await mk()
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toContain("config read failed")
+    expect(alert.textContent).toContain("HTTP 502")
+    expect(alert.textContent).not.toContain("/api/config")
   })
 })

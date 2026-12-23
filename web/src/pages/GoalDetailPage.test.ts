@@ -79,7 +79,7 @@ const detail = {
 const other = { ...detail, row: { ...detail.row, can_resume: false } }
 
 let router: ReturnType<typeof createRouter>
-async function mk() {
+async function mk(path = "/goals/s1") {
   router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -89,7 +89,7 @@ async function mk() {
       { path: "/sessions/:id", name: "transcript", component: Blank },
     ],
   })
-  await router.push("/goals/s1")
+  await router.push(path)
   // The panel stub always shows its content, so the test can fill the Wait fields.
   const SidePanel = defineComponent({
     name: "SidePanel",
@@ -110,6 +110,15 @@ async function mk() {
 const setup = () => userEvent.setup({ pointerEventsCheck: 0 })
 const btn = (t: string) => screen.getByRole("button", { name: t })
 const hasBtn = (t: string) => screen.queryByRole("button", { name: t }) !== null
+const tab = async (user: ReturnType<typeof setup>, name: RegExp) => {
+  await user.click(screen.getByRole("tab", { name }))
+  await flushPromises()
+}
+const pick = async (user: ReturnType<typeof setup>, name: string) => {
+  await user.click(btn("More actions"))
+  await user.click(await screen.findByRole("menuitem", { name }))
+  await flushPromises()
+}
 const GATE_PH = "Add a gate, for example: go vet ./..."
 
 beforeEach(() => {
@@ -128,29 +137,111 @@ beforeEach(() => {
 })
 
 describe("GoalDetailPage", () => {
-  it("links back to the goal list with a chevron and the word", async () => {
+  it("links back to the goal list", async () => {
     await mk()
     const back = screen.getByRole("link", { name: "Goals" })
     expect(back.getAttribute("href")).toBe("/goals")
-    expect(back.querySelector("svg.lucide-chevron-left")).not.toBeNull()
-    expect(back.textContent!.trim()).toBe("Goals")
   })
 
-  it("shows the contract, the subgoals, and the gates", async () => {
+  it("shows the chip, the facts, and the Contract tab first", async () => {
     const { container } = await mk()
-    const text = container.textContent!
     expect(api).toHaveBeenCalledWith("GET", "/api/goals/s1")
+    expect(screen.getByRole("heading", { level: 1, name: "Ship v0.24" })).toBeTruthy()
+    const text = container.textContent!
+    expect(text).toContain("active")
     expect(text).toContain("8 / 20")
+    expect(text).toContain("continue · 2 tests fail")
+    expect(text).toContain("Release notes · Dashboard")
     expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("40")
+    expect(screen.getByRole("tab", { name: "Contract" }).getAttribute("aria-selected")).toBe("true")
     expect(text).toContain("v0.24.0 is tagged.")
-    expect(text).toContain("Tag v0.24.0")
-    expect(text).toContain("1 / 2")
-    expect(text).toContain("FAIL internal/gateway")
-    expect(text).not.toContain("ok internal/cron")
+    expect(text).not.toContain("Tag v0.24.0")
+  })
+
+  it("shows the subgoals and the gates in their tabs", async () => {
+    const user = setup()
+    const { container } = await mk()
+    await tab(user, /^Subgoals/)
+    expect(container.textContent).toContain("Tag v0.24.0")
+    await tab(user, /^Gates/)
+    expect(container.textContent).toContain("1 / 2")
+    expect(container.textContent).toContain("FAIL internal/gateway")
+    expect(container.textContent).not.toContain("ok internal/cron")
+  })
+
+  it("opens the tab of the tab query", async () => {
+    await mk("/goals/s1?tab=gates")
+    expect(screen.getByRole("tab", { name: /^Gates/ }).getAttribute("aria-selected")).toBe("true")
+    expect(screen.getByText("go test ./...")).toBeTruthy()
+  })
+
+  it("keeps the typed gate text across a tab switch", async () => {
+    const user = setup()
+    await mk()
+    await tab(user, /^Gates/)
+    await user.type(screen.getByPlaceholderText(GATE_PH), "make lint")
+    await tab(user, /^Contract/)
+    await tab(user, /^Gates/)
+    expect((screen.getByPlaceholderText(GATE_PH) as HTMLInputElement).value).toBe("make lint")
+  })
+
+  it("puts Clear last in the menu of an own goal", async () => {
+    const user = setup()
+    await mk()
+    await user.click(btn("More actions"))
+    const items = await screen.findAllByRole("menuitem")
+    expect(items.map((i) => i.textContent!.trim())).toEqual(["Wait…", "Draft again", "Clear"])
+  })
+
+  it("shows the parked state in the chip and the facts, outside the tabs", async () => {
+    vi.mocked(api).mockResolvedValue({
+      ...detail,
+      row: { ...detail.row, waiting: true, wait_target: "pid 7" },
+      waiting_reason: "the CI run must finish",
+    })
+    const user = setup()
+    const { container } = await mk()
+    expect(container.textContent).toContain("parked")
+    expect(container.textContent).toContain("pid 7")
+    expect(container.textContent).not.toContain("⏸")
+    await tab(user, /^Times/)
+    expect(container.textContent).toContain("the CI run must finish")
+    await user.click(btn("More actions"))
+    const items = await screen.findAllByRole("menuitem")
+    expect(items.map((i) => i.textContent!.trim())).toEqual([
+      "Unwait",
+      "Wait…",
+      "Draft again",
+      "Clear",
+    ])
+  })
+
+  it("shows No contract. in an empty state", async () => {
+    vi.mocked(api).mockResolvedValue({
+      ...detail,
+      outcome: "",
+      verification: "",
+      constraints: "",
+      boundaries: "",
+      stop_when: "",
+    })
+    await mk()
+    expect(screen.getByText("No contract.")).toBeTruthy()
+  })
+
+  it("shows the friendly text and the HTTP status of a failed first load", async () => {
+    vi.mocked(api).mockRejectedValueOnce(new ApiError(502, "Bad Gateway"))
+    await mk()
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toContain("The gateway failed. See the log on System operations.")
+    expect(alert.textContent).toContain("HTTP 502")
+    expect(alert.textContent).not.toContain("/api/goals")
   })
 
   it("shows the times in the short format inside a page stack", async () => {
+    const user = setup()
     await mk()
+    await tab(user, /^Times/)
     for (const t of ["2026-11-20T09:30:00Z", "2026-11-20T09:00:00Z"])
       expect(screen.getByTitle(fullTime(t)).textContent).toBe(shortTime(t))
   })
@@ -158,8 +249,10 @@ describe("GoalDetailPage", () => {
   it("removes a subgoal and adds a gate with the commands", async () => {
     const user = setup()
     await mk()
+    await tab(user, /^Subgoals/)
     await user.click(screen.getAllByRole("button", { name: "Remove" })[1])
     expect(runCommand).toHaveBeenCalledWith("/subgoal remove 2 bbbbbbbb")
+    await tab(user, /^Gates/)
     await user.type(screen.getByPlaceholderText(GATE_PH), "make lint")
     await user.click(btn("Add gate"))
     expect(runCommand).toHaveBeenLastCalledWith("/goal gate add make lint")
@@ -180,6 +273,7 @@ describe("GoalDetailPage", () => {
     })
     vi.mocked(confirm).mockResolvedValue(false)
     await mk()
+    await tab(user, /^Gates/)
     await user.type(screen.getByPlaceholderText(GATE_PH), "rm -rf build")
     await user.click(btn("Add gate"))
     await flushPromises()
@@ -195,7 +289,7 @@ describe("GoalDetailPage", () => {
   it("parks the goal on a process", async () => {
     const user = setup()
     await mk()
-    await user.click(btn("Wait…"))
+    await pick(user, "Wait…")
     await user.type(screen.getByLabelText("PID"), "48390")
     await user.type(screen.getByLabelText("Reason"), "the CI run must finish")
     await user.click(screen.getByRole("button", { name: "Wait" }))
@@ -206,6 +300,7 @@ describe("GoalDetailPage", () => {
     const user = setup()
     vi.mocked(confirm).mockResolvedValue(true)
     await mk()
+    await tab(user, /^Gates/)
     const gateRow = screen
       .getAllByRole("row")
       .find((r) => r.textContent!.includes("go test ./..."))!
@@ -225,11 +320,12 @@ describe("GoalDetailPage", () => {
     const user = setup()
     vi.mocked(confirm).mockResolvedValue(true)
     await mk()
-    const all = screen.getAllByRole("button", { name: "Clear all" })
-    await user.click(all[0])
+    await tab(user, /^Subgoals/)
+    await user.click(btn("Clear all"))
     await flushPromises()
     expect(runCommand).toHaveBeenLastCalledWith("/subgoal clear")
-    await user.click(all[1])
+    await tab(user, /^Gates/)
+    await user.click(btn("Clear all"))
     await flushPromises()
     expect(runCommand).toHaveBeenLastCalledWith("/goal gate clear")
   })
@@ -243,15 +339,19 @@ describe("GoalDetailPage", () => {
     expect(screen.getByRole("alert").textContent).toContain(
       "To resume, set, or wait, send /goal in that chat.",
     )
-    expect(hasBtn("Wait…")).toBe(false)
-    expect(hasBtn("Add gate")).toBe(false)
     await user.click(btn("Pause"))
     await flushPromises()
     expect(runCommand).toHaveBeenLastCalledWith("/goal pause --session s1")
+    await tab(user, /^Subgoals/)
     await user.click(screen.getAllByRole("button", { name: "Remove" })[1])
     await flushPromises()
     expect(runCommand).toHaveBeenLastCalledWith("/subgoal remove 2 bbbbbbbb --session s1")
-    await user.click(btn("Clear"))
+    await tab(user, /^Gates/)
+    expect(hasBtn("Add gate")).toBe(false)
+    await user.click(btn("More actions"))
+    const items = await screen.findAllByRole("menuitem")
+    expect(items.map((i) => i.textContent!.trim())).toEqual(["Clear"])
+    await user.click(items[0])
     await flushPromises()
     expect(runCommand).toHaveBeenLastCalledWith("/goal clear --session s1")
   })
@@ -264,6 +364,7 @@ describe("GoalDetailPage", () => {
     const { container } = await mk()
     expect(container.textContent).toContain("This goal runs in tether chat. Change it there.")
     for (const t of ["Pause", "Clear", "Remove"]) expect(hasBtn(t)).toBe(false)
+    expect(hasBtn("More actions")).toBe(false)
   })
 
   it("resumes with a new budget, unwaits a parked goal, and drafts again", async () => {
@@ -274,17 +375,13 @@ describe("GoalDetailPage", () => {
       waiting_reason: "the CI run must finish",
     })
     const { container } = await mk()
+    expect(container.textContent).toContain("parked")
+    expect(container.textContent).toContain("pid 7")
+    await tab(user, /^Times/)
     expect(container.textContent).toContain("the CI run must finish")
-    const parkedNote = screen
-      .getAllByRole("alert")
-      .find((a) => a.textContent!.includes("Parked: waits on pid 7."))!
-    expect(parkedNote.textContent).not.toContain("⏸")
-    expect(parkedNote.querySelector("svg.lucide-pause")).not.toBeNull()
-    await user.click(btn("Unwait"))
-    await flushPromises()
+    await pick(user, "Unwait")
     expect(runCommand).toHaveBeenLastCalledWith("/goal unwait")
-    await user.click(btn("Draft again"))
-    await flushPromises()
+    await pick(user, "Draft again")
     expect(runCommand).toHaveBeenLastCalledWith("/goal draft Ship v0.24")
     cleanup()
     vi.mocked(api).mockResolvedValue({ ...detail, row: { ...detail.row, status: "paused" } })
@@ -306,6 +403,7 @@ describe("GoalDetailPage", () => {
   it("opens the full gate output in the side panel", async () => {
     const user = setup()
     await mk()
+    await tab(user, /^Gates/)
     await user.click(btn("Show all"))
     expect(
       within(screen.getByRole("dialog", { name: "Gate output" })).getByText(/ok internal\/cron/),
@@ -342,7 +440,7 @@ describe("GoalDetailPage", () => {
   it("marks the Wait panel dirty while it has text", async () => {
     const user = setup()
     await mk()
-    await user.click(btn("Wait…"))
+    await pick(user, "Wait…")
     await user.type(screen.getByLabelText("PID"), "48390")
     expect(
       screen
@@ -364,7 +462,7 @@ describe("GoalDetailPage", () => {
       command: "make check" + i,
     }))
     vi.mocked(api).mockResolvedValue({ ...detail, gates, gate_hashes: gates.map(() => "cccccccc") })
-    await mk()
+    await mk("/goals/s1?tab=gates")
     expect(screen.getByRole("navigation", { name: "Gates pages" })).toBeTruthy()
     expect(screen.getByText("1–12 of 12")).toBeTruthy()
     const command = screen.getByText("make check0")

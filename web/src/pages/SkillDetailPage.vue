@@ -1,18 +1,17 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue"
+import { computed, nextTick, ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
-import { ArrowDownIcon, ChevronLeftIcon } from "@lucide/vue"
+import { ArrowDownIcon } from "@lucide/vue"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { api, ApiError } from "../api/client"
 import type { SkillDetailView, TaskView } from "../api/types.gen"
 import DataTable from "../components/DataTable.vue"
+import DetailLayout from "../components/DetailLayout.vue"
 import FileViewer from "../components/FileViewer.vue"
-import LiveHeader from "../components/LiveHeader.vue"
 import ResultNote from "../components/ResultNote.vue"
 import SidePanel from "../components/SidePanel.vue"
 import StateBlock from "../components/StateBlock.vue"
@@ -147,7 +146,91 @@ const usedBy = computed<string>(() => {
   return jobs.length > 0 ? jobs.join(", ") : "no cron jobs"
 })
 
-function scrollToFindings(): void {
+type ChipTone = "ok" | "warn" | "danger" | "neutral"
+
+const chip = computed<{ text: string; tone: ChipTone } | undefined>(() => {
+  const v = view.value
+  if (!v || !scanned.value || !v.skill.verdict) return undefined
+  const t = verdictTone(v.skill.verdict)
+  return { text: v.skill.verdict, tone: t === "bad" ? "danger" : t === "warn" ? "warn" : "ok" }
+})
+
+const facts = computed<{ label: string; value: string; tone?: "warn" | "danger" }[]>(() => {
+  const v = view.value
+  if (!v) return []
+  const n = v.findings.length
+  const m = v.unscanned.length
+  const out: { label: string; value: string; tone?: "warn" | "danger" }[] = [
+    { label: "Trust", value: v.skill.trust },
+  ]
+  if (scanned.value) {
+    const f: { label: string; value: string; tone?: "warn" } = {
+      label: "Guard",
+      value: `${n} ${n === 1 ? "finding" : "findings"} · ${m} not scanned`,
+    }
+    if (n > 0) f.tone = "warn"
+    out.push(f)
+  }
+  out.push({ label: "Run", value: "/" + v.skill.name })
+  if (v.skill.required_env.length > 0)
+    out.push({ label: "Needs", value: v.skill.required_env.join(", ") })
+  out.push({ label: "Used by", value: usedBy.value })
+  out.push({ label: "Last read", value: lastReadText(v.skill.last_read) })
+  if (v.override) out.push({ label: "Override", value: "Owner override", tone: "warn" })
+  const cs = chips(v.skill)
+  if (cs.length > 0) {
+    const c: { label: string; value: string; tone?: "warn" } = {
+      label: "Check",
+      value: cs.map((x) => x.text).join(", "),
+    }
+    if (cs.some((x) => x.tone === "warn")) c.tone = "warn"
+    out.push(c)
+  }
+  if (busy.value !== null) out.push({ label: "Task", value: "Running…" })
+  return out
+})
+
+const tabs = computed<{ id: string; label: string; count?: number }[]>(() => {
+  const v = view.value
+  if (!v) return []
+  const out: { id: string; label: string; count?: number }[] = [{ id: "doc", label: "SKILL.md" }]
+  if (scanned.value) out.push({ id: "scan", label: "Guard scan", count: v.findings.length })
+  if (v.files.length > 0) out.push({ id: "files", label: "Files", count: v.files.length })
+  out.push({ id: "source", label: "Source" })
+  return out
+})
+
+const menu = computed<{ label: string; act: string; danger?: boolean }[] | undefined>(() => {
+  const v = view.value
+  if (!v || busy.value !== null) return undefined
+  const out: { label: string; act: string; danger?: boolean }[] = []
+  if (v.skill.actions.includes("reset")) out.push({ label: "Reset", act: "reset" })
+  if (v.skill.actions.includes("uninstall"))
+    out.push({ label: "Uninstall", act: "uninstall", danger: true })
+  return out.length > 0 ? out : undefined
+})
+
+// Keeps the selected tab in the tab query, as the Security and Skills pages do.
+const tab = computed<string>({
+  get: () => {
+    const q = String(route.query.tab ?? "")
+    return tabs.value.some((t) => t.id === q) ? q : "doc"
+  },
+  set: (v) => {
+    if (v !== String(route.query.tab ?? ""))
+      void router.replace({ query: { ...route.query, tab: v } })
+  },
+})
+
+// Starts the task of the menu item of DetailLayout.
+function onMenu(act: string): void {
+  if (act === "reset" || act === "uninstall") void start(name.value, act as SkillAction)
+}
+
+// The findings table renders only in the scan tab, so the tab changes before the scroll.
+async function scrollToFindings(): Promise<void> {
+  await router.replace({ query: { ...route.query, tab: "scan" } })
+  await nextTick()
   document.getElementById("skill-findings")?.scrollIntoView({ block: "start" })
 }
 
@@ -223,7 +306,7 @@ async function copy(text: string): Promise<void> {
   }
 }
 
-const { stale, updatedAt, refresh, state, error, reset } = useLiveData(load, {
+const { stale, updatedAt, refresh, state, error, status, reset } = useLiveData(load, {
   events: ["task"],
   filter: isEnd,
 })
@@ -231,144 +314,153 @@ const { stale, updatedAt, refresh, state, error, reset } = useLiveData(load, {
 
 <template>
   <div class="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 md:p-6">
-    <router-link
-      class="inline-flex items-center gap-1 self-start text-sm text-muted-foreground hover:text-foreground"
-      :to="listLink('skills')"
-      ><ChevronLeftIcon class="size-4" />Skills</router-link
-    >
-    <StateBlock v-if="state === 'loading'" state="loading" />
+    <StateBlock v-if="state === 'loading'" state="loading" shape="cards" />
     <StateBlock
       v-else-if="state === 'error'"
       state="error"
       :text="error"
+      :status="status"
       action="Retry"
       @action="refresh"
     />
     <template v-else-if="view">
-      <div class="flex flex-wrap items-center gap-3">
-        <h1 class="text-xl font-semibold tracking-tight">/{{ view.skill.name }}</h1>
-        <Badge variant="outline" :class="TONE.plain" data-tone="plain">{{
-          view.skill.trust
-        }}</Badge>
-        <Badge v-if="view.override" variant="outline" :class="TONE.warn" data-tone="warn"
-          >Owner override</Badge
-        >
-        <Badge v-if="busy !== null" variant="outline" :class="TONE.info" data-tone="info"
-          >Running…</Badge
-        >
-        <Badge
-          v-for="ch in chips(view.skill)"
-          :key="ch.text"
-          variant="outline"
-          :class="TONE[ch.tone]"
-          :data-tone="ch.tone"
-          >{{ ch.text }}</Badge
-        >
-        <LiveHeader :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
-        <Button
-          v-if="view.skill.actions.includes('update') && !view.skill.pinned"
-          variant="outline"
-          :disabled="busy !== null"
-          @click="start(name, 'update')"
-        >
-          Update
-        </Button>
-        <Button
-          v-if="view.skill.actions.includes('reset')"
-          variant="outline"
-          :disabled="busy !== null"
-          @click="start(name, 'reset')"
-        >
-          Reset
-        </Button>
-        <Button
-          v-if="view.skill.actions.includes('uninstall')"
-          variant="destructive"
-          :disabled="busy !== null"
-          @click="start(name, 'uninstall')"
-        >
-          Uninstall
-        </Button>
-      </div>
-      <p class="text-sm text-muted-foreground">{{ lastReadText(view.skill.last_read) }}</p>
-      <div v-if="canKeep" class="flex items-center gap-2">
-        <Switch
-          id="keep-skill"
-          :model-value="view.skill.kept"
-          :disabled="busy !== null"
-          @update:model-value="(v: boolean) => start(name, v ? 'keep' : 'unkeep')"
-        />
-        <Label for="keep-skill">Keep this skill</Label>
-      </div>
-      <p class="text-muted-foreground">{{ view.skill.description }}</p>
-      <ResultNote :note="note" @close="note = null" />
-      <div v-if="forceOffer" class="flex items-center gap-2">
-        <Button variant="outline" :disabled="busy !== null" @click="updateAnyway"
-          >Update anyway…</Button
-        >
-      </div>
-      <div v-if="busy?.waiting" class="flex items-center gap-2">
-        <span class="flex-1">Answer the card in Waiting.</span>
-        <Button variant="outline" size="sm" @click="ui.trayOpen = true">Open Waiting</Button>
-      </div>
+      <DetailLayout
+        v-model:tab="tab"
+        parent="skills"
+        :title="'/' + view.skill.name"
+        :chip="chip"
+        :facts="facts"
+        :tabs="tabs"
+        :menu="menu"
+        :updated-at="updatedAt"
+        :stale="stale"
+        @refresh="refresh"
+        @menu="onMenu"
+      >
+        <template #action>
+          <Button
+            v-if="view.skill.actions.includes('update') && !view.skill.pinned"
+            variant="outline"
+            :disabled="busy !== null"
+            @click="start(name, 'update')"
+          >
+            Update
+          </Button>
+        </template>
+        <template #aside>
+          <p class="text-muted-foreground">{{ view.skill.description }}</p>
+          <div v-if="canKeep" class="flex items-center gap-2">
+            <Switch
+              id="keep-skill"
+              :model-value="view.skill.kept"
+              :disabled="busy !== null"
+              @update:model-value="(v: boolean) => start(name, v ? 'keep' : 'unkeep')"
+            />
+            <Label for="keep-skill">Keep this skill</Label>
+          </div>
+          <ResultNote :note="note" @close="note = null" />
+          <div v-if="forceOffer" class="flex items-center gap-2">
+            <Button variant="outline" :disabled="busy !== null" @click="updateAnyway"
+              >Update anyway…</Button
+            >
+          </div>
+          <div v-if="busy?.waiting" class="flex items-center gap-2">
+            <span class="flex-1">Answer the card in Waiting.</span>
+            <Button variant="outline" size="sm" @click="ui.trayOpen = true">Open Waiting</Button>
+          </div>
+          <Button
+            v-if="scanned && view.findings.length > 0"
+            variant="link"
+            class="h-auto self-start p-0"
+            @click="scrollToFindings"
+            >See the findings<ArrowDownIcon
+          /></Button>
+        </template>
 
-      <div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_18.75rem] lg:items-start">
-        <aside
-          aria-label="Skill facts"
-          class="flex min-w-0 flex-col gap-4 lg:sticky lg:top-4 lg:col-start-2 lg:row-start-1 lg:max-h-[calc(100dvh-5rem)] lg:overflow-y-auto"
-        >
-          <Card role="region" aria-label="Use it" class="gap-3 py-4">
-            <CardHeader class="px-4"><CardTitle>Use it</CardTitle></CardHeader>
-            <CardContent class="flex flex-col gap-1 px-4 text-sm">
-              <p>
-                Run it in chat: <code class="font-mono break-all">/{{ view.skill.name }}</code>
-              </p>
-              <p v-if="view.skill.required_env.length" class="break-words">
-                Needs: {{ view.skill.required_env.join(", ") }}
-              </p>
-              <p class="break-words">Used by: {{ usedBy }}</p>
-            </CardContent>
-          </Card>
+        <div v-if="tab === 'doc'">
+          <div class="typeset max-w-[72ch]" v-html="html" />
+          <p v-if="view.body_cut" class="mt-4 text-sm text-muted-foreground">
+            The text is cut at 256 KiB. Open SKILL.md in Files to read it all.
+          </p>
+        </div>
 
-          <Card v-if="scanned" role="region" aria-label="Guard scan" class="gap-3 py-4">
-            <CardHeader class="px-4"><CardTitle>Guard scan</CardTitle></CardHeader>
-            <CardContent class="flex flex-col gap-1 px-4 text-sm">
-              <div class="flex flex-wrap items-center gap-2">
-                <Badge
-                  v-if="view.skill.verdict"
+        <div v-else-if="tab === 'scan'" class="flex flex-col gap-3 text-sm">
+          <p v-if="severityText" class="text-muted-foreground">{{ severityText }}</p>
+          <p v-if="view.unscanned.length" class="break-all text-muted-foreground">
+            Not scanned: {{ view.unscanned.join(", ") }}
+          </p>
+          <section
+            v-if="view.findings.length > 0"
+            id="skill-findings"
+            aria-labelledby="skill-findings-title"
+            class="flex scroll-mt-4 flex-col gap-3"
+          >
+            <h2 id="skill-findings-title" class="text-lg font-semibold">
+              Guard findings · {{ view.findings.length }}
+            </h2>
+            <DataTable
+              :columns="findingColumns"
+              :rows="findingRows"
+              row-key="key"
+              page-key="skill-findings"
+              page-label="Guard findings"
+            >
+              <template #cell-pattern="{ row }"
+                ><span class="font-mono text-xs">{{ row.pattern }}</span></template
+              >
+              <template #cell-where="{ row }">
+                <Button
+                  v-if="canOpen(row.file)"
+                  variant="link"
+                  class="h-auto p-0 font-mono"
+                  @click="openFile(row.file, row.line)"
+                >
+                  {{ row.file }}:{{ row.line }}
+                </Button>
+                <span v-else class="font-mono text-xs">{{ row.file }}:{{ row.line }}</span>
+              </template>
+              <template #cell-severity="{ row }"
+                ><Badge
                   variant="outline"
-                  :class="TONE[verdictTone(view.skill.verdict)]"
-                  :data-tone="verdictTone(view.skill.verdict)"
-                  >{{ view.skill.verdict }}</Badge
-                >
-                <span class="text-xs text-muted-foreground"
-                  >{{ view.findings.length }}
-                  {{ view.findings.length === 1 ? "finding" : "findings" }} ·
-                  {{ view.unscanned.length }} not scanned</span
-                >
-              </div>
-              <p v-if="severityText" class="text-muted-foreground">{{ severityText }}</p>
-              <p v-if="view.unscanned.length" class="break-all text-muted-foreground">
-                Not scanned: {{ view.unscanned.join(", ") }}
-              </p>
-              <Button
-                v-if="view.findings.length"
-                variant="link"
-                class="h-auto self-start p-0"
-                @click="scrollToFindings"
-                >See the findings<ArrowDownIcon
-              /></Button>
-              <p v-else class="text-muted-foreground">No findings</p>
-            </CardContent>
-          </Card>
+                  :class="TONE[severityTone(row.severity)]"
+                  :data-tone="severityTone(row.severity)"
+                  >{{ row.severity }}</Badge
+                ></template
+              >
+              <template #cell-match="{ row }"
+                ><code class="font-mono text-xs">{{ row.match }}</code></template
+              >
+            </DataTable>
+          </section>
+          <StateBlock v-else state="empty" text="No findings." />
+        </div>
 
-          <Card v-if="view.files.length" role="region" aria-label="Files" class="gap-3 py-4">
-            <CardHeader class="px-4">
-              <CardTitle>Files · {{ view.files.length }}</CardTitle>
-            </CardHeader>
-            <CardContent class="flex flex-col gap-1 px-4 text-sm">
+        <div v-else-if="tab === 'files'" class="flex flex-col gap-1 text-sm">
+          <div
+            v-for="p in files.slice(0, FILES_SHOWN)"
+            :key="p"
+            class="flex min-w-0 items-center gap-2"
+          >
+            <Button
+              variant="link"
+              class="h-auto min-w-0 shrink justify-start p-0 font-mono"
+              :title="p"
+              @click="openFile(p, null)"
+              ><span class="truncate">{{ p }}</span></Button
+            >
+            <Badge
+              v-if="flags.get(p)"
+              variant="outline"
+              :class="TONE[severityTone(flags.get(p)!.worst)]"
+              :data-tone="severityTone(flags.get(p)!.worst)"
+              :title="`${flags.get(p)!.n} ${flags.get(p)!.n === 1 ? 'finding' : 'findings'}`"
+              >{{ flags.get(p)!.n }}</Badge
+            >
+          </div>
+          <Collapsible v-if="files.length > FILES_SHOWN" v-model:open="allFiles">
+            <CollapsibleContent class="flex flex-col gap-1">
               <div
-                v-for="p in files.slice(0, FILES_SHOWN)"
+                v-for="p in files.slice(FILES_SHOWN)"
                 :key="p"
                 class="flex min-w-0 items-center gap-2"
               >
@@ -388,132 +480,47 @@ const { stale, updatedAt, refresh, state, error, reset } = useLiveData(load, {
                   >{{ flags.get(p)!.n }}</Badge
                 >
               </div>
-              <Collapsible v-if="files.length > FILES_SHOWN" v-model:open="allFiles">
-                <CollapsibleContent class="flex flex-col gap-1">
-                  <div
-                    v-for="p in files.slice(FILES_SHOWN)"
-                    :key="p"
-                    class="flex min-w-0 items-center gap-2"
-                  >
-                    <Button
-                      variant="link"
-                      class="h-auto min-w-0 shrink justify-start p-0 font-mono"
-                      :title="p"
-                      @click="openFile(p, null)"
-                      ><span class="truncate">{{ p }}</span></Button
-                    >
-                    <Badge
-                      v-if="flags.get(p)"
-                      variant="outline"
-                      :class="TONE[severityTone(flags.get(p)!.worst)]"
-                      :data-tone="severityTone(flags.get(p)!.worst)"
-                      :title="`${flags.get(p)!.n} ${flags.get(p)!.n === 1 ? 'finding' : 'findings'}`"
-                      >{{ flags.get(p)!.n }}</Badge
-                    >
-                  </div>
-                </CollapsibleContent>
-                <CollapsibleTrigger as-child>
-                  <Button v-if="!allFiles" variant="link" class="h-auto self-start p-0"
-                    >Show all {{ files.length }}</Button
-                  >
-                </CollapsibleTrigger>
-              </Collapsible>
-            </CardContent>
-          </Card>
-
-          <Card role="region" aria-label="Source" class="gap-3 py-4">
-            <CardHeader class="px-4"><CardTitle>Source</CardTitle></CardHeader>
-            <CardContent class="px-4">
-              <dl
-                v-if="hasLock"
-                class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm"
+            </CollapsibleContent>
+            <CollapsibleTrigger as-child>
+              <Button v-if="!allFiles" variant="link" class="h-auto self-start p-0"
+                >Show all {{ files.length }}</Button
               >
-                <dt class="text-muted-foreground">Source</dt>
-                <dd class="min-w-0 truncate font-mono" :title="view.skill.source">
-                  {{ view.skill.source || "—" }}
-                </dd>
-                <dt class="text-muted-foreground">Ref</dt>
-                <dd class="min-w-0 truncate font-mono" :title="view.ref">{{ view.ref || "—" }}</dd>
-                <dt class="text-muted-foreground">Commit</dt>
-                <dd class="min-w-0 truncate font-mono" :title="view.skill.commit">
-                  {{ view.skill.commit || "—" }}
-                </dd>
-                <dt class="text-muted-foreground">Installed</dt>
-                <dd data-test="installed-at">
-                  <span class="whitespace-nowrap" :title="fullTime(view.installed_at)">{{
-                    timeOrDash(view.installed_at)
-                  }}</span>
-                </dd>
-                <dt class="text-muted-foreground">Updated</dt>
-                <dd data-test="updated-at">
-                  <span class="whitespace-nowrap" :title="fullTime(view.updated_at)">{{
-                    timeOrDash(view.updated_at)
-                  }}</span>
-                </dd>
-                <dt class="text-muted-foreground">Content hash</dt>
-                <dd class="min-w-0 truncate font-mono" :title="view.content_hash">
-                  {{ view.content_hash || "—" }}
-                </dd>
-              </dl>
-              <p v-else class="text-sm text-muted-foreground">Not installed from a source.</p>
-            </CardContent>
-          </Card>
-        </aside>
+            </CollapsibleTrigger>
+          </Collapsible>
+        </div>
 
-        <Card role="region" aria-label="SKILL.md" class="min-w-0 lg:col-start-1 lg:row-start-1">
-          <CardHeader><CardTitle>SKILL.md</CardTitle></CardHeader>
-          <CardContent>
-            <div class="typeset max-w-[72ch]" v-html="html" />
-            <p v-if="view.body_cut" class="mt-4 text-sm text-muted-foreground">
-              The text is cut at 256 KiB. Open SKILL.md in Files to read it all.
-            </p>
-          </CardContent>
-        </Card>
-      </div>
-
-      <section
-        v-if="scanned && view.findings.length"
-        id="skill-findings"
-        aria-labelledby="skill-findings-title"
-        class="flex scroll-mt-4 flex-col gap-3"
-      >
-        <h2 id="skill-findings-title" class="text-lg font-semibold">
-          Guard findings · {{ view.findings.length }}
-        </h2>
-        <DataTable
-          :columns="findingColumns"
-          :rows="findingRows"
-          row-key="key"
-          page-key="skill-findings"
-          page-label="Guard findings"
-        >
-          <template #cell-pattern="{ row }"
-            ><span class="font-mono text-xs">{{ row.pattern }}</span></template
-          >
-          <template #cell-where="{ row }">
-            <Button
-              v-if="canOpen(row.file)"
-              variant="link"
-              class="h-auto p-0 font-mono"
-              @click="openFile(row.file, row.line)"
-            >
-              {{ row.file }}:{{ row.line }}
-            </Button>
-            <span v-else class="font-mono text-xs">{{ row.file }}:{{ row.line }}</span>
-          </template>
-          <template #cell-severity="{ row }"
-            ><Badge
-              variant="outline"
-              :class="TONE[severityTone(row.severity)]"
-              :data-tone="severityTone(row.severity)"
-              >{{ row.severity }}</Badge
-            ></template
-          >
-          <template #cell-match="{ row }"
-            ><code class="font-mono text-xs">{{ row.match }}</code></template
-          >
-        </DataTable>
-      </section>
+        <div v-else-if="tab === 'source'">
+          <dl v-if="hasLock" class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
+            <dt class="text-muted-foreground">Source</dt>
+            <dd class="min-w-0 truncate font-mono" :title="view.skill.source">
+              {{ view.skill.source || "—" }}
+            </dd>
+            <dt class="text-muted-foreground">Ref</dt>
+            <dd class="min-w-0 truncate font-mono" :title="view.ref">{{ view.ref || "—" }}</dd>
+            <dt class="text-muted-foreground">Commit</dt>
+            <dd class="min-w-0 truncate font-mono" :title="view.skill.commit">
+              {{ view.skill.commit || "—" }}
+            </dd>
+            <dt class="text-muted-foreground">Installed</dt>
+            <dd data-test="installed-at">
+              <span class="whitespace-nowrap" :title="fullTime(view.installed_at)">{{
+                timeOrDash(view.installed_at)
+              }}</span>
+            </dd>
+            <dt class="text-muted-foreground">Updated</dt>
+            <dd data-test="updated-at">
+              <span class="whitespace-nowrap" :title="fullTime(view.updated_at)">{{
+                timeOrDash(view.updated_at)
+              }}</span>
+            </dd>
+            <dt class="text-muted-foreground">Content hash</dt>
+            <dd class="min-w-0 truncate font-mono" :title="view.content_hash">
+              {{ view.content_hash || "—" }}
+            </dd>
+          </dl>
+          <p v-else class="text-sm text-muted-foreground">Not installed from a source.</p>
+        </div>
+      </DetailLayout>
 
       <SidePanel :open="file !== null" :title="file?.path ?? ''" @close="file = null">
         <FileViewer v-if="file" :skill="view.skill.name" :path="file.path" :line="file.line" />

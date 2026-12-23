@@ -20,7 +20,7 @@ import type {
   TopicView,
 } from "../api/types.gen"
 import DataTable from "../components/DataTable.vue"
-import LiveHeader from "../components/LiveHeader.vue"
+import PageHeader from "../components/PageHeader.vue"
 import ResultNote from "../components/ResultNote.vue"
 import SidePanel from "../components/SidePanel.vue"
 import StateBlock from "../components/StateBlock.vue"
@@ -119,7 +119,7 @@ const num = (n: number) => n.toLocaleString("en-US")
 async function load(): Promise<void> {
   view.value = await api<MemoryView>("GET", "/api/memory")
 }
-const { stale, updatedAt, refresh, state, error } = useLiveData(load)
+const { stale, updatedAt, refresh, state, error, status } = useLiveData(load)
 
 // Tells if the server masked a secret in the text. A save of such text would write the mask.
 const MASKED = /«[^»\n]+»|\*\*\*|\[REDACTED[^\]]*\]|\w{6}\.\.\.\w{4}/
@@ -346,9 +346,8 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 md:p-6">
+    <PageHeader page="memory" :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
     <div class="flex flex-wrap items-center gap-3">
-      <h1 class="text-xl font-semibold tracking-tight">Memory</h1>
-      <LiveHeader :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
       <Input
         v-model="query"
         type="search"
@@ -358,11 +357,12 @@ onBeforeUnmount(() => {
       />
     </div>
 
-    <StateBlock v-if="state === 'loading'" state="loading" />
+    <StateBlock v-if="state === 'loading'" state="loading" shape="cards" />
     <StateBlock
       v-else-if="state === 'error'"
       state="error"
       :text="error"
+      :status="status"
       action="Retry"
       @action="refresh"
     />

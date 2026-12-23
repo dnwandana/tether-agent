@@ -36,18 +36,22 @@ vi.mock("../lib/live", async () => {
     useLiveData: (load: () => Promise<void>, opts?: any) => {
       const state = ref<"loading" | "ready" | "error">("loading")
       const error = ref("")
+      const status = ref<number | null>(null)
       let passed = false
       const refresh = async () => {
         try {
           await load()
           state.value = "ready"
           error.value = ""
+          status.value = null
           passed = true
         } catch (e) {
           if (passed) toast(friendlyError(e), "error")
           else {
             state.value = "error"
             error.value = friendlyError(e)
+            const s = (e as { status?: unknown }).status
+            status.value = typeof s === "number" ? s : null
           }
         }
       }
@@ -59,6 +63,7 @@ vi.mock("../lib/live", async () => {
         refresh,
         state,
         error,
+        status,
         reset: () => {
           passed = false
           state.value = "loading"
@@ -68,7 +73,7 @@ vi.mock("../lib/live", async () => {
     },
   }
 })
-import { api } from "../api/client"
+import { ApiError, api } from "../api/client"
 import { isSecure, toast } from "../stores/ui"
 import GettingStartedPage from "./GettingStartedPage.vue"
 
@@ -112,7 +117,7 @@ async function mk() {
   })
   await router.push("/start")
   render(GettingStartedPage, {
-    global: { plugins: [router], stubs: { SidePanel: true, LiveHeader: true } },
+    global: { plugins: [router], stubs: { SidePanel: true } },
   })
   await flushPromises()
   return { router, user: userEvent.setup() }
@@ -248,5 +253,26 @@ describe("GettingStartedPage", () => {
   it("reloads only on a focus and a reconnect", async () => {
     await mk()
     expect(h.live!.opts?.events).toBeUndefined()
+  })
+
+  it("shows the title, the purpose line, and Check again in the page header", async () => {
+    await mk()
+    expect(screen.getByRole("heading", { level: 1, name: "Getting started" })).toBeTruthy()
+    expect(
+      screen.getByText(
+        "The setup runs in a terminal on the host. This page shows the state of each step and the command for an open step.",
+      ),
+    ).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy()
+  })
+
+  it("shows the HTTP status of a failed first load", async () => {
+    vi.mocked(api).mockRejectedValueOnce(
+      Object.assign(new (ApiError as any)("bad gateway"), { status: 502 }),
+    )
+    await mk()
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toContain("bad gateway")
+    expect(alert.textContent).toContain("HTTP 502")
   })
 })

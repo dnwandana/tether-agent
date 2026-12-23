@@ -8,7 +8,7 @@ import ReasoningBlock from "../components/chat/ReasoningBlock.vue"
 import ScrollToMessage from "../components/chat/ScrollToMessage.vue"
 import ToolLine from "../components/chat/ToolLine.vue"
 import ToolResult from "../components/chat/ToolResult.vue"
-import LiveHeader from "../components/LiveHeader.vue"
+import DetailLayout from "../components/DetailLayout.vue"
 import StateBlock from "../components/StateBlock.vue"
 import { friendlyError } from "../lib/errors"
 import { useCommand } from "../lib/command"
@@ -17,10 +17,9 @@ import { renderMarkdown } from "../lib/markdown"
 import { timeOrDash, usd } from "../lib/format"
 import { fullTime } from "../lib/time"
 import { session } from "../stores/session"
-import { listLink, toast } from "../stores/ui"
+import { toast } from "../stores/ui"
 import {
   ChevronDownIcon,
-  ChevronLeftIcon,
   ChevronRightIcon,
   CornerDownRightIcon,
   EyeIcon,
@@ -31,7 +30,6 @@ import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Button } from "@/components/ui/button"
-import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Marker, MarkerIcon } from "@/components/ui/marker"
 import { Message, MessageContent, MessageHeader } from "@/components/ui/message"
@@ -178,7 +176,22 @@ async function live(): Promise<void> {
   await fetchNewer()
 }
 
-const { stale, updatedAt, refresh, state, error, reset } = useLiveData(live)
+const { stale, updatedAt, refresh, state, error, status, reset } = useLiveData(live)
+
+const chip = computed<{ text: string; tone: "neutral" } | undefined>(() =>
+  info.value ? { text: info.value.kind, tone: "neutral" } : undefined,
+)
+const facts = computed<{ label: string; value: string }[]>(() => {
+  const i = info.value
+  if (!i) return []
+  return [
+    { label: "Source", value: i.source_label },
+    { label: "Messages", value: String(i.messages) },
+    { label: "Cost", value: usd(i.cost_usd) },
+    { label: "Started", value: timeOrDash(i.started) },
+    { label: "Children", value: String((i.children ?? []).length) },
+  ]
+})
 
 function jumpLatest(): void {
   void router.push({ name: "transcript", params: { id: id.value } })
@@ -250,113 +263,79 @@ watch(
 <template>
   <div class="flex min-h-0 min-w-0 flex-1 flex-col">
     <div class="flex shrink-0 flex-col gap-3 px-4 pt-4 tab:px-6">
-      <router-link
-        class="inline-flex items-center gap-1 text-sm text-muted-foreground underline-offset-4 hover:underline"
-        :to="listLink('sessions')"
-        ><ChevronLeftIcon class="size-4" />Sessions</router-link
-      >
-
-      <StateBlock v-if="state === 'loading'" state="loading" />
+      <StateBlock v-if="state === 'loading'" state="loading" shape="list" />
       <StateBlock
         v-else-if="state === 'error'"
         state="error"
         :text="error"
+        :status="status"
         action="Retry"
         @action="refresh"
       />
-      <template v-else-if="info">
-        <div class="flex flex-wrap items-center gap-2">
-          <h1 class="text-xl font-semibold tracking-tight">{{ info.title }}</h1>
-          <Badge variant="secondary">{{ info.source_label }}</Badge>
-          <Badge variant="secondary">{{ info.kind }}</Badge>
-          <LiveHeader :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
-        </div>
-        <router-link
-          v-if="parentTitle"
-          class="inline-flex items-center gap-1 text-sm text-muted-foreground underline underline-offset-4"
-          :to="{ name: 'transcript', params: { id: info.parent_id } }"
-          ><CornerDownRightIcon class="size-4" />child of {{ parentTitle }}</router-link
-        >
-        <div
-          v-if="(info.children ?? []).length > 0"
-          class="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
-        >
-          Children:
-          <router-link
-            v-for="c in info.children"
-            :key="c.id"
-            class="underline underline-offset-4"
-            :to="{ name: 'transcript', params: { id: c.id } }"
-            >{{ c.title }}</router-link
-          >
-        </div>
-        <div class="grid grid-cols-2 gap-3 tab:grid-cols-4">
-          <Card>
-            <CardHeader>
-              <CardDescription>Messages</CardDescription>
-              <CardTitle>{{ info.messages }}</CardTitle>
-            </CardHeader>
-          </Card>
-          <Card>
-            <CardHeader>
-              <CardDescription>Cost</CardDescription>
-              <CardTitle>{{ usd(info.cost_usd) }}</CardTitle>
-            </CardHeader>
-          </Card>
-          <Card>
-            <CardHeader>
-              <CardDescription>Started</CardDescription>
-              <CardTitle>
-                <span class="whitespace-nowrap" :title="fullTime(info.started)">{{
-                  timeOrDash(info.started)
-                }}</span>
-              </CardTitle>
-            </CardHeader>
-          </Card>
-          <Card>
-            <CardHeader>
-              <CardDescription>Children</CardDescription>
-              <CardTitle>{{ (info.children ?? []).length }}</CardTitle>
-            </CardHeader>
-          </Card>
-        </div>
-
-        <Alert v-if="info.read_only">
-          <EyeIcon />
-          <AlertDescription class="flex flex-wrap items-center gap-2">
-            <span class="flex-1">Read-only. This session belongs to {{ info.source_label }}.</span>
+      <DetailLayout
+        v-else-if="info"
+        parent="sessions"
+        :title="info.title"
+        :chip="chip"
+        :facts="facts"
+        :updated-at="updatedAt"
+        :stale="stale"
+        @refresh="refresh"
+      >
+        <template #action>
+          <template v-if="info.read_only">
             <Button v-if="info.kind === 'chat'" variant="secondary" @click="fork">
               Fork into dashboard
             </Button>
+          </template>
+          <template v-else>
             <Button
-              variant="ghost"
-              @click="download(`/api/sessions/${info.id}/export`, `session-${info.id}.jsonl`)"
+              v-if="info.id === session.id"
+              variant="secondary"
+              @click="router.push({ name: 'chat' })"
             >
-              Export JSONL
+              Open in Chat
             </Button>
-          </AlertDescription>
-        </Alert>
-        <div v-else class="flex justify-end gap-2">
-          <Button
-            v-if="info.id === session.id"
-            variant="secondary"
-            @click="router.push({ name: 'chat' })"
-          >
-            Open in Chat
-          </Button>
-          <Button v-else variant="secondary" @click="resume">Resume</Button>
+            <Button v-else variant="secondary" @click="resume">Resume</Button>
+          </template>
           <Button
             variant="ghost"
             @click="download(`/api/sessions/${info.id}/export`, `session-${info.id}.jsonl`)"
           >
             Export JSONL
           </Button>
-        </div>
-
-        <Button v-if="hitId > 0" class="self-start" variant="ghost" size="sm" @click="jumpLatest">
-          Jump to latest
-        </Button>
-      </template>
+        </template>
+        <template #after>
+          <Alert v-if="info.read_only">
+            <EyeIcon />
+            <AlertDescription>
+              Read-only. This session belongs to {{ info.source_label }}.
+            </AlertDescription>
+          </Alert>
+          <router-link
+            v-if="parentTitle"
+            class="inline-flex items-center gap-1 text-sm text-muted-foreground underline underline-offset-4"
+            :to="{ name: 'transcript', params: { id: info.parent_id } }"
+            ><CornerDownRightIcon class="size-4" />child of {{ parentTitle }}</router-link
+          >
+          <div
+            v-if="(info.children ?? []).length > 0"
+            class="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
+          >
+            Children:
+            <router-link
+              v-for="c in info.children"
+              :key="c.id"
+              class="underline underline-offset-4"
+              :to="{ name: 'transcript', params: { id: c.id } }"
+              >{{ c.title }}</router-link
+            >
+          </div>
+          <Button v-if="hitId > 0" class="self-start" variant="ghost" size="sm" @click="jumpLatest">
+            Jump to latest
+          </Button>
+        </template>
+      </DetailLayout>
     </div>
 
     <template v-if="state === 'ready' && info">

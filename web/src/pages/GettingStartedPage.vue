@@ -5,7 +5,7 @@ import { CheckIcon, CircleHelpIcon } from "@lucide/vue"
 import { useRouter } from "vue-router"
 import { api } from "../api/client"
 import type { SetupStep } from "../api/types.gen"
-import LiveHeader from "../components/LiveHeader.vue"
+import PageHeader from "../components/PageHeader.vue"
 import SidePanel from "../components/SidePanel.vue"
 import StateBlock from "../components/StateBlock.vue"
 import { Button } from "@/components/ui/button"
@@ -25,7 +25,7 @@ async function load(): Promise<void> {
   steps.value = await api<SetupStep[]>("GET", "/api/setup")
 }
 
-const { stale, updatedAt, refresh, state, error } = useLiveData(load)
+const { stale, updatedAt, refresh, state, error, status } = useLiveData(load)
 
 type StepTone = "done" | "unknown" | "on"
 // Maps a step tone to the colors of its mark.
@@ -77,21 +77,24 @@ async function copy(text: string): Promise<void> {
 
 <template>
   <div class="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 md:p-6">
-    <div class="flex flex-wrap items-center gap-3">
-      <h1 class="text-xl font-semibold tracking-tight">Getting started</h1>
-      <LiveHeader :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
-      <Button variant="outline" type="button" @click="refresh">Check again</Button>
-    </div>
-    <p class="text-muted-foreground">
-      The setup runs in a terminal on the host. This page shows the state of each step and the
-      command for an open step.
-    </p>
+    <PageHeader
+      page="start"
+      desc="The setup runs in a terminal on the host. This page shows the state of each step and the command for an open step."
+      :updated-at="updatedAt"
+      :stale="stale"
+      @refresh="refresh"
+    >
+      <template #action>
+        <Button variant="outline" type="button" @click="refresh">Check again</Button>
+      </template>
+    </PageHeader>
 
-    <StateBlock v-if="state === 'loading'" state="loading" />
+    <StateBlock v-if="state === 'loading'" state="loading" shape="list" />
     <StateBlock
       v-else-if="state === 'error'"
       state="error"
       :text="error"
+      :status="status"
       action="Retry"
       @action="refresh"
     />

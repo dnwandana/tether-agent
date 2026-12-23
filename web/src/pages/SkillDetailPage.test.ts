@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { describe, it, expect, vi, beforeEach } from "vitest"
 import { flushPromises } from "@vue/test-utils"
-import { render, screen, within } from "@testing-library/vue"
+import { cleanup, render, screen, within } from "@testing-library/vue"
 import userEvent from "@testing-library/user-event"
 import { defineComponent, h as hv } from "vue"
 import { createRouter, createMemoryHistory } from "vue-router"
@@ -41,6 +41,7 @@ vi.mock("../lib/live", async () => {
       h.live = { load, opts, refresh: async () => {} }
       const state = ref<"loading" | "ready" | "error">("loading")
       const error = ref("")
+      const status = ref<number | null>(null)
       let passed = false
       const refresh = async () => {
         try {
@@ -53,6 +54,7 @@ vi.mock("../lib/live", async () => {
           else {
             state.value = "error"
             error.value = friendlyError(e)
+            status.value = (e as { status?: number }).status ?? null
           }
         }
       }
@@ -64,6 +66,7 @@ vi.mock("../lib/live", async () => {
         refresh,
         state,
         error,
+        status,
         reset: () => {
           h.resets++
           passed = false
@@ -153,7 +156,7 @@ const FileStub = defineComponent({
   },
 })
 
-async function mk() {
+async function mk(path = "/skills/release-notes", stubs: Record<string, unknown> = {}) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -161,12 +164,12 @@ async function mk() {
       { path: "/skills/:name", name: "skill", component: SkillDetailPage },
     ],
   })
-  await router.push("/skills/release-notes")
+  await router.push(path)
   const user = userEvent.setup()
   const r = render(SkillDetailPage, {
     global: {
       plugins: [router],
-      stubs: { LiveHeader: true, FileViewer: FileStub, ResultNote: NoteStub },
+      stubs: { FileViewer: FileStub, ResultNote: NoteStub, ...stubs },
     },
   })
   await flushPromises()
@@ -180,16 +183,33 @@ const tone = (el: HTMLElement) => el.closest("[data-tone]")?.getAttribute("data-
 // The h1 of the page. The Markdown of SKILL.md can hold its own h1.
 const pageTitle = () =>
   screen.getAllByRole("heading", { level: 1 }).find((x) => !x.closest(".typeset"))!
-// The buttons of the page header: the row that holds the h1.
-const headerButtons = () =>
-  within(pageTitle().parentElement!)
-    .queryAllByRole("button")
-    .map((b) => b.textContent!.trim())
 const text = () => document.body.textContent!.replace(/\s+/g, " ")
-const region = (name: string) => screen.getByRole("region", { name })
 const flat = (el: HTMLElement) => el.textContent!.replace(/\s+/g, " ")
 const end = async (t: object) => {
   h.follow.get("t1")!(task(t))
+  await flushPromises()
+}
+// Keeps the last props of DetailLayout and draws its slots.
+const seenLayout: { props: Record<string, any> | null } = { props: null }
+const LayoutSpy = defineComponent({
+  name: "DetailLayout",
+  props: ["parent", "title", "chip", "facts", "tabs", "menu", "updatedAt", "stale", "tab"],
+  emits: ["refresh", "menu", "update:tab"],
+  setup(p, { slots }) {
+    return () => {
+      seenLayout.props = { ...p }
+      return hv("div", [slots.action?.(), slots.aside?.(), slots.default?.(), slots.after?.()])
+    }
+  },
+})
+const panel = () => flat(screen.getByRole("tabpanel"))
+const openTab = async (user: ReturnType<typeof userEvent.setup>, name: RegExp) => {
+  await user.click(screen.getByRole("tab", { name }))
+  await flushPromises()
+}
+const pickMenu = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
+  await user.click(btn("More actions"))
+  await user.click(await screen.findByRole("menuitem", { name }))
   await flushPromises()
 }
 const click = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
@@ -231,11 +251,101 @@ const finding = (severity: string) => ({
 })
 
 describe("SkillDetailPage", () => {
+  it("passes the verdict chip, the facts, the tabs, and the menu to DetailLayout", async () => {
+    await mk(undefined, { DetailLayout: LayoutSpy })
+    expect(seenLayout.props).toMatchObject({
+      parent: "skills",
+      title: "/release-notes",
+      chip: { text: "caution", tone: "warn" },
+      tabs: [
+        { id: "doc", label: "SKILL.md" },
+        { id: "scan", label: "Guard scan", count: 1 },
+        { id: "files", label: "Files", count: 2 },
+        { id: "source", label: "Source" },
+      ],
+      menu: [{ label: "Uninstall", act: "uninstall", danger: true }],
+    })
+    expect(seenLayout.props!.facts).toEqual([
+      { label: "Trust", value: "community" },
+      { label: "Guard", value: "1 finding · 1 not scanned", tone: "warn" },
+      { label: "Run", value: "/release-notes" },
+      { label: "Needs", value: "GH_TOKEN" },
+      { label: "Used by", value: "no cron jobs" },
+      { label: "Last read", value: "Never read" },
+    ])
+    expect(btn("Update")).toBeTruthy()
+  })
+
+  it("shows a dangerous verdict in the chip on each tab", async () => {
+    vi.mocked(api).mockResolvedValue(view({}, { verdict: "dangerous" }))
+    await mk(undefined, { DetailLayout: LayoutSpy })
+    expect(seenLayout.props!.chip).toEqual({ text: "dangerous", tone: "danger" })
+    cleanup()
+    await mk("/skills/release-notes?tab=source")
+    expect(screen.getByRole("tab", { name: /Source/ }).getAttribute("aria-selected")).toBe("true")
+    expect(text()).toContain("dangerous")
+  })
+
+  it("shows no chip and no Guard scan tab for a builtin skill", async () => {
+    vi.mocked(api).mockResolvedValue(
+      view({ findings: [] }, { trust: "builtin", source: "", commit: "", actions: ["reset"] }),
+    )
+    await mk(undefined, { DetailLayout: LayoutSpy })
+    expect(seenLayout.props!.chip).toBeUndefined()
+    expect(seenLayout.props!.tabs.map((x: { id: string }) => x.id)).toEqual([
+      "doc",
+      "files",
+      "source",
+    ])
+    expect(seenLayout.props!.menu).toEqual([{ label: "Reset", act: "reset" }])
+  })
+
+  it("shows the owner override and the status chips in the facts", async () => {
+    vi.mocked(api).mockResolvedValue(
+      view({ override: true }, { check: "modified locally", update: true }),
+    )
+    await mk(undefined, { DetailLayout: LayoutSpy })
+    expect(seenLayout.props!.facts).toContainEqual({
+      label: "Override",
+      value: "Owner override",
+      tone: "warn",
+    })
+    expect(seenLayout.props!.facts).toContainEqual({
+      label: "Check",
+      value: "update available, modified locally",
+      tone: "warn",
+    })
+  })
+
+  it("takes the menu away and shows Running… while a task runs", async () => {
+    const { user } = await mk(undefined, { DetailLayout: LayoutSpy })
+    await click(user, "Update")
+    expect(seenLayout.props!.menu).toBeUndefined()
+    expect(seenLayout.props!.facts).toContainEqual({ label: "Task", value: "Running…" })
+  })
+
+  it("keeps the selected tab in the tab query", async () => {
+    const { user, router } = await mk()
+    expect(screen.getByRole("tab", { name: /SKILL\.md/ }).getAttribute("aria-selected")).toBe(
+      "true",
+    )
+    await openTab(user, /Files/)
+    expect(router.currentRoute.value.query.tab).toBe("files")
+  })
+
+  it("shows the HTTP status of a failed first load", async () => {
+    vi.mocked(api).mockRejectedValueOnce(Object.assign(new Error("Bad gateway"), { status: 502 }))
+    await mk()
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toContain("Bad gateway")
+    expect(alert.textContent).toContain("HTTP 502")
+  })
+
   it("draws two findings at the same place and marks critical and high as bad", async () => {
     vi.mocked(api).mockResolvedValue(
       view({ findings: [finding("critical"), finding("high"), finding("medium")] }),
     )
-    await mk()
+    await mk("/skills/release-notes?tab=scan")
     const rows = bodyRows()
     expect(rows).toHaveLength(3)
     const badges = rows.map((r) => {
@@ -266,13 +376,13 @@ describe("SkillDetailPage", () => {
   })
 
   it("opens a support file in the viewer", async () => {
-    const { user } = await mk()
+    const { user } = await mk("/skills/release-notes?tab=files")
     await click(user, "scripts/notes.sh")
     expect(seen.file).toEqual({ skill: "release-notes", path: "scripts/notes.sh", line: null })
   })
 
   it("links a finding to its line and shows its pattern", async () => {
-    const { user } = await mk()
+    const { user } = await mk("/skills/release-notes?tab=scan")
     expect(screen.getByText("cron_persistence")).toBeTruthy()
     await click(user, "SKILL.md:41")
     expect(seen.file).toEqual({ skill: "release-notes", path: "SKILL.md", line: 41 })
@@ -283,11 +393,11 @@ describe("SkillDetailPage", () => {
       async (m: string, p: string) =>
         (p.startsWith("/api/tasks") ? [] : view({ override: true })) as any,
     )
-    await mk()
+    await mk("/skills/release-notes?tab=scan")
     expect(text()).toContain("Writes the release notes.")
-    expect(text()).toContain("Needs: GH_TOKEN")
-    expect(text()).toContain("Run it in chat: /release-notes")
-    expect(tone(screen.getByText("Owner override"))).toBe("warn")
+    expect(text()).toContain("GH_TOKEN")
+    expect(text()).toContain("/release-notes")
+    expect(text()).toContain("Owner override")
     expect(text()).toContain("Not scanned: big.bin")
   })
 
@@ -319,8 +429,7 @@ describe("SkillDetailPage", () => {
     const { user } = await mk()
     await click(user, "Update")
     expect((btn("Update") as HTMLButtonElement).disabled).toBe(true)
-    expect((btn("Uninstall") as HTMLButtonElement).disabled).toBe(true)
-    expect(within(pageTitle().parentElement!).getByText("Running…")).toBeTruthy()
+    expect(text()).toContain("Running…")
     await end({ waiting: true })
     expect(screen.getByText("Answer the card in Waiting.")).toBeTruthy()
     await click(user, "Open Waiting")
@@ -331,7 +440,7 @@ describe("SkillDetailPage", () => {
 
   it("asks one confirm before an uninstall and says Not removed. after No on the card", async () => {
     const { user, router } = await mk()
-    await user.click(btn("Uninstall"))
+    await pickMenu(user, "Uninstall")
     await vi.waitFor(() => expect(h.follow.has("t1")).toBe(true))
     expect(confirm).toHaveBeenCalledWith({
       title: "Remove /release-notes?",
@@ -401,7 +510,7 @@ describe("SkillDetailPage", () => {
 
   it("goes back to Skills after an uninstall", async () => {
     const { user, router } = await mk()
-    await click(user, "Uninstall")
+    await pickMenu(user, "Uninstall")
     await end({ state: "done", text: "Removed." })
     await flushPromises()
     expect(router.currentRoute.value.name).toBe("skills")
@@ -410,7 +519,7 @@ describe("SkillDetailPage", () => {
   it("goes back to the remembered Skills list after an uninstall", async () => {
     rememberListQuery("skills", { tab: "catalog", page: "2" })
     const { user, router } = await mk()
-    await click(user, "Uninstall")
+    await pickMenu(user, "Uninstall")
     await end({ state: "done", text: "Removed." })
     await flushPromises()
     expect(router.currentRoute.value.query).toEqual({ tab: "catalog", page: "2" })
@@ -428,15 +537,18 @@ describe("SkillDetailPage", () => {
   })
 
   it("shows SKILL.md as safe Markdown, the lock data, and the findings", async () => {
-    const { container } = await mk()
+    const { container, user } = await mk()
     expect(api).toHaveBeenCalledWith("GET", "/api/skills/release-notes")
     expect(container.querySelector(".typeset")).not.toBeNull()
     expect(container.querySelector(".typeset script")).toBeNull()
-    expect(text()).toContain("8c41d0e")
     expect(text()).toContain("1 finding · 1 not scanned")
+    expect(btn("Update")).toBeTruthy()
+    await openTab(user, /Source/)
+    expect(text()).toContain("8c41d0e")
+    await openTab(user, /Guard scan/)
     expect(text()).toContain("SKILL.md:41")
+    await openTab(user, /Files/)
     expect(text()).toContain("scripts/notes.sh")
-    expect(headerButtons()).toEqual(["Update", "Uninstall"])
   })
 
   it("shows no scan for a builtin skill", async () => {
@@ -446,14 +558,14 @@ describe("SkillDetailPage", () => {
         { trust: "builtin", source: "", commit: "", actions: ["reset"] },
       ),
     )
-    await mk()
-    expect(screen.queryByText("Guard scan")).toBeNull()
+    await mk("/skills/release-notes?tab=source")
+    expect(screen.queryByRole("tab", { name: /Guard scan/ })).toBeNull()
     expect(screen.getByText("Not installed from a source.")).toBeTruthy()
-    expect(headerButtons()).toEqual(["Reset"])
+    expect(screen.queryByRole("button", { name: "Update" })).toBeNull()
   })
 
   it("shows the install date in the shared short format", async () => {
-    const { container } = await mk()
+    const { container } = await mk("/skills/release-notes?tab=source")
     const dd = container.querySelector('[data-test="installed-at"]')!
     expect(dd.textContent!.trim()).toBe(shortTime("2026-11-02T10:00:00Z"))
     const span = dd.querySelector("span")!
@@ -465,7 +577,7 @@ describe("SkillDetailPage", () => {
 
   it("shows a dash for an empty install date", async () => {
     vi.mocked(api).mockResolvedValue(view({ installed_at: "", updated_at: "" }) as any)
-    const { container } = await mk()
+    const { container } = await mk("/skills/release-notes?tab=source")
     expect(container.querySelector('[data-test="installed-at"]')!.textContent!.trim()).toBe("—")
   })
 
@@ -489,37 +601,31 @@ describe("SkillDetailPage", () => {
   it("says that a long SKILL.md is cut", async () => {
     vi.mocked(api).mockResolvedValue(view({ body_cut: true }))
     await mk()
-    expect(flat(region("SKILL.md"))).toContain(
-      "The text is cut at 256 KiB. Open SKILL.md in Files to read it all.",
-    )
+    expect(panel()).toContain("The text is cut at 256 KiB. Open SKILL.md in Files to read it all.")
   })
 
-  it("puts the four side cards before SKILL.md", async () => {
+  it("shows one tab for each card group", async () => {
     await mk()
-    const side = screen.getByRole("complementary", { name: "Skill facts" })
-    for (const n of ["Use it", "Guard scan", "Files", "Source"])
-      expect(within(side).getByRole("region", { name: n })).toBeTruthy()
-    const doc = region("SKILL.md")
-    expect(side.compareDocumentPosition(doc) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    for (const c of ["lg:sticky", "lg:col-start-2", "lg:overflow-y-auto"])
-      expect(side.classList.contains(c), c).toBe(true)
+    expect(screen.getAllByRole("tab")).toHaveLength(4)
+    for (const n of [/SKILL\.md/, /Guard scan/, /Files/, /Source/])
+      expect(screen.getByRole("tab", { name: n })).toBeTruthy()
   })
 
   it("lists the cron jobs that use the skill", async () => {
     vi.mocked(api).mockResolvedValue(view({ cron_jobs: ['"nightly" (j_12)'] }))
     await mk()
-    expect(flat(region("Use it"))).toContain('Used by: "nightly" (j_12)')
+    expect(text()).toContain('"nightly" (j_12)')
   })
 
   it("says no cron jobs for an empty list", async () => {
     await mk()
-    expect(flat(region("Use it"))).toContain("Used by: no cron jobs")
+    expect(text()).toContain("no cron jobs")
   })
 
   it("says unknown when the server cannot read the cron jobs", async () => {
     vi.mocked(api).mockResolvedValue(view({ cron_jobs: null }))
     await mk()
-    expect(flat(region("Use it"))).toContain("Used by: unknown")
+    expect(text()).toContain("unknown")
   })
 
   it("puts the flagged files first with their finding count", async () => {
@@ -532,9 +638,9 @@ describe("SkillDetailPage", () => {
         ],
       }),
     )
-    await mk()
-    const files = region("Files")
-    expect(within(files).getByText("Files · 3")).toBeTruthy()
+    await mk("/skills/release-notes?tab=files")
+    const files = screen.getByRole("tabpanel")
+    expect(screen.getByRole("tab", { name: /Files/ }).textContent).toContain("3")
     expect(
       within(files)
         .getAllByRole("button")
@@ -548,8 +654,8 @@ describe("SkillDetailPage", () => {
   it("shows 8 files and then Show all", async () => {
     const ten = Array.from({ length: 10 }, (_, i) => `f${i}.md`)
     vi.mocked(api).mockResolvedValue(view({ files: ten, findings: [] }))
-    const { user } = await mk()
-    const files = region("Files")
+    const { user } = await mk("/skills/release-notes?tab=files")
+    const files = screen.getByRole("tabpanel")
     const fileButtons = () =>
       within(files)
         .queryAllByRole("button")
@@ -565,8 +671,8 @@ describe("SkillDetailPage", () => {
     vi.mocked(api).mockResolvedValue(
       view({ files: ten, findings: ten.map((f) => ({ ...finding("high"), file: f })) }),
     )
-    const { user } = await mk()
-    const files = region("Files")
+    const { user } = await mk("/skills/release-notes?tab=files")
+    const files = screen.getByRole("tabpanel")
     await user.click(within(files).getByRole("button", { name: "Show all 10" }))
     await flushPromises()
     expect(within(files).getAllByTitle("1 finding")).toHaveLength(10)
@@ -581,13 +687,14 @@ describe("SkillDetailPage", () => {
     // web/vitest.setup.ts gives jsdom a scrollIntoView stub. The spy wraps it.
     const scroll = vi.spyOn(Element.prototype, "scrollIntoView")
     try {
-      const { user } = await mk()
-      const scan = region("Guard scan")
-      expect(flat(scan)).toContain("4 findings · 1 not scanned")
-      expect(flat(scan)).toContain("1 critical, 2 high, 1 medium")
-      const findingsLink = within(scan).getByRole("button", { name: "See the findings" })
+      const { user, router } = await mk()
+      expect(text()).toContain("4 findings · 1 not scanned")
+      const findingsLink = btn("See the findings")
       expect(findingsLink.querySelector("svg.lucide-arrow-down")).not.toBeNull()
       await user.click(findingsLink)
+      await flushPromises()
+      expect(router.currentRoute.value.query.tab).toBe("scan")
+      expect(panel()).toContain("1 critical, 2 high, 1 medium")
       expect(scroll.mock.contexts).toContain(document.getElementById("skill-findings"))
     } finally {
       scroll.mockRestore()
@@ -596,8 +703,8 @@ describe("SkillDetailPage", () => {
 
   it("shows No findings and no findings table for a clean skill", async () => {
     vi.mocked(api).mockResolvedValue(view({ findings: [], unscanned: [] }))
-    await mk()
-    expect(flat(region("Guard scan"))).toContain("No findings")
+    await mk("/skills/release-notes?tab=scan")
+    expect(panel()).toContain("No findings.")
     expect(screen.queryByRole("button", { name: "See the findings" })).toBeNull()
     expect(screen.queryByRole("table")).toBeNull()
   })
@@ -606,17 +713,8 @@ describe("SkillDetailPage", () => {
     vi.mocked(api).mockResolvedValue(
       view({ findings: Array.from({ length: 11 }, () => finding("medium")) }),
     )
-    await mk()
+    await mk("/skills/release-notes?tab=scan")
     expect(screen.getByRole("navigation", { name: "Guard findings pages" })).toBeTruthy()
-  })
-
-  it("shows the status chips in the header", async () => {
-    vi.mocked(api).mockResolvedValue(view({}, { check: "modified locally", update: true }))
-    await mk()
-    const header = within(pageTitle().parentElement!)
-    expect(tone(header.getByText("update available"))).toBe("info")
-    expect(tone(header.getByText("modified locally"))).toBe("warn")
-    expect(headerButtons()).toEqual(["Update", "Uninstall"])
   })
 
   it("links back to the skill list with its last query", async () => {
@@ -625,7 +723,6 @@ describe("SkillDetailPage", () => {
       await mk()
       const back = screen.getByRole("link", { name: "Skills" })
       expect(back.getAttribute("href")).toBe("/skills?tab=catalog&page=2")
-      expect(back.querySelector("svg.lucide-chevron-left")).not.toBeNull()
     } finally {
       rememberListQuery("skills", {})
     }

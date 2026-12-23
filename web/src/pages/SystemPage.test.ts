@@ -53,18 +53,24 @@ vi.mock("../lib/live", async () => {
       h.live = { load, opts }
       const state = ref<"loading" | "ready" | "error">("loading")
       const error = ref("")
+      const status = ref<number | null>(null)
       let passed = false
       const refresh = async () => {
         try {
           await load()
           state.value = "ready"
           error.value = ""
+          status.value = null
           passed = true
         } catch (e) {
           if (passed) toast(friendlyError(e), "error")
           else {
             state.value = "error"
             error.value = friendlyError(e)
+            status.value =
+              typeof (e as { status?: unknown }).status === "number"
+                ? (e as { status: number }).status
+                : null
           }
         }
       }
@@ -75,6 +81,7 @@ vi.mock("../lib/live", async () => {
         refresh,
         state,
         error,
+        status,
         reset: () => {
           passed = false
           state.value = "loading"
@@ -197,6 +204,7 @@ async function mk() {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
+      { path: "/chat", name: "chat", component: Blank },
       { path: "/system", name: "system", component: SystemPage },
       { path: "/system/ops", name: "ops", component: Blank },
       { path: "/models", name: "models", component: Blank },
@@ -204,7 +212,7 @@ async function mk() {
   })
   await router.push("/system")
   const r = render(SystemPage, {
-    global: { plugins: [router], stubs: { LiveHeader: true, ResultNote: NoteStub } },
+    global: { plugins: [router], stubs: { ResultNote: NoteStub } },
   })
   await flushPromises()
   return Object.assign(r, { router, user: userEvent.setup() })
@@ -278,6 +286,23 @@ describe("SystemPage", () => {
     await flushPromises()
     const name = (data["/api/mcp"] as any[])[0].name
     expect(within(mcp()).getByText(name)).toBeTruthy()
+  })
+
+  it("shows the page title in the page header", async () => {
+    await mk()
+    expect(screen.getByRole("heading", { level: 1, name: "System" })).toBeTruthy()
+  })
+
+  it("shows the HTTP status in the error block of the failed section only", async () => {
+    vi.mocked(api).mockImplementation(async (m: string, p: string) => {
+      if (p === "/api/mcp") throw new (ApiError as any)(502, "mcp read failed")
+      return data[p] as any
+    })
+    await mk()
+    expect(screen.getAllByRole("alert")).toHaveLength(1)
+    const alert = within(mcp()).getByRole("alert")
+    expect(alert.textContent).toContain("mcp read failed")
+    expect(alert.textContent).toContain("HTTP 502")
   })
 
   it("shows the error of one part and the data of the others", async () => {
@@ -587,5 +612,27 @@ describe("SystemPage", () => {
     expect(tools.classList).not.toContain("overflow-hidden")
     await user.click(within(nav).getByRole("button", { name: "Next Page" }))
     expect(within(mcp()).getByText("srv11")).toBeTruthy()
+  })
+
+  it("links each page name of the registry in a hint", async () => {
+    ;(data["/api/doctor"] as any).checks.push(
+      {
+        status: "warn",
+        name: "chat",
+        detail: "no session",
+        next: "Open the Chat page to start a session.",
+      },
+      {
+        status: "warn",
+        name: "backup",
+        detail: "no backup",
+        next: "Open the System operations page to make a backup.",
+      },
+    )
+    await mk()
+    expect(screen.getByRole("link", { name: "the Chat page" }).getAttribute("href")).toBe("/chat")
+    expect(
+      screen.getByRole("link", { name: "the System operations page" }).getAttribute("href"),
+    ).toBe("/system/ops")
   })
 })

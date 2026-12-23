@@ -40,18 +40,24 @@ vi.mock("../lib/live", async () => {
     useLiveData: (load: () => Promise<void>, opts?: any) => {
       const state = ref<"loading" | "ready" | "error">("loading")
       const error = ref("")
+      const status = ref<number | null>(null)
       let passed = false
       const refresh = async () => {
         try {
           await load()
           state.value = "ready"
           error.value = ""
+          status.value = null
           passed = true
         } catch (e) {
           if (passed) toast(friendlyError(e), "error")
           else {
             state.value = "error"
             error.value = friendlyError(e)
+            status.value =
+              typeof (e as { status?: unknown }).status === "number"
+                ? (e as { status: number }).status
+                : null
           }
         }
       }
@@ -63,6 +69,7 @@ vi.mock("../lib/live", async () => {
         refresh,
         state,
         error,
+        status,
         reset: () => {
           passed = false
           state.value = "loading"
@@ -134,7 +141,7 @@ const mk = async (path = "/memory") => {
   await router.push(path)
   const user = userEvent.setup()
   const r = render(MemoryPage, {
-    global: { plugins: [router], stubs: { LiveHeader: true, ResultNote: NoteStub } },
+    global: { plugins: [router], stubs: { ResultNote: NoteStub } },
   })
   await flushPromises()
   return { ...r, user, router }
@@ -179,6 +186,20 @@ afterEach(() => {
 })
 
 describe("MemoryPage", () => {
+  it("shows the page title and the search box below it", async () => {
+    await mk()
+    expect(screen.getByRole("heading", { level: 1, name: "Memory" })).toBeTruthy()
+    expect(screen.getByLabelText("Search memory and notes")).toBeTruthy()
+  })
+
+  it("shows the HTTP status of a failed first load", async () => {
+    vi.mocked(api).mockRejectedValueOnce(new ApiError(502, "bad gateway"))
+    await mk()
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toContain("bad gateway")
+    expect(alert.textContent).toContain("HTTP 502")
+  })
+
   it("shows the error state on the first failure, and Retry loads again", async () => {
     const ok = vi.mocked(api).getMockImplementation()!
     vi.mocked(api).mockRejectedValueOnce(new Error("HTTP 500"))
@@ -224,7 +245,6 @@ describe("MemoryPage", () => {
 
   it("shows the size text under the meter, not in the card head", async () => {
     await mk()
-    expect(search().parentElement!.querySelector("h1")).not.toBeNull()
     const title = screen.getByRole("heading", { level: 3, name: "Agent memory · memory.md" })
     expect(title.parentElement!.textContent).toBe("Agent memory · memory.md")
     const content = title

@@ -9,7 +9,8 @@ import { Label } from "@/components/ui/label"
 import type { AccessView, PairingRow } from "../api/types.gen"
 import DataTable from "../components/DataTable.vue"
 import type { Column } from "../lib/table"
-import LiveHeader from "../components/LiveHeader.vue"
+import PageHeader from "../components/PageHeader.vue"
+import ListSection from "../components/ListSection.vue"
 import StateBlock from "../components/StateBlock.vue"
 import { friendlyError } from "../lib/errors"
 import { useLiveData } from "../lib/live"
@@ -74,7 +75,7 @@ const pendingColumns: Column[] = [
   { key: "name", label: "Person", type: "wrap" },
   { key: "since", label: "Asked", type: "date" },
   { key: "expires", label: "Expires", type: "badge" },
-  { key: "code", label: "Code", type: "block" },
+  { key: "code", label: "Code", type: "block", phone: "under" },
 ]
 const revokedColumns: Column[] = [
   { key: "name", label: "Person", type: "wrap" },
@@ -107,7 +108,7 @@ async function load(): Promise<void> {
   triesLeft.value = v.tries_left
 }
 
-const { stale, updatedAt, refresh, state, error } = useLiveData(load, {
+const { stale, updatedAt, refresh, state, error, status } = useLiveData(load, {
   events: ["card.done"],
   filter: (_n, d) => (d as { kind?: string }).kind === "signin",
 })
@@ -173,23 +174,26 @@ async function denyRow(row: PairingRow): Promise<void> {
 
 <template>
   <div class="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 md:p-6">
-    <div class="flex flex-wrap items-center gap-3">
-      <h1 class="text-xl font-semibold tracking-tight">Access</h1>
-      <LiveHeader :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
-      <RouterLink :to="{ name: 'start' }" class="text-sm underline-offset-4 hover:underline"
-        >Getting started</RouterLink
-      >
-    </div>
-    <p class="text-muted-foreground">
-      Telegram pairing. An approved person is an owner: they can chat, approve commands, and change
-      settings.
-    </p>
+    <PageHeader
+      page="access"
+      desc="Telegram pairing. An approved person is an owner: they can chat, approve commands, and change settings."
+      :updated-at="updatedAt"
+      :stale="stale"
+      @refresh="refresh"
+    >
+      <template #action>
+        <Button as-child variant="secondary">
+          <RouterLink :to="{ name: 'start' }">Getting started</RouterLink>
+        </Button>
+      </template>
+    </PageHeader>
 
-    <StateBlock v-if="state === 'loading'" state="loading" />
+    <StateBlock v-if="state === 'loading'" state="loading" shape="list" />
     <StateBlock
       v-else-if="state === 'error'"
       state="error"
       :text="error"
+      :status="status"
       action="Retry"
       @action="refresh"
     />
@@ -199,121 +203,25 @@ async function denyRow(row: PairingRow): Promise<void> {
       </AlertDescription>
     </Alert>
     <template v-else>
-      <h2 class="flex items-center gap-2 text-base font-semibold">
-        Pending <Badge variant="secondary">{{ pending.length }}</Badge>
-      </h2>
       <Alert v-if="locked" variant="destructive" role="status">
         <AlertDescription>
           Pairing is locked until {{ hhmm(lockedUntil) }} after too many wrong codes.
         </AlertDescription>
       </Alert>
-      <StateBlock
-        v-if="pending.length === 0"
-        state="empty"
-        title="No pairing requests."
-        text="A person who sends /start to the bot gets a code. They tell you the code, and you approve it here."
-      />
-      <DataTable
-        v-else
-        :columns="pendingColumns"
-        :rows="keyed(pending)"
-        row-key="key"
-        page-key="access-pending"
-        page-label="Pending requests"
-      >
-        <template #cell-name="{ row }">
-          <b class="font-medium">{{ row.name }}</b>
-          <div
-            class="truncate font-mono text-xs text-muted-foreground"
-            :title="`${row.platform} · ${row.user_id}`"
-          >
-            {{ row.platform }} · {{ row.user_id }}
-          </div>
+      <ListSection title="Pending" :count="pending.length">
+        <template #empty>
+          <StateBlock
+            state="empty"
+            title="No pairing requests."
+            text="A person who sends /start to the bot gets a code. They tell you the code, and you approve it here."
+          />
         </template>
-        <template #cell-since="{ row }">
-          <span class="whitespace-nowrap" :title="fullTime(row.since)">{{
-            timeOrDash(row.since)
-          }}</span>
-        </template>
-        <template #cell-expires="{ row }">{{ inMinutes(row.expires) }}</template>
-        <template #cell-code="{ row }">
-          <div class="flex flex-wrap items-center gap-2">
-            <Label class="sr-only" :for="'code-' + rowKey(row)">Code of {{ row.name }}</Label>
-            <Input
-              :id="'code-' + rowKey(row)"
-              v-model="codes[rowKey(row)]"
-              class="w-36 font-mono"
-              maxlength="8"
-              placeholder="8-char code"
-              :aria-label="`Code of ${row.name}`"
-              autocapitalize="characters"
-              autocomplete="off"
-              spellcheck="false"
-              @keydown.enter.prevent="approve(row)"
-            />
-            <Button type="button" :disabled="locked || busyRows[rowKey(row)]" @click="approve(row)">
-              Approve
-            </Button>
-            <Button
-              variant="outline"
-              type="button"
-              :disabled="busyRows[rowKey(row)]"
-              @click="deny(row)"
-            >
-              Deny
-            </Button>
-          </div>
-        </template>
-      </DataTable>
-      <p class="text-sm text-muted-foreground">
-        The person reads the code from the bot. 5 wrong codes lock pairing for 1 hour<template
-          v-if="triesLeft !== null"
-        >
-          ({{ triesLeft }} {{ triesLeft === 1 ? "try" : "tries" }} left)</template
-        >.
-      </p>
-
-      <h2 class="text-base font-semibold">Approved</h2>
-      <DataTable
-        v-if="approved.length > 0"
-        :columns="approvedColumns"
-        :rows="keyed(approved)"
-        row-key="key"
-        page-key="access-approved"
-        page-label="Approved people"
-      >
-        <template #cell-name="{ row }">
-          <b class="font-medium">{{ row.name }}</b>
-          <div
-            class="truncate font-mono text-xs text-muted-foreground"
-            :title="`${row.platform} · ${row.user_id}`"
-          >
-            {{ row.platform }} · {{ row.user_id }}
-          </div>
-        </template>
-        <template #cell-role><Badge variant="outline">owner</Badge></template>
-        <template #cell-since="{ row }">
-          <span class="whitespace-nowrap" :title="fullTime(row.since)">{{
-            timeOrDash(row.since)
-          }}</span>
-        </template>
-        <template #cell-actions="{ row }">
-          <Button variant="destructive" size="sm" type="button" @click="revoke(row)">
-            Revoke
-          </Button>
-        </template>
-      </DataTable>
-      <StateBlock v-else state="empty" text="Nobody is approved yet." />
-
-      <section v-if="revoked.length > 0" aria-labelledby="revoked-h" class="flex flex-col gap-2">
-        <h2 id="revoked-h" class="text-base font-semibold">Revoked</h2>
-        <p class="text-xs text-muted-foreground">They can send /start again.</p>
         <DataTable
-          :columns="revokedColumns"
-          :rows="keyed(revoked)"
+          :columns="pendingColumns"
+          :rows="keyed(pending)"
           row-key="key"
-          page-key="access-revoked"
-          page-label="Revoked people"
+          page-key="access-pending"
+          page-label="Pending requests"
         >
           <template #cell-name="{ row }">
             <b class="font-medium">{{ row.name }}</b>
@@ -329,7 +237,106 @@ async function denyRow(row: PairingRow): Promise<void> {
               timeOrDash(row.since)
             }}</span>
           </template>
+          <template #cell-expires="{ row }">{{ inMinutes(row.expires) }}</template>
+          <template #cell-code="{ row }">
+            <div class="flex flex-wrap items-center gap-2">
+              <Label class="sr-only" :for="'code-' + rowKey(row)">Code of {{ row.name }}</Label>
+              <Input
+                :id="'code-' + rowKey(row)"
+                v-model="codes[rowKey(row)]"
+                class="w-36 font-mono"
+                maxlength="8"
+                placeholder="8-char code"
+                :aria-label="`Code of ${row.name}`"
+                autocapitalize="characters"
+                autocomplete="off"
+                spellcheck="false"
+                @keydown.enter.prevent="approve(row)"
+              />
+              <Button
+                type="button"
+                :disabled="locked || busyRows[rowKey(row)]"
+                @click="approve(row)"
+              >
+                Approve
+              </Button>
+              <Button
+                variant="outline"
+                type="button"
+                :disabled="busyRows[rowKey(row)]"
+                @click="deny(row)"
+              >
+                Deny
+              </Button>
+            </div>
+          </template>
         </DataTable>
+      </ListSection>
+      <p class="text-sm text-muted-foreground">
+        The person reads the code from the bot. 5 wrong codes lock pairing for 1 hour<template
+          v-if="triesLeft !== null"
+        >
+          ({{ triesLeft }} {{ triesLeft === 1 ? "try" : "tries" }} left)</template
+        >.
+      </p>
+
+      <ListSection title="Approved" :count="approved.length" empty-text="Nobody is approved yet.">
+        <DataTable
+          :columns="approvedColumns"
+          :rows="keyed(approved)"
+          row-key="key"
+          page-key="access-approved"
+          page-label="Approved people"
+        >
+          <template #cell-name="{ row }">
+            <b class="font-medium">{{ row.name }}</b>
+            <div
+              class="truncate font-mono text-xs text-muted-foreground"
+              :title="`${row.platform} · ${row.user_id}`"
+            >
+              {{ row.platform }} · {{ row.user_id }}
+            </div>
+          </template>
+          <template #cell-role><Badge variant="outline">owner</Badge></template>
+          <template #cell-since="{ row }">
+            <span class="whitespace-nowrap" :title="fullTime(row.since)">{{
+              timeOrDash(row.since)
+            }}</span>
+          </template>
+          <template #cell-actions="{ row }">
+            <Button variant="destructive" size="sm" type="button" @click="revoke(row)">
+              Revoke
+            </Button>
+          </template>
+        </DataTable>
+      </ListSection>
+
+      <section v-if="revoked.length > 0" aria-label="Revoked" class="flex flex-col gap-2">
+        <ListSection title="Revoked" :count="revoked.length">
+          <p class="mb-2 text-xs text-muted-foreground">They can send /start again.</p>
+          <DataTable
+            :columns="revokedColumns"
+            :rows="keyed(revoked)"
+            row-key="key"
+            page-key="access-revoked"
+            page-label="Revoked people"
+          >
+            <template #cell-name="{ row }">
+              <b class="font-medium">{{ row.name }}</b>
+              <div
+                class="truncate font-mono text-xs text-muted-foreground"
+                :title="`${row.platform} · ${row.user_id}`"
+              >
+                {{ row.platform }} · {{ row.user_id }}
+              </div>
+            </template>
+            <template #cell-since="{ row }">
+              <span class="whitespace-nowrap" :title="fullTime(row.since)">{{
+                timeOrDash(row.since)
+              }}</span>
+            </template>
+          </DataTable>
+        </ListSection>
       </section>
     </template>
   </div>

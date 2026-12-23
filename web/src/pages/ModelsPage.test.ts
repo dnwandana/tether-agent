@@ -31,6 +31,7 @@ vi.mock("../lib/live", async () => {
     useLiveData: (load: () => Promise<void>, opts?: any) => {
       const state = ref<"loading" | "ready" | "error">("loading")
       const error = ref("")
+      const status = ref<number | null>(null)
       let passed = false
       const refresh = async () => {
         try {
@@ -38,10 +39,15 @@ vi.mock("../lib/live", async () => {
           state.value = "ready"
           error.value = ""
           passed = true
+          status.value = null
         } catch (e) {
           if (passed) toast(friendlyError(e), "error")
           else {
             state.value = "error"
+            status.value =
+              typeof (e as { status?: unknown }).status === "number"
+                ? (e as { status: number }).status
+                : null
             error.value = friendlyError(e)
           }
         }
@@ -49,6 +55,7 @@ vi.mock("../lib/live", async () => {
       h.live = { load: refresh, opts }
       onMounted(() => void refresh())
       return {
+        status,
         stale: ref(false),
         updatedAt: ref(null),
         refresh,
@@ -63,13 +70,13 @@ vi.mock("../lib/live", async () => {
     },
   }
 })
-import { api } from "../api/client"
+import { ApiError, api } from "../api/client"
 import { toast } from "../stores/ui"
 import { status } from "../stores/status"
 import ModelsPage from "./ModelsPage.vue"
 
 const mk = async () => {
-  const r = render(ModelsPage, { global: { stubs: { LiveHeader: true } } })
+  const r = render(ModelsPage)
   await flushPromises()
   return r
 }
@@ -396,5 +403,35 @@ describe("ModelsPage", () => {
     expect(bodyRows(entries())).toHaveLength(10)
     expect(cells(bodyRows(entries())[0])[2].classList).toContain("whitespace-normal")
     unmount()
+  })
+
+  it("shows the page title, and the Entries and Roles sections with their counts", async () => {
+    await mk()
+    expect(screen.getByRole("heading", { level: 1, name: "Models" })).toBeTruthy()
+    expect(within(screen.getByRole("heading", { name: /^Entries/ })).getByText("3")).toBeTruthy()
+    expect(within(screen.getByRole("heading", { name: /^Roles/ })).getByText("1")).toBeTruthy()
+  })
+
+  it("shows the HTTP status of a failed first load", async () => {
+    vi.mocked(api).mockRejectedValueOnce(
+      Object.assign(new (ApiError as any)("bad gateway"), { status: 502 }),
+    )
+    await mk()
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toContain("HTTP 502")
+  })
+
+  it("hides no column of an entry at 390 px", async () => {
+    window.matchMedia = ((q: string) => ({
+      matches: /max-width:\s*599px/.test(q),
+      media: q,
+      addEventListener() {},
+      removeEventListener() {},
+    })) as any
+    await mk()
+    const text = document.body.textContent ?? ""
+    expect(text).toContain("https://api.z.ai/api/paas/v4")
+    expect(text).toContain("deepseek-chat")
+    expect(text).toContain("128k")
   })
 })

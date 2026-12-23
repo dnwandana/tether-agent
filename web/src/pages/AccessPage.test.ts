@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest"
 import { flushPromises } from "@vue/test-utils"
 import { render, screen, within } from "@testing-library/vue"
 import userEvent from "@testing-library/user-event"
+import { ApiError } from "../api/client"
 import { createRouter, createMemoryHistory } from "vue-router"
 
 vi.mock("../api/client", async (importOriginal) => ({
@@ -88,6 +89,15 @@ async function mk(user = userEvent.setup()) {
 const button = (name: string) => screen.getByRole("button", { name })
 const code = () => screen.getByRole("textbox", { name: "Code of Mira K." })
 const disabled = (el: HTMLElement) => el.hasAttribute("disabled")
+// Makes the viewport 390 px wide for each media query of the page.
+function phone(): void {
+  window.matchMedia = ((q: string) => ({
+    matches: /max-width:\s*(599|1023)px/.test(q),
+    media: q,
+    addEventListener() {},
+    removeEventListener() {},
+  })) as any
+}
 const body = () => document.body.textContent ?? ""
 
 beforeEach(() => {
@@ -127,8 +137,8 @@ describe("AccessPage", () => {
 
   it("shows the Pending count next to its heading", async () => {
     await mk()
-    const h2 = screen.getByRole("heading", { level: 2, name: /^Pending/ })
-    expect(within(h2).getByText("1")).toBeTruthy()
+    const head = screen.getByRole("heading", { name: /^Pending/ })
+    expect(within(head).getByText("1")).toBeTruthy()
   })
 
   it("shows the tries left from the view", async () => {
@@ -265,7 +275,7 @@ describe("AccessPage", () => {
     const sec = screen.getByRole("region", { name: "Revoked" })
     expect(sec.textContent).toContain("Old phone")
     expect(sec.textContent).toContain("They can send /start again.")
-    expect(within(sec).queryAllByRole("button")).toHaveLength(0)
+    expect(within(sec).queryAllByRole("button", { name: /Revoke|Approve|Deny/ })).toHaveLength(0)
   })
 
   it("labels the code input and approves on Enter", async () => {
@@ -347,6 +357,77 @@ describe("AccessPage", () => {
     await user.click(within(nav).getByRole("button", { name: "Next Page" }))
     expect(screen.getByText("11–11 of 11")).toBeTruthy()
     expect(screen.getByText("Person 11")).toBeTruthy()
+  })
+})
+
+describe("AccessPage revamp", () => {
+  it("shows the page title, the purpose line, and the help link in the page header", async () => {
+    await mk()
+    expect(screen.getByRole("heading", { level: 1, name: "Access" })).toBeTruthy()
+    expect(
+      screen.getByText(
+        "Telegram pairing. An approved person is an owner: they can chat, approve commands, and change settings.",
+      ),
+    ).toBeTruthy()
+    const help = screen
+      .getAllByRole("link")
+      .find((a) => a.getAttribute("href")?.endsWith("/wiki/Dashboard#pages"))
+    expect(help).toBeTruthy()
+    // A button-styled link gets the 44 px height of a phone control.
+    const start = screen.getByRole("link", { name: "Getting started" })
+    expect(start.getAttribute("data-slot")).toBe("button")
+    expect(start.getAttribute("href")).toBe("/start")
+  })
+
+  it("shows the HTTP status of a failed first load, and no request path", async () => {
+    vi.mocked(api).mockRejectedValueOnce(new ApiError(502, "Bad Gateway"))
+    await mk()
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toContain("The gateway failed. See the log on System operations.")
+    expect(alert.textContent).toContain("HTTP 502")
+    expect(alert.textContent).not.toContain("/api/pairing")
+  })
+
+  it("shows the empty Approved section with 0 and its text", async () => {
+    vi.mocked(api).mockImplementation(
+      async (m: string) => (m === "GET" ? { ...view, approved: [] } : {}) as any,
+    )
+    await mk()
+    const head = screen.getByRole("heading", { name: /^Approved/ })
+    expect(within(head).getByText("0")).toBeTruthy()
+    expect(screen.getByText("Nobody is approved yet.")).toBeTruthy()
+  })
+
+  it("shows the code input, Approve, and Deny together in the pending row at 390 px", async () => {
+    phone()
+    const { user } = await mk()
+    const row = screen.getByText("Mira K.").closest("li, tr") as HTMLElement
+    expect(row).toBeTruthy()
+    const input = within(row).getByRole("textbox", { name: "Code of Mira K." })
+    const approve = within(row).getByRole("button", { name: "Approve" })
+    const deny = within(row).getByRole("button", { name: "Deny" })
+    expect(input.parentElement!.contains(approve)).toBe(true)
+    expect(input.parentElement!.contains(deny)).toBe(true)
+    await user.type(input, "k7q2mxrp")
+    await user.click(approve)
+    await flushPromises()
+    expect(api).toHaveBeenCalledWith("POST", "/api/pairing/approve", {
+      platform: "telegram",
+      code: "K7Q2MXRP",
+    })
+  })
+
+  it("keeps Approve disabled during a lockout at 390 px", async () => {
+    phone()
+    vi.mocked(api).mockImplementation(
+      async (m: string) =>
+        (m === "GET"
+          ? { ...view, locked_until: "2099-11-20T11:00:00Z", tries_left: 0 }
+          : {}) as any,
+    )
+    await mk()
+    expect(disabled(button("Approve"))).toBe(true)
+    expect(disabled(button("Deny"))).toBe(false)
   })
 })
 

@@ -46,6 +46,7 @@ vi.mock("../lib/live", async () => {
       h.live = { load, opts, refresh: async () => {} }
       const state = ref<"loading" | "ready" | "error">("loading")
       const error = ref("")
+      const status = ref<number | null>(null)
       let passed = false
       const refresh = async () => {
         try {
@@ -53,10 +54,15 @@ vi.mock("../lib/live", async () => {
           state.value = "ready"
           error.value = ""
           passed = true
+          status.value = null
         } catch (e) {
           if (passed) toast(friendlyError(e), "error")
           else {
             state.value = "error"
+            status.value =
+              typeof (e as { status?: unknown }).status === "number"
+                ? (e as { status: number }).status
+                : null
             error.value = friendlyError(e)
           }
         }
@@ -64,6 +70,7 @@ vi.mock("../lib/live", async () => {
       h.live.refresh = refresh
       onMounted(() => void refresh())
       return {
+        status,
         stale: ref(false),
         updatedAt: ref(null),
         refresh,
@@ -89,7 +96,7 @@ vi.mock("@vueuse/core", async (importOriginal) => {
     useElementSize: () => ({ width: ref(box.width), height: ref(0), stop: () => {} }),
   }
 })
-import { api } from "../api/client"
+import { ApiError, api } from "../api/client"
 import { session } from "../stores/session"
 import { toast } from "../stores/ui"
 import UsagePage from "./UsagePage.vue"
@@ -160,7 +167,7 @@ async function mk() {
   })
   await router.push("/usage")
   const user = userEvent.setup()
-  const r = render(UsagePage, { global: { plugins: [router], stubs: { LiveHeader: true } } })
+  const r = render(UsagePage, { global: { plugins: [router], stubs: {} } })
   await flushPromises()
   return { ...r, user }
 }
@@ -668,6 +675,30 @@ describe("UsagePage", () => {
     const deepseek = bodyRows(table).find((r) => r.textContent!.includes("deepseek-chat"))!
     expect(within(deepseek).getByText("0.00M")).toBeTruthy()
   })
+})
+
+it("shows the page title and the Range group in the page header", async () => {
+  await mk()
+  expect(screen.getByRole("heading", { level: 1, name: "Usage" })).toBeTruthy()
+  expect(screen.getByRole("group", { name: "Range" })).toBeTruthy()
+})
+
+it("shows the HTTP status of a failed first load", async () => {
+  vi.mocked(api).mockRejectedValueOnce(
+    Object.assign(new (ApiError as any)("bad gateway"), { status: 502 }),
+  )
+  await mk()
+  const alert = screen.getByRole("alert")
+  expect(alert.textContent).toContain("HTTP 502")
+})
+
+it("shows the model and the cron sections with their counts", async () => {
+  await mk()
+  const n = bodyRows(screen.getAllByRole("table")[0]).length
+  const models = screen.getByRole("heading", { name: /^Usage by model/ })
+  expect(within(models).getByText(String(n))).toBeTruthy()
+  const cronHead = within(cronRegion()).getByRole("heading", { name: /^Cron cost by job/ })
+  expect(within(cronHead).getByText("1")).toBeTruthy()
 })
 
 it("uses lib/format", () => {

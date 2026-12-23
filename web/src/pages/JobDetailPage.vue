@@ -1,13 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
-import {
-  ChevronLeftIcon,
-  CircleDollarSignIcon,
-  PauseIcon,
-  ScrollTextIcon,
-  TriangleAlertIcon,
-  XIcon,
-} from "@lucide/vue"
+import { CircleDollarSignIcon, PauseIcon, TriangleAlertIcon, XIcon } from "@lucide/vue"
 import { useRoute, useRouter } from "vue-router"
 import { api, ApiError } from "../api/client"
 import type { JobDetail, RunRow } from "../api/types.gen"
@@ -17,20 +10,20 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { cn } from "@/lib/utils"
 import DataTable from "../components/DataTable.vue"
+import DetailLayout from "../components/DetailLayout.vue"
 import JobForm from "../components/JobForm.vue"
-import LiveHeader from "../components/LiveHeader.vue"
 import SidePanel from "../components/SidePanel.vue"
 import StateBlock from "../components/StateBlock.vue"
 import { useCommand } from "../lib/command"
 import { friendlyError } from "../lib/errors"
-import { GLYPH_TONE_CLASS, splitGlyph } from "../lib/glyphs"
+import { splitGlyph } from "../lib/glyphs"
 import { costText, lastSeven, stateIcon, type Bar } from "../lib/jobbars"
 import { useLiveData } from "../lib/live"
 import { clampPage, readSize, writeSize, type PageSize } from "../lib/pager"
 import { readableSchedule } from "../lib/schedule"
 import type { Column } from "../lib/table"
 import { seconds, timeOrDash, usd } from "../lib/format"
-import { fullTime, shortTime } from "../lib/time"
+import { shortTime } from "../lib/time"
 import { host } from "../stores/host"
 import { toast } from "../stores/ui"
 
@@ -178,8 +171,65 @@ function setSize(n: PageSize): void {
   void loadRuns(1)
 }
 
+type ChipTone = "ok" | "warn" | "danger" | "neutral"
+// Returns the state chip of the layout. A paused job with a reason shows a warning.
+const chip = computed<{ text: string; tone: ChipTone } | undefined>(() => {
+  const job = j.value
+  if (!job) return undefined
+  const s = stateIcon[job.state]
+  const tone: ChipTone =
+    job.state === "paused" && job.pause_reason !== ""
+      ? "warn"
+      : s.tone === "ok"
+        ? "ok"
+        : s.tone === "warn"
+          ? "warn"
+          : "neutral"
+  return { text: s.word, tone }
+})
+const facts = computed<{ label: string; value: string; tone?: "warn" | "danger" }[]>(() => {
+  const job = j.value
+  const d = detail.value
+  if (!job || !d) return []
+  const list: { label: string; value: string; tone?: "warn" | "danger" }[] = [
+    { label: "Schedule", value: sched(job.schedule).text },
+    { label: "Next run", value: timeOrDash(job.next_run) },
+    {
+      label: "Last run",
+      value: timeOrDash(job.last_run) + (job.last_status ? ` · ${job.last_status}` : ""),
+    },
+    { label: "This week", value: `${d.week_ok} of ${d.week_total} OK · ${costText(job)}` },
+  ]
+  if (job.draft_only) list.push({ label: "Delivery", value: "draft only", tone: "warn" })
+  return list
+})
+const TAB_IDS = ["runs", "health", "definition"] as const
+const tabs = computed<{ id: string; label: string; count?: number }[]>(() => [
+  { id: "runs", label: "Runs", count: detail.value?.runs_total ?? 0 },
+  { id: "health", label: "Health" },
+  { id: "definition", label: "Definition" },
+])
+const menu = computed<{ label: string; act: string; danger?: boolean }[]>(() => {
+  const list: { label: string; act: string; danger?: boolean }[] = []
+  if (j.value?.enabled && !done.value) list.push({ label: "Run now", act: "run" })
+  list.push({ label: "Edit", act: "edit" })
+  list.push({ label: "Delete…", act: "delete", danger: true })
+  return list
+})
+// Keeps the selected tab in the tab query.
+const tab = computed<string>({
+  get: () => {
+    const q = route.query.tab
+    const v = Array.isArray(q) ? q[0] : q
+    return TAB_IDS.includes(v as never) ? String(v) : "runs"
+  },
+  set: (v) => {
+    if (v !== tab.value) void router.replace({ query: { ...route.query, tab: v } })
+  },
+})
+
 const { run } = useCommand()
-const { stale, updatedAt, refresh, state, error, reset } = useLiveData(load, {
+const { stale, updatedAt, refresh, state, error, status, reset } = useLiveData(load, {
   events: ["job.run"],
   filter: (_n, d) => (d as { job_id?: string }).job_id === id.value,
 })
@@ -198,6 +248,13 @@ async function del(): Promise<void> {
   }
 }
 
+// Runs the item that the user picks in the menu of the layout.
+function onMenu(act: string): void {
+  if (act === "run") void command(`/jobs run ${j.value?.id ?? id.value}`)
+  else if (act === "edit") formOpen.value = true
+  else if (act === "delete") void del()
+}
+
 async function saved(): Promise<void> {
   formOpen.value = false
   formDirty.value = false
@@ -209,290 +266,246 @@ function closeForm(): void {
   formDirty.value = false
 }
 </script>
-
 <template>
   <div class="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 md:p-6">
-    <RouterLink
-      class="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
-      :to="{ name: 'jobs' }"
-      ><ChevronLeftIcon class="size-4" />Jobs</RouterLink
-    >
-    <StateBlock v-if="state === 'loading'" state="loading" />
+    <StateBlock v-if="state === 'loading'" state="loading" shape="cards" />
     <StateBlock
       v-else-if="state === 'error'"
       state="error"
       :text="error"
+      :status="status"
       action="Retry"
       @action="refresh"
     />
-    <div v-else-if="detail && j" class="flex flex-col gap-6" :aria-busy="stale || undefined">
-      <div class="flex flex-wrap items-center gap-2">
-        <h1 class="flex items-center gap-2 text-xl font-semibold tracking-tight">
-          <component
-            :is="stateIcon[j.state].icon"
-            :class="cn('size-5 shrink-0', GLYPH_TONE_CLASS[stateIcon[j.state].tone])"
-          /><span class="sr-only">{{ stateIcon[j.state].word }}</span> {{ j.name }}
-        </h1>
-        <LiveHeader :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
-        <span v-if="done" class="text-muted-foreground">done</span>
-        <template v-else>
-          <Button
-            v-if="j.enabled"
-            variant="secondary"
-            type="button"
-            @click="command(`/jobs pause ${j.id}`)"
-          >
-            Pause
-          </Button>
-          <Button v-else variant="secondary" type="button" @click="command(`/jobs resume ${j.id}`)">
-            Resume
-          </Button>
-          <Button
-            variant="secondary"
-            type="button"
-            :disabled="!j.enabled"
-            @click="command(`/jobs run ${j.id}`)"
-          >
-            Run now
-          </Button>
-          <span v-if="!j.enabled" class="text-xs text-muted-foreground">Resume the job first.</span>
-        </template>
-        <Button variant="secondary" type="button" @click="formOpen = true">Edit</Button>
-        <Button variant="destructive" type="button" @click="del()">Delete…</Button>
-      </div>
-
-      <Alert v-if="detail.last_error && !reasonText" variant="destructive">
-        <TriangleAlertIcon />
-        <AlertTitle>Failing · {{ j.fail_streak }} in a row.</AlertTitle>
-        <AlertDescription class="font-mono">{{ plain(detail.last_error) }}</AlertDescription>
-      </Alert>
-      <Alert v-if="reasonText" class="text-warning">
-        <PauseIcon />
-        <AlertDescription>{{ reasonText }}</AlertDescription>
-      </Alert>
-      <Alert v-if="j.pause_reason === 'schedule'" class="text-warning">
-        <PauseIcon />
-        <AlertDescription>
-          Paused: the schedule {{ j.schedule }} is not valid. Edit the schedule to resume.
-        </AlertDescription>
-      </Alert>
-
-      <div class="grid gap-4 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle>Definition</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
-              <dt class="text-muted-foreground">Schedule</dt>
-              <dd class="min-w-0 break-words" :title="sched(j.schedule).title">
-                {{ sched(j.schedule).text }}
-              </dd>
-              <template v-if="detail.no_agent">
-                <dt class="text-muted-foreground">Script</dt>
-                <dd class="min-w-0 font-mono break-words">{{ detail.script }}</dd>
-              </template>
-              <template v-else>
-                <dt class="text-muted-foreground">Prompt</dt>
-                <dd class="min-w-0 break-words">{{ detail.prompt }}</dd>
-                <template v-if="detail.script">
-                  <dt class="text-muted-foreground">Script</dt>
-                  <dd class="min-w-0 font-mono break-words">{{ detail.script }}</dd>
-                </template>
-              </template>
-              <dt class="text-muted-foreground">Deliver to</dt>
-              <dd class="min-w-0 break-words">
-                {{ detail.deliver_label || detail.deliver || "—" }}
-              </dd>
-              <dt class="text-muted-foreground">Model · effort</dt>
-              <dd class="min-w-0 break-words">
-                {{ detail.model || "default" }} · {{ detail.effort || "default" }}
-              </dd>
-              <dt class="text-muted-foreground">Skills</dt>
-              <dd class="min-w-0 break-words">{{ (detail.skills ?? []).join(", ") || "—" }}</dd>
-              <dt class="text-muted-foreground">Toolsets</dt>
-              <dd class="min-w-0 break-words">{{ (detail.toolsets ?? []).join(", ") || "—" }}</dd>
-              <dt class="text-muted-foreground">Workdir</dt>
-              <dd class="min-w-0 font-mono break-words">{{ detail.workdir || "—" }}</dd>
-              <dt class="text-muted-foreground">Options</dt>
-              <dd class="min-w-0 break-words">
-                {{
-                  [
-                    j.watch && "watch",
-                    j.draft_only && "draft only",
-                    detail.continuity && "continuity",
-                    detail.no_agent && "no agent",
-                  ]
-                    .filter(Boolean)
-                    .join(", ") || "—"
-                }}
-              </dd>
-              <dt class="text-muted-foreground">Repeat</dt>
-              <dd class="min-w-0 break-words">
-                {{ detail.repeat_left > 0 ? `${detail.repeat_left} left` : "forever" }}
-              </dd>
-            </dl>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle>Health</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
-              <dt class="text-muted-foreground">Last run</dt>
-              <dd class="min-w-0 break-words">
-                <span class="whitespace-nowrap" :title="fullTime(j.last_run)">{{
-                  timeOrDash(j.last_run)
-                }}</span
-                >{{ j.last_status ? ` · ${j.last_status}` : "" }}
-              </dd>
-              <dt class="text-muted-foreground">Next run</dt>
-              <dd class="min-w-0 break-words">
-                <span class="whitespace-nowrap" :title="fullTime(j.next_run)">{{
-                  timeOrDash(j.next_run)
-                }}</span>
-              </dd>
-              <dt class="text-muted-foreground">Last 7</dt>
-              <dd class="min-w-0 break-words">
-                <span data-runs7 class="inline-flex gap-0.5"
-                  ><i
-                    v-for="(b, n) in bars"
-                    :key="n"
-                    :data-bar="b"
-                    :class="cn('h-3 w-1.5 rounded-sm', barClass(b))"
-                /></span>
-              </dd>
-              <dt class="text-muted-foreground">This week</dt>
-              <dd class="min-w-0 break-words">
-                {{ detail.week_ok }} of {{ detail.week_total }} OK · {{ costText(j) }}
-              </dd>
-              <dt class="text-muted-foreground">Fail streak</dt>
-              <dd class="min-w-0 break-words">
-                {{ j.fail_streak
-                }}{{ detail.fail_limit > 0 ? ` (pauses at ${detail.fail_limit})` : "" }}
-              </dd>
-              <dt class="text-muted-foreground">Pause reason</dt>
-              <dd class="min-w-0 break-words">{{ pauseText }}</dd>
-              <dt class="text-muted-foreground">Last output</dt>
-              <dd class="min-w-0 font-mono break-words">{{ plain(detail.last_output) || "—" }}</dd>
-              <template v-if="detail.watch_limit_hit"
-                ><dt class="text-muted-foreground">Watch</dt>
-                <dd class="min-w-0 break-words text-warning">
-                  The watch limit is reached.
-                </dd></template
-              >
-              <template v-if="detail.watch_output"
-                ><dt class="text-muted-foreground">Watch output</dt>
-                <dd class="min-w-0 break-words">{{ detail.watch_output }}</dd></template
-              >
-            </dl>
-          </CardContent>
-        </Card>
-      </div>
-
-      <h2 class="flex items-center gap-2 text-lg font-semibold">
-        <ScrollTextIcon class="size-4 text-muted-foreground" />Runs
-      </h2>
-      <StateBlock
-        v-if="j.history_off"
-        state="empty"
-        text="Run history is off (cron.run_history is 0)."
-      />
-      <StateBlock
-        v-else-if="detail.runs_total === 0"
-        state="empty"
-        :text="firstRunText"
-        :action="j.enabled ? 'Run now' : undefined"
-        @action="command(`/jobs run ${j.id}`)"
-      />
-      <template v-else>
-        <DataTable
-          :columns="columns"
-          :rows="runs"
-          row-key="id"
-          page-key="job-runs"
-          page-label="Runs"
-          :total="detail.runs_total"
-          :page="page"
-          :size="size"
-          :loading="loading"
-          @update:page="goPage"
-          @update:size="setSize"
+    <DetailLayout
+      v-else-if="detail && j"
+      v-model:tab="tab"
+      parent="jobs"
+      :title="j.name"
+      :chip="chip"
+      :facts="facts"
+      :tabs="tabs"
+      :menu="menu"
+      :updated-at="updatedAt"
+      :stale="stale"
+      @refresh="refresh"
+      @menu="onMenu"
+    >
+      <template #action>
+        <Button
+          v-if="!done && j.enabled"
+          variant="secondary"
+          type="button"
+          @click="command(`/jobs pause ${j.id}`)"
         >
-          <template #cell-started="{ row }">{{ timeOrDash(row.started_at) }}</template>
-          <template #cell-finished="{ row }">{{ timeOrDash(row.finished_at) }}</template>
-          <template #cell-duration="{ row }">{{ seconds(row.duration_ms) }}</template>
-          <template #cell-status="{ row }">
-            <Badge :variant="row.status === 'ok' ? 'secondary' : 'destructive'">{{
-              row.status
-            }}</Badge>
-          </template>
-          <template #cell-delivery_err="{ row }">
-            <span
-              v-if="row.delivery_err"
-              class="block truncate font-mono text-destructive"
-              :title="plain(row.delivery_err)"
-              >{{ plain(row.delivery_err) }}</span
-            >
-          </template>
-          <template #cell-cost="{ row }">
-            {{ row.cost_known ? usd(row.cost_usd) : "—"
-            }}<template v-if="row.cost_flag"
-              ><CircleDollarSignIcon class="ml-1 inline size-3.5 text-warning" /><span
-                class="sr-only"
-                >cost alert</span
-              ></template
-            >
-          </template>
-          <template #cell-actions="{ row }">
-            <Button
-              variant="secondary"
-              size="sm"
-              class="max-tab:min-h-11"
-              type="button"
-              @click.stop="showOutput(row)"
-            >
-              Output
-            </Button>
-            <Button
-              v-if="row.session_id"
-              variant="secondary"
-              size="sm"
-              class="max-tab:min-h-11"
-              type="button"
-              @click.stop="
-                router.push({
-                  name: 'transcript',
-                  params: { id: row.session_id },
-                })
-              "
-            >
-              Session
-            </Button>
-          </template>
-        </DataTable>
+          Pause
+        </Button>
+        <Button
+          v-else-if="!done"
+          variant="secondary"
+          type="button"
+          @click="command(`/jobs resume ${j.id}`)"
+        >
+          Resume
+        </Button>
       </template>
-      <Card v-if="output && phone" role="region" :aria-label="outputTitle">
-        <CardHeader class="flex items-center justify-between gap-2">
-          <CardTitle>{{ outputTitle }}</CardTitle>
-          <Button
-            variant="ghost"
-            size="icon"
-            type="button"
-            aria-label="Close"
-            @click="output = null"
+
+      <template #aside>
+        <Alert v-if="detail.last_error && !reasonText" variant="destructive">
+          <TriangleAlertIcon />
+          <AlertTitle>Failing · {{ j.fail_streak }} in a row.</AlertTitle>
+          <AlertDescription class="font-mono">{{ plain(detail.last_error) }}</AlertDescription>
+        </Alert>
+        <Alert v-if="reasonText" class="text-warning">
+          <PauseIcon />
+          <AlertDescription>{{ reasonText }}</AlertDescription>
+        </Alert>
+        <Alert v-if="j.pause_reason === 'schedule'" class="text-warning">
+          <PauseIcon />
+          <AlertDescription>
+            Paused: the schedule {{ j.schedule }} is not valid. Edit the schedule to resume.
+          </AlertDescription>
+        </Alert>
+      </template>
+
+      <template v-if="tab === 'runs'">
+        <StateBlock
+          v-if="j.history_off"
+          state="empty"
+          text="Run history is off (cron.run_history is 0)."
+        />
+        <StateBlock
+          v-else-if="detail.runs_total === 0"
+          state="empty"
+          :text="firstRunText"
+          :action="j.enabled ? 'Run now' : undefined"
+          @action="command(`/jobs run ${j.id}`)"
+        />
+        <template v-else>
+          <DataTable
+            :columns="columns"
+            :rows="runs"
+            row-key="id"
+            page-key="job-runs"
+            page-label="Runs"
+            :total="detail.runs_total"
+            :page="page"
+            :size="size"
+            :loading="loading"
+            @update:page="goPage"
+            @update:size="setSize"
           >
-            <XIcon />
-          </Button>
-        </CardHeader>
-        <CardContent>
-          <pre
-            class="max-h-[60dvh] overflow-auto rounded-md bg-muted p-3 font-mono text-sm whitespace-pre-wrap"
-            >{{ output.output }}</pre>
-        </CardContent>
-      </Card>
-    </div>
+            <template #cell-started="{ row }">{{ timeOrDash(row.started_at) }}</template>
+            <template #cell-finished="{ row }">{{ timeOrDash(row.finished_at) }}</template>
+            <template #cell-duration="{ row }">{{ seconds(row.duration_ms) }}</template>
+            <template #cell-status="{ row }">
+              <Badge :variant="row.status === 'ok' ? 'secondary' : 'destructive'">{{
+                row.status
+              }}</Badge>
+            </template>
+            <template #cell-delivery_err="{ row }">
+              <span
+                v-if="row.delivery_err"
+                class="block truncate font-mono text-destructive"
+                :title="plain(row.delivery_err)"
+                >{{ plain(row.delivery_err) }}</span
+              >
+            </template>
+            <template #cell-cost="{ row }">
+              {{ row.cost_known ? usd(row.cost_usd) : "—"
+              }}<template v-if="row.cost_flag"
+                ><CircleDollarSignIcon class="ml-1 inline size-3.5 text-warning" /><span
+                  class="sr-only"
+                  >cost alert</span
+                ></template
+              >
+            </template>
+            <template #cell-actions="{ row }">
+              <Button
+                variant="secondary"
+                size="sm"
+                class="max-tab:min-h-11"
+                type="button"
+                @click.stop="showOutput(row)"
+              >
+                Output
+              </Button>
+              <Button
+                v-if="row.session_id"
+                variant="secondary"
+                size="sm"
+                class="max-tab:min-h-11"
+                type="button"
+                @click.stop="
+                  router.push({
+                    name: 'transcript',
+                    params: { id: row.session_id },
+                  })
+                "
+              >
+                Session
+              </Button>
+            </template>
+          </DataTable>
+        </template>
+        <Card v-if="output && phone" role="region" :aria-label="outputTitle">
+          <CardHeader class="flex items-center justify-between gap-2">
+            <CardTitle>{{ outputTitle }}</CardTitle>
+            <Button
+              variant="ghost"
+              size="icon"
+              type="button"
+              aria-label="Close"
+              @click="output = null"
+            >
+              <XIcon />
+            </Button>
+          </CardHeader>
+          <CardContent>
+            <pre
+              class="max-h-[60dvh] overflow-auto rounded-md bg-muted p-3 font-mono text-sm whitespace-pre-wrap"
+              >{{ output.output }}</pre>
+          </CardContent>
+        </Card>
+      </template>
+      <dl v-else-if="tab === 'health'" class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
+        <dt class="text-muted-foreground">Last 7</dt>
+        <dd class="min-w-0 break-words">
+          <span data-runs7 class="inline-flex gap-0.5"
+            ><i
+              v-for="(b, n) in bars"
+              :key="n"
+              :data-bar="b"
+              :class="cn('h-3 w-1.5 rounded-sm', barClass(b))"
+          /></span>
+        </dd>
+        <dt class="text-muted-foreground">Fail streak</dt>
+        <dd class="min-w-0 break-words">
+          {{ j.fail_streak }}{{ detail.fail_limit > 0 ? ` (pauses at ${detail.fail_limit})` : "" }}
+        </dd>
+        <dt class="text-muted-foreground">Pause reason</dt>
+        <dd class="min-w-0 break-words">{{ pauseText }}</dd>
+        <dt class="text-muted-foreground">Last output</dt>
+        <dd class="min-w-0 font-mono break-words">{{ plain(detail.last_output) || "—" }}</dd>
+        <template v-if="detail.watch_limit_hit"
+          ><dt class="text-muted-foreground">Watch</dt>
+          <dd class="min-w-0 break-words text-warning">The watch limit is reached.</dd></template
+        >
+        <template v-if="detail.watch_output"
+          ><dt class="text-muted-foreground">Watch output</dt>
+          <dd class="min-w-0 break-words">{{ detail.watch_output }}</dd></template
+        >
+      </dl>
+      <dl v-else class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
+        <dt class="text-muted-foreground">Schedule</dt>
+        <dd class="min-w-0 break-words" :title="sched(j.schedule).title">
+          {{ sched(j.schedule).text }}
+        </dd>
+        <template v-if="detail.no_agent">
+          <dt class="text-muted-foreground">Script</dt>
+          <dd class="min-w-0 font-mono break-words">{{ detail.script }}</dd>
+        </template>
+        <template v-else>
+          <dt class="text-muted-foreground">Prompt</dt>
+          <dd class="min-w-0 break-words">{{ detail.prompt }}</dd>
+          <template v-if="detail.script">
+            <dt class="text-muted-foreground">Script</dt>
+            <dd class="min-w-0 font-mono break-words">{{ detail.script }}</dd>
+          </template>
+        </template>
+        <dt class="text-muted-foreground">Deliver to</dt>
+        <dd class="min-w-0 break-words">
+          {{ detail.deliver_label || detail.deliver || "—" }}
+        </dd>
+        <dt class="text-muted-foreground">Model · effort</dt>
+        <dd class="min-w-0 break-words">
+          {{ detail.model || "default" }} · {{ detail.effort || "default" }}
+        </dd>
+        <dt class="text-muted-foreground">Skills</dt>
+        <dd class="min-w-0 break-words">{{ (detail.skills ?? []).join(", ") || "—" }}</dd>
+        <dt class="text-muted-foreground">Toolsets</dt>
+        <dd class="min-w-0 break-words">{{ (detail.toolsets ?? []).join(", ") || "—" }}</dd>
+        <dt class="text-muted-foreground">Workdir</dt>
+        <dd class="min-w-0 font-mono break-words">{{ detail.workdir || "—" }}</dd>
+        <dt class="text-muted-foreground">Options</dt>
+        <dd class="min-w-0 break-words">
+          {{
+            [
+              j.watch && "watch",
+              j.draft_only && "draft only",
+              detail.continuity && "continuity",
+              detail.no_agent && "no agent",
+            ]
+              .filter(Boolean)
+              .join(", ") || "—"
+          }}
+        </dd>
+        <dt class="text-muted-foreground">Repeat</dt>
+        <dd class="min-w-0 break-words">
+          {{ detail.repeat_left > 0 ? `${detail.repeat_left} left` : "forever" }}
+        </dd>
+      </dl>
+    </DetailLayout>
 
     <SidePanel :open="!!output && !phone" :title="outputTitle" @close="output = null">
       <pre

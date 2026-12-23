@@ -15,7 +15,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { cn } from "@/lib/utils"
 import DataTable from "../components/DataTable.vue"
 import type { Column } from "../lib/table"
-import LiveHeader from "../components/LiveHeader.vue"
+import PageHeader from "../components/PageHeader.vue"
 import RowMenu from "../components/RowMenu.vue"
 import StateBlock from "../components/StateBlock.vue"
 import { useListRouteQuery } from "../lib/routequery"
@@ -175,7 +175,7 @@ async function load(): Promise<void> {
 }
 
 const { run } = useCommand()
-const { stale, updatedAt, refresh, state, error, reset } = useLiveData(load)
+const { stale, updatedAt, refresh, state, error, status, reset } = useLiveData(load)
 
 // Runs one command, then loads the page again.
 async function command(text: string): Promise<ToastKind> {
@@ -400,11 +400,11 @@ onBeforeUnmount(() => clearTimeout(timer))
 
 <template>
   <div class="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 md:p-6">
-    <div class="flex flex-wrap items-center gap-2">
-      <h1 class="text-xl font-semibold tracking-tight">Sessions</h1>
-      <LiveHeader :updated-at="updatedAt" :stale="stale" @refresh="refresh" />
-      <Button class="ml-auto" type="button" @click="newSession">+ New session</Button>
-    </div>
+    <PageHeader page="sessions" :updated-at="updatedAt" :stale="stale" @refresh="refresh">
+      <template #action>
+        <Button type="button" @click="newSession">+ New session</Button>
+      </template>
+    </PageHeader>
 
     <div class="flex flex-wrap items-center gap-2">
       <Input
@@ -442,11 +442,12 @@ onBeforeUnmount(() => clearTimeout(timer))
 
     <p v-if="searchError" class="text-sm text-destructive" role="alert">{{ searchError }}</p>
 
-    <StateBlock v-if="state === 'loading'" state="loading" />
+    <StateBlock v-if="state === 'loading'" state="loading" shape="list" />
     <StateBlock
       v-else-if="state === 'error'"
       state="error"
       :text="error"
+      :status="status"
       action="Retry"
       @action="refresh"
     />
