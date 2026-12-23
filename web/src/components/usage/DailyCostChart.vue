@@ -90,9 +90,9 @@ const top = computed(() => {
   return niceMax(Math.max(0, ...sums.values()))
 })
 
-// The fill of each chart series. The order is the order of the legacy chart colors.
+// The fill of each chart series. Series 1 uses the text color, because series 4 uses the green of success.
 const SERIES: Record<string, string> = {
-  s1: "bg-primary",
+  s1: "bg-foreground",
   s2: "bg-info",
   s3: "bg-warning",
   s4: "bg-success",

@@ -19,6 +19,11 @@ const cost = {
 const foot = (c: Element) => c.querySelector('[data-slot="message-footer"]')!
 
 describe("CostFooter", () => {
+  it("draws the model, the counts, the money, and the time in mono", () => {
+    const r = render(CostFooter, { props: { cost } })
+    expect(foot(r.container).className).toContain("font-mono")
+  })
+
   it("shows the turn cost", () => {
     const r = render(CostFooter, { props: { cost } })
     expect(

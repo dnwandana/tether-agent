@@ -1,4 +1,6 @@
 import { describe, it, expect } from "vitest"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { render, screen } from "@testing-library/vue"
 import userEvent from "@testing-library/user-event"
 import type { FlaggedRow } from "../../api/types.gen"
@@ -20,6 +22,16 @@ function mk(flagged: FlaggedRow[] = []) {
 const bars = () => screen.getAllByRole("button", { name: /: \$/ })
 
 describe("DailyCostChart", () => {
+  it("gives series 1 the text color, so it differs from the green of series 4", () => {
+    const { container } = mk()
+    const s1 = container.querySelector('[data-legend] [data-series="s1"]')!
+    expect(s1.className).toContain("bg-foreground")
+    expect(s1.className).not.toContain("bg-primary")
+    const src = readFileSync(join(import.meta.dirname, "DailyCostChart.vue"), "utf8")
+    expect(src).not.toContain("bg-primary")
+    expect(src).toContain('s4: "bg-success"')
+  })
+
   it("draws one bar for each day of the span", () => {
     mk()
     expect(bars()).toHaveLength(7)

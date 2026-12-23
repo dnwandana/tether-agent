@@ -16,7 +16,7 @@ const money = computed(() => usd(props.cost.usd, { unpriced: props.cost.unpriced
 </script>
 
 <template>
-  <MessageFooter class="flex-wrap gap-x-3 gap-y-1">
+  <MessageFooter class="flex-wrap gap-x-3 gap-y-1 font-mono">
     <span>{{ model }}</span>
     <span>{{ cost.calls }} calls</span>
     <span>{{ tokens(cost.in) }} in ({{ tokens(cost.cached) }} cached)</span>
