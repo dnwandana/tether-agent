@@ -139,7 +139,8 @@ The `make bench*` targets and `BENCH_PROFILE` are in `docs/wiki/Benchmarks.md`.
      text that reaches the page with a new mark needs a key in that file.
   5. The tests find elements by role, label, and text, with `@testing-library/vue`.
   6. Each `DataTable` passes a `pageKey` and a `pageLabel`, gives each column a `type`, and
-     gets typed rows. Do not write a pager in a page.
+     gets typed rows. Do not write a pager in a page. The optional `phone` field of a column
+     (`web/src/lib/table.ts`) changes the place of the column in the phone row.
   7. `web/src/styles/app.css` keeps the classes `.scroll`, `.aside-slot`, `.announce`, and
      `.pulse`, because code outside the templates reads them.
 - Reuse `fsutil.Lock`, `fsutil.WriteAtomic`, and `textutil`. Do not write a new copy.

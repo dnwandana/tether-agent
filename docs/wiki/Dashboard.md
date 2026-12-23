@@ -110,6 +110,11 @@ tabs open. Or use a TLS proxy with HTTP/2.
 
 ## Pages
 
+The rail shows the pages in three groups: Work, Agent, and Host. Work has Chat, Sessions, Jobs, and
+Goals. Agent has Approvals and security, Skills, Memory, and Models. Host has Usage, System, System
+operations, and Access. Getting started is at the bottom of the rail. On a phone, the More sheet
+shows the same groups, but not the pages that have a tab in the tab bar.
+
 | Page | What it does |
 |---|---|
 | Chat | Talk to the agent, stream the answer, and attach files or voice notes. |
@@ -120,8 +125,8 @@ tabs open. Or use a TLS proxy with HTTP/2.
 | Approvals and security | Show the mode of each scope, the Always answers, the approval log, and the signed-in devices. |
 | Skills | Show the installed skills and the catalog. Install, update, or remove a skill. Read the files of a skill. A dangerous skill installs only from a terminal. See the last read of each skill and a "kept" chip. Keep or unkeep a skill. List the archived skills, and restore one. |
 | Memory | Read, add, edit, and remove the rules, the memory, and the user profile. Undo a change on the server, so the entry keeps its place. Search the notes. The note `held-memory` shows the label "held, not used by the agent". |
-| Usage | Show the cost and the tokens by day and by model. Point at a bar, or tap it, to see the cost of that day. |
 | Models | Show the provider entries, their health, and the role table. |
+| Usage | Show the cost and the tokens by day and by model. Point at a bar, or tap it, to see the cost of that day. |
 | System | Run the doctor. Show the MCP servers and the running work. For each MCP server, the page shows the tools that are read-class only from the hint of the server. |
 | System operations | Show the masked config, make and list backups, show the restore steps, update, restart, and read the log. |
 | Access | Approve a pairing code. Revoke an approved person. Deny a request. See the revoked people. |
@@ -133,35 +138,51 @@ each channel.
 An answered card leaves a one-line record in the chat. The record lasts until the gateway
 restarts. The approval log keeps the permanent record.
 
-A running tool line shows its run time after 10 seconds, for example `running · 2m40s`. The
-`delegate_task` line shows the time of the whole delegation. `clarify` and `request_secret`
-show no time. A background delegation that runs for 3 minutes or more shows one status line
-below the messages. The line changes each minute and shows the end, so the end line shows below
-the answer with the results.
+In Chat, the tool calls of one turn show in one steps block above the answer. The header of the
+block shows the count of steps, the state, and the time. The state is running, done, or error. A
+turn with a failed step shows `done · 1 failed`. A `todo_list` call shows no step.
+
+During a turn, the block is open and shows the last 3 steps. The older steps fold into `N earlier
+steps`. After the turn, the block closes. Tap the block to open it. Tap a step to open its details.
+
+A running step shows its run time after 10 seconds, for example `running · 2m40s`. The
+`delegate_task` step shows the time of the whole delegation. `clarify` and `request_secret` show no
+time. A background delegation that runs for 3 minutes or more shows one status line below the
+messages. The line changes each minute and shows the end, so the end line shows below the answer
+with the results.
 
 The memory change line shows as text. A `/memory delete`, `/memory tidy`, or saved held write
 card shows as text with command lines, for example `Undo: /notice undo 42.a3f1`. The skill
 curator card and the held memory writes go to Telegram only. With no Telegram, `/memory held`
 and `/skills archived` show them.
 
-The pages update by themselves when the data changes, when the page connects again, and when
-you come back to the tab. Each page header shows the time of the last update and the Refresh button.
+The pages update by themselves when the data changes, when the page connects again, and when you
+come back to the tab. Each page header shows the title, the main action of the page, the time of the
+last update, the Refresh button, and a help link. A detail page of a job, a goal, or a skill also
+shows a status chip, a line of facts, the More actions menu, and tabs. The address keeps the
+selected tab. A page that cannot load shows the cause, the HTTP status, and Retry.
 
 A long table shows 20 rows on each page. Choose 10, 20, 50, or 100 in Rows per page. Each table
-keeps its choice in this browser. The Sessions, Skills, Jobs, Goals, and Memory pages keep the
-page number in the address, so Refresh and the back links keep it.
+keeps its choice in this browser. The Sessions, Skills, Jobs, Goals, and Memory pages keep the page
+number in the address, so Refresh and the back links keep it. On a phone, each table row shows as
+one list item. A page with 2 or more tables shows each table in a section with a count. On a phone,
+tap the heading of a section to close it or to open it.
 
-The theme follows the theme of the system by default. The theme menu at the right end of the
-status bar sets System, Dark, or Light.
+The theme follows the theme of the system by default. The theme menu at the right end of the status
+bar sets System, Dark, or Light. On a phone, the status bar shows one line: the mode, the count of
+running work, and the alarms Full access, Fallback, and Offline. The Status button opens the Status
+sheet. The sheet shows the model, the running work, the spend of 24 h, the theme, the sound, and the
+notifications.
 
 The page shows each time in the time zone of your browser. A job schedule shows in that zone
 too; the tooltip shows the cron expression and the zone of the host.
 
 ## Alerts
 
-While a tab is open on a desktop, the page shows the count in the tab title as
-`(N) Tether Agent Dashboard`. It plays a sound and shows a browser notification when a card
-opens. Turn the sound on or off, and allow notifications, from the theme menu in the status bar. A phone browser freezes a hidden page. On a phone, Telegram stays the alert channel.
+While a tab is open on a desktop, the page shows the count in the tab title as `(N) Tether Agent
+Dashboard`. It plays a sound and shows a browser notification when a card opens. Turn the sound on
+or off, and allow notifications, from the theme menu in the status bar. On a phone, use the Status
+sheet. A phone browser freezes a hidden page. On a phone, Telegram stays the alert channel.
 
 ## Security
 
