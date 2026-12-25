@@ -31,7 +31,7 @@ func TruncateNamed(s string, max int, spillDir, source string) (string, error) {
 	if max <= 0 || total <= max {
 		return clean, nil
 	}
-	path, err := writeSpill(spillDir, cleanSource(source), s)
+	path, err := WriteSpill(spillDir, source, s)
 	if err != nil {
 		return "", err
 	}
@@ -97,9 +97,12 @@ func cleanSource(source string) string {
 	}, source)
 }
 
-// writeSpill writes the raw output to a new file in dir and returns the file path.
-// A source that is not empty goes before the id in the file name.
-func writeSpill(dir, source, s string) (string, error) {
+// WriteSpill writes s to a new file in dir, with the mode 0600, and returns the file path.
+// The terminal tool also makes files in this folder: the bg-*.log files of its background
+// commands. A source that is not empty goes before the id in
+// the file name. Each rune of source that is not an ASCII letter, a digit, or "_" becomes "_".
+func WriteSpill(dir, source, s string) (string, error) {
+	source = cleanSource(source)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("spill: create folder %s: %w", dir, err)
 	}

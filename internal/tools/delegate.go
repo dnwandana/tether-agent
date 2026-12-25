@@ -200,7 +200,10 @@ func (t DelegateTool) Schema() provider.ToolSchema {
 		fmt.Sprintf("LIMITS: each child has at most %d tool rounds and %d s. The limits come from config.yaml.\n\n", iters, timeout) +
 		"BACKGROUND: set background to true to start the children and go on at once. The tool returns a batch_id. " +
 		"When every child is done, a message '[Background delegation <batch_id> finished]' with the results " +
-		"arrives as a new user turn. /stop cancels the running background children.\n\n" +
+		"arrives as a new user turn. A second line 'Result file (kept <n> days): <path>' names a file with the " +
+		"same results as indented JSON. Use the file with python, jq, or a skill script. read_file cuts a line at " +
+		"2000 characters, so it can cut a long summary. When the file is gone, use the JSON of this message, or " +
+		"run the tasks again. Do not read state.db. /stop cancels the running background children.\n\n" +
 		"WHEN TO USE delegate_task:\n" +
 		"- Reasoning-heavy subtasks (debugging, code review, research synthesis)\n" +
 		"- Tasks that would flood your context with intermediate data\n" +
@@ -442,9 +445,28 @@ func ChildProgressLine(child, tool, preview string) string {
 	return line
 }
 
+// The sources in the file name of the result file of a background batch. A batch whose
+// children read outside content gets the second one, so read_file marks the file as outside
+// content.
+const (
+	DelegateSpillSource        = "delegate_task"
+	DelegateOutsideSpillSource = "delegate_outside"
+)
+
 // FormatDelegateResults returns the result JSON of delegate_task:
 // {"results":[{"task":1,"status":"ok","summary":"…","tool_calls":N,"duration_s":D}]}.
 func FormatDelegateResults(results []ChildResultLite) string {
+	return formatDelegateResults(results, "")
+}
+
+// FormatDelegateResultsIndent returns the JSON of FormatDelegateResults with an indent of two
+// spaces, for the result file of a batch.
+func FormatDelegateResultsIndent(results []ChildResultLite) string {
+	return formatDelegateResults(results, "  ")
+}
+
+// formatDelegateResults builds the result JSON of delegate_task. An empty indent gives one line.
+func formatDelegateResults(results []ChildResultLite, indent string) string {
 	entries := make([]delegateEntry, len(results))
 	for i, r := range results {
 		entries[i] = delegateEntry{
@@ -459,6 +481,9 @@ func FormatDelegateResults(results []ChildResultLite) string {
 	var b strings.Builder
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
+	if indent != "" {
+		enc.SetIndent("", indent)
+	}
 	_ = enc.Encode(struct {
 		Results []delegateEntry `json:"results"`
 	}{entries})

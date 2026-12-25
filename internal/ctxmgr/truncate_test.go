@@ -142,6 +142,43 @@ func TestCleanupSpillMissingDir(t *testing.T) {
 	}
 }
 
+func TestWriteSpill(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "cache", "spill")
+	path, err := WriteSpill(dir, "delegate_task", "{\n  \"results\": []\n}\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(path) != dir ||
+		!regexp.MustCompile(`^delegate_task-\d{8}-\d{6}[0-9a-f]{6}\.txt$`).MatchString(filepath.Base(path)) {
+		t.Fatal(path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "{\n  \"results\": []\n}\n" {
+		t.Fatalf("%q %v", data, err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatal(info, err)
+	}
+	// The source cannot leave the folder.
+	path, err = WriteSpill(dir, "../x y", "a")
+	if err != nil || filepath.Dir(path) != dir || !strings.HasPrefix(filepath.Base(path), "___x_y-") {
+		t.Fatal(path, err)
+	}
+	// An empty source gives a name with no source part.
+	path, err = WriteSpill(dir, "", "a")
+	if err != nil || !regexp.MustCompile(`^\d{8}-\d{6}[0-9a-f]{6}\.txt$`).MatchString(filepath.Base(path)) {
+		t.Fatal(path, err)
+	}
+	// A folder that cannot exist gives an error and no path.
+	blocked := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocked, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if path, err := WriteSpill(filepath.Join(blocked, "spill"), "delegate_task", "a"); err == nil || path != "" {
+		t.Fatal(path, err)
+	}
+}
+
 func TestTruncateNamedSpillName(t *testing.T) {
 	dir := t.TempDir()
 	s := strings.Repeat("w", 200)

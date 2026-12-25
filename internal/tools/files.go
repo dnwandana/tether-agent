@@ -230,6 +230,10 @@ func outsideSpillSource(env *Env, path string) string {
 	if m[1] == scriptSpillName {
 		return scriptSpillName
 	}
+	// The result file of a batch whose children read outside content.
+	if m[1] == DelegateOutsideSpillSource {
+		return DelegateSpillSource
+	}
 	if !IsOutsideTool(m[1]) {
 		return ""
 	}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/config"
+	"github.com/dnwandana/tether-agent/internal/ctxmgr"
 	"github.com/dnwandana/tether-agent/internal/db"
 	"github.com/dnwandana/tether-agent/internal/tools"
 )
@@ -62,6 +63,12 @@ type Batches struct {
 	// Now and After are the clock of the status message. Nil uses time.Now and time.After.
 	Now   func() time.Time
 	After func(time.Duration) <-chan time.Time
+	// SpillDir is the folder of the result files, <data dir>/cache/spill. Empty writes no file.
+	SpillDir string
+	// SpillDays is the number of days that the cleanup keeps a result file. The message shows it.
+	SpillDays int
+	// Redact cleans the summary and the error of each result in a result file. Nil writes the text as it is.
+	Redact func(string) string
 
 	mu sync.Mutex
 	// wg counts the batch goroutines, for Wait.
@@ -319,7 +326,8 @@ func (b *Batches) Start(ctx context.Context, parentKey, parentSessionID string, 
 			b.logger().Warn("agent: background delegation finished, but no channel can receive the results", "batch", id, "key", parentKey)
 			return
 		}
-		if err := b.Enqueue(base, parentKey, FormatBatchDone(id, results), owner); err != nil {
+		file := b.writeResultFile(id, results)
+		if err := b.Enqueue(base, parentKey, FormatBatchDone(id, file, b.SpillDays, results), owner); err != nil {
 			b.logger().Error("agent: cannot deliver the results of a background delegation", "batch", id, "key", parentKey, "err", err.Error())
 		}
 	}()
@@ -534,10 +542,46 @@ func (b *Batches) logger() *slog.Logger {
 	return b.Log
 }
 
+// writeResultFile writes the results of the batch id to a new file in SpillDir and returns
+// its path. It returns "" when SpillDir is empty and when the write fails. A failed write
+// logs a warning with the batch id.
+func (b *Batches) writeResultFile(id string, results []ChildResult) string {
+	if b.SpillDir == "" {
+		return ""
+	}
+	lite := liteResults(results) // a copy, so the redaction does not change results
+	if b.Redact != nil {
+		// Clean each field before the encode. A pattern can take a quote or span two fields,
+		// and then the file is not valid JSON.
+		for i := range lite {
+			lite[i].Summary, lite[i].Error = b.Redact(lite[i].Summary), b.Redact(lite[i].Error)
+		}
+	}
+	content := tools.FormatDelegateResultsIndent(lite)
+	source := tools.DelegateSpillSource
+	for _, r := range results {
+		if len(r.Outside.Sources) > 0 {
+			source = tools.DelegateOutsideSpillSource
+			break
+		}
+	}
+	path, err := ctxmgr.WriteSpill(b.SpillDir, source, content)
+	if err != nil {
+		b.logger().Warn("agent: cannot write the result file of a background delegation", "batch", id, "err", err.Error())
+		return ""
+	}
+	return path
+}
+
 // FormatBatchDone returns the synthetic user turn of a finished batch:
-// "[Background delegation <id> finished]\n<results JSON>".
-func FormatBatchDone(id string, results []ChildResult) string {
-	return "[Background delegation " + id + " finished]\n" + tools.FormatDelegateResults(liteResults(results))
+// "[Background delegation <id> finished]\n<results JSON>". When resultFile is not empty, the
+// line "Result file (kept <days> days): <resultFile>" goes between the two.
+func FormatBatchDone(id, resultFile string, days int, results []ChildResult) string {
+	head := "[Background delegation " + id + " finished]\n"
+	if resultFile != "" {
+		head += fmt.Sprintf("Result file (kept %d days): %s\n", days, resultFile)
+	}
+	return head + tools.FormatDelegateResults(liteResults(results))
 }
 
 // FormatBatchLost returns the synthetic user turn of a batch that a restart lost.

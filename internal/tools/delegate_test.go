@@ -14,6 +14,47 @@ import (
 	"time"
 )
 
+func TestFormatDelegateResultsIndent(t *testing.T) {
+	results := []ChildResultLite{
+		{Status: "ok", Summary: "found <2> files & more", ToolCalls: 3, DurationS: 1.239},
+		{Status: "error", Error: "the child was cancelled"},
+	}
+	want := `{
+  "results": [
+    {
+      "task": 1,
+      "status": "ok",
+      "summary": "found <2> files & more",
+      "tool_calls": 3,
+      "duration_s": 1.24
+    },
+    {
+      "task": 2,
+      "status": "error",
+      "summary": "",
+      "tool_calls": 0,
+      "duration_s": 0,
+      "error": "the child was cancelled"
+    }
+  ]
+}`
+	got := FormatDelegateResultsIndent(results)
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	// The two forms hold the same JSON value.
+	var a, b any
+	if err := json.Unmarshal([]byte(got), &a); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(FormatDelegateResults(results)), &b); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(a, b) {
+		t.Fatalf("%v != %v", a, b)
+	}
+}
+
 // slowRunner is a ChildRunner that sleeps for d in each child. It records the specs, the
 // highest number of children that ran at the same time, and the tool starts in script.
 type slowRunner struct {
@@ -485,6 +526,21 @@ type fakeRunnerFunc func(context.Context, ChildSpecLite) ChildResultLite
 
 func (f fakeRunnerFunc) RunChild(ctx context.Context, spec ChildSpecLite) ChildResultLite {
 	return f(ctx, spec)
+}
+
+func TestDelegateToolTextNamesTheResultFile(t *testing.T) {
+	desc := DelegateTool{}.Schema().Description
+	for _, want := range []string{
+		"a message '[Background delegation <batch_id> finished]' with the results arrives as a new user turn.",
+		"A second line 'Result file (kept <n> days): <path>' names a file with the same results as indented JSON.",
+		"read_file cuts a line at 2000 characters, so it can cut a long summary.",
+		"When the file is gone, use the JSON of this message, or run the tasks again. Do not read state.db.",
+		"/stop cancels the running background children.",
+	} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("the tool text has no %q", want)
+		}
+	}
 }
 
 func TestDelegateAddsChildSources(t *testing.T) {

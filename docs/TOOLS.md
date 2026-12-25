@@ -475,7 +475,7 @@ TWO MODES (one of 'goal' or 'tasks' is required):
 
 LIMITS: each child has at most 50 tool rounds and 600 s. The limits come from config.yaml.
 
-BACKGROUND: set background to true to start the children and go on at once. The tool returns a batch_id. When every child is done, a message '[Background delegation <batch_id> finished]' with the results arrives as a new user turn. /stop cancels the running background children.
+BACKGROUND: set background to true to start the children and go on at once. The tool returns a batch_id. When every child is done, a message '[Background delegation <batch_id> finished]' with the results arrives as a new user turn. A second line 'Result file (kept <n> days): <path>' names a file with the same results as indented JSON. Use the file with python, jq, or a skill script. read_file cuts a line at 2000 characters, so it can cut a long summary. When the file is gone, use the JSON of this message, or run the tasks again. Do not read state.db. /stop cancels the running background children.
 
 WHEN TO USE delegate_task:
 - Reasoning-heavy subtasks (debugging, code review, research synthesis)

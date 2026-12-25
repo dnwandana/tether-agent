@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +18,7 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 	"github.com/dnwandana/tether-agent/internal/tools"
 )
@@ -1099,5 +1103,181 @@ func TestBatchStatusNoEndCallAfterOff(t *testing.T) {
 				t.Fatalf("no end call after ErrStatusOff: %+v", sc.list())
 			}
 		})
+	}
+}
+
+func TestFormatBatchDoneResultFile(t *testing.T) {
+	rs := []ChildResult{{Status: ChildOK, Summary: "did g1", ToolCalls: 1}}
+	js := tools.FormatDelegateResults(liteResults(rs))
+	// An empty file path gives the message with no path line.
+	if got, want := FormatBatchDone("bg_04c15f37b175", "", 7, rs), "[Background delegation bg_04c15f37b175 finished]\n"+js; got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	const file = "/home/u/.tether/cache/spill/delegate_task-20261224-160547a1b2c3.txt"
+	got := FormatBatchDone("bg_04c15f37b175", file, 7, rs)
+	want := "[Background delegation bg_04c15f37b175 finished]\n" +
+		"Result file (kept 7 days): " + file + "\n" + js
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	// The row still holds no owner words.
+	if w := OwnerWords(got); w != "" {
+		t.Fatalf("OwnerWords = %q", w)
+	}
+}
+
+// batchMessage starts one batch of b and returns its id and the message that Enqueue got.
+// inEnqueue runs inside Enqueue, before the message is stored.
+func batchMessage(t *testing.T, b *Batches, run func(context.Context, ChildSpec) ChildResult, inEnqueue func(text string)) (id, text string) {
+	t.Helper()
+	got := make(chan string, 1)
+	b.Enqueue = func(_ context.Context, _, text string, _ bool) error {
+		if inEnqueue != nil {
+			inEnqueue(text)
+		}
+		got <- text
+		return nil
+	}
+	id, err := b.Start(ctx, "telegram:dm:1", "s1", specs(2), run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case text = <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no message")
+	}
+	return id, text
+}
+
+func TestBatchWritesTheResultFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "cache", "spill")
+	b := &Batches{DB: openTestDB(t), SpillDir: dir, SpillDays: 7,
+		Redact: func(s string) string { return strings.ReplaceAll(s, "hunter2", "[password]") }}
+	run := func(_ context.Context, s ChildSpec) ChildResult {
+		return ChildResult{Status: ChildOK, Summary: "the key is hunter2 for " + s.Goal, ToolCalls: 1}
+	}
+	var atEnqueue string
+	id, text := batchMessage(t, b, run, func(text string) {
+		// The file exists before the enqueue.
+		lines := strings.SplitN(text, "\n", 3)
+		if len(lines) == 3 {
+			data, _ := os.ReadFile(strings.TrimPrefix(lines[1], "Result file (kept 7 days): "))
+			atEnqueue = string(data)
+		}
+	})
+	lines := strings.SplitN(text, "\n", 3)
+	if len(lines) != 3 || lines[0] != "[Background delegation "+id+" finished]" ||
+		!strings.HasPrefix(lines[1], "Result file (kept 7 days): "+dir+string(filepath.Separator)+"delegate_task-") ||
+		!strings.HasPrefix(lines[2], `{"results":[`) {
+		t.Fatalf("%q", lines)
+	}
+	want := `{
+  "results": [
+    {
+      "task": 1,
+      "status": "ok",
+      "summary": "the key is [password] for g1",
+      "tool_calls": 1,
+      "duration_s": 0
+    },
+    {
+      "task": 2,
+      "status": "ok",
+      "summary": "the key is [password] for g2",
+      "tool_calls": 1,
+      "duration_s": 0
+    }
+  ]
+}`
+	if atEnqueue != want {
+		t.Fatalf("the file at the enqueue:\n%s\nwant:\n%s", atEnqueue, want)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Fatal(entries, err)
+	}
+}
+
+func TestBatchWithOutsideContentNamesTheFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "cache", "spill")
+	b := &Batches{DB: openTestDB(t), SpillDir: dir, SpillDays: 3}
+	run := func(_ context.Context, s ChildSpec) ChildResult {
+		r := ChildResult{Status: ChildOK, Summary: "did " + s.Goal}
+		if s.Goal == "g2" {
+			r.Outside = tools.OutsideFacts{Sources: []string{"web_fetch"}}
+		}
+		return r
+	}
+	_, text := batchMessage(t, b, run, nil)
+	lines := strings.SplitN(text, "\n", 3)
+	if len(lines) != 3 || !strings.HasPrefix(lines[1], "Result file (kept 3 days): "+dir+string(filepath.Separator)+"delegate_outside-") {
+		t.Fatalf("%q", lines)
+	}
+	// A nil Redact writes the text as it is.
+	data, err := os.ReadFile(strings.TrimPrefix(lines[1], "Result file (kept 3 days): "))
+	if err != nil || !strings.Contains(string(data), `"summary": "did g2"`) {
+		t.Fatalf("%q %v", data, err)
+	}
+}
+
+func TestBatchWithNoResultFile(t *testing.T) {
+	ok := func(_ context.Context, s ChildSpec) ChildResult {
+		return ChildResult{Status: ChildOK, Summary: "did " + s.Goal}
+	}
+	// An empty SpillDir writes no file.
+	id, text := batchMessage(t, &Batches{DB: openTestDB(t)}, ok, nil)
+	if strings.Contains(text, "Result file") || !strings.HasPrefix(text, "[Background delegation "+id+" finished]\n{\"results\":[") {
+		t.Fatal(text)
+	}
+	// A failed write logs a warning with the batch id. The message has no path line.
+	blocked := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocked, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	b := &Batches{DB: openTestDB(t), SpillDir: filepath.Join(blocked, "spill"), SpillDays: 7,
+		Log: slog.New(slog.NewTextHandler(&buf, nil))}
+	id, text = batchMessage(t, b, ok, nil)
+	if strings.Contains(text, "Result file") || !strings.HasPrefix(text, "[Background delegation "+id+" finished]\n{\"results\":[") {
+		t.Fatal(text)
+	}
+	if log := buf.String(); !strings.Contains(log, "level=WARN") || !strings.Contains(log, "batch="+id) {
+		t.Fatal(log)
+	}
+}
+
+// The redactor cleans each text field, not the encoded JSON. A pattern that takes a quote or
+// spans two fields cannot break the file.
+func TestBatchResultFileDecodesAfterRedaction(t *testing.T) {
+	dir := t.TempDir()
+	b := &Batches{SpillDir: dir, Redact: security.NewRedactor(nil).Redact}
+	results := []ChildResult{
+		{Status: ChildOK, Summary: "header Authorization: Bearer abc123"},
+		{Status: ChildError, Summary: "ran it with --token abc", Error: "PASSWORD=hunter2secret"},
+		{Status: ChildOK, Summary: "dsn postgres://user:pw"},
+		{Status: ChildOK, Summary: "mail a@b.c"},
+	}
+	before := slices.Clone(results)
+	path := b.writeResultFile("bg_1", results)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Results []struct{ Status, Summary, Error string }
+	}
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("the file does not decode: %v\n%s", err, data)
+	}
+	if len(got.Results) != len(results) || got.Results[3].Summary != "mail a@b.c" {
+		t.Fatalf("%s", data)
+	}
+	for _, secret := range []string{"abc123", "--token abc", "hunter2secret"} {
+		if strings.Contains(string(data), secret) {
+			t.Errorf("the file holds %q:\n%s", secret, data)
+		}
+	}
+	if !reflect.DeepEqual(results, before) {
+		t.Fatal("the redaction changed the results of the caller")
 	}
 }
