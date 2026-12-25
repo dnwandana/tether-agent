@@ -18,6 +18,16 @@ import (
 // maxLinkedFiles limits the support files that skill_view lists.
 const maxLinkedFiles = 50
 
+// skillScriptHint tells the agent to run a script of a skill from the skill folder. A copy
+// gets old when the skill changes.
+const skillScriptHint = "Run a script of this skill in place, by its full path. Do not copy it."
+
+// hasScriptsDir reports whether the skill folder dir has a scripts folder.
+func hasScriptsDir(dir string) bool {
+	info, err := os.Stat(filepath.Join(dir, "scripts"))
+	return err == nil && info.IsDir()
+}
+
 // SkillCatalog finds the skills on disk. It reads the folders on each call,
 // so a skill that the session created is visible at once.
 type SkillCatalog struct {
@@ -166,6 +176,9 @@ func (t SkillViewTool) Run(ctx context.Context, raw json.RawMessage, env *Env) (
 	}
 	if files := linkedFiles(s.Dir, t.MaxLinkedFiles); len(files) > 0 {
 		fmt.Fprintf(&b, "\nSupport files (read one with skill_view and file):\n- %s\n", strings.Join(files, "\n- "))
+	}
+	if hasScriptsDir(s.Dir) {
+		fmt.Fprintf(&b, "\n%s\n", skillScriptHint)
 	}
 	if len(s.RequiredEnv) > 0 {
 		fmt.Fprintf(&b, "\n%s\n", envStatusLine(s.RequiredEnv, t.EnvStatus))

@@ -432,6 +432,35 @@ func (r *readRec) RecordRead(_ context.Context, name, source, sessionID string) 
 	return nil
 }
 
+func TestSkillViewScriptHint(t *testing.T) {
+	const hint = "Run a script of this skill in place, by its full path. Do not copy it."
+	with := catalogWith(t, "audit", "Audit steps.", "# Steps\n1. run the script",
+		map[string]string{"scripts/extract.py": "print(1)", "references/notes.md": "notes"})
+	out := runTool(t, SkillViewTool{Catalog: with}, `{"name":"audit"}`)
+	if strings.Count(out, hint) != 1 {
+		t.Fatalf("the hint must be there one time:\n%s", out)
+	}
+	// The hint is its own paragraph, after the list of the support files.
+	if !strings.Contains(out, "\n\n"+hint+"\n") ||
+		strings.Index(out, "- scripts/extract.py") > strings.Index(out, hint) {
+		t.Fatalf("the place of the hint is wrong:\n%s", out)
+	}
+	// A read of one support file gets no hint.
+	if got := runTool(t, SkillViewTool{Catalog: with}, `{"name":"audit","file":"scripts/extract.py"}`); got != "print(1)" {
+		t.Fatalf("%q", got)
+	}
+	// A skill with no scripts folder gets no hint.
+	without := catalogWith(t, "notes", "Notes.", "# Notes", map[string]string{"references/a.md": "a"})
+	if out := runTool(t, SkillViewTool{Catalog: without}, `{"name":"notes"}`); strings.Contains(out, hint) {
+		t.Fatalf("a skill with no scripts folder has the hint:\n%s", out)
+	}
+	// A file with the name scripts is not a scripts folder.
+	file := catalogWith(t, "plain", "Plain.", "# Plain", map[string]string{"scripts": "not a folder"})
+	if out := runTool(t, SkillViewTool{Catalog: file}, `{"name":"plain"}`); strings.Contains(out, hint) {
+		t.Fatalf("a file with the name scripts gives the hint:\n%s", out)
+	}
+}
+
 func TestSkillViewRecordsRead(t *testing.T) {
 	cat := catalogWith(t, "demo", "Demo skill.", "body", map[string]string{"references/api.md": "API"})
 	rec := &readRec{}
