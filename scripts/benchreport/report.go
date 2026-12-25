@@ -256,6 +256,8 @@ var areas = map[string]string{
 	"ImageMemoryKept":     "image memory",
 	"TerminalLargeOutput": "terminal",
 	"GateCheck":           "approval gate",
+	"AutoCheck":           "approval gate",
+	"OwnerWords":          "approval gate",
 	"CheckpointTake":      "checkpoints",
 	"SeedDBSize":          "migration 017",
 }
