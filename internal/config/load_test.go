@@ -1061,6 +1061,26 @@ func TestValidateCompactAtTokens(t *testing.T) {
 	}
 }
 
+// TestValidateLimitWait checks the range of agent.limit_wait_max_s: 0 turns the wait off, and
+// another value must be from 60 to 2764800.
+func TestValidateLimitWait(t *testing.T) {
+	for _, v := range []int{0, 60, 691200, 2764800} {
+		c := validBase()
+		c.Agent.LimitWaitMaxS = v
+		if err := c.Validate(); err != nil {
+			t.Errorf("agent.limit_wait_max_s = %d must be valid: %v", v, err)
+		}
+	}
+	for _, v := range []int{-1, 1, 59, 2764801} {
+		c := validBase()
+		c.Agent.LimitWaitMaxS = v
+		want := fmt.Sprintf("config: agent.limit_wait_max_s is %d. Use 0 to turn off the wait, or a value from 60 to 2764800.", v)
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("agent.limit_wait_max_s = %d: got %v, want %q", v, err, want)
+		}
+	}
+}
+
 func TestRoutesOf(t *testing.T) {
 	cases := []struct {
 		name string

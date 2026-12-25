@@ -182,6 +182,7 @@ func TestNewKeyDefaults(t *testing.T) {
 	eq(t, c.Cron.GraceMaxS, 7200)
 	eq(t, c.Cron.RunHistory, 50)
 	eq(t, c.Cron.FailStreakLimit, 10)
+	eq(t, c.Agent.LimitWaitMaxS, 691200)
 	eq(t, c.Agent.StreamIdleTimeoutS, 300)
 	eq(t, c.Agent.MaxSameToolFailures, 3)
 	eq(t, c.Agent.ToolPreviewChars, 40)
@@ -474,4 +475,19 @@ func TestLearningValuesFromYAML(t *testing.T) {
 	eq(t, c.Skills.HistoryKeep, 2)
 	eq(t, c.Skills.Curator, CuratorConfig{Enabled: true, IntervalHours: 24, MinIdleHours: 2,
 		StaleAfterDays: 7, ArchiveAfterDays: 60})
+}
+
+// The file value of agent.limit_wait_max_s wins, also 0.
+func TestLimitWaitFromYAML(t *testing.T) {
+	for body, want := range map[string]int{
+		"agent:\n  limit_wait_max_s: 0\n":     0,
+		"agent:\n  limit_wait_max_s: 86400\n": 86400,
+		"agent:\n  max_turns: 50\n":           691200,
+	} {
+		c, err := Load(writeTemp(t, minimal+body), mapEnv(nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		eq(t, c.Agent.LimitWaitMaxS, want)
+	}
 }

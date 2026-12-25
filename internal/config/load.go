@@ -615,6 +615,10 @@ func (c *Config) checkLimits() []error {
 	add(intRange("cron.run_history", c.Cron.RunHistory, 0, 1000))
 	add(intRange("cron.fail_streak_limit", c.Cron.FailStreakLimit, 0, 10000))
 	add(intRange("agent.stream_idle_timeout_s", c.Agent.StreamIdleTimeoutS, 1, maxSeconds))
+	if v := c.Agent.LimitWaitMaxS; v != 0 && (v < 60 || v > 2764800) {
+		//lint:ignore ST1005 the text is a fixed user message with full sentences.
+		add(fmt.Errorf("config: agent.limit_wait_max_s is %d. Use 0 to turn off the wait, or a value from 60 to 2764800.", v))
+	}
 	add(intRange("agent.max_same_tool_failures", c.Agent.MaxSameToolFailures, 1, i32))
 	add(intRange("agent.tool_preview_chars", c.Agent.ToolPreviewChars, 4, i32))
 	add(intRange("review.max_rounds", c.Review.MaxRounds, 1, i32))

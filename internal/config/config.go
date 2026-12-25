@@ -82,8 +82,9 @@ const (
 
 // ProviderConfig sets the limits that apply to all entries of providers.
 type ProviderConfig struct {
-	// FailureSkipS is the time in seconds that the chain skips a failed entry. A used-up plan
-	// quota skips the entry until its reset time instead.
+	// FailureSkipS is the time in seconds that the chain skips a failed entry. A limit with a
+	// known reset time skips the entry until that time instead, or at most 4 hours when only
+	// Retry-After names the time.
 	FailureSkipS int `yaml:"failure_skip_s"`
 	// AnthropicMaxTokens is the max_tokens value of an anthropic call that sets no value.
 	AnthropicMaxTokens int `yaml:"anthropic_max_tokens"`
@@ -108,6 +109,9 @@ type AgentConfig struct {
 	RestartDrainTimeoutS int `yaml:"restart_drain_timeout_s"`
 	// ResumeFreshnessS is the age in seconds up to which a cut turn continues at the next start.
 	ResumeFreshnessS int `yaml:"resume_freshness_s"`
+	// LimitWaitMaxS is the longest wait for the reset of a limit, in seconds. After the reset,
+	// the stopped work continues by itself. 0 turns the wait off.
+	LimitWaitMaxS int `yaml:"limit_wait_max_s"`
 	// StreamIdleTimeoutS is the time in seconds that a model stream may send no data.
 	StreamIdleTimeoutS int `yaml:"stream_idle_timeout_s"`
 	// MaxSameToolFailures is the number of bad tool calls in a row that stops the turn.

@@ -21,6 +21,7 @@ func Default() Config {
 			ToolConcurrency:      4,
 			RestartDrainTimeoutS: 180,
 			ResumeFreshnessS:     3600,
+			LimitWaitMaxS:        691200,
 			StreamIdleTimeoutS:   300,
 			MaxSameToolFailures:  3,
 			ToolPreviewChars:     40,

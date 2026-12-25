@@ -28,6 +28,7 @@ var importRules = []importRule{
 	{pkg: "internal/learn", only: true, imports: []string{"internal/db", "internal/memory", "internal/skills", "internal/config", "internal/textmatch"}},
 	{pkg: "internal/checkpoint", only: true, imports: []string{"internal/config", "internal/security", "internal/fsutil"}},
 	{pkg: "internal/issues", only: true, imports: []string{"internal/db", "internal/sessions", "internal/textutil"}},
+	{pkg: "internal/limitwait", only: true, imports: []string{"internal/textutil"}},
 	{pkg: "internal/fsutil", only: true},
 	{pkg: "internal/textutil", only: true},
 	{pkg: "internal/dbtest", only: true, imports: []string{"internal/db", "modernc.org/sqlite"}},
@@ -135,9 +136,11 @@ func TestLeafPackageRules(t *testing.T) {
 		{ImportPath: m + "brief", Imports: []string{m + "textutil"}},
 		{ImportPath: m + "issues", Imports: []string{m + "textutil"}},
 		{ImportPath: m + "checkpoint", Imports: []string{m + "fsutil"}},
+		{ImportPath: m + "limitwait", Imports: []string{"time", m + "textutil", m + "provider"}},
 	}
 	got := checkImports(pkgs, importRules)
-	if len(got) != 2 ||
+	if len(got) != 3 ||
+		!strings.Contains(got[2], "internal/limitwait") || !strings.Contains(got[2], "internal/provider") ||
 		!strings.Contains(got[0], "internal/fsutil") || !strings.Contains(got[0], "internal/config") ||
 		!strings.Contains(got[1], "internal/textutil") || !strings.Contains(got[1], "internal/db") {
 		t.Fatalf("%q", got)
