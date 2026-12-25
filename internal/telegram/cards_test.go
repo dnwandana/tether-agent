@@ -1,6 +1,8 @@
 package telegram
 
 import (
+	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -63,6 +65,22 @@ func TestSendOwnerReplyHomeChat(t *testing.T) {
 	}
 	if got, want := buttonData(c.Body), []string{"cmd:7:/notice ok 3.beef"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+// A failed read of the paired users is not "no owner chat", because the caller can try again.
+func TestSendOwnerReplyFailedRead(t *testing.T) {
+	h := harness(t, &tgProv{}, nil)
+	stopped, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := h.ch.SendOwnerReply(stopped, gateway.Reply{Text: "x"}); !errors.Is(err, context.Canceled) || errors.Is(err, ErrNoOwnerChat) {
+		t.Fatalf("stopped: %v", err)
+	}
+	if _, err := h.ch.DB.ExecContext(ctx, "DROP TABLE pairing"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.ch.SendOwnerReply(ctx, gateway.Reply{Text: "x"}); err == nil || errors.Is(err, ErrNoOwnerChat) {
+		t.Fatalf("no table: %v", err)
 	}
 }
 

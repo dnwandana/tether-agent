@@ -61,7 +61,8 @@ func (ch *Channel) countMember(ctx context.Context, chatID int64, allowed, group
 			add(id)
 		}
 	}
-	for _, id := range ch.pairedUserIDs(ctx) {
+	paired, _ := ch.pairedUserIDs(ctx)
+	for _, id := range paired {
 		add(id)
 	}
 	inChat := 0

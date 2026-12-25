@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"sync"
@@ -105,20 +106,32 @@ func (ch *Channel) OwnerChat(ctx context.Context, userID string) (chatID int64, 
 // channel when IsOwnerPrivateChat accepts it, else the first numeric allowed_users entry,
 // else the first approved paired user.
 func (ch *Channel) HomeOwnerChat(ctx context.Context) (chatID int64, ok bool) {
+	chatID, err := ch.homeOwnerChat(ctx)
+	return chatID, err == nil
+}
+
+// homeOwnerChat is HomeOwnerChat with an error. The error is ErrNoOwnerChat only when no owner
+// chat exists. After a failed read of the paired users, it is the read error, so the caller can
+// try again.
+func (ch *Channel) homeOwnerChat(ctx context.Context) (int64, error) {
 	if home, found := HomeTarget(ctx, ch.DB, ch.Cfg, false); found {
 		if id, err := strconv.ParseInt(home.ChatID, 10, 64); err == nil && ch.IsOwnerPrivateChat(ctx, id) {
-			return id, true
+			return id, nil
 		}
 	}
 	for _, s := range trimmed(ch.Cfg.AllowedUsers) {
 		if id, err := strconv.ParseInt(s, 10, 64); err == nil && id > 0 {
-			return id, true
+			return id, nil
 		}
 	}
-	for _, id := range ch.pairedUserIDs(ctx) {
-		return id, true
+	ids, err := ch.pairedUserIDs(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("telegram: find the owner chat: %w", err)
 	}
-	return 0, false
+	if len(ids) == 0 {
+		return 0, ErrNoOwnerChat
+	}
+	return ids[0], nil
 }
 
 // IsOwnerPrivateChat reports whether chatID is a private chat of an owner: a positive id that is
@@ -135,15 +148,17 @@ func (ch *Channel) IsOwnerPrivateChat(ctx context.Context, chatID int64) bool {
 }
 
 // pairedUserIDs returns the numeric ids of the approved paired users, in the order of
-// Pairing.List. A failed list is logged and gives no ids.
-func (ch *Channel) pairedUserIDs(ctx context.Context) []int64 {
+// Pairing.List. A failed list gives no ids. The log gets its error, but not after a stop.
+func (ch *Channel) pairedUserIDs(ctx context.Context) ([]int64, error) {
 	if ch.Pair == nil {
-		return nil
+		return nil, nil
 	}
 	rows, err := ch.Pair.List(ctx, "telegram")
 	if err != nil {
-		ch.logger().Warn("owner chat: cannot list the paired users", "err", err)
-		return nil
+		if ctx.Err() == nil {
+			ch.logger().Warn("owner chat: cannot list the paired users", "err", err)
+		}
+		return nil, err
 	}
 	var ids []int64
 	for _, r := range rows {
@@ -154,7 +169,7 @@ func (ch *Channel) pairedUserIDs(ctx context.Context) []int64 {
 			ids = append(ids, id)
 		}
 	}
-	return ids
+	return ids, nil
 }
 
 // OwnerOf returns a function that gives the owner flag and the shared flag of a session

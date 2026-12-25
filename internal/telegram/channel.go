@@ -275,23 +275,23 @@ var ErrNoOwnerChat = errors.New("telegram: no owner chat for the card; set a hom
 // SendOwnerReply sends r with its buttons to the home chat of the owner. The send has no
 // turn, so it uses the default send class.
 func (ch *Channel) SendOwnerReply(ctx context.Context, r gateway.Reply) error {
-	chatID, ok := ch.HomeOwnerChat(ctx)
-	if !ok {
-		return ErrNoOwnerChat
+	chatID, err := ch.homeOwnerChat(ctx)
+	if err != nil {
+		return err
 	}
 	kb := cmdKeyboard(strconv.FormatInt(chatID, 10), r.Buttons)
-	_, err := ch.sendText(ctx, chatID, "", r.Text, sendOpts{keyboard: kb})
+	_, err = ch.sendText(ctx, chatID, "", r.Text, sendOpts{keyboard: kb})
 	return err
 }
 
 // SendOwnerDocument sends data as a document with the file name to the home chat of the
 // owner. The send has no turn, so it uses the default send class.
 func (ch *Channel) SendOwnerDocument(ctx context.Context, name string, data []byte, caption string) error {
-	chatID, ok := ch.HomeOwnerChat(ctx)
-	if !ok {
-		return ErrNoOwnerChat
+	chatID, err := ch.homeOwnerChat(ctx)
+	if err != nil {
+		return err
 	}
-	_, err := ch.C.SendDocumentBytes(ctx, chatID, 0, name, data, caption)
+	_, err = ch.C.SendDocumentBytes(ctx, chatID, 0, name, data, caption)
 	return err
 }
 

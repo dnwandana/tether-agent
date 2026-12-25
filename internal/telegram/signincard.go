@@ -138,7 +138,8 @@ func (ch *Channel) ownerPrivateChats(ctx context.Context) []int64 {
 			ids = append(ids, id)
 		}
 	}
-	for _, id := range ch.pairedUserIDs(ctx) {
+	paired, _ := ch.pairedUserIDs(ctx)
+	for _, id := range paired {
 		if !slices.Contains(ids, id) {
 			ids = append(ids, id)
 		}
