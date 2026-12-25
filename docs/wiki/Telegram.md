@@ -285,7 +285,7 @@ not to the home channel. See [Cron](Cron#jobs-and-status-from-the-chat).
 The gateway sets the bot command menu when it starts. The menu shows these commands, in this
 order:
 
-`/new`, `/sessions`, `/stop`, `/steer`, `/now`, `/goal`, `/todo`, `/rollback`, `/model`,
+`/new`, `/sessions`, `/stop`, `/steer`, `/now`, `/wait`, `/goal`, `/todo`, `/rollback`, `/model`,
 `/effort`, `/usage`, `/trace`, `/help`, `/rename`, `/fork`, `/compact`, `/prompt`, `/archive`,
 `/delete`, `/approve`, `/deny`, `/approvals`, `/mode`, `/secrets`, `/jobs`, `/brief`, `/doctor`,
 `/memory`, `/skills`, `/sethome`, `/reload_mcp`, and `/restart`.
@@ -297,7 +297,7 @@ menu, but they work. `/notice` is not in the menu, because the buttons of a chan
 After the built-in commands, the menu shows the skill commands in name order, with `_` in place
 of `-`. See [Skills](Skills#run-a-skill-with-a-slash-command). These rules apply:
 
-- The menu has a maximum of 60 entries (`telegram.menu_max_commands`, with the 32 built-in commands). Send `/help skills` to see all skill commands.
+- The menu has a maximum of 60 entries (`telegram.menu_max_commands`, with the 33 built-in commands). Send `/help skills` to see all skill commands.
 - A skill command with a name of more than 32 characters is not in the menu.
 - The gateway sets the menu when it starts. A new skill shows in the menu after the next
   start.
@@ -402,6 +402,9 @@ after a review is also silent.
 
 - At the start of each goal turn, the goal line goes out as its own message: "↻ Goal n/max:
   reason", "↻ Goal n/max: retry after a failed turn.", or "▶ Goal barrier lifted — resuming."
+- After a wait for a usage limit, a goal or a chat gets the message
+  "▶ The quota is available again. I continue the task." It goes out when the model starts to
+  answer.
 - When the agent uses `todo_list`, the plan goes out as plan messages. A plan message closes the
   open status message. The next tool line starts a new status message below the plan message.
 - The status message shows no `todo_list` line. A line from a subagent, `🔀 [i/n] todo_list`,
@@ -502,6 +505,11 @@ The final answer has these rules:
   When the reset time is not known, the text is
   ``⚠️ The quota of `<entry>` is used up. The reset time is not known. The calls go to `<next entry>` (`<model>`) until `<entry>` works again.``
   See [Fallback chain](How-It-Works#fallback-chain).
+- A turn of yours can stop at a usage limit when no entry can answer. Then the bot sends one
+  card with **❌ Cancel** and **▶ Try now**. The task then continues by itself. The two notices above
+  stay for a chain with a working next entry. A turn of a group member gets
+  `The model is not available now. Ask the owner.` See
+  [The wait for a usage limit](Commands#the-wait-for-a-usage-limit).
 - A cron job and a turn of a group member send neither of these two notices. A pending quota
   notice waits for the next turn of the owner.
 

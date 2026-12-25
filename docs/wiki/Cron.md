@@ -334,7 +334,9 @@ The rules:
 - A failed script is a failed run. It sends the script alert with no model call. It never
   counts as "no change".
 - A watch job runs the model at most 24 times in 24 h. After that, the runs skip the model.
-  `/jobs` shows "watch limit reached".
+  `/jobs` shows "watch limit reached". A try during a
+  [wait for a usage limit](#wait-for-a-usage-limit) does not count when the model gives no
+  answer.
 - An edit of `script`, `workdir`, `watch`, or `no_agent` removes the baseline.
 - Run now (`/jobs run` or the `run` action) is a test. It always runs the model and delivers.
   It does not change the baseline or the repeat count.
@@ -375,6 +377,9 @@ line.
   second stop in a row stops that run too, the run counts, and the job does not run again. The
   job list shows the cause. An edit or a resume of the job gives it one rerun again. Other jobs
   wait for their next time.
+- The gateway can stop during a try of a job that waits for a usage limit. Then a one-shot job,
+  or a job on its last run, keeps the wait. Another job loses the wait and runs at its next
+  time.
 - When the gateway cannot record a run in `state.db`, the job waits before it runs again. The
   wait starts at 1 minute and doubles each time, up to 1 hour. The log shows the error and the
   job id.
@@ -393,8 +398,9 @@ chain tried each provider entry first, with the retries of each entry.
 
 - There is no retry after a 401, 402, or 403, a billing error, a stop of the gateway,
   `cron.agent_timeout_s`, a failed data script, an empty answer, or a script job.
-- A used-up plan quota gets no retry, because the quota does not clear in 60 seconds. A Z.AI
-  quota code on a 429 or a 5xx, or a `Retry-After` over 60 seconds, tells of a used-up quota.
+- A used-up plan quota gets no retry after 60 seconds, because the quota does not clear in that
+  time. The job waits for the reset. See [Wait for a usage limit](#wait-for-a-usage-limit) and
+  [Providers](Providers#usage-limits-and-the-wait).
   When another entry of the chain failed with an error that starts the retry, for example an
   HTTP 503, the run still starts again. The second start goes to the next entry.
 - The retry uses the same prompt. It does not run the data script again.
@@ -404,6 +410,38 @@ chain tried each provider entry first, with the retries of each entry.
 - `cron.agent_timeout_s` covers the two starts and the wait. With less than 2 minutes left,
   there is no retry.
 - The two starts make one row in the run history. A second failure is a normal failed run.
+
+### Wait for a usage limit
+
+An agent job that stops at a usage limit of the model provider gets the status `waiting`. It
+runs one time, 60 seconds after the reset. You get one message:
+
+> ⏸ Cron job **<name>** waits: the quota of `<entry>` is used up. It runs at <time>.
+
+For a busy provider, the message says "refuses more calls now" in place of the quota.
+
+- With no known reset time, the job tries after 15 minutes, 30 minutes, and then each hour,
+  for at most 24 hours. A busy provider gets the first try after 2 minutes. When a known reset
+  passed and the next error names no reset time, the 24 hours start at that reset.
+- A try that gets the limit again sends nothing and writes no row in the run history.
+- The slots that the job misses during the wait do not run. After the run, the job goes back to
+  its schedule.
+- A wait does not change the count of failures in a row, and it uses no `repeat` run. A
+  one-shot job also waits.
+- Each try runs the data script again and makes a new session. With no known reset time, that
+  is at most about 25 tries in 24 hours. A script with a side effect must permit this.
+- When an earlier start used tools, the prompt starts with "An earlier start of this run failed
+  after it used tools. Check what it did before you act again."
+- Run now starts the job at once, also during the wait.
+- A pause ends the wait. After a resume, a recurring job runs at its next time in the schedule.
+- A new schedule or a new model also ends the wait. The job then gets its next time from the
+  schedule. A one-shot job whose time passed runs at the next tick.
+- A restart of the gateway keeps the wait. See [Missed runs](#missed-runs).
+- A script job never waits, because it uses no model.
+- When the reset is too far away, or the account has no credit, the run is a failed run with a
+  clear text. The longest wait is `agent.limit_wait_max_s` (default 8 days).
+- With `agent.limit_wait_max_s: 0`, no job waits. At the next start of the gateway, each wait
+  ends.
 
 ### Failures in a row
 
@@ -474,6 +512,10 @@ run stops for its cost. `/brief` shows the costly runs of the last 24 h.
 
 A one-shot job that is late always runs one time.
 
+A job that waits for a usage limit and is at most 24 hours late still runs. A later job follows
+`cron.missed_runs`. With `skip`, a recurring job that is more than 24 hours late loses its wait
+and runs at its next time.
+
 ## Jobs and status from the chat
 
 `/jobs` and `/brief` make no model call. Only the owner can use them, also while a task runs.
@@ -490,8 +532,10 @@ A one-shot job that is late always runs one time.
 | `/jobs delete <id>` | Asks "Delete <name>? This removes the job and its run history." Then it deletes the job. |
 
 The state icons are: ✅ the last run is ok, ⚠ the job fails, ⏸ the job is paused, 👁 a watch
-job that is enabled, and ✔ the job has no runs left. In the CLI, each view ends with the
-commands to send. In a group, the views do not show the last error and the cost.
+job that is enabled, ⏳ the job waits for a usage limit or did not run yet, and ✔ the job has
+no runs left. A waiting job shows "waits for a usage limit until <time>". The counts
+"<k>/7 ok" and "<k> of <n> runs OK" leave out the `waiting` runs. In the CLI, each view ends
+with the commands to send. In a group, the views do not show the last error and the cost.
 
 ### /brief
 
@@ -508,7 +552,9 @@ Spend in 24 h: $1.84 (all chats)
 The lines are failing jobs, jobs paused after failures, jobs paused for a changed script or for
 a user who is no longer an owner, jobs with a bad schedule, held sends of the last 24 h, paused
 goals, and costly runs of the last 24 h. A job that paused for its script or for its user shows
-`⏸ <name> · Paused: …` with the pause text. At most 6 lines show, then
+`⏸ <name> · Paused: …` with the pause text. A job that waits for a usage limit shows
+`⏳ <name> waits for a usage limit until <time>`. These lines come last, and "N things need
+you" does not count them. At most 6 lines show, then
 "and N more". With no line, the reply is "Nothing needs you." In a group, `/brief` replies
 "Send /brief in a private chat."
 
@@ -516,7 +562,7 @@ goals, and costly runs of the last 24 h. A job that paused for its script or for
 
 `cron.brief_at` sets a time in the host time zone, for example `08:30`. Each day from that
 time, for 2 hours, the gateway tries to send the status of `/brief` to your private chat, one
-time. It sends nothing when nothing needs you. When the send fails, the next tick in the 2
+time. It sends nothing when nothing needs you. A waiting job alone sends nothing. When the send fails, the next tick in the 2
 hours tries again. The no-sound hours apply. The default `""` turns the daily status off.
 
 ## Jobs from the CLI

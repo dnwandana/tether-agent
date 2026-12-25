@@ -48,7 +48,8 @@ The page sources are in `web/` (Vue, TypeScript, and Tailwind CSS, with shadcn-v
 keeps no built page, so a build from source needs Node.
 
 Other packages are smaller: `browser`, `mcp`, `media`, `sessions`, `pricing`, `obs` (logs and
-usage), `db`, `backup`, `setup`, `update`, `hostos`, and `gatewaylock`.
+usage), `db`, `backup`, `setup`, `update`, `hostos`, `gatewaylock`, and `limitwait` (the
+schedule and the texts of a wait for a usage limit).
 
 ## Message flow
 
@@ -103,6 +104,9 @@ waiting steer and clears the queue. See [Commands](Commands#stop-or-take-over).
 When the session has an active goal, the goal step runs after each turn. It checks the wait,
 runs the gates, and calls the judge. On `continue`, a continuation turn goes to the end of
 the queue, so your waiting messages run first. See [Goals](Goals).
+
+After the goal step, the limit step runs. It stores a wait for a chat turn that stopped at a
+usage limit. See [The provider layer](#the-provider-layer).
 
 ## One turn, step by step
 
@@ -247,8 +251,10 @@ after the retries of the entry. These failures count:
 - an unusable entry
 
 Another error goes to you, because a bad request fails on each provider. A cancel also returns
-at once. After the first byte, no other entry gets the call. The log shows each change of entry
-as `provider fallback`. When all entries fail, the error holds the error of each entry.
+at once. After the first byte, no other entry gets the call. An error event of a stream that
+comes before each part of the answer is an exception. The call then goes one time to a free
+entry. The log shows each change of entry as `provider fallback`. When all entries fail, the
+error holds the error of each entry.
 
 **Retries.** Before the chain goes to the next entry, it tries the same entry again on a short
 error. A retry runs only before the first byte. The model never sees a retry, and no retry goes
@@ -262,6 +268,7 @@ into the history.
 - A server that sends no response headers in 300 seconds gets at most 2 tries. When a next
   entry exists, it gets no retry.
 - An HTTP 401, 402, or 403, and a 400 or 429 with a billing text, go to the next entry at once.
+  An HTTP 402 with `openrouter_in_flight_budget` is an exception, because it gets the retries.
 - When a wait ends after the deadline of the caller, the chain makes no retry. Thus the outbound
   guard and the judges still reach the next entry in time.
 - Calls at the same time share the wait of an entry, so the retries do not make a rate limit
@@ -273,9 +280,9 @@ log shows each retry as `provider retry`. See [Retries of one entry](Providers#r
 for the error classes, the Z.AI codes, and the longer schedule of a Z.AI Coding Plan entry.
 
 **Used-up quota.** When the plan quota of an entry is used up, the chain goes to the next entry
-at once, with no retry. A Z.AI quota code or a `Retry-After` over 60 seconds tells of a used-up
-quota. The chain then skips the entry, for all its models, until the reset time. When the reset
-time is not known, the skip is 60 seconds, and it doubles for each quota error in a row, up to 4
+at once, with no retry. [Usage limits and the wait](Providers#usage-limits-and-the-wait) lists
+the signals of a used-up quota. The chain then skips the entry until the reset time. When the
+reset time is not known, the skip is 60 seconds, and it doubles for each quota error in a row, up to 4
 hours. You see one notice for each quota episode, in the first chat turn of the owner that the
 next entry answers:
 
@@ -284,21 +291,38 @@ next entry answers:
 
 `<time>` is the reset time in the local time zone, for example `18:40 WIB`. A reset on another
 day adds the date, for example `Wed 26 Nov 18:40 WIB`. A quota episode ends when the entry
-answers again. A restart starts a new episode. With no next entry, the turn fails, and the
-reply is one of these texts:
+answers again. A restart starts a new episode.
+
+**The wait.** With no working entry, a used-up quota or a busy limit makes the work wait. A
+busy limit is an HTTP 429 with no quota signal that stays after the retries. An account with
+no credit and a turn of a group member do not wait.
+
+1. The gateway stores one row for the session key in the table `limit_waits`.
+2. The chat gets a card, for example ``⏸ **Paused: the quota of `<entry>` is used up**``, with
+   the time of the next start.
+3. A task of the gateway tick starts the continuation when the row is due.
+4. After 3 continuations with no message of the owner, the gateway asks the owner before the
+   next one.
+
+A goal keeps its wait in its own row, a cron job keeps it in its row of `cron_jobs`, and
+`tether chat` keeps it in memory. `agent.limit_wait_max_s: 0` turns the wait off. The reply of
+a turn with a used-up quota is then one of these texts:
 
 - ``⚠️ The quota of `<entry>` is used up. It resets at <time>. Add a fallback entry to keep working until then.``
 - ``⚠️ The quota of `<entry>` is used up. The reset time is not known. Add a fallback entry to keep working until then.``
 
-The log keeps the error text of the provider.
+For a quota with no known reset time, the log has one warning with the HTTP status, the
+provider code, and the error type. The warning has no body.
 
 **Wait time.** An entry that fails gets a wait time of 60 seconds (`provider.failure_skip_s`) for
 its model. A timeout gets a wait time of 60 seconds that doubles for each timeout in a row, up to
 4 hours. In the wait time, the chain skips the entry. When all entries wait, the chain tries all
-of them, except an entry in a quota skip. The state is in `provider.Health`:
+of them, except an entry in a quota skip. The first call of a continuation after a wait also
+tries an entry in a quota skip. The state is in `provider.Health`:
 
 - The key of the state is the entry and the model. A failure of a pinned model does not mark the
-  other models of the entry. A quota skip marks all models of the entry.
+  other models of the entry. A quota skip marks all models of the entry. A limit for one model,
+  for example of a free model, marks only that model.
 - All sessions share one `Health`, because the state describes a provider, not a session.
 - The state is in memory, so a restart clears it.
 - A call that works clears the failure of its entry.
@@ -758,6 +782,9 @@ a timeout or a cancel, the summary holds the partial text. When a child uses all
 `[stopped: max tool rounds reached]`. If the child cannot write a summary, the parent gets the
 partial text with the same marker. See [Tools](Tools#delegation).
 
+A child does not wait for a usage limit. When a child stops at a limit, the parent gets the
+entry and the reset time. The text tells the parent to delegate the task again.
+
 ## Sessions
 
 A session is one conversation. Each session has a kind:
@@ -875,6 +902,8 @@ in name order when the program opens the database:
   approved), `cron_jobs.origin_user_id`, and `cron_jobs.origin_kept`.
 - `021_approval_reason.sql` adds `approval_log.reason`: the reason of a decision of the check
   model of auto mode.
+- `022_limit_waits.sql` adds the `limit_waits` table and the `limit_since`, `limit_tries`,
+  `limit_used_tools`, and `limit_reset` columns of `cron_jobs`.
 
 Before it applies a migration to a database that has a schema, Tether Agent copies the file
 to `snapshots/pre-<NNN>-<time>.db` in the data dir.
@@ -897,8 +926,9 @@ so the second query waits for ever.
 | `active_session` | The current session of each session key. |
 | `delegation_batches` | Background `delegate_task` batches. |
 | `turn_markers` | The running turns, so that a restart can continue them. |
-| `goals` | The goal of each session: the text, the status, the turns, the contract, the gates, and the wait. |
+| `goals` | The goal of each session: the text, the status, the turns, the contract, the gates, and the wait, also a wait for a usage limit. |
 | `acp_sessions` | The ACP session id of each session and coding agent, so that a later `acp_delegate` call can continue it. |
+| `limit_waits` | One row for each chat whose work waits for the reset of a usage limit. The row ends with the wait. A stopped row ends after 30 days. |
 | `kv` | Small values, for example the Telegram update offset, the home chat, the names of the Telegram chats and topics, the clean stop mark of the gateway, and the note after a `/rollback` restore. |
 
 ## Cost tracking

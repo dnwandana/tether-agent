@@ -139,7 +139,7 @@ These keys apply to all entries of `providers`.
 
 | Key | Default | Effect |
 |---|---|---|
-| `provider.failure_skip_s` | `60` | The time in seconds that the chain skips an entry after the entry fails before the first byte. A used-up plan quota skips the entry until its reset time instead. The minimum is 1. The maximum is 2592000. |
+| `provider.failure_skip_s` | `60` | The time in seconds that the chain skips an entry after the entry fails before the first byte. A used-up plan quota skips the entry until its reset time instead. When only the `Retry-After` header names that time, the skip ends after at most 4 hours. A limit for one model skips only that model of the entry. The minimum is 1. The maximum is 2592000. |
 | `provider.anthropic_max_tokens` | `8192` | The `max_tokens` value of a call to an `anthropic` entry when the call sets no value. A value above the output limit of the model gives HTTP 400 on each call. The chain then skips the entry and uses the fallback. The minimum is 1. |
 | `provider.cache_ttl` | `auto` | The cache time of the prompt cache markers and keys that Tether Agent sends. `auto` starts each chat session on 5 minutes. When a new user turn starts 300 seconds or more after the last model call of the session, the session uses 1 hour until the process stops. `5m` always uses 5 minutes. `1h` uses 1 hour for each chat session. Only an `anthropic` entry on `api.anthropic.com` and a Claude model on `openrouter` can use 1 hour. Other hosts keep the time of the provider. A machine session (for example cron) and each call outside a turn (compaction, goal judge, guard, smart approval, the check of an `auto` chat, vision, doctor) always use 5 minutes. `off` sends no cache marker, no cache part, no `prompt_cache_key`, no `session_id`, and no `x-grok-conv-id`, for each call. `off` keeps the `x-opencode-session` header, because OpenCode Go refuses a call without it. `off` does not stop the automatic caches of the providers. An empty value is `auto`. |
 | `provider.model_cache_ttl_s` | `3600` | The time in seconds that `/model` keeps the model list of an entry. The minimum is 1. The maximum is 2592000. |
@@ -156,7 +156,8 @@ These keys apply to all entries of `providers`.
 | `agent.delegation_provider` | `""` | The provider for child runs of `delegate_task`, as `name` or `name:model`. The value is the pin of the child session, so that entry is first in the chain of the child. `""` uses the pin of the parent session. |
 | `agent.restart_drain_timeout_s` | `180` | The maximum time in seconds that a stop or a restart waits for the running turns. The turns that still run after it are cancelled, and they continue after the restart. `tether setup` writes `TimeoutStopSec` from this value. |
 | `agent.fallback` | `[]` | The ordered list of entry names after `primary` in the chain (see "The fallback chain"). Each name must be an entry in `providers`. The list must not contain `primary` or a name two times. The default is no key. With no key, the list is the entry `fallback` when it exists, else there is no fallback. An explicit `[]` turns off the fallback. |
-| `agent.resume_freshness_s` | `3600` | A turn that a restart or a crash cut continues at the next start when the cut is not older than this time, in seconds. `0` turns off the resume. An active goal also continues only within this time. Else it pauses. `0` pauses each goal. |
+| `agent.resume_freshness_s` | `3600` | A turn that a restart or a crash cut continues at the next start when the cut is not older than this time, in seconds. `0` turns off the resume. An active goal also continues only within this time. Else it pauses. `0` pauses each goal. A goal that waits for a usage limit keeps its wait. |
+| `agent.limit_wait_max_s` | `691200` | The longest wait for the reset of a used-up quota, in seconds. Work that stops at a limit waits, and it continues by itself after the reset. This applies to chats, goals, cron jobs, and an open `tether chat`. When the reset is later than this time, the work stops with a message. When the provider names no reset time, the tries end after at most 24 hours. `0` turns the wait off, also for the waits that exist. Another value must be from 60 to 2764800. |
 | `agent.stream_idle_timeout_s` | `300` | A model call stops when its stream sends no data for this time, in seconds. The turn keeps the partial answer and ends with an error. The minimum is 1. The maximum is 2592000. |
 | `agent.max_same_tool_failures` | `3` | The turn stops when the model calls an unknown tool, or sends JSON arguments that are not valid, this number of times in a row. The minimum is 1. |
 | `agent.tool_preview_chars` | `40` | The maximum length, in characters, of the argument preview in a tool status line on Telegram and in the CLI. The minimum is 4. |
@@ -422,7 +423,8 @@ The gateway applies `cron.missed_runs` when it starts. The rules are:
   grace window is half the period of the schedule, with a minimum of `cron.grace_min_s` (2 minutes) and a maximum of
   `cron.grace_max_s` (2 hours). For example, an `every 30m` job has a grace window of 15 minutes, and a daily job has
   a grace window of 2 hours. A job that is later than its grace window does not run. It moves to
-  its next scheduled time after the start.
+  its next scheduled time after the start. A job that waits for a usage limit still runs when it is
+  at most 24 hours late.
 - `catchup`: each recurring job that is due runs one time, also when it missed more than one run.
 - A one-shot job always runs one time when it is late, because it has no next run. This applies
   to the two rules.

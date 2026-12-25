@@ -181,6 +181,13 @@ you. After a restart, a continued reply, a waiting message, a goal turn, and a b
 send their notices as separate messages, for example the compaction notice and the tool-round
 limit notice.
 
+A [wait for a usage limit](Commands#the-wait-for-a-usage-limit) of a chat is in `state.db`, so a
+restart does not lose it. A continuation that the stop cut runs again, and
+`agent.resume_freshness_s` does not apply to a wait. When the planned time passed more than 24
+hours ago, the chat asks you first. With `agent.limit_wait_max_s: 0`, the next start ends all
+waits, pauses each goal that waits, and sends one line to each chat. Send `/wait` in a chat to
+see its wait.
+
 An active goal continues when the gateway was down for less than `agent.resume_freshness_s`.
 Else it pauses, and the chat gets a notice with Resume and Clear buttons.
 

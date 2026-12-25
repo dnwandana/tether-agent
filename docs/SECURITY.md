@@ -1002,6 +1002,53 @@ After the add check, these rules apply:
 - The timeout is 300 seconds (`goals.gate_timeout_s`). A timeout and a cancel count as exit -1.
 - Only an owner can add a gate. See [Owners and members](#owners-and-members).
 
+### Continuation after a usage limit
+
+A continuation is a turn that starts after the reset of a usage limit, with no message of the
+owner. The gateway starts it for a chat or a goal. An open `tether chat` starts it at its
+prompt. `agent.limit_wait_max_s: 0` turns this off.
+
+- A continuation is an owner turn. It keeps the mode of the chat and the approval gate. It has
+  no more rights than the turn that stopped.
+- Only a turn of an owner can start a wait. A turn of a group member never waits. The member
+  gets `The model is not available now. Ask the owner.`, with no entry name, no quota, and no
+  reset time.
+- Before the gateway starts a chat wait or a goal wait by itself, it checks the user who
+  started the turn. That user must still be an owner. This also covers a private chat whose
+  user lost the pairing. When the user is not an owner, a chat wait ends and a goal pauses.
+  A goal in a group with no known user continues with no check, because only an owner can set
+  a goal.
+- A chat wait does not start by itself when another person wrote in the session after the wait
+  started. An observed group message also counts. The owner gets a card with **▶ Continue**.
+  A member can thus not steer an owner turn that starts by itself. A goal wait has no such
+  check.
+- The outside sources of the stopped turn come back into the continuation, for chats, goals,
+  and `tether chat`. So `model_guard` and the memory rules see them. When the stored value of a
+  chat wait cannot be read, the turn counts as a turn with an outside source.
+- A chat wait asks first after 3 continuations with no message of the owner. It also asks
+  first when a start is more than 24 hours late. `tether chat` does the same. A goal wait has
+  no such rule.
+- A repeated tool effect is possible, as after a restart. In a chat and in `tether chat`, the
+  note of the continuation tells the model to check the last tool call first.
+- `/wait` is owner-only. Its buttons carry the id of the wait and a stamp of 4 characters. A
+  button whose id or stamp does not match a wait changes nothing. In Telegram, a button of a card
+  that the gateway sends works only for the user who started the turn.
+- No text of a wait, to the owner or to a member, has a part of the provider body. When the
+  reset time is not known, the warning in the log has the status, the provider code, and the
+  error type.
+
+The table `limit_waits` of `state.db` has one row for each session key with a chat wait. The
+row holds these values:
+
+- The session and the Telegram user ID.
+- The provider entry, the times, and the counts.
+- The outside sources of the turn, with at most 20 host names.
+
+The row ends with the wait. A row that waits for a tap ends after 30 days. A delete of the
+session deletes the row. A masked backup does not mask this table, because it holds no text of
+a message. A goal keeps the values of its wait in the goal state, and `tether chat` keeps its
+wait in memory.
+
 ## Coding agents (ACP)
 
 The `acp_delegate` tool gives a coding task to an external coding agent, for example
@@ -1625,8 +1672,8 @@ the names of `exec_secrets`.
 - The provider client removes the API key from the error text of a failed call. It keeps at
   most 512 bytes of the error body. When a chat shows this error, Tether Agent runs the
   redactor on the text first. Then it escapes each Markdown character, so the text shows as
-  plain text. In a group, the group mask runs last. The quota text of Tether Agent keeps its
-  format.
+  plain text. In a group, the group mask runs last. The texts of Tether Agent about a quota, a
+  wait, or an account with no credit keep their format. They have no part of the provider body.
 - When the chain moves a call to another entry, that provider gets the full conversation. The
   conversation includes the tool output and the memory in the system prompt.
 - The `openrouter` preset on the preset URL also sends the attribution headers `HTTP-Referer`
@@ -2366,6 +2413,7 @@ A `*` entry in a list counts, because the owner wrote it. A sender that only
 `telegram.group_allowed_chats` admits is a member. A message with no user ID is from a
 member. A DM sender that the bot admits is always an owner. The CLI is always the owner.
 A cron run and a goal turn are owner turns. A resumed turn in a shared session is a member turn.
+A [continuation after a usage limit](#continuation-after-a-usage-limit) is an owner turn.
 
 A member can talk to the bot. A member can run only `/help`, `/new`, `/reset`, `/stop`,
 `/steer`, `/now`, `/todo`, `/sessions`, and `/usage`. Each other command, also a new command,
@@ -2430,7 +2478,12 @@ So add each trusted group member to `telegram.group_allowed_users`.
 - A tap runs the command through the same queue as a typed command, so a busy session refuses
   the same commands.
 - A tap with data that is not a command gets `⚠️ This button is too old. Send the command again.`
-  Only the **Resume** button of a goal notice starts a model turn, the same as `/goal resume`.
+  Only these buttons can start a model turn:
+  - **Resume** of a goal notice, the same as `/goal resume`.
+  - **▶ Try now** of a goal that waits for a usage limit, the same as `/goal unwait`.
+  - **▶ Try now** and **▶ Continue** of a
+    [wait for a usage limit](#continuation-after-a-usage-limit).
+
   A notice with no command message encodes the user ID of the session.
 - A member tap on a button of an owner-only command gets `⛔ Only the owner can use /<word>.`
   The reply to a member does not show such a button, for example the actions of `/sessions`.

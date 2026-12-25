@@ -162,7 +162,8 @@ These keys are the ones that most users change. The full list is in
 | `agent.delegation_provider` | `""` | The provider for child runs. `""` uses the provider of the parent. |
 | `agent.vision_provider` | `""` | The provider for `view_image`. `""` uses `primary` when it has `vision: true`. |
 | `agent.restart_drain_timeout_s` | `180` | The maximum time in seconds that a stop or a restart waits for the running turns. |
-| `agent.resume_freshness_s` | `3600` | A turn that a restart or a crash cut continues at the next start when the cut is not older than this time, in seconds. `0` turns off the resume. An active goal also continues only within this time. Else it pauses. `0` pauses each goal. |
+| `agent.resume_freshness_s` | `3600` | A turn that a restart or a crash cut continues at the next start when the cut is not older than this time, in seconds. `0` turns off the resume. An active goal also continues only within this time. Else it pauses. `0` pauses each goal. A goal that waits for a usage limit keeps its wait. |
+| `agent.limit_wait_max_s` | `691200` | The longest wait for the reset of a used-up quota, in seconds. Work that stops at a limit continues by itself after the reset: chats, goals, cron jobs, and an open `tether chat`. `0` turns the wait off. Another value must be from 60 to 2764800. |
 | `context.compact_threshold` | `0.5` | Compaction starts when the context is above this part of the context window, or above `context.compact_at_tokens`. |
 | `context.compact_at_tokens` | `200000` | Compaction also starts when the context is above this number of tokens. `0` turns the cap off. Another value must be from 50000 to 2147483647. |
 | `context.tool_output_max_chars` | `50000` | A longer tool output keeps its head and tail. The full output goes to a spill file. |

@@ -118,6 +118,9 @@ with no API key. The chain skips a failed entry for 60 seconds (`provider.failur
 Before the chain goes to the next entry, it tries the same entry again on a short error (a 429,
 a 5xx, or a dropped connection). A used-up plan quota goes to the next entry at once, and the
 chain skips the entry until the reset time.
+When no entry works because of a limit, the task waits and continues by itself after the reset.
+This applies to chats, goals, cron jobs, and an open `tether chat`.
+`agent.limit_wait_max_s: 0` turns it off.
 A turn stays on the entry that answered. `agent.fallback: []` turns off the fallback.
 If the config has no `agent.fallback` key, an entry with the name `fallback` is the list. See
 [The fallback chain](https://github.com/dnwandana/tether-agent/wiki/Providers#the-fallback-chain) in the wiki.

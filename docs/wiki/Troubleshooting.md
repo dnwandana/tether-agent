@@ -516,7 +516,8 @@ An HTTP 401, 402, 403, 408, 429, or 5xx starts the fallback chain. A 408, a 429,
 usually gets 2 retries on the same entry first. A billing error, a used-up quota, and a
 `Retry-After` from 10 to 60 seconds go to the next entry with no retry. See
 [Retries of one entry](Providers#retries-of-one-entry). Thus the chat can still answer through
-a fallback provider while the key of the primary provider is bad.
+a fallback provider while the key of the primary provider is bad. With no working entry, a
+used-up quota makes the work wait. An account with no credit does not wait.
 
 ### `config: providers.<name> needs an API key`
 
@@ -622,7 +623,8 @@ path to the base URL:
 
 An HTTP 404 or a usual HTTP 400 does not start the fallback chain. The same request fails on
 each provider, so the error goes to the chat at once. An HTTP 400 about a credit balance or a
-quota is different: it starts the fallback chain.
+quota is different: it starts the fallback chain. For an account with no credit, see
+[Paused: the quota is used up](#the-chat-shows-paused-the-quota-is-used-up).
 
 ### The wizard or `/model` shows no model list
 
@@ -692,8 +694,9 @@ Possible reasons are a network error, a bad key, an HTTP 429, or an HTTP 5xx fro
 
 A used-up plan quota goes to the next entry at once, with no retry. The chain then skips the
 entry until the reset time of the quota. When the reset time is not known, the skip is 60
-seconds, and it doubles for each quota error in a row, up to 4 hours. The first chat turn that
-the next entry answers shows one of these notices, one time for each quota episode:
+seconds, and it doubles for each quota error in a row, up to 4 hours. A limit of a free model
+skips only that model. The first chat turn that the next entry
+answers shows one of these notices, one time for each quota episode:
 
 - ``⚠️ The quota of `<entry>` is used up. It resets at <time>. Until then, the calls go to `<next entry>` (`<model>`).``
 - ``⚠️ The quota of `<entry>` is used up. The reset time is not known. The calls go to `<next entry>` (`<model>`) until `<entry>` works again.``
@@ -730,14 +733,60 @@ does not warn when that entry answers.
 When all entries fail, the answer ends with `error:` and the error of each entry. The fallback
 state lives in memory. A restart of the gateway clears it.
 
-When the only entry of the chain has a used-up quota, the reply is one of these texts. Telegram
-and the dashboard put `error: ` in front of it:
+When the only entry of the chain has a used-up quota, see the next section.
+
+### The chat shows "Paused: the quota is used up"
+
+**Cause:** no entry of the chain works, and at least one entry has a used-up quota or a busy limit. A
+busy limit is an HTTP 429 with no quota signal that stays after the retries. An account with no credit gives its own reply. See
+[Usage limits and the wait](Providers#usage-limits-and-the-wait).
+
+The chat shows one of these four replies.
+
+**The wait.**
+
+``⏸ **Paused: the quota of `<entry>` is used up**`` / `I continue this task at <time>.`
+
+- **Cause:** the quota is used up, and the reset time is known.
+- **Fix:** wait. To try before that time, tap **▶ Try now** or send `/wait now`. To stop the
+  wait, tap **❌ Cancel** or send `/wait cancel`. To work with no wait, add an entry to
+  `agent.fallback`.
+
+With no known reset time, the second line is
+`The reset time is not known. I try again at <time>, and then at longer intervals until <time>.`
+A busy limit shows ``⏸ **Paused: `<entry>` refuses more calls now**``.
+
+**No credit.**
+
+``⚠️ **The account of `<entry>` has no credit**`` / `A wait does not help. Add credit or change the model with /model. Then send "continue".`
+
+- **Cause:** the account of the entry has no credit.
+- **Fix:** add credit, or change the model with `/model`. Then send "continue". An entry in
+  `agent.fallback` also lets the chain answer.
+
+**The reset is too far away.**
+
+``⚠️ **The quota of `<entry>` is used up**`` / `It resets at <time>. That is too far away, so I do not continue by myself. Change the model with /model, or send "continue" after the reset.`
+
+- **Cause:** the next start is later than `agent.limit_wait_max_s` permits.
+- **Fix:** change the model with `/model`, or send "continue" after the reset. A larger
+  `agent.limit_wait_max_s` permits a longer wait.
+
+**The tries ended.**
+
+``⚠️ **The quota of `<entry>` is still used up**`` / `I tried for 24 hours, so I stop here. Send "continue" to try again.`
+
+- **Cause:** the reset time is not known, and the tries of 24 hours, or of a smaller
+  `agent.limit_wait_max_s`, did not work.
+- **Fix:** send "continue" to try again, or add an entry to `agent.fallback`.
+
+**With the wait off** (`agent.limit_wait_max_s: 0`), the reply to a used-up quota is one of
+these texts:
 
 - ``⚠️ The quota of `<entry>` is used up. It resets at <time>. Add a fallback entry to keep working until then.``
 - ``⚠️ The quota of `<entry>` is used up. The reset time is not known. Add a fallback entry to keep working until then.``
 
-The log keeps the error text of the provider. Add an entry to `agent.fallback`, or wait for
-the reset time.
+Add an entry to `agent.fallback`, or wait for the reset time.
 
 ### `Unknown effort` after `/effort`
 

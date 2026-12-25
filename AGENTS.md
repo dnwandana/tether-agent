@@ -50,7 +50,9 @@ The `make bench*` targets and `BENCH_PROFILE` are in `docs/wiki/Benchmarks.md`.
   message to `gateway.Gateway`. The gateway runs one turn per session key. On a busy key, it
   steers or queues the message. `agent.Agent.RunTurn` runs the loop. `tools.Registry.Dispatch`
   runs the tool calls behind the approval gate (`security.Gate`). Each model call goes through
-  a `provider.Chain`: the pinned entry, `primary`, and then `agent.fallback`.
+  a `provider.Chain`: the pinned entry, `primary`, and then `agent.fallback`. A chat turn of an
+  owner that stops at a usage limit writes a row of `limit_waits`, and a tick task starts its
+  continuation.
 - `internal/dashboard` is a gateway channel with its own `net/http` server. `web/` holds the
   page (Vue, TypeScript, Tailwind CSS, and shadcn-vue). Run `make web` before `make build`,
   because git keeps only the placeholder `internal/dashboard/dist/.keep`.
@@ -112,6 +114,12 @@ The `make bench*` targets and `BENCH_PROFILE` are in `docs/wiki/Benchmarks.md`.
      always the last item.
   3. The `EffortStyle` of the row. `mapEffort` in `internal/provider/effort.go` maps an unknown
      style like `chat`.
+- A new limit signal of a provider is a row of the class rules in `internal/provider/class.go`,
+  a row of its table test, and a row of the limit table in `docs/wiki/Providers.md`. A limit
+  that resets by itself is `ClassQuota`. An account that needs a payment is `ClassNoCredit`, and
+  it never waits.
+- `internal/limitwait` holds the schedule and the texts of each wait. Do not write a second
+  schedule. No text has a part of a provider body.
 - All Telegram sends and edits of one chat share one budget, `telegram.ChatPace`. A new send
   or edit goes through a typed method of `telegram.Client` that has the chat id. Select the
   class of the call:

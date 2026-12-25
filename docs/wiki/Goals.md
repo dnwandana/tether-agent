@@ -155,10 +155,51 @@ example on a background command or for some seconds.
   that an earlier release parked for a longer time wakes 24 hours after the start of its wait.
   When `delegate_task` batches run, it also
   ends when one batch returns.
+- A wait for a usage limit has its own rules. See
+  [Wait for a usage limit](#wait-for-a-usage-limit).
 - `/goal unwait` removes the wait at once.
 - When the wait ends, the next goal turn starts. It shows "▶ Goal barrier lifted — resuming."
 - When you send a message to a parked goal, the answer comes as usual. Then a message tells
   you that the goal still waits.
+
+## Wait for a usage limit
+
+A goal turn or a judge call can stop at a usage limit of the model provider. Then the goal waits
+and continues by itself. It does not pause, and the turn is not a failed turn. The notice is:
+
+> ⏸ **Goal paused: the quota of `<entry>` is used up**
+> The goal continues at <time>.
+
+For a busy provider, the first line is ``⏸ **Goal paused: `<entry>` refuses more calls now**``.
+
+It has a **❌ Cancel** button on the first row and a **▶ Try now** button on the second row.
+**❌ Cancel** is the same as `/goal pause`. **▶ Try now** is the same as `/goal unwait`.
+`/wait`, `/wait cancel`, and `/wait now` also work for this wait. The status line is, for
+example, "⏳ Goal (waits for `<entry>` until <time>, 3/20 turns): …".
+
+- With a known reset time, the goal starts again 60 seconds after the reset.
+- With no known reset time, the goal tries after 15 minutes, 30 minutes, and then each hour.
+  A busy provider gets the first try after 2 minutes. The tries stop after 24 hours at most.
+- The limit of 24 hours for a wait of some seconds does not apply. The longest wait is
+  `agent.limit_wait_max_s` (default 8 days).
+- The next goal turn starts with "▶ The quota is available again. I continue the task."
+- A try that gets the limit again sends no message. A new notice comes only when the start
+  moves to a later reset time. After **▶ Try now**, one message tells you the next time.
+- A try that cannot reach the provider, for example after a connection error, counts as one
+  more try.
+- A turn that did some work before the limit uses one turn of the budget. Thus
+  `goals.max_turns` stops a goal that uses each quota window. A try uses no turn. A turn whose
+  judge call got the limit uses one turn.
+- When the wait is too long, the goal pauses with the reason "the quota of <entry> is used up".
+- When the account has no credit, the goal pauses at once. The notice tells you to add credit
+  or to change the model. These two notices have **Resume** and **Clear** buttons.
+- When you send a message during the wait and the model answers it, the wait ends. Then the
+  normal goal step runs. When your message also gets the limit, the goal keeps its wait.
+- When you pause the goal during its turn, a limit of that turn starts no wait.
+- A message of a group member that gets the limit does not change the goal.
+- With `agent.limit_wait_max_s: 0`, no goal waits for a limit. A failed turn then gets one
+  retry after 60 seconds, and then the goal pauses. At the next start of the gateway, a goal
+  that waits for a limit pauses, and you get a message.
 
 ## The judge
 
@@ -196,17 +237,20 @@ After the last turn, the goal pauses:
 `/goal resume` gives the goal a new budget.
 
 When a turn fails or gives no answer, it uses no turn. The next goal turn starts after 60 seconds
-(`provider.failure_skip_s`), when the failed provider entry can answer again. After a used-up
-plan quota, the entry can answer again only at the reset time. The retry turn then goes to the
-next entry. The status line is "↻ Goal n/max: retry after a failed turn." A second failure in a
-row pauses the goal.
+(`provider.failure_skip_s`), when the failed provider entry can answer again. The status line is
+"↻ Goal n/max: retry after a failed turn." A second failure in a row pauses the goal.
+
+A used-up plan quota is different. When another provider entry works, the call goes to that
+entry. When no entry works, the goal waits for the reset and does not pause. See
+[Wait for a usage limit](#wait-for-a-usage-limit).
 
 ## The notices
 
 - A `continue` verdict sends no message. Its reason goes out as a silent message at the start
   of the next turn. See [Telegram](Telegram#goal-and-plan-messages).
 - These events each send a separate message: done, blocked, the budget, the judge failures, a
-  gate that fails, a parked goal, and a failed turn.
+  gate that fails, a parked goal, a wait for a usage limit, and a failed turn.
+- The notice of a wait for a usage limit has **❌ Cancel** and **▶ Try now** buttons.
 - Each message about a pause has **Resume** and **Clear** buttons. **Resume** starts the next
   goal turn, the same as `/goal resume`.
 - `/brief` lists each paused goal with its reason and its age. It leaves out a goal that
@@ -243,6 +287,9 @@ When the gateway starts again, it continues each active goal:
   example "⏸ Goal paused — the gateway was down for 2 h. Use /goal resume to keep going, or
   /goal clear to stop."
 - A parked goal keeps its wait.
+- A goal that waits for a usage limit also keeps its wait, also after a longer stop than
+  `agent.resume_freshness_s`. When the wait ends and the user whose turn stopped is no longer
+  an owner, the goal pauses.
 - When the chat uses another session now, the goal pauses.
 - When a turn stopped the gateway 3 times, the goal pauses.
 - The gateway does not continue a goal of the CLI.
@@ -259,6 +306,8 @@ When the gateway starts again, it continues each active goal:
 - When the CLI stops with no pause, for example after a crash, the next `tether chat` pauses
   the goal and shows its status line.
 - A parked goal continues while the CLI waits at the prompt.
+- A goal that waits for a usage limit also continues while the chat is open. The CLI shows
+  "Keep this chat open. /goal pause stops the wait. /goal unwait tries again."
 - `/stop` and `/stop keep` at the prompt pause a parked goal. The CLI prints "⏸ Goal paused.
   Use /goal resume to continue."
 - The CLI shows no buttons. Its replies give the commands to send.

@@ -84,6 +84,7 @@ task runs.
 | `/stop` | `[keep]` | Stops the task. `keep` keeps the waiting messages. It also pauses an active goal. | | yes |
 | `/steer` | `<text>` | Adds guidance to the running task. | ⚡ Do this now | yes |
 | `/now` | | Stops the task and runs your waiting message now. | | yes |
+| `/wait` | `[cancel\|now\|ok]` | Shows or stops the wait for a usage limit, or tries again at once. Owner only. See [The wait for a usage limit](#the-wait-for-a-usage-limit). | ❌ Cancel, then ▶ Try now | yes |
 | `/goal` | `[<text>]`, `status`, `show`, `draft <text>`, `pause`, `resume`, `clear`, `wait <pid> [reason]`, `unwait`, or `gate list\|add <command>\|remove <n> [<hash8>]\|clear` | Sets a goal and starts the first goal turn. After each turn, a judge model checks the answer, and the next goal turn starts until the goal is done. With no argument, it shows the status. On the dashboard, `--session <id>` acts on the goal of another session. See below. See [Goals](Goals). | Pause and Clear for an active goal. Resume and Clear for a paused goal. On a goal pause notice: Resume and Clear. For a dangerous gate: Add gate and Cancel. | yes, except a new goal text and `draft` |
 | `/subgoal` | `[<text>]`, `remove <n> [<hash8>]`, or `clear` | Adds a criterion to the goal. With no argument, it lists the criteria. See [Goals](Goals). | | yes |
 | `/todo` | | Shows the task list of the session. It makes no model call. See [Goals](Goals#the-task-list). | | yes |
@@ -180,8 +181,9 @@ message. `/model` does not change `config.yaml`.
   `The list changed. Select the model again.`
 
 The first entry of the fallback chain gets a wait time of 60 seconds (`provider.failure_skip_s`) after it fails,
-or until the reset time of a used-up plan quota. In that time, the replies of `/model` and `/new`
-change:
+or until the reset time of a used-up plan quota. When no entry can answer because of a limit, the
+task waits. See [The wait for a usage limit](#the-wait-for-a-usage-limit). In that wait time, the
+replies of `/model` and `/new` change:
 
 - `/model` names the entry that answers now and its model.
 - `/new` shows `Model: <model> (fallback)`, with the model of the entry that answers now.
@@ -305,8 +307,8 @@ not work while a task runs gets the line "A goal runs. Send /goal pause first."
 
 | Command | Effect |
 |---|---|
-| `/stop` | Stops the task. Clears the queue and the waiting steer. Stops the background subagents. The status message of a background delegation changes to "⏹ Background delegation stopped". The reply is "⏹ Stopped. The session is safe. Send a message to continue." The steer reply and the queue replies change to "⏹ Not sent. The task stopped." An active goal pauses, also when no task runs. The reply adds "⏸ Goal paused. Use /goal resume to continue." With no task, the reply is only this line. |
-| `/stop keep` | Stops the task. Keeps the queue and the waiting steer. The waiting messages run one at a time. The steer reply changes to "↪️ The task ended first. Your note runs as a new message." An active goal pauses, also when no task runs. The reply adds "⏸ Goal paused. Use /goal resume to continue." With no task, the reply is only this line. |
+| `/stop` | Stops the task. Clears the queue and the waiting steer. Stops the background subagents. The status message of a background delegation changes to "⏹ Background delegation stopped". The reply is "⏹ Stopped. The session is safe. Send a message to continue." The steer reply and the queue replies change to "⏹ Not sent. The task stopped." An active goal pauses, also when no task runs. The reply adds "⏸ Goal paused. Use /goal resume to continue." With no task, the reply is only this line. It also ends the [wait for a usage limit](#the-wait-for-a-usage-limit). |
+| `/stop keep` | Stops the task. Keeps the queue and the waiting steer. The waiting messages run one at a time. The steer reply changes to "↪️ The task ended first. Your note runs as a new message." An active goal pauses, also when no task runs. The reply adds "⏸ Goal paused. Use /goal resume to continue." With no task, the reply is only this line. It also ends the wait for a usage limit. |
 | `/now` | Stops the task. The waiting steer runs first, and then the queue. The reply is "⚡ Taking over. The current answer stopped." The steer reply changes to "↪️ The task ended first. Your note runs as a new message." An active goal stays active. A goal judge call that runs stops. |
 | `/steer <text>` | Adds the text to the running task, like a plain text. With no task, the text runs as a normal message. |
 
@@ -322,6 +324,77 @@ the queued message is over, and when the gateway restarts.
 
 When the agent did not start yet, `/steer <text>` replies "⏩ Note saved". The text then
 waits in the queue.
+
+### The wait for a usage limit
+
+A turn of yours can stop because a usage limit is active and no provider entry can answer. Then
+the task waits, and it continues by itself. `agent.limit_wait_max_s` sets the longest wait. With
+`0`, no wait starts. The chat shows the partial answer, and then one card:
+
+```text
+⏸ Paused: the quota of `opencode-go` is used up
+I continue this task at Sat 26 Dec 18:41 WIB.
+```
+
+- The card has **❌ Cancel** alone on the first row, and **▶ Try now** on the second row. The CLI
+  and a channel with no buttons show `/wait cancel stops the wait. /wait now tries again.`
+- With no known reset time, the card says
+  `The reset time is not known. I try again at <time>, and then at longer intervals until <end>.`
+- When the provider is busy, the first line of the card is
+  ``⏸ **Paused: `<entry>` refuses more calls now**``.
+- Some limits end when you change the model. Then the card adds
+  `Switch to an OpenCode Go model with /model to continue now.`
+- The continuation starts with `▶ The quota is available again. I continue the task.` It is a new
+  turn on the stored history.
+- A try that gets the limit again is silent. A new card comes only when the provider names a later
+  reset time, or after **▶ Try now**.
+
+Some limits get no wait, and the chat gets one of these texts:
+
+| Case | First line of the text |
+| --- | --- |
+| The reset time is too far away | ``⚠️ **The quota of `<entry>` is used up**`` |
+| The tries with no known reset time ran for 24 hours | ``⚠️ **The quota of `<entry>` is still used up**`` |
+| The account has no credit | ``⚠️ **The account of `<entry>` has no credit**`` |
+
+Only the owner can use `/wait`. It also works while a task runs.
+
+| Form | Effect |
+| --- | --- |
+| `/wait` | Shows the card of the wait, or `Nothing waits for a limit.` During a continuation, it shows `▶ I try now.` |
+| `/wait cancel` | Ends the wait, and stops a continuation that runs. The reply is `⏹ **The wait is cancelled**` with the line `The finished steps stay in the chat. Send a message to continue.` |
+| `/wait now` | Tries at once. The reply is `▶ I try now.` |
+| `/wait ok` | Starts again a wait that stopped and asked you. It continues at the planned time, or at once when that time passed. |
+
+The buttons of a card send these commands with a reference `<id>.<stamp>` of the wait. A button of
+an old card gets `This wait ended.` When a goal has the wait, `/wait` shows the goal notice.
+Then `/wait cancel` pauses the goal, and `/wait now` does the same as `/goal unwait`.
+
+You can send a message during the wait. The agent tries it at once. When the model works again,
+you get the answer, and the wait ends. When the limit is still active, the reply is
+`⏸ Still paused. I read your message at <time>.` The continuation reads the message.
+
+In some cases, the task does not continue by itself. The card then has one button:
+
+| Case | First line of the card | Button |
+| --- | --- | --- |
+| The task continued 3 times with no message from you | ``⏸ **The quota of `<entry>` is used up again**`` | `▶ Continue at <time>` |
+| The planned time passed more than 24 hours ago, because the gateway did not run | `⏸ **A paused task waits for you**` | `▶ Continue` |
+| Another person wrote in a shared group or topic during the wait | ``⏸ **The quota of `<entry>` is available again**`` | `▶ Continue` |
+| The gateway restarted during each of 3 continuations | `⏸ **A paused task stopped 3 times**` | `▶ Continue` |
+
+These events end a wait:
+
+- `/wait cancel`, `/stop`, `/stop keep`, `/new`, or `/reset`. With no running task, `/stop` gives
+  the reply of `/wait cancel`.
+- `/resume`, `/fork`, or `/archive`, because the chat then has another session. The wait ends with
+  no message at its planned time. A wait that stopped and asked you ends after 30 days. In
+  `tether chat`, each wait ends at once.
+- The person who started the task is not an owner now. The chat gets
+  `The wait ended, because the owner of this chat changed.`
+
+A turn of a group member never waits. The member gets
+`The model is not available now. Ask the owner.`
 
 ### In the CLI
 
@@ -342,7 +415,16 @@ no steer.
   of a second `tether chat` also pause the goal of the first chat. Run one `tether chat` at a
   time for a goal, or send `/goal resume` in the first chat.
 - `/stop` and `/stop keep` reply "💤 No task to stop". When a goal waits at the prompt, they
-  pause the goal and reply "⏸ Goal paused. Use /goal resume to continue." instead.
+  pause the goal and reply "⏸ Goal paused. Use /goal resume to continue." instead. When the chat
+  waits for a usage limit, they end the wait and reply "⏹ **The wait is cancelled**".
+- The [wait for a usage limit](#the-wait-for-a-usage-limit) is in memory, and it lasts only while
+  the chat is open. The card ends with
+  "Keep this chat open. /wait cancel stops the wait. /wait now tries again."
+- Ctrl-C during a continuation stops the turn and ends the wait.
+- At the end of the chat during a wait, the CLI prints "The wait ended because the chat closed.
+  The finished steps stay in the session."
+- `/new`, `/resume`, and `/stop` end the wait. When the planned time passed more than 24 hours
+  ago, the chat asks first. Send `/wait now` to continue.
 - `/now` replies "✅ Nothing waits. The agent already has your message."
 - `/steer <text>` runs the text as a normal message.
 

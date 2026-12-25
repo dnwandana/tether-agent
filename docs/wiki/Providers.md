@@ -240,6 +240,8 @@ These rules apply to an OpenCode entry:
   `vision: true` can give HTTP 400.
 - Go has a 5-hour limit, a weekly limit, and a monthly limit. All paid Go models share one
   allowance. A used-up limit is a quota, so the chain skips the whole entry until the reset.
+  With no other entry, the work waits for the reset. See
+  [Usage limits and the wait](#usage-limits-and-the-wait).
   With Extra Usage on, OpenCode moves a used-up Go limit to the balance of the workspace.
   You turn on Extra Usage in OpenCode, not in Tether Agent.
 - Go asks each client for its own user agent and a stable session id. Each call sends
@@ -523,9 +525,11 @@ row that matches gives the action.
 |---|---|---|
 | Stop | A cancel, for example `/stop`, or the end of the time limit of the call. | The error goes to you at once. |
 | Timeout | No response headers in 300 seconds. | At most 2 tries on one entry. No retry when a next entry exists. |
-| Quota | On a Z.AI entry: HTTP 429 or 5xx with the code 1308, 1310, or 1316 to 1321. On each entry: HTTP 429 with `GoUsageLimitError`, HTTP 429 with `BudgetLimitError` and `"coverage":"all"`, HTTP 402 with `CreditLimitExceeded`, or a `Retry-After` over 60 seconds. | No retry. The chain goes to the next entry at once, and it skips the entry until the reset time. |
-| Next entry | HTTP 401, 402, or 403. An HTTP 400 or 429 with a billing text. HTTP 429 with `BudgetLimitError` and another coverage. On a Z.AI entry: the codes 1113, 1309, 1311, and 1313 to 1315. | No retry. The chain goes to the next entry at once. The entry waits for 60 seconds (`provider.failure_skip_s`). |
-| Retry | A connection error. HTTP 408, 429, or 500 to 599. On a Z.AI entry: the codes 1302, 1305, 1234, 1200, and 1230. | The chain tries the same entry again. |
+| Quota | A used-up quota. See the table in [Usage limits and the wait](#usage-limits-and-the-wait). | No retry. The chain goes to the next entry at once, and it skips the entry until the reset time. |
+| No credit | The account has no credit. Only a payment or an account change fixes it. | No retry. The chain goes to the next entry at once. The entry waits for 60 seconds (`provider.failure_skip_s`). |
+| Busy | A status other than 429 with a `Retry-After` over 60 seconds, for example HTTP 503. This is not a used-up quota, and it does not make the work wait. | No retry. The chain goes to the next entry at once, and it skips the entry until that time, at most 4 hours. |
+| Next entry | HTTP 401 or 403. HTTP 429 with `BudgetLimitError` and another coverage. On a Z.AI entry: the codes 1311, 1313, and 1315. | No retry. The chain goes to the next entry at once. The entry waits for 60 seconds (`provider.failure_skip_s`). |
+| Retry | A connection error. HTTP 408, 429, or 500 to 599. On a Z.AI entry: the codes 1302, 1305, 1234, 1200, and 1230. HTTP 402 with `openrouter_in_flight_budget`. Another Alibaba HTTP 429 with `insufficient_quota`. | The chain tries the same entry again. |
 | Next entry | An unusable entry, or an entry with no vision for an image. | The chain goes to the next entry at once. |
 | Stop | Each other error, for example a 400 for a bad request. | The error goes to you at once. |
 
@@ -537,10 +541,11 @@ The schedule of the Retry class follows Hermes Agent:
 - A `Retry-After` or `retry-after-ms` header of 10 seconds or less replaces the wait.
 - A `Retry-After` from 10 to 60 seconds sends the call to the next entry, with no retry. The
   chain skips the entry for that time. When no next entry exists, the header replaces the wait.
-- A `Retry-After` over 60 seconds is the Quota class. For each Quota error, the reset time
-  is now plus the `Retry-After`, at most 4 hours. This also applies to a `Retry-After` of
-  60 seconds or less. A reset time in the body wins, for example a `reset at` text or the
-  `"resetsAt":"<RFC 3339 time>"` of OpenCode.
+- A `Retry-After` over 60 seconds is the Quota class on HTTP 429, and the Busy class on each
+  other status. A rule for a limit or for no credit comes first.
+- A reset time in the body wins over `Retry-After`. See
+  [Usage limits and the wait](#usage-limits-and-the-wait) for the order of the sources. A skip
+  that comes from `Retry-After` ends after at most 4 hours, and the wait uses the full time.
 - Before each wait, the chain reads the deadline of the call. When the wait plus 5 seconds ends
   after the deadline, the chain makes no retry. It goes to the next entry at once. Thus the
   outbound guard (20 seconds), the `smart` approval judge and the check of an `auto` chat (30
@@ -565,11 +570,17 @@ that starts with `/api/coding/paas/v4`. On another entry, for example OpenRouter
 model, a Z.AI code in the body has no effect. The codes come from the
 [Z.AI error codes](https://docs.z.ai/api-reference/api-code).
 
+**Alibaba entries.** An Alibaba text of the table below counts only on an Alibaba entry. Such
+an entry has the preset `alibaba`, or a `base_url` with a host of the form
+`*.dashscope.aliyuncs.com`, `dashscope*.aliyuncs.com`, or `*.maas.aliyuncs.com`.
+
 **OpenCode errors.** The OpenCode texts count on each entry, because only OpenCode sends
 them. The match ignores case. `GoUsageLimitError` is a used-up Go limit.
 `BudgetLimitError` is a budget policy of the workspace: the coverage `all` stops all models
-until `resetsAt`, and another coverage stops one model. `CreditLimitExceeded` is an empty
-Zen balance. A 429 with `Upstream request failed` stays in the Retry class. A 403
+until `resetsAt`, and another coverage goes to the next entry. `FreeUsageLimitError` and
+`FreeLimitGoActiveError` are the limits of a free model, so the skip is for that model only.
+`CreditLimitExceeded` is an empty Zen balance, so it is the class No credit. A 429 with
+`Upstream request failed` stays in the Retry class. A 403
 `EntitlementError` (no Go plan) goes to the next entry.
 
 **What you see.** A wait of more than 10 seconds shows one notice in a chat turn of the owner:
@@ -587,15 +598,20 @@ failures count:
 - A server that sends no headers in 300 seconds.
 - HTTP 5xx.
 - HTTP 429, 401, 402, 403, or 408.
-- An HTTP 400 whose body tells of a billing or a quota failure. The texts are `credit balance`,
-  `spend limit`, `insufficient balance`, `insufficient_quota`, and `arrearage`. The match
-  ignores case.
+- An HTTP 400 whose body tells of a billing or a quota failure. Examples of the texts are
+  `credit balance`, `balance is insufficient`, `insufficient balance`, `insufficient_quota`,
+  `billing_not_active`, `credit_balance_exhausted`, `arrearage`, `spend limit`, and
+  `specified API usage limits`. The match ignores case. See
+  [Usage limits and the wait](#usage-limits-and-the-wait).
+- A `Retry-After` over 60 seconds.
 
 These failures do not go to the next entry:
 
 - Another HTTP 4xx, for example a 400 for a bad request. A bad request fails on each provider,
   so the error goes to you.
 - A failure after the first byte. The agent saves the partial text, and the error goes to you.
+  An error event of a stream that comes before each part of the answer is an exception. When
+  another entry is free, the call goes to that entry one time.
 - A stream that sends no data for 300 seconds (`agent.stream_idle_timeout_s`).
 - A cancel, for example `/stop`.
 
@@ -605,12 +621,18 @@ These failures do not go to the next entry:
   that time, the chain skips it.
 - A used-up plan quota skips the entry until its reset time, and you get one notice with
   that time. The `Retry-After` of a quota sets the wait time, up to 4 hours.
-- When the chain has no next entry and the turn fails on a used-up quota, the reply is a
-  short text in place of the raw error:
+- When the chain has no next entry and the turn of the owner stops at a used-up quota or a
+  busy limit, the work waits. The reply is then a card, for example
+  ``⏸ **Paused: the quota of `<entry>` is used up**``. See
+  [Usage limits and the wait](#usage-limits-and-the-wait).
+- With `agent.limit_wait_max_s: 0`, the reply to a used-up quota is a short text in place of
+  the raw error:
   ``⚠️ The quota of `<entry>` is used up. It resets at <time>. Add a fallback entry to keep working until then.``
   With no known reset time, the text says `The reset time is not known.` in place of the
-  reset time. The log keeps the raw error.
-- When all entries wait, the chain tries all of them, except an entry in a quota skip.
+  reset time.
+- When all entries wait, the chain tries all of them, except an entry in a quota skip. The
+  first call of a continuation after a wait also tries such an entry. So does a message of the
+  owner during a wait.
 - All sessions share the wait times. They are in memory, so a restart clears them.
 - One turn stays on one entry. The next call of the turn starts at the entry that answered.
 - A new turn starts at the first entry again.
@@ -622,6 +644,74 @@ chain skips in its wait time logs nothing. `tether gateway` and `tether chat` wr
 line to the log. `/model` and `/new` show a warning while the first entry of the chain is in its
 wait time. `tether doctor` warns when the last answer came from an entry other than the first
 entry of the session.
+
+### Usage limits and the wait
+
+Tether Agent reads three kinds of limit from the error of a provider:
+
+- A **used-up quota** resets by itself. It is the class Quota.
+- An account with **no credit** needs a payment or an account change. It is the class No credit.
+- A **busy limit** is an HTTP 429 with no quota signal that stays after the retries. It is in
+  the class Retry. The class Busy of the table above is not a busy limit.
+
+The rules for Z.AI and Alibaba apply only to an entry of that vendor. The other texts apply to
+each entry. The match ignores case. `AllocationQuota.FreeTierOnly` and `arrearage` are billing
+texts, so they also apply to each entry.
+
+| Entry | Quota | No credit |
+|---|---|---|
+| OpenCode (each entry) | HTTP 429 with `GoUsageLimitError`, or with `BudgetLimitError` and `"coverage":"all"`. HTTP 429 with `FreeUsageLimitError` or `FreeLimitGoActiveError`, for this model only. | HTTP 402 with `CreditLimitExceeded`. |
+| Z.AI | HTTP 429 or 5xx with the code 1308, 1310, or 1316 to 1321. | HTTP 429 or 5xx with the code 1113, 1309, or 1314. |
+| Alibaba | `hour allocated quota exceeded`, `week allocated quota exceeded`, or `month allocated quota exceeded`. | `free allocated quota exceeded`, `AllocationQuota.FreeTierOnly`, `BillOverdue`, `CommodityNotPurchased`, `BudgetLimitExceeded`, or `arrearage`. |
+| OpenAI | HTTP 429 with `organization_spend_limit_exceeded`, `project_spend_limit_exceeded`, `api_key_spend_limit_exceeded`, or `organization_usage_limit_exceeded`. | `insufficient_quota`, `billing_not_active`, or `credit_balance_exhausted`. |
+| Anthropic | HTTP 400 or 429 with `enforced_spend_limit_reached`, `specified API usage limits`, or `workspace API usage limits`. | `credit balance`. |
+| OpenRouter | HTTP 402 with `openrouter_key_limit`. HTTP 403 with `limit_source` and a reset time. HTTP 429 whose only reset time is `X-RateLimit-Reset`, more than 60 seconds ahead, for this model only. | HTTP 403 with `limit_source` and no reset time. |
+| Moonshot | HTTP 429 with `TPD rate limit` or `TPD limit reached`. | `exceeded_current_quota_error` or `insufficient balance`. |
+| Ollama Cloud | HTTP 429 with `session usage limit` or `weekly usage limit`. | |
+| xAI | | `used all available credits`. |
+| Each entry | HTTP 400 or 429 with `spend limit`. HTTP 429 with a wait over 60 seconds. | `balance is insufficient`. Each other HTTP 402. |
+
+A billing text of the No credit column counts on HTTP 400, 402, 403, or 429. Two errors are
+exceptions, and they are in the Retry class:
+
+- HTTP 402 with `openrouter_in_flight_budget`.
+- An Alibaba HTTP 429 with `insufficient_quota` and no Alibaba text of the table.
+
+**The reset time.** Tether Agent reads these sources in this order. The first source with a
+time in the future wins:
+
+1. A `resetsAt`, `resets_at`, or `reset_at` field in the body.
+2. A `reset at` or `resets at` text in the body.
+3. A `regain access on <date> at <time> UTC` text in the body.
+4. The `retry-after-ms` or `Retry-After` header.
+5. The `X-RateLimit-Reset` header, on HTTP 429 only.
+
+A time more than 32 days ahead does not count. When the time comes from `Retry-After`, the skip
+of the entry ends after at most 4 hours. The wait uses the full time.
+
+**A limit in a stream.** A provider can send the error as an event of a stream with HTTP 200.
+The chain reads such an event in the same way, when the event names a status or a known error
+code. When no part of the answer came yet and another entry is free, the call goes to that
+entry one time.
+
+**The wait.** When no entry of the chain works and at least one entry has a used-up quota or
+a busy limit, the work waits:
+
+- A chat turn, a goal, a cron agent job, and an open `tether chat` wait. The next start is 60
+  seconds after the reset time.
+- With no known reset time, the tries come after 15 minutes, then 30 minutes, and then each 60
+  minutes, for at most 24 hours.
+- The first try of a busy limit comes after 2 minutes. An answer with `X-Should-Retry: false`
+  is not a busy limit.
+- When another entry failed with a short error, for example HTTP 503, the reset time counts as
+  not known. For a used-up quota, the first try then comes after 15 minutes.
+- `agent.limit_wait_max_s` is the longest wait. The default is 8 days (`691200`). `0` turns
+  the wait off.
+- A turn of a group member never waits. Its reply is `The model is not available now. Ask the owner.`
+- An account with no credit never waits.
+
+For the card, the buttons, and `/wait`, see
+[The wait for a usage limit](Commands#the-wait-for-a-usage-limit).
 
 ## Reasoning effort
 
