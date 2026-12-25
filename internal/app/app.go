@@ -258,9 +258,12 @@ func (a *App) goalDeps() goals.Deps {
 			GateTimeoutS:   a.Cfg.Goals.GateTimeoutS,
 			GateMaxRetries: a.Cfg.Goals.GateMaxRetries,
 		},
-		// A goal retry waits as long as the chain skips an entry after a short failure. A quota
-		// skip lasts until the reset time, so the retry turn then goes to the next entry.
-		RetryDelay:  time.Duration(a.Cfg.Provider.FailureSkipS) * time.Second,
+		// A goal retry waits as long as the chain skips an entry after a short failure. A used-up
+		// quota gets no retry: the goal waits for the reset.
+		RetryDelay: time.Duration(a.Cfg.Provider.FailureSkipS) * time.Second,
+		LimitWaitMax: func() time.Duration {
+			return time.Duration(a.Cfg.Agent.LimitWaitMaxS) * time.Second
+		},
 		Sessions:    a.Store,
 		Cfg:         func() config.GoalsConfig { return a.Cfg.Goals },
 		ProviderFor: a.Agent.ProviderFor,
@@ -350,14 +353,19 @@ func (a *App) newScheduler() (*cron.Scheduler, error) {
 				StderrTailLines: cfg.Cron.ScriptStderrTailLines,
 			},
 			AgentTimeout: time.Duration(cfg.Cron.AgentTimeoutS) * time.Second,
+			LimitText: func(err error) (string, bool) {
+				return agent.LimitReply(err, time.Now(), false)
+			},
 		},
-		Tick:        time.Duration(cfg.Cron.TickS) * time.Second,
-		GraceMin:    time.Duration(cfg.Cron.GraceMinS) * time.Second,
-		GraceMax:    time.Duration(cfg.Cron.GraceMaxS) * time.Second,
-		Deliver:     deliver,
-		MaxParallel: cfg.Cron.MaxParallelJobs,
-		Missed:      cfg.Cron.MissedRuns,
-		Log:         a.Log,
+		LimitWaitMax: time.Duration(cfg.Agent.LimitWaitMaxS) * time.Second,
+		EscapeName:   gateway.EscapeMarkdown,
+		Tick:         time.Duration(cfg.Cron.TickS) * time.Second,
+		GraceMin:     time.Duration(cfg.Cron.GraceMinS) * time.Second,
+		GraceMax:     time.Duration(cfg.Cron.GraceMaxS) * time.Second,
+		Deliver:      deliver,
+		MaxParallel:  cfg.Cron.MaxParallelJobs,
+		Missed:       cfg.Cron.MissedRuns,
+		Log:          a.Log,
 		RunEnd: func(jobID string, status cron.RunStatus) {
 			a.publishDashboard("job.run", map[string]string{"job_id": jobID, "status": string(status)})
 		},
@@ -449,6 +457,7 @@ func (a *App) cronTurn(ctx context.Context, t cron.CronTurn) (cron.TurnOutput, e
 		RemoveTools: cronRemoved(t),
 		Env:         env,
 		Outside:     t.Outside,
+		Force:       t.Force,
 	})
 	// RunTurn marks t.Outside at its start, so the facts hold those sources.
 	facts := tools.Outside(env)

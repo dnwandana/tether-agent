@@ -308,6 +308,7 @@ func (a *App) newTickTasks() []tickTask {
 		{"skillscan", func(ctx context.Context) { a.skillScanTick(ctx, skillScan) }},
 		{"ckprune", a.pruneCheckpoints},
 		{"held", a.sweepHeldSends},
+		{"limitwaits", func(ctx context.Context) { a.Gateway().ContinueLimits(ctx, a.now()) }},
 		{"disk", func(context.Context) { a.disk.job.start(disk, a.now(), a.checkDiskSpace) }},
 	}
 }

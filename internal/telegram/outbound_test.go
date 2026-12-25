@@ -331,15 +331,15 @@ func TestDoneRawErrorMaskedBeforeEscape(t *testing.T) {
 // A quota reply of Tether Agent keeps its code span: the renderer does not escape it.
 func TestQuotaReplyKeepsCodeSpan(t *testing.T) {
 	quota := errors.Join(&provider.ClassedError{Entry: "primary", Class: provider.ClassQuota,
-		Err: fmt.Errorf("provider primary: %w: %w: %s", provider.ErrBeforeFirstByte, &provider.HTTPStatusError{Code: 429},
-			`{"type":"error","error":{"type":"GoUsageLimitError","message":"Go usage limit exceeded"}}`)})
+		Err: fmt.Errorf("provider primary: %w: %w", provider.ErrBeforeFirstByte, &provider.HTTPStatusError{Code: 429,
+			Body: `{"type":"error","error":{"type":"GoUsageLimitError","message":"Go usage limit exceeded"}}`})})
 	h := harness(t, &tgProv{script: []tgStep{{err: quota}}}, func(c *config.TelegramConfig) { c.AllowedUsers = []string{"5"} })
 	h.update(dmText(5, "hi"))
 	h.waitIdle()
 	found := false
 	for _, c := range h.api.all() {
 		text, _ := c.Body["text"].(string)
-		if !strings.Contains(text, "The quota of") {
+		if !strings.Contains(text, "the quota of") {
 			continue
 		}
 		found = true

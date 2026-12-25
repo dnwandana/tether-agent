@@ -136,6 +136,38 @@ func (a *App) AddTelegram(ctx context.Context) (*telegram.Channel, error) {
 		return shared
 	}
 	a.Gateway().Channels[ch.Name()] = ch
+	// isOwner reads the lists and the pairing table, as the authorization of a message does.
+	isOwner := func(ctx context.Context, userID string, group bool) (bool, error) {
+		kind := telegram.KindDM
+		if group {
+			kind = telegram.KindGroup
+		}
+		var qerr error
+		ok := telegram.IsOwner(cfg, telegram.Normalized{UserID: userID, Kind: kind}, func(id string) bool {
+			approved, err := ch.Pair.Approved(ctx, "telegram", id)
+			qerr = err
+			return approved
+		})
+		if qerr != nil {
+			return false, qerr
+		}
+		return ok, nil
+	}
+	// A limit wait starts with no owner present. OwnerOf cannot see a pairing that is gone.
+	a.Gateway().Deps.LimitOwner = func(ctx context.Context, sess *sessions.Session, userID string) (bool, error) {
+		if sess == nil || sess.Source != "telegram" {
+			return true, nil
+		}
+		// Telegram gives a group a chat id below 0.
+		group := strings.HasPrefix(sess.ChatID, "-")
+		if userID == "" {
+			if group {
+				return false, nil
+			}
+			userID = sess.ChatID
+		}
+		return isOwner(ctx, userID, group)
+	}
 	if a.Sched != nil {
 		a.Sched.Deliver.Send = func(ctx context.Context, to cron.Target, text string, files []string, noSound bool) error {
 			return ch.Send(ctx, gateway.Target{Source: "telegram", ChatID: to.ChatID, ThreadID: to.ThreadID},
@@ -173,22 +205,7 @@ func (a *App) AddTelegram(ctx context.Context) (*telegram.Channel, error) {
 			t, ok := telegram.HomeTarget(ctx, a.DB, a.Cfg.Telegram, forCron)
 			return cron.Target(t), ok
 		}
-		a.Sched.IsOwner = func(ctx context.Context, userID string, group bool) (bool, error) {
-			kind := telegram.KindDM
-			if group {
-				kind = telegram.KindGroup
-			}
-			var qerr error
-			ok := telegram.IsOwner(cfg, telegram.Normalized{UserID: userID, Kind: kind}, func(id string) bool {
-				approved, err := ch.Pair.Approved(ctx, "telegram", id)
-				qerr = err
-				return approved
-			})
-			if qerr != nil {
-				return false, qerr
-			}
-			return ok, nil
-		}
+		a.Sched.IsOwner = isOwner
 		a.Sched.OwnerAlert = func(ctx context.Context, j cron.Job, reason, text, scriptPath string) {
 			err := ch.SendOwnerReply(ctx, gateway.Reply{Text: gateway.EscapeMarkdown(text), Buttons: gateway.JobAlertButtons(j.ID)})
 			if err != nil {

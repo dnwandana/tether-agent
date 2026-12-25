@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/cron"
+	"github.com/dnwandana/tether-agent/internal/sessions"
 )
 
 // ownerBot starts a fake Bot API. calls returns one line for each call: the method, and for
@@ -97,6 +98,46 @@ func TestSchedulerOwnerCheckWiring(t *testing.T) {
 	// A user of a list needs no query, so the error does not apply.
 	if ok, err := a.Sched.IsOwner(ctx, "5", false); !ok || err != nil {
 		t.Fatal(ok, err)
+	}
+}
+
+// The owner check of a limit wait is the rule that authorizes a message.
+func TestLimitOwnerWiring(t *testing.T) {
+	url, _ := ownerBot(t)
+	a := gatewayApp(t, url, ownerTelegram+"  allowed_users: [\"5\"]\n  group_allowed_users: [\"8\"]\n")
+	if a.Gateway().Deps.LimitOwner != nil {
+		t.Fatal("with no Telegram channel, the hook is nil")
+	}
+	if _, err := a.AddTelegram(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check := a.Gateway().Deps.LimitOwner
+	tg := func(chat string) *sessions.Session { return &sessions.Session{Source: "telegram", ChatID: chat} }
+	for name, c := range map[string]struct {
+		sess *sessions.Session
+		user string
+		want bool
+	}{
+		"dm owner":           {tg("5"), "5", true},
+		"dm with no user":    {tg("5"), "", true},
+		"dm of a lost user":  {tg("6"), "6", false},
+		"group user in a dm": {tg("8"), "8", false},
+		"topic owner":        {tg("-100"), "5", true},
+		"topic group user":   {tg("-100"), "8", true},
+		"topic other user":   {tg("-100"), "6", false},
+		"topic with no user": {tg("-100"), "", false},
+		"dashboard":          {&sessions.Session{Source: "dashboard", ChatID: "owner"}, "", true},
+		"no session":         {nil, "", true},
+	} {
+		if got, err := check(ctx, c.sess, c.user); err != nil || got != c.want {
+			t.Errorf("%s: %v %v, want %v", name, got, err, c.want)
+		}
+	}
+	if _, err := a.DB.Exec(`DROP TABLE pairing`); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := check(ctx, tg("6"), "6"); ok || err == nil {
+		t.Fatal("the gateway must get the error:", ok, err)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 
 	"github.com/dnwandana/tether-agent/internal/ctxmgr"
 	"github.com/dnwandana/tether-agent/internal/db"
+	"github.com/dnwandana/tether-agent/internal/limitwait"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 )
 
@@ -53,14 +54,25 @@ func (a *App) heartbeat(ctx context.Context) {
 
 // Housekeeping removes the spill files that are older than context.spill_retention_days,
 // the media files that are older than media.cache_retention_days, and the automatic
-// sessions that are older than sessions.retention_days. It runs at once,
-// and then each `gateway.housekeeping_interval_s` in a goroutine until ctx ends. At once, it also resumes the turns that
-// a restart cut and reports the lost background delegations. Then it writes the gateway
-// heartbeat, and again each heartbeatEvery until ctx ends.
+// sessions that are older than sessions.retention_days. It also removes the stopped limit
+// waits that are older than limitwait.StoppedKeep. It runs at once, and then each
+// `gateway.housekeeping_interval_s` in a goroutine until ctx ends. At once, it also prepares
+// the stored limit waits, resumes the turns that a restart cut, and reports the lost
+// background delegations. When agent.limit_wait_max_s is 0, it ends the waits. Then it
+// writes the gateway heartbeat, and again each heartbeatEvery until ctx ends.
 func (a *App) Housekeeping(ctx context.Context) {
 	a.housekeep(ctx)
 	// Read the heartbeat of the last gateway before this process writes its first one.
 	cut, _ := AliveAt(ctx, a.DB)
+	// This step comes before the resume, because a cut continuation gets no resume note.
+	if err := a.Gateway().RecoverLimits(ctx); err != nil {
+		a.Log.Warn("housekeeping: cannot recover the limit waits", "err", err.Error())
+	}
+	if a.Cfg.Agent.LimitWaitMaxS == 0 && a.Cron != nil {
+		if err := a.Cron.DropWaits(ctx); err != nil {
+			a.Log.Warn("housekeeping: cannot end all waits of the cron jobs", "err", err.Error())
+		}
+	}
 	// The cut turns resume before the lost batches are reported. The turn of a lost-batch
 	// notice writes the marker of its key, so it replaces the queued texts of the marker.
 	freshness := time.Duration(a.Cfg.Agent.ResumeFreshnessS) * time.Second
@@ -84,12 +96,28 @@ func (a *App) Housekeeping(ctx context.Context) {
 	runEvery(ctx, a.housekeepingInterval(), a.housekeep)
 }
 
-// housekeep runs one pass of the file and row cleanup.
+// housekeep runs one pass of the cleanup of the files and of the rows.
 func (a *App) housekeep(ctx context.Context) {
 	a.cleanSpill()
 	a.cleanMedia()
 	a.pruneSessions(ctx)
+	a.pruneLimitWaits(ctx)
 	a.pruneLog(ctx)
+}
+
+// pruneLimitWaits deletes the stopped limit waits that are older than limitwait.StoppedKeep.
+// The waiting and running rows stay. sessions.retention_days has no effect on it.
+func (a *App) pruneLimitWaits(ctx context.Context) {
+	if a.Store == nil {
+		return
+	}
+	n, err := a.Store.PruneLimitWaits(ctx, a.now().Add(-limitwait.StoppedKeep))
+	if err != nil {
+		a.Log.Warn("housekeeping: cannot delete the old limit waits; the next run tries again", "err", err.Error())
+	}
+	if n > 0 {
+		a.Log.Info("housekeeping: old limit waits deleted", "count", n)
+	}
 }
 
 // pruneSessions deletes the cron, subagent, and review sessions whose last activity is

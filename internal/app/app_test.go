@@ -1892,6 +1892,9 @@ func TestAppSetsCronLimitsFromConfig(t *testing.T) {
 	if a.Sched.Tick != 10*time.Second || a.Sched.GraceMin != time.Minute || a.Sched.GraceMax != time.Hour {
 		t.Fatalf("tick %s, grace %s to %s", a.Sched.Tick, a.Sched.GraceMin, a.Sched.GraceMax)
 	}
+	if a.Sched.LimitWaitMax != 691200*time.Second || a.Sched.EscapeName("a_b") != "a\\_b" || r.LimitText == nil {
+		t.Fatalf("limit wait %s", a.Sched.LimitWaitMax)
+	}
 	if a.Cron.RunHistory != 7 || a.Cron.FailStreakLimit != 3 {
 		t.Fatalf("cron store: run history %d, fail streak limit %d", a.Cron.RunHistory, a.Cron.FailStreakLimit)
 	}

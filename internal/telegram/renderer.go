@@ -378,7 +378,8 @@ func (ch *Channel) richFailure(err error) {
 }
 
 // Done stops the typing loop, sends the final text, closes the status message, and sends
-// the files of the answer.
+// the files of the answer. A paused end shows only the partial text, with no error part. A
+// silent end sends no text and, as after a cancel, does not wait for the status queue.
 func (r *tgRenderer) Done(final string, err error) {
 	r.mu.Lock()
 	if r.done {
@@ -390,6 +391,10 @@ func (r *tgRenderer) Done(final string, err error) {
 	cur, prev := r.cur.String(), r.prev.String()
 	r.mu.Unlock()
 	r.ch.clearActive(r)
+	silent := gateway.SilentEnd(err)
+	if silent {
+		final = ""
+	}
 	// Stop the typing action first, so it does not show again after the answer.
 	if r.handoff != nil {
 		r.handoff()
@@ -438,13 +443,13 @@ func (r *tgRenderer) Done(final string, err error) {
 		r.findings, r.heldFiles, r.fullClean = p.findings, held, fullClean
 		r.mu.Unlock()
 	}
-	if err != nil && !errors.Is(err, context.Canceled) {
+	if err != nil && !errors.Is(err, context.Canceled) && !gateway.PausedEnd(err) && !silent {
 		send = strings.TrimSpace(send + "\n\nerror: " + r.errorText(err))
 	}
 	// A plan message that waits goes out above the answer. With the cleanup,
 	// the messages that Close deletes do not go out.
 	r.status.DropCleanupEntries(err == nil)
-	if !errors.Is(err, context.Canceled) {
+	if !errors.Is(err, context.Canceled) && !silent {
 		r.status.Drain(r.ctx)
 	}
 	// The answer waits for the queue one time only, and not at all after a /stop.

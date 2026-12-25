@@ -10,9 +10,9 @@ import (
 )
 
 // hooksAfterNew names the hooks of gateway.Deps that the gateway role sets after New:
-// runGateway sets Doctor, AddTelegram makes Deps set OwnerOf, and StartProbation sets
-// TurnAnswered.
-var hooksAfterNew = []string{"Doctor", "OwnerOf", "TurnAnswered"}
+// runGateway sets Doctor, AddTelegram sets LimitOwner and makes Deps set OwnerOf, and
+// StartProbation sets TurnAnswered.
+var hooksAfterNew = []string{"Doctor", "LimitOwner", "OwnerOf", "TurnAnswered"}
 
 // hooksNilOnPurpose names the hooks that stay nil with the config of TestDepsHooksSet, with
 // the reason.

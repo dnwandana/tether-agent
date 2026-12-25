@@ -346,6 +346,7 @@ func builtinCommands() []BotCommand {
 		{Command: "stop", Description: "Stop the current task"},
 		{Command: "steer", Description: "Send a note to the current task"},
 		{Command: "now", Description: "Do my waiting message now"},
+		{Command: "wait", Description: "See or stop the wait for a limit"},
 		{Command: "goal", Description: "Work toward a goal"},
 		{Command: "todo", Description: "Show the task list"},
 		{Command: "rollback", Description: "Undo the file changes of a turn"},

@@ -193,6 +193,7 @@ func TestBotCommandsMenu(t *testing.T) {
 		{Command: "stop", Description: "Stop the current task"},
 		{Command: "steer", Description: "Send a note to the current task"},
 		{Command: "now", Description: "Do my waiting message now"},
+		{Command: "wait", Description: "See or stop the wait for a limit"},
 		{Command: "goal", Description: "Work toward a goal"},
 		{Command: "todo", Description: "Show the task list"},
 		{Command: "rollback", Description: "Undo the file changes of a turn"},
@@ -833,14 +834,14 @@ func TestUpdateIDRestartSkipsAnUnreadableUpdate(t *testing.T) {
 
 func TestBotMenuHasTheNewCommands(t *testing.T) {
 	menu := BotCommands(nil, 0)
-	if len(menu) != 32 {
-		t.Fatalf("the menu has %d built-in commands, want 32", len(menu))
+	if len(menu) != 33 {
+		t.Fatalf("the menu has %d built-in commands, want 33", len(menu))
 	}
 	pos := map[string]int{}
 	for i, c := range menu {
 		pos[c.Command] = i
 	}
-	for _, pair := range [][2]string{{"todo", "rollback"}, {"usage", "trace"}, {"brief", "doctor"}} {
+	for _, pair := range [][2]string{{"now", "wait"}, {"todo", "rollback"}, {"usage", "trace"}, {"brief", "doctor"}} {
 		if pos[pair[1]] != pos[pair[0]]+1 {
 			t.Errorf("/%s must come directly after /%s", pair[1], pair[0])
 		}
