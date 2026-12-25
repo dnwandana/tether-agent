@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/dnwandana/tether-agent/internal/hostos"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/security"
 )
@@ -195,6 +196,7 @@ func (t *TerminalTool) execIn(ctx context.Context, env *Env, command, dir string
 		return "", -1, toolErr("cannot start bash: %v", err)
 	}
 	pgid := cmd.Process.Pid
+	hostos.StopFirst(pgid)
 	// A reader of the tail sees the output while the command runs. The read is a short
 	// copy under the buffer lock, and execIn itself starts no timer for it.
 	if env != nil && env.Tail != nil {
@@ -284,6 +286,7 @@ func (t *TerminalTool) startBackground(env *Env, command, dir string, bound map[
 		return "", toolErr("cannot start bash: %v", startErr)
 	}
 	pid := cmd.Process.Pid
+	hostos.StopFirst(pid)
 	logPath := filepath.Join(spill, fmt.Sprintf("bg-%d.log", pid))
 	if err := os.Rename(tmpPath, logPath); err != nil {
 		logPath = tmpPath

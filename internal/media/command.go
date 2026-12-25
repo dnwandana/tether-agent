@@ -220,7 +220,10 @@ func (b *CommandBackend) Run(ctx context.Context, vals map[string]string) error 
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = killWait
-	err = cmd.Run()
+	if err = cmd.Start(); err == nil {
+		hostos.StopFirst(cmd.Process.Pid)
+		err = cmd.Wait()
+	}
 	if err == nil {
 		return nil
 	}

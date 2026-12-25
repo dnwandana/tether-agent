@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -334,5 +335,28 @@ func TestHashScript(t *testing.T) {
 	}
 	if _, err := HashScript(filepath.Join(t.TempDir(), "missing.sh")); err == nil {
 		t.Fatal("a file that does not exist must give an error")
+	}
+}
+
+func TestScriptGetsTheStopScore(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the score is in /proc")
+	}
+	// The sleep gives the runner time to write the score before cat starts.
+	p := script(t, "score.sh", "sleep 0.2\ncat /proc/self/oom_score_adj")
+	res := RunScriptSpill(ctx, p, "", nil, ScriptLimits{Timeout: time.Minute}, "")
+	if res.ExitCode != 0 || res.Stdout != "1000\n" {
+		t.Fatalf("exit %d, score %q, want 1000", res.ExitCode, res.Stdout)
+	}
+}
+
+// A script can end before the runner writes its score. The result stays the same.
+func TestFastScriptKeepsItsResult(t *testing.T) {
+	p := script(t, "fast.sh", "true")
+	for range 20 {
+		res := RunScriptSpill(ctx, p, "", nil, ScriptLimits{Timeout: time.Minute}, "")
+		if res.ExitCode != 0 || res.Stdout != "" || res.StderrTail != "" {
+			t.Fatalf("%+v", res)
+		}
 	}
 }

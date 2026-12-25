@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -422,5 +423,16 @@ func TestRequestPermissionRawPaths(t *testing.T) {
 		if _, perms := h.got(); len(perms) != 1 || !reflect.DeepEqual(perms[0].RawPaths, tc.want) {
 			t.Fatalf("%v: %+v", tc.raw, perms)
 		}
+	}
+}
+
+func TestAgentGetsTheStopScore(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the score is in /proc")
+	}
+	c, _ := startFake(t, fakeScript{ExitOnEOF: true})
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/oom_score_adj", c.pid))
+	if err != nil || strings.TrimSpace(string(b)) != "1000" {
+		t.Fatalf("the agent has the score %q, want 1000 (%v)", b, err)
 	}
 }

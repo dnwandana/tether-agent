@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/ctxmgr"
+	"github.com/dnwandana/tether-agent/internal/hostos"
 	"github.com/dnwandana/tether-agent/internal/security"
 )
 
@@ -190,6 +191,7 @@ func RunScriptSpill(ctx context.Context, path, workdir string, env []string, lim
 		res.StderrTail = fmt.Sprintf("cron: start script %s: %v", path, err)
 		return res
 	}
+	hostos.StopFirst(cmd.Process.Pid)
 	err = cmd.Wait()
 	if errors.Is(err, exec.ErrWaitDelay) {
 		// A child in the group still holds a pipe. Stop the group so that no process stays.

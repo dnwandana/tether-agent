@@ -18,7 +18,7 @@ var importRules = []importRule{
 	{pkg: "internal/tools", imports: []string{"internal/agent", "internal/learn"}},
 	{pkg: "internal/gateway", imports: []string{"internal/app", "internal/dashboard"}},
 	{pkg: "internal/goals", imports: []string{"internal/gateway", "internal/agent", "internal/app"}},
-	{pkg: "internal/acp", only: true, imports: []string{"internal/config", "internal/security", "internal/db", "internal/fsutil", "internal/textutil", "github.com/coder/acp-go-sdk"}},
+	{pkg: "internal/acp", only: true, imports: []string{"internal/config", "internal/security", "internal/db", "internal/fsutil", "internal/hostos", "internal/textutil", "github.com/coder/acp-go-sdk"}},
 	{pkg: "internal/brief", only: true, imports: []string{"internal/cron", "internal/goals", "internal/obs", "internal/db", "internal/sessions", "internal/textutil"}},
 	{pkg: "internal/cron", imports: []string{"internal/brief", "internal/gateway", "internal/app"}},
 	{pkg: "internal/dashboard", imports: []string{"internal/app", "internal/telegram", "internal/setup"}},

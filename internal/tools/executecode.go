@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/dnwandana/tether-agent/internal/hostos"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/security"
 )
@@ -328,6 +329,7 @@ func (t ExecuteCodeTool) runPython(ctx context.Context, env *Env, dir, sock stri
 	if err := cmd.Start(); err != nil {
 		return scriptOutput{}, toolErr("cannot start %s: %v", t.Python, err)
 	}
+	hostos.StopFirst(cmd.Process.Pid)
 	if network {
 		// The script started, so the turn read what the script can read from the network.
 		MarkOutside(env, "execute_code:network", "")

@@ -24,6 +24,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/dnwandana/tether-agent/internal/config"
+	"github.com/dnwandana/tether-agent/internal/hostos"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/tools"
 )
@@ -98,7 +99,7 @@ func dialWithLog(ctx context.Context, name string, s config.MCPServer, baseEnv [
 
 	client := sdk.NewClient(&sdk.Implementation{Name: "tether", Version: "v1"},
 		&sdk.ClientOptions{Capabilities: &sdk.ClientCapabilities{}})
-	session, err := client.Connect(cctx, lifeTransport{t, life}, nil)
+	session, err := client.Connect(cctx, lifeTransport{Transport: t, life: life, cmd: c.cmd}, nil)
 	if err == nil && !unwatch() {
 		session.Close()
 		err = cctx.Err()
@@ -350,14 +351,23 @@ func seconds(n int, def time.Duration) time.Duration {
 }
 
 // lifeTransport gives the inner transport the context life instead of the
-// context of Connect.
+// context of Connect. cmd is the command of a stdio server, and nil for HTTP
+// and SSE.
 type lifeTransport struct {
 	sdk.Transport
 	life context.Context
+	cmd  *exec.Cmd
 }
 
+// Connect starts the server and sets its memory-stop score before the
+// handshake. A launcher such as npx starts the server as its child, and the
+// child gets only a score that the launcher already has.
 func (t lifeTransport) Connect(context.Context) (sdk.Connection, error) {
-	return t.Transport.Connect(t.life)
+	conn, err := t.Transport.Connect(t.life)
+	if err == nil && t.cmd != nil {
+		hostos.StopFirst(t.cmd.Process.Pid)
+	}
+	return conn, err
 }
 
 // headerTransport adds the configured headers only to a request to a trusted

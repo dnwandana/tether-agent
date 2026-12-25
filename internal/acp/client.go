@@ -18,6 +18,7 @@ import (
 	acpsdk "github.com/coder/acp-go-sdk"
 
 	"github.com/dnwandana/tether-agent/internal/config"
+	"github.com/dnwandana/tether-agent/internal/hostos"
 	"github.com/dnwandana/tether-agent/internal/security"
 )
 
@@ -184,6 +185,7 @@ func Start(ctx context.Context, o StartOptions) (*Client, error) {
 		tail.closeWriter()
 		return nil, startErr(err)
 	}
+	hostos.StopFirst(cmd.Process.Pid)
 	closeFiles(inR, outW)
 	tail.closeWriter()
 

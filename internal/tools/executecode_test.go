@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -456,5 +457,17 @@ func TestExecuteCodeSchemaNamesConcurrency(t *testing.T) {
 	}
 	if d := (ExecuteCodeTool{Concurrency: 2}).Schema().Description; !strings.Contains(d, "(up to 2 at a time)") {
 		t.Fatal(d)
+	}
+}
+
+func TestScriptGetsTheStopScore(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the score is in /proc")
+	}
+	pythonOrSkip(t)
+	// The sleep gives the tool time to write the score before the script reads it.
+	src := "import time\ntime.sleep(0.2)\nprint(open('/proc/self/oom_score_adj').read().strip())"
+	if out := runToolEnv(t, scriptTool(t, NewRegistry()), code(src), visEnv()); out != "1000\n" {
+		t.Fatalf("score %q, want 1000", out)
 	}
 }

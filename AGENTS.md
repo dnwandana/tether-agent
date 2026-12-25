@@ -144,6 +144,10 @@ The `make bench*` targets and `BENCH_PROFILE` are in `docs/wiki/Benchmarks.md`.
   7. `web/src/styles/app.css` keeps the classes `.scroll`, `.aside-slot`, `.announce`, and
      `.pulse`, because code outside the templates reads them.
 - Reuse `fsutil.Lock`, `fsutil.WriteAtomic`, and `textutil`. Do not write a new copy.
+- Code that starts a long child process, for example a command, a script, or a server, calls
+  `hostos.StopFirst` directly after the start and before `Wait`. The kernel then stops that
+  process for memory before the gateway. A short helper call and the Chrome of the browser tools
+  do not call it.
 - A test that needs `state.db` uses `dbtest.Open`. Tests reset global state:
   `security.ResetPolicy()`, `provider.SetUserAgent("")`, the command table of
   `gateway.Register`, and `gateway.pickTip` and `gateway.nowFunc`.

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -288,5 +289,41 @@ func TestExpandArgsPlaceholderPrefix(t *testing.T) {
 		if got := expandArgs(c.argv, c.vals); !slices.Equal(got, c.want) {
 			t.Errorf("expandArgs(%q, %v) = %q, want %q", c.argv, c.vals, got, c.want)
 		}
+	}
+}
+
+func TestRunGetsTheStopScore(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the score is in /proc")
+	}
+	needSh(t)
+	// The sleep gives Run time to write the score before cat starts.
+	b := &CommandBackend{Template: "sh -c 'sleep 0.2; cat /proc/self/oom_score_adj > \"$0\"' {out}", WorkDir: t.TempDir(), Timeout: 5 * time.Second}
+	out := filepath.Join(b.WorkDir, "score.txt")
+	if err := b.Run(ctx, map[string]string{"out": out}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(out); string(got) != "1000\n" {
+		t.Fatalf("score %q, want 1000", got)
+	}
+}
+
+func TestRunStartErrorText(t *testing.T) {
+	needSh(t)
+	// The file is executable, but the kernel cannot run it.
+	prog := filepath.Join(t.TempDir(), "badprog")
+	if err := os.WriteFile(prog, []byte{0, 1, 2, 3}, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b := &CommandBackend{Template: prog, WorkDir: t.TempDir(), Timeout: 5 * time.Second}
+	if err := b.Run(ctx, nil); err == nil || !strings.HasPrefix(err.Error(), "badprog failed: ") {
+		t.Fatal(err)
+	}
+	// A canceled context stops the command before the start.
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	b.Template = "sh -c true"
+	if err := b.Run(cctx, nil); err == nil || err.Error() != "sh stopped: context canceled" {
+		t.Fatal(err)
 	}
 }

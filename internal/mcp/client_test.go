@@ -769,3 +769,24 @@ func TestRejectedCallKeepsCause(t *testing.T) {
 		t.Fatal("read:", f)
 	}
 }
+
+// A launcher such as npx starts the server as its child. The child gets the score only when
+// the client writes it before the child starts, thus before the handshake.
+func TestServerOfALauncherGetsTheStopScore(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the score is in /proc")
+	}
+	s := stdioServer(t)
+	// The last "true" stops the shell from replacing itself with the server.
+	s.Command = []string{"sh", "-c", `sleep 0.3; "$0"; true`, s.Command[0]}
+	c := dial(t, s, nil)
+	// The tool "spawn" returns the pid of a child of the server, which has the score of the server.
+	pid, err := c.Call(ctx, "spawn", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile("/proc/" + pid + "/oom_score_adj")
+	if err != nil || strings.TrimSpace(string(b)) != "1000" {
+		t.Fatalf("the server has the score %q, want 1000 (%v)", b, err)
+	}
+}

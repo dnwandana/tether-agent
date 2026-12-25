@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -674,5 +675,40 @@ func TestGateApproverCheckMCPRoutesFindings(t *testing.T) {
 	}
 	if len(owner.reqs) != 1 || len(chat.reqs) != 1 {
 		t.Fatal("a send with no finding asks in the chat of the turn:", owner.reqs, chat.reqs)
+	}
+}
+
+func TestCommandGetsTheStopScore(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the score is in /proc")
+	}
+	// The sleep gives the tool time to write the score before cat starts.
+	const command = `"command":"sleep 0.2; cat /proc/self/oom_score_adj"`
+	tool := &TerminalTool{DefaultTimeout: time.Minute, SpillDir: t.TempDir()}
+	if out := runExec(t, tool, `{`+command+`}`); out != "1000\n" {
+		t.Fatalf("foreground score %q, want 1000", out)
+	}
+	var r struct {
+		LogPath string `json:"log_path"`
+	}
+	if err := json.Unmarshal([]byte(runExec(t, tool, `{`+command+`,"background":true}`)), &r); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool { b, _ := os.ReadFile(r.LogPath); return len(b) > 0 })
+	if b, _ := os.ReadFile(r.LogPath); string(b) != "1000\n" {
+		t.Fatalf("background score %q, want 1000", b)
+	}
+}
+
+// A command can end before the tool writes its score. The result stays the same.
+func TestFastCommandKeepsItsResult(t *testing.T) {
+	tool := &TerminalTool{DefaultTimeout: time.Minute}
+	for range 20 {
+		if out := runExec(t, tool, `{"command":"true"}`); out != "[no output]" {
+			t.Fatalf("true: %q", out)
+		}
+		if out := runExec(t, tool, `{"command":"exit 3"}`); out != "[exit code: 3]" {
+			t.Fatalf("exit 3: %q", out)
+		}
 	}
 }
