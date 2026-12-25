@@ -199,8 +199,11 @@ systemd starts it again. Without systemd, the process starts itself again in pla
 After a `/restart`, the chat that sent it gets a message that the session continues. After an
 update to a new version, the home chat gets a message with the old and the new version. After a
 rollback, it gets the rollback message. See [The rollback guard](#the-rollback-guard). When
-`approvals.chat_mode` is `full`, your private chat gets one message about the approval modes,
-one time for each install. See [Security](Security#modes-for-a-chat-or-a-topic).
+`approvals.chat_mode` is `auto`, your private chat gets one message about the approval modes,
+one time for each install. An install that got this message from an older version gets the
+message "🧭 **Full mode is now auto mode**" one time. The mode line of `tether chat` does not
+stop these messages. See
+[Security](Security#modes-for-a-chat-or-a-topic).
 
 `SIGINT` and `SIGTERM` stop the gateway with the same drain steps.
 
@@ -335,6 +338,10 @@ The guard has these limits:
   message. The old binary does not read the rollback file.
 - After a rollback to an older binary, `tether restore` of that binary refuses a backup
   from a newer binary with the "schema too new" error.
+- A binary from before the mode `auto` does not start with `approvals.chat_mode: auto` in
+  `config.yaml`. Write `full` in the file while a rollback to such a binary is possible, or
+  remove the key. Such a binary reads a stored `auto` mode of a chat as `guarded`, so it asks
+  more questions and is not less safe.
 
 On macOS there is no service step. Stop the gateway and start it again after the update. The update also keeps `<binary>.prev`, and `tether update --rollback` works, but no start counts.
 

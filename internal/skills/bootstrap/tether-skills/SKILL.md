@@ -46,8 +46,8 @@ Keep SKILL.md short. Put long material in references/.
 
 - `references/` holds long notes, API details, and examples. The body names the file, and
   you read it with `skill_view` and the `file` argument.
-- `scripts/` holds helper scripts for the skill.
-- Use `skill_manage` with `write_file` to write a file into one of these folders.
+- `scripts/` holds helper scripts for the skill. Run a script in place, by its full path. Do not copy it to another folder.
+- Use `skill_manage` with `write_file` to write a file into one of these folders. Do not write there with a shell command: in `/mode guarded` the approval gate asks the user, and in `/mode auto` a check model decides and can block the write.
 
 ## API keys: the script pattern
 
@@ -60,7 +60,7 @@ line that contains a key variable is refused. A declaration in
    needs a `#!` line and the exec bit (`chmod +x`).
 2. `write_file` and `patch` cannot write in `scripts/`. Ask the user to put the script there,
    or write it with `terminal`. `scripts/` is a protected path, so the approval gate then asks
-   the user, also in `/mode full`. Only `approvals.mode: off` skips the question. When you make
+   the user, also in `/mode auto`. Only `approvals.mode: off` skips the question. When you make
    a cron job for a script, the owner gets a card with the text of the script. The job is made
    only after the owner taps ✅ Allow this script. After a change of the script file, its job
    pauses until the owner resumes it.

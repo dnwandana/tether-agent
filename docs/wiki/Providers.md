@@ -543,8 +543,8 @@ The schedule of the Retry class follows Hermes Agent:
   `"resetsAt":"<RFC 3339 time>"` of OpenCode.
 - Before each wait, the chain reads the deadline of the call. When the wait plus 5 seconds ends
   after the deadline, the chain makes no retry. It goes to the next entry at once. Thus the
-  outbound guard (20 seconds), the `smart` approval judge (30 seconds), and the goal judge (30
-  seconds) still reach the next entry.
+  outbound guard (20 seconds), the `smart` approval judge and the check of an `auto` chat (30
+  seconds), and the goal judge (30 seconds) still reach the next entry.
 - The first Retry failure of an entry starts a hold until the end of its wait. Another call that
   starts on that entry in the hold sends no request until the hold ends. Thus calls at the same
   time do not make a rate limit worse. A hold is not a failure. A call that has a next entry

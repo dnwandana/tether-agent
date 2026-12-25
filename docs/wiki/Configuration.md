@@ -177,7 +177,7 @@ These keys are the ones that most users change. The full list is in
 | `skills.curator.stale_after_days` | `14` | A skill with no read for this number of days is stale. |
 | `skills.curator.archive_after_days` | `30` | The curator archives a skill with no read for this number of days. A lower value than `skills.curator.stale_after_days` uses that value. |
 | `approvals.mode` | `smart` | The approval mode for dangerous commands: `manual`, `smart`, or `off`. |
-| `approvals.chat_mode` | `full` | The `/mode` of the CLI, the dashboard, and a Telegram private chat of an owner with no stored mode: `guarded` or `full`. A group or forum topic with no stored mode is always `guarded`. Restart the gateway and each open `tether chat` after a change. |
+| `approvals.chat_mode` | `auto` | The `/mode` of the CLI, the dashboard, and a Telegram private chat of an owner with no stored mode: `guarded` or `auto`. The value `full` is the old spelling of `auto`. An older version reads only the old spelling, so write `full` while a downgrade is possible, or remove the key. A group or forum topic with no stored mode is always `guarded`. Restart the gateway and each open `tether chat` after a change. |
 | `approvals.smart_members` | `[]` | The Telegram user ids of the group members whose dangerous commands can go to the smart judge. The judge skips each other member request, and the gate asks the owner. |
 | `approvals.cron_mode` | `deny` | The result for a dangerous command and for each `execute_code` script in a cron run: `deny` or `approve`. |
 | `approvals.human_only` | `[]` | More rules that need the owner to tap Approve each time. Each entry is a rule ID, for example `git_force_push`, or an MCP tool as `mcp:<server>.<tool>`. The list can only raise a rule. The built-in human-only rules always apply. |
@@ -244,8 +244,10 @@ agent:
 
 These two keys make the gate ask you before each dangerous command, in each chat.
 `approvals.mode: manual` makes the gate ask you in a guarded chat. `approvals.chat_mode: guarded`
-makes the CLI, the dashboard, and a Telegram private chat guarded. Restart the gateway and each
-open `tether chat` after the change. See [Security](Security#the-approval-gate).
+makes the CLI, the dashboard, and a Telegram private chat guarded. Without this key, these chats
+run in `/mode auto`: a command runs with no question, and a check model blocks a dangerous command
+that you did not ask for. Restart the gateway and each open `tether chat` after the change. See
+[Security](Security#the-approval-gate).
 
 ```yaml
 approvals:

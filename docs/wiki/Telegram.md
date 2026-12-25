@@ -251,10 +251,13 @@ with a restart. The chat that sent `/restart` gets "♻ The gateway restarted. Y
 continues." If you sent `/restart` from the home chat, that chat gets only this second
 message.
 
-When `approvals.chat_mode` is `full`, the gateway sends one more message to your private chat,
+When `approvals.chat_mode` is `auto`, the gateway sends one more message to your private chat,
 one time for each install. It starts with "🧭 **Approval modes**". It tells you which chats run
-in `/mode full` and how to turn the approval prompts on. It is its own message, not a part of
-the messages above. When the send fails, or before you pair, the next start tries again.
+in `/mode auto` and how to turn the approval prompts on. It is its own message, not a part of
+the messages above. When the send fails, or before you pair, the next start tries again. An
+install that got this message from an older version gets the message
+"🧭 **Full mode is now auto mode**" one time. The line that the first `tether chat` prints does not
+stop these messages.
 
 When the service put the previous binary back after 3 failed starts of a new version, the
 home chat gets this message. It comes also when the version did not change since the last
@@ -505,10 +508,12 @@ The final answer has these rules:
 ### Approval buttons
 
 In a `guarded` chat, the agent asks you before it runs a dangerous command. A private chat of
-an owner starts in `full` mode, so the agent asks no question there. A group or forum topic
-starts in `guarded` mode. In each `full` chat, also after `/mode full`, a protected path and a
-command that the gate could not read still ask, unless `approvals.mode` is `off`. In a group
-with `/mode full`, a request of a member still asks you. The message shows a short summary when
+an owner starts in `auto` mode. The agent asks no question there for a normal command, and a
+check model blocks a dangerous command that you did not ask for. A group or forum topic starts in
+`guarded` mode. In each `auto` chat, also after `/mode auto`, a change of the config, the
+database, the secrets, or a program start still asks, unless `approvals.mode` is `off`. A
+command that the gate could not read also still asks. In a group with `/mode auto`, a request of
+a member still asks you. The message shows a short summary when
 the agent gives one, the reason for the flag, the command, and these buttons:
 
 - First row: ❌ Deny
@@ -564,6 +569,22 @@ the approval. See [Security](Security) for the approval rules.
 Only an owner can answer an approval, with a button or with a command. A member gets
 `⛔ Only the owner can answer this prompt.` Any owner can answer each approval. `/approve` and
 `/deny` answer only the approvals of the same topic.
+
+When the check model of an `auto` chat blocks a command, you get one message with no sound
+and no button. It goes to the chat or the topic where the approval card of that chat goes:
+
+```text
+🚫 **Auto mode blocked a command**
+> Reason: <reason>
+`<the command>`
+_The agent goes on with the other steps. To permit this command, send a message that names it._
+```
+
+A block of a subagent adds its label to the first line, for example `(from subagent 2/3)`.
+You get at most 3 such messages between two of your messages. The third message ends with
+"More blocks can follow. Send /approvals log for the list." After 3 blocks in a row, or 10
+blocks since your last message or your last new `/goal`, the next block is an approval card with ✅ Once and ❌ Deny.
+See [Security](Security#the-check-model-of-auto-mode).
 
 ### Dashboard sign-in cards
 

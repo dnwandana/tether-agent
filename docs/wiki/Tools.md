@@ -373,6 +373,26 @@ In the gateway, `background: true` returns a batch id at once. The parent can co
 When the batch ends, the results come back as a new turn with the text
 `[Background delegation <id> finished]`. `/stop` cancels the children.
 
+The second line of that text names a result file with the full results as JSON:
+
+```text
+[Background delegation bg_04c15f37b175 finished]
+Result file (kept 7 days): /home/u/.tether/cache/spill/delegate_task-20261224-160547a1b2c3.txt
+{"results":[…]}
+```
+
+- The file is for `python`, `jq`, or a skill script. `read_file` cuts each line at 2000
+  characters.
+- The redactor masks the summary and the error of each result, so the file stays valid JSON. The
+  program deletes it after `context.spill_retention_days`
+  days (default 7).
+- When a child read outside content, the file name starts with `delegate_outside`, and
+  `read_file` gives its text as untrusted content.
+- When the write of the file fails, the text has no path line. The JSON is always in the
+  text.
+- The agent must not read `state.db` for the results. When the file is gone, it uses the JSON
+  of the message, or it runs the tasks again.
+
 A batch that runs for 3 minutes or more shows one status message in the chat of the session.
 The message has no sound. It shows the run time and the count of finished tasks, and it
 changes each minute. At the end, it shows the end line:
@@ -520,7 +540,10 @@ calls. The model does not read the rows.
 - Each script needs an approval for the rule `execute_code` (`run a Python script on the
   host`). Each new script text needs one approval. A ✅ Session answer covers only the same
   script text. A script with a literal dangerous command, or with the name of a protected path,
-  asks each time. Refer to
+  asks each time. In an `auto` chat, a script with a literal dangerous command that is hard to
+  undo goes to the check model, and the gate does not ask. A script that names only `skills/` or
+  a memory file also goes to the check model. A script with the name of a core path, for example
+  `config.yaml` or `.env`, still asks. Refer to
   [Security](Security#scripts-of-execute_code).
 - When the text of a script names a network module, for example `requests` or `urllib`, the model
   gets the output of the script as untrusted content, and the memory writes of the turn wait for

@@ -122,7 +122,7 @@ shows the same groups, but not the pages that have a tab in the tab bar.
 | Sessions | List the sessions of all channels. Read the transcript. Open, rename, fork, archive, unarchive, or export one. Child sessions fold under their parent. |
 | Jobs | Show the brief, the cron jobs, their runs, and the held sends. The page of a paused job shows the reason of the pause. |
 | Goals | Show the goals of all sessions with their state and gates. |
-| Approvals and security | Show the mode of each scope, the Always answers, the approval log, and the signed-in devices. |
+| Approvals and security | Show the mode of each scope (Read-only, Guarded, or Auto), the Always answers, the approval log, and the signed-in devices. Set the mode of the dashboard scope. The approval log has a Reason column for the decisions of the check model of auto mode. On a phone, the detail of a row shows the reason. |
 | Skills | Show the installed skills and the catalog. Install, update, or remove a skill. Read the files of a skill. A dangerous skill installs only from a terminal. See the last read of each skill and a "kept" chip. Keep or unkeep a skill. List the archived skills, and restore one. |
 | Memory | Read, add, edit, and remove the rules, the memory, and the user profile. Undo a change on the server, so the entry keeps its place. Search the notes. The note `held-memory` shows the label "held, not used by the agent". |
 | Models | Show the provider entries, their health, and the role table. |
@@ -137,6 +137,9 @@ each channel.
 
 An answered card leaves a one-line record in the chat. The record lasts until the gateway
 restarts. The approval log keeps the permanent record.
+
+When the check model of auto mode blocks a command of a dashboard chat, the chat shows one
+silent line with the Refused icon, the reason, and the command. The line has no button.
 
 In Chat, the tool calls of one turn show in one steps block above the answer. The header of the
 block shows the count of steps, the state, and the time. The state is running, done, or error. A
@@ -170,7 +173,7 @@ tap the heading of a section to close it or to open it.
 
 The theme follows the theme of the system by default. The theme menu at the right end of the status
 bar sets System, Dark, or Light. On a phone, the status bar shows one line: the mode, the count of
-running work, and the alarms Full access, Fallback, and Offline. The Status button opens the Status
+running work, and the alarms Auto mode, Fallback, and Offline. The Status button opens the Status
 sheet. The sheet shows the model, the running work, the spend of 24 h, the theme, the sound, and the
 notifications.
 

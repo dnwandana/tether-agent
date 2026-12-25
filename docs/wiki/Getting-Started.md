@@ -424,14 +424,15 @@ Refer to [Running as a Service](Running-as-a-Service).
 On macOS, the wizard shows `systemd is only on Linux, so this step does nothing on darwin.`
 
 At the end, the wizard shows `The setup is complete. Run tether doctor to check everything.`
-On a first setup with the default `approvals.chat_mode: full`, the wizard shows this paragraph
+On a first setup with the default `approvals.chat_mode` (`auto`), the wizard shows this paragraph
 before that line:
 
-`Approvals: the CLI, the dashboard, and your private chat run in /mode full. A dangerous command runs there with no question. Groups stay guarded. To ask each time, set approvals.chat_mode: guarded in config.yaml.`
+`Approvals: the CLI, the dashboard, and your private chat run in /mode auto. A command runs there with no question, and a check model blocks a dangerous command that you did not ask for. Groups stay guarded. To ask each time, set approvals.chat_mode: guarded in config.yaml.`
 
 The gateway also sends a message about the approval modes to your private chat one time, and
-the first `tether chat` shows one line about the mode. See
-[Security](Security#modes-for-a-chat-or-a-topic).
+the first `tether chat` shows one line about the mode. The wizard reads the old spelling
+`approvals.chat_mode: full` of an existing file as `auto`. It does not write `auto` into
+`config.yaml`. See [Security](Security#modes-for-a-chat-or-a-topic).
 
 ### The files that the wizard writes
 

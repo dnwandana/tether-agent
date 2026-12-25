@@ -532,7 +532,7 @@ The adapters also help the provider prompt cache:
 | `off` | No cache marker, no content part, no `prompt_cache_key`, no `session_id`, and no `x-grok-conv-id`, for each call. The `x-opencode-session` header stays, because OpenCode Go refuses a call without it. The automatic cache of a provider stays. |
 
 A cron run, a `delegate_task` child, and each call outside a turn, for example the compaction
-summary, the goal judge, and the smart approval judge, always use the 5-minute cache time. A
+summary, the goal judge, the smart approval judge, and the check model of auto mode, always use the 5-minute cache time. A
 background review and a `/memory tidy` run use the cache time of their parent session. A
 restart clears the cache time of each session, so each session starts with 5 minutes again.
 Only the `anthropic` adapter on `api.anthropic.com` and a Claude model on the `openrouter`
@@ -747,6 +747,10 @@ Cron runs, child runs, and reviews do not start reviews.
 - `delegation.max_iterations` limits the rounds, and `delegation.child_timeout_s` limits the
   time.
 - A child of a cron run follows `approvals.cron_mode`, because no user is present.
+- A child of an `auto` chat uses the check model with the words that the owner typed in the
+  chat session. It never sends an approval card. For a step that needs a card, the child gets
+  a block and puts the step in its final report, and the parent can run the step. A child of
+  a `guarded` chat sends its card. See [Security](Security#the-check-model-of-auto-mode).
 
 The parent gets the summary of each child, with its status and its number of tool calls. After
 a timeout or a cancel, the summary holds the partial text. When a child uses all rounds of
@@ -869,6 +873,8 @@ in name order when the program opens the database:
   `execute_code` script.
 - `020_cron_binding.sql` adds `cron_jobs.script_sha256` (the hash of the script that the owner
   approved), `cron_jobs.origin_user_id`, and `cron_jobs.origin_kept`.
+- `021_approval_reason.sql` adds `approval_log.reason`: the reason of a decision of the check
+  model of auto mode.
 
 Before it applies a migration to a database that has a schema, Tether Agent copies the file
 to `snapshots/pre-<NNN>-<time>.db` in the data dir.
@@ -885,8 +891,8 @@ so the second query waits for ever.
 | `cron_jobs` | The scheduled jobs. |
 | `cron_runs` | The last runs of each cron job. |
 | `approval_grants` | The Always answers of the approval gate: one rule, one command text, one workdir, and the same programs. |
-| `chat_modes` | The `/mode` value of each chat or topic. No row means the default of the scope (`approvals.chat_mode`). |
-| `approval_log` | One row for each decision of the approval gate on a request that matched a rule, with the `tool_call_id` of the tool call. The gateway deletes old rows. |
+| `chat_modes` | The `/mode` value of each chat or topic: `read-only`, `guarded`, or `auto`. A row from an older version can hold `full`, which reads as `auto`. No row means the default of the scope (`approvals.chat_mode`). |
+| `approval_log` | One row for each decision of the approval gate on a request that matched a rule, with the `tool_call_id` of the tool call. A row of the check model of auto mode also holds the reason. The gateway deletes old rows. |
 | `pairing` | Telegram pairing codes and approved users. |
 | `active_session` | The current session of each session key. |
 | `delegation_batches` | Background `delegate_task` batches. |
@@ -950,7 +956,7 @@ Some model calls run outside a turn. These are the side calls:
 | The compaction summary | `compaction` |
 | The `view_image` tool | `vision` |
 | The description of a Telegram sticker | `sticker` |
-| The smart approval judge | `approval` |
+| The smart approval judge and the check model of auto mode | `approval` |
 
 Each side call writes one assistant row into a hidden `aux` session. The `aux` session is a
 child of the session of the call. The row keeps the token counts, the model, the provider

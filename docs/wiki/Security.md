@@ -46,6 +46,8 @@ approval flow.
    - `kill -1`
    - shutdown and reboot commands
    - `tether skills install`, `tether skills update`, and `tether skills uninstall`
+   - `tether dashboard` and `tether chat`. Only you run them, in a terminal. The input of
+     `tether chat` counts as your words, so with it the agent could permit its own actions.
 4. **Sudo guard.** The gate blocks `sudo -S` when `SUDO_PASSWORD` is not set in `.env` or in
    the process environment. Without a password, the model guesses it.
 5. **Gateway self-stop.** In the gateway only, the gate blocks a command that stops or restarts
@@ -67,11 +69,11 @@ approval flow.
 8. **No match.** The command runs.
 9. **Could not read.** A command that the gate cannot read asks each time, with no grant and no
    judge. See [Commands that the gate cannot read](#commands-that-the-gate-cannot-read).
-10. **Live mode.** The mode of the topic (`/mode`) applies. The topic mode `full` counts as
-    `approvals.mode: off`. A chat with no stored mode uses the default of its scope. A `full`
-    mode, stored or default, does not skip a protected-path rule or a command that the gate
-    could not read. A request of a group member does not read the topic mode. It follows
-    `approvals.mode`.
+10. **Live mode.** The mode of the topic (`/mode`) applies. A chat with no stored mode uses the
+    default of its scope. In an `auto` chat, a command that the gate could not read and a hit
+    on the core ask. A check case goes to the check model. Each other match runs. A request of
+    a group member does not read the topic mode. It follows `approvals.mode`. See
+    [The check model of auto mode](#the-check-model-of-auto-mode).
 11. **Grants.** An earlier answer can cover the command.
 12. **Cron, smart judge, and the question.** Then come the cron setting, the smart judge, and the
     question to you.
@@ -82,9 +84,10 @@ approval flow.
 ### Human-only actions
 
 A human-only action needs you to tap ✅ Once each time. There is no ✅ Session, no ✅ Always, no
-grant, and no smart judge. `approvals.mode: off`, `/mode full`, and `approvals.cron_mode: approve`
+grant, and no smart judge. `approvals.mode: off`, `/mode auto`, and `approvals.cron_mode: approve`
 do not lower this level. The gate blocks the action in a cron run and in a member turn. `/approve
-all` leaves the prompt open.
+all` leaves the prompt open. A subagent in an `auto` chat does not send the prompt. It gets a
+block, and the parent agent can run the step.
 
 The built-in shell rules are a password change, an account creation, a new credential access
 (for example `gh auth login` or a write to `authorized_keys`), and a permanent deletion (for
@@ -118,8 +121,9 @@ starts more than 4 new parses, has more than 16 wrappers, or builds a program na
 It also cannot read a command with a glob in a program name, a wrapper option that it does not
 know, or more than 256 words from brace expansion.
 Such a command gets the rule `could_not_read`. It asks each time, with no grant and no judge. A
-cron run blocks it, also with `approvals.cron_mode: approve`. `approvals.mode: off` and `/mode
-full` run it. The text for the model adds "Use write_file for large content." See the
+cron run blocks it, also with `approvals.cron_mode: approve`. Only `approvals.mode: off` runs it.
+`/mode auto` does not run it. A subagent in an `auto` chat gets a block in place of the card.
+The text for the model adds "Use write_file for large content." See the
 [details](https://github.com/dnwandana/tether-agent/blob/main/docs/SECURITY.md#commands-that-the-gate-cannot-read).
 
 ### Wrappers
@@ -142,7 +146,8 @@ does not cover `sudo rm -r x`. The question shows the wrapper, for example
 
 `approvals.mode` is the default for the whole process. It applies only in a `guarded` chat or topic.
 `approvals.chat_mode` sets the mode of a single-owner chat that has no stored mode. The `/mode` of
-a chat or a topic wins over it in that topic.
+a chat or a topic wins over it in that topic. The smart judge runs only in a `guarded` chat. An
+`auto` chat uses the check model.
 
 ### Modes for a chat or a topic
 
@@ -152,30 +157,107 @@ The owner sends `/mode` to set the approval mode of the chat or the topic where 
 |---|---|
 | `read-only` | The agent reads, searches, and answers. It cannot write files, run commands, or change memory, skills, or cron jobs. |
 | `guarded` | The gate follows `approvals.mode`. |
-| `full` | The gate asks no question for a dangerous command. A protected-path rule, a command that the gate cannot read, and a request of a group member still follow `approvals.mode`. The hardline rules, the sudo guard, and the human-only rules still apply. |
+| `auto` | A command runs with no question. A check model reads a command that is hard to undo and a protected path outside the core, and blocks it when you did not ask for it. A change of the config, the database, the secrets, or a program start still asks. A command that the gate cannot read and a request of a group member also still ask. The hardline rules, the sudo guard, and the human-only rules still apply. |
 
 A chat with no stored mode gets the default of its scope. The CLI, the dashboard, and a Telegram
-private chat of an owner start at `full`. The key `approvals.chat_mode` sets this default. A group
+private chat of an owner start at `auto`. The key `approvals.chat_mode` sets this default. A group
 or forum topic starts at `guarded`. The `/mode` menu shows "(default)" after a mode that no command
-set. `/mode guarded` stores a row, so the mode stays `guarded` after a restart. `/mode full` asks
-for a confirm. The mode survives `/new` and a restart. All users of a topic share one mode. A
-cron run has no mode. A child agent copies the mode of its parent. A read-only topic starts no
-background review. See the [full rules](https://github.com/dnwandana/tether-agent/blob/main/docs/SECURITY.md#modes-for-a-chat-or-a-topic).
+set. `/mode guarded` stores a row, so the mode stays `guarded` after a restart. `/mode auto` asks
+for a confirm. `/mode full` is the old form and sets `auto`. The mode survives `/new` and a restart.
+All users of a topic share one mode. A cron run has no mode. A child agent copies the mode of its
+parent. In an `auto` chat, a child agent uses the check model and never sends a card. A read-only
+topic starts no background review. See the
+[full rules](https://github.com/dnwandana/tether-agent/blob/main/docs/SECURITY.md#modes-for-a-chat-or-a-topic).
+The key accepts `guarded` and `auto`. An older version reads only the old spelling `full`. So
+write `full` in `config.yaml` while a downgrade is possible, or remove the key.
 
-In a group with `/mode full`, a request of a member still gets your card, as in a `guarded`
+In a group with `/mode auto`, a request of a member still gets your card, as in a `guarded`
 group. With `telegram.allow_all_users: true`, or with a `*` entry in an allowlist, each sender
 is an owner, so no sender is a member. The text of a member can still steer your next turn in a
-group with `/mode full`. Send `/mode guarded` in a group where members talk.
+group with `/mode auto`. A message of a member is not your words for the check model. Send
+`/mode guarded` in a group where members talk.
 
-When `approvals.chat_mode` is `full`, Tether Agent tells you about the approval modes one time:
+When `approvals.chat_mode` is `auto`, Tether Agent tells you about the approval modes one time:
 
 - At the end of a first `tether setup`, the wizard prints a paragraph about the modes.
 - At a start, the gateway sends the message "🧭 Approval modes" to your private chat. When the
   send fails, or before you pair, the next start tries again.
 - The first `tether chat` prints
-  `Mode: full. A dangerous command runs with no question. Send /mode guarded to turn the approval prompts on.`
+  `Mode: auto. A command runs with no question, and a check model blocks a dangerous command that you did not ask for. Send /mode guarded to turn the approval prompts on.`
+  With `approvals.mode: off`, the line says that no check runs.
 
-After the gateway or the CLI shows the text, neither of them shows it again.
+An install that got these texts from an older version gets one more message, one time. It starts
+with "🧭 **Full mode is now auto mode**". It tells you that a protected path no longer gives a card
+each time.
+
+After the gateway sends its message, neither the gateway nor the CLI shows a text again. After the
+CLI prints its line, the gateway still sends its message to your private chat. When you have no
+private chat on Telegram, the line is the only notice. The dashboard shows no notice.
+
+### The check model of auto mode
+
+In an `auto` chat, a check model takes your place for a command that can do harm. It makes
+one call on the default fallback chain, with the time limit `approvals.smart_timeout_s`.
+
+The gate sorts each matched command of an `auto` chat into one of three groups:
+
+| Group | Commands | Result |
+|---|---|---|
+| The core | A write to `config.yaml`, `.env`, `state.db`, `snapshots/`, `scripts/`, `backups/`, `checkpoints/`, `update/`, or `cache/mcp-tools/` of the data folder. A write to `~/.ssh/`, a shell start file, a start folder, or a credential folder. Each use of `state.db` or `snapshots/` that is not a plain print. A script that names one of these paths. Inline code such as `python3 -c` that names a protected path. A command that the gate cannot read. | The gate asks you. |
+| A check case | A write to `skills/` or to a memory file with a shell command. An `execute_code` script that names only `skills/` or a memory file, with no parent folder such as `..` in its text. A print program on `state.db` or `snapshots/`. A dangerous command that is hard to undo, for example `rm -rf build` or `find . -delete`. | The check model decides. |
+| A script start | A command that matches only a rule such as `python -c`, `bash -c`, a heredoc script, or `execute_code`. | The command runs. |
+
+The check model gets your last 10 messages of the chat (each cut to 2000 characters), the
+earlier blocked commands, the work folder, the tool, the matched rules, and the command. It
+gets no text of the agent and no tool result. A message that you send while a turn runs, the
+instruction of a skill command, and a goal count as your words. These texts do not count:
+
+- a message of a group member
+- the text of a skill or of an attached document
+- the copied messages when you copy a cron run, a subagent run, or a chat of a user who is not
+  an owner
+
+The earlier blocked commands stay in the input until your next message, so "yes, run both" can
+permit more than one of them.
+
+- `ALLOW`: the command runs. You get no message.
+- `BLOCK`: the command does not run. The agent gets the reason and goes on with the other
+  steps. You get one silent message:
+
+  ```text
+  🚫 **Auto mode blocked a command**
+  > Reason: <reason>
+  `<the command>`
+  _The agent goes on with the other steps. To permit this command, send a message that names it._
+  ```
+
+- No answer (a timeout, a provider error, or a bad answer such as `ALLOW or BLOCK`): this counts
+  as a block. A command
+  or a script with more than `approvals.smart_script_max_chars` characters is also a block,
+  with no call.
+- A second try of a blocked command gets the same block with no new call, until you send a
+  new message. A new `/goal` counts as a new message.
+- After 3 blocks in a row, or 10 blocks since your last message, the next block is a card
+  with ✅ Once and ❌ Deny. After ❌ Deny or no answer, each later check case is a block until
+  you send a new message.
+- You get at most 3 block messages between two of your messages. `/approvals log` shows each
+  decision with its reason.
+- A subagent uses the same check with your words. It never sends a card. For a step that
+  needs a card, it gets a block and reports the step to the parent agent.
+- A cron run and a request of a group member do not use the check model. With
+  `approvals.mode: off`, there is no check and no core card.
+
+Known limits:
+
+- The check is one layer. It is not a boundary. A model can allow a command that you did not
+  ask for. Anthropic publishes a miss rate of 17% for the classifier of the auto mode of
+  Claude Code. For this reason, the core does not depend on a model.
+- A forwarded message, a pasted web text, or a voice transcript in your message counts as
+  your words.
+- Each check call sends your last messages of the chat to the default provider.
+
+See the
+[full rules](https://github.com/dnwandana/tether-agent/blob/main/docs/SECURITY.md#the-check-model-of-auto-mode).
 
 ### Cron runs
 
@@ -202,13 +284,15 @@ A cron run also blocks these sends, also with `approve`:
 Each `execute_code` script needs an approval for the rule `execute_code`, with the description
 `run a Python script on the host`.
 
-- In a `full` chat, stored or default, a script runs with no question, except a script that
-  names a protected path. In a `guarded` chat with `smart`, the judge reviews a new script first.
-  In manual mode, each new script asks. A `session` answer covers only the same script bytes.
-- A script with a literal dangerous command or a protected path asks each time. The question
-  names the rule, for example `run a Python script on the host (recursive delete)`.
-- A script that names a protected path in plain text, also in a comment, asks each time. It has
-  no `session` answer, and it never goes to the judge. The question says
+- In an `auto` chat, stored or default, a script runs with no question, with two exceptions. A
+  script that names a core path asks. A script that names only `skills/` or a memory file, or
+  that has a literal match of a check rule, goes to the check model. In a `guarded` chat with `smart`, the judge reviews a new script first. In
+  manual mode, each new script asks. A `session` answer covers only the same script bytes.
+- In each other chat, a script with a literal dangerous command or a protected path asks each
+  time. The question names the rule, for example `run a Python script on the host (recursive delete)`.
+- A script that names a protected path in plain text, also in a comment, asks each time. In an
+  `auto` chat, this is true only for a core path. The script has no `session` answer, and it
+  never goes to the judge. The question says
   `run a Python script on the host (the script names the protected path <path>)`.
 - The rules on the text of a script are advice, because a script can build a path while it runs.
 - A script has no `always` answer.
@@ -218,7 +302,8 @@ Each `execute_code` script needs an approval for the rule `execute_code`, with t
 - In a cron run, each script follows `approvals.cron_mode`, with or without a literal match. With
   `deny`, the gate refuses the script. The refusal says to move the code to a cron script, or to
   set `approvals.cron_mode: approve`. With `approve`, the script runs.
-- A script with a literal match of a protected path never goes to the judge. The gate asks you.
+- A script with a literal match of a protected path never goes to the judge. In a `guarded` chat,
+  the gate asks you.
 - A script can call only the tools of `code_execution.callable`: `core` (the default) or
   `all`. `all` adds `view_image` and the MCP tools of the session. See
   [Tools](Tools#code-execution).
@@ -233,8 +318,9 @@ Each `execute_code` script needs an approval for the rule `execute_code`, with t
 
 ### Protected paths and the judge
 
-A protected-path rule never goes to the smart judge. The gate asks you, also in a `full` chat,
-stored or default. Only `approvals.mode: off` skips the question. A protected-path rule has no
+A protected-path rule never goes to the smart judge. In a `guarded` chat, the gate asks you. In
+an `auto` chat, a hit on the core asks you, and each other protected-path hit goes to the check
+model. Only `approvals.mode: off` skips the question and the check. A protected-path rule has no
 `always` answer.
 
 ### Member turns
@@ -261,8 +347,11 @@ tells you when the answer is already removed, for example after a double tap.
 
 The gate writes a row to the `approval_log` table for each decision on a request that matched a
 rule, and for each MCP call that is not a read. A row shows the time, the decision, the source, the
-answer, the rule, and a redacted preview of at most 300 characters. A command with no match writes
-no row. A failed write never changes a decision.
+answer, the rule, a redacted preview of at most 300 characters, and a reason. The reason is the
+line of the check model. In `/approvals log`, a row with a reason shows it on the same line, cut
+to 120 characters. The sources of an `auto` chat are `mode-auto`, `mode-default`, `auto-check`,
+`auto-block`, `auto-noanswer`, and `child`. A row of an older version has `mode-full`. A command
+with no match writes no row. A failed write never changes a decision.
 
 - `/approvals log` shows the last 15 decisions of this chat or topic.
 - `/approvals log all` shows the last 15 decisions of all chats. It works only in the CLI and in a
@@ -295,7 +384,8 @@ Some commands do not have all answers:
 - A human-only request has only `once` and `deny`.
 - A grant covers one rule. A grant for a protected path does not cover another dangerous rule
   in the same command.
-- A command that names `state.db` has only `once` and `deny`. It asks each time.
+- A command that names `state.db` has only `once` and `deny`. It asks each time. In an `auto`
+  chat, a print program on `state.db` or `snapshots/` goes to the check model.
 - Only an owner can answer. See [Owners and members](#owners-and-members).
 
 ### What you see in the CLI
@@ -520,7 +610,8 @@ gives the full list.
 The file tools resolve `..` and symbolic links before the check. A link that points to a protected
 path is refused. The check ignores case. For example, `~/.SSH/authorized_keys` is refused.
 
-Each command that names `~/.tether/snapshots/` asks, also a read.
+Each command that names `~/.tether/snapshots/` asks, also a read. In an `auto` chat, a print
+program such as `ls` on it goes to the check model.
 
 The gate resolves each path word of a command that it can read, also a relative path after a
 `cd` and a symbolic link. In the data folder, each program asks unless it only reads, for
@@ -534,8 +625,15 @@ folder is not known, for example, behind `env -C`, `sudo -D`, `su -`, `chroot`, 
 `approvals.cron_mode` is `approve`. See the
 [lists](https://github.com/dnwandana/tether-agent/blob/main/docs/SECURITY.md#shell-commands).
 
+A `cp` or an `install` that copies a file out of the data folder is a read, so it does not ask.
+A copy of `state.db`, of `.env`, or of the data folder still asks. A glob word such as
+`*/node_modules/*` is a hit only when each of its elements can match the path of a protected
+file. A folder part with `$`, a backtick, or `..` fits each folder.
+
 Each command that names `state.db` is dangerous, also a read. Its description is
-`use of the Tether Agent database`. Such a command asks each time.
+`use of the Tether Agent database`. Such a command asks each time. In an `auto` chat, a print
+program such as `grep` on `state.db` goes to the check model. For the full result of a background
+delegation, the agent reads the result file in `cache/spill/`, not `state.db`.
 
 `view_image` and `transcribe_audio` send the bytes of a file to a backend of the config: the
 vision provider, or the speech-to-text backend. So they also refuse to read a protected path.
@@ -944,11 +1042,14 @@ the message has no list. While the disk stays low, the message comes again after
   local file that the model selects to the vision provider or to the speech-to-text backend (a
   local program or a remote endpoint). Only a protected path, and a text file for audio, are
   refused. The URL rule for MCP read tools reads only the names of the parameters.
-- **A script can add a dashboard session in Full mode.** A script that writes to state.db in a
-  way that the gate cannot see runs with no question. A `full` mode, stored or default, still
+- **A script can add a dashboard session in Auto mode.** A script that writes to state.db in a
+  way that the gate cannot see runs with no question. An `auto` mode, stored or default, still
   asks for a write to state.db that the gate can see and for a command that the gate could not
   read. To ask for each dangerous command, set `approvals.chat_mode: guarded`, or send
   `/mode guarded` in the dashboard.
+- **The check model of auto mode can be wrong.** It is one layer and not a boundary. A forwarded
+  message or a pasted text in your message counts as your words. See
+  [The check model of auto mode](#the-check-model-of-auto-mode).
 - **A coding agent can write outside its work folder.** Its permission preset sets which actions
   it asks for. See [Coding agents](#coding-agents).
 
