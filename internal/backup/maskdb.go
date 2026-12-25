@@ -75,6 +75,7 @@ var stateColumns = map[string][]string{
 	"skill_flags":        {"name", "rel_dir", "archived_path"},
 	"skill_copies": {"stamp", "name", "rel_dir", "action", "source", "session_id", "path",
 		"hash_after"},
+	"limit_waits": {"stamp", "session_key", "session_id", "user_id", "entry", "state", "outside"},
 }
 
 // maskCell is one cell that maskDB changes.

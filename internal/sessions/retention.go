@@ -101,6 +101,7 @@ func (s *Store) pruneOnce(ctx context.Context, cutoff time.Time) ([]string, erro
 //   - the goal rows,
 //   - the ACP session rows of the coding agents,
 //   - the script call rows of execute_code (code_calls),
+//   - the waits for the reset of a limit (limit_waits),
 //   - the delegation batches that the sessions started and that do not run now.
 //
 // It keeps the child sessions (forks, children, reviews) and clears their parent_id, as
@@ -119,6 +120,7 @@ func deleteSessions(ctx context.Context, tx *sql.Tx, ids []string) error {
 		`DELETE FROM goals WHERE session_id IN (` + in + `)`,
 		`DELETE FROM acp_sessions WHERE session_id IN (` + in + `)`,
 		`DELETE FROM code_calls WHERE session_id IN (` + in + `)`,
+		`DELETE FROM limit_waits WHERE session_id IN (` + in + `)`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, idArgs...); err != nil {
 			return err

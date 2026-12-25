@@ -60,7 +60,7 @@ func TestOpenCreatesSchemaAndWAL(t *testing.T) {
 	for _, tbl := range []string{"sessions", "messages", "messages_fts", "compactions", "cron_jobs",
 		"approval_grants", "pairing", "active_session", "delegation_batches", "kv", "schema_version", "goals",
 		"acp_sessions", "chat_modes", "approval_log", "secret_pins", "held_sends",
-		"dashboard_sessions", "dashboard_codes"} {
+		"dashboard_sessions", "dashboard_codes", "limit_waits"} {
 		var n int
 		if err := d.QueryRow("SELECT count(*) FROM sqlite_master WHERE name=?", tbl).Scan(&n); err != nil {
 			t.Fatal(err)
@@ -1061,5 +1061,65 @@ func TestMigrationApprovalReasonFrom020(t *testing.T) {
 	files, err := ListSnapshots(SnapshotsDir(filepath.Dir(p)))
 	if err != nil || len(files) != 1 || !strings.HasPrefix(files[0].Name, "pre-021-") {
 		t.Fatal("want one pre-021 copy:", files, err)
+	}
+}
+
+// A database at schema version 21 gains the table limit_waits and three cron columns of
+// migration 022. An old job reads each column as no wait, and the open copies the file first.
+func TestMigrationLimitWaitsFrom021(t *testing.T) {
+	ctx := context.Background()
+	p := oldDB(t, 21)
+	sdb, err := sql.Open("sqlite", p+dsnParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sdb.ExecContext(ctx, `INSERT INTO cron_jobs (id, schedule) VALUES ('j1', 'every 1h')`); err != nil {
+		t.Fatal(err)
+	}
+	sdb.Close()
+	d, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	var since, tries, used, known int
+	if err := d.QueryRowContext(ctx, `SELECT limit_since, limit_tries, limit_used_tools, limit_reset FROM cron_jobs WHERE id = 'j1'`).
+		Scan(&since, &tries, &used, &known); err != nil || since != 0 || tries != 0 || used != 0 || known != 0 {
+		t.Fatal(since, tries, used, known, err)
+	}
+	insert := func(stamp, key string) error {
+		_, err := d.ExecContext(ctx, `INSERT INTO limit_waits (stamp, session_key, session_id, user_id, entry, state, next_at, since)
+			VALUES (?, ?, 's1', '42', 'primary', 'waiting', 5, 4)`, stamp, key)
+		return err
+	}
+	if err := insert("ab12", "k1"); err != nil {
+		t.Fatal(err)
+	}
+	var reset, wtries, continues int
+	var outside string
+	if err := d.QueryRowContext(ctx, `SELECT reset_at, tries, continues, outside FROM limit_waits WHERE session_key = 'k1'`).
+		Scan(&reset, &wtries, &continues, &outside); err != nil || reset != 0 || wtries != 0 || continues != 0 || outside != "{}" {
+		t.Fatalf("the defaults: %d %d %d %q %v", reset, wtries, continues, outside, err)
+	}
+	if err := insert("cd34", "k1"); err == nil {
+		t.Fatal("a key has at most one row")
+	}
+	// An id never comes back after a delete, so an old button cannot match a new row.
+	if _, err := d.ExecContext(ctx, `DELETE FROM limit_waits`); err != nil {
+		t.Fatal(err)
+	}
+	if err := insert("ef56", "k1"); err != nil {
+		t.Fatal(err)
+	}
+	var id int
+	if err := d.QueryRowContext(ctx, `SELECT id FROM limit_waits`).Scan(&id); err != nil || id < 2 {
+		t.Fatal(id, err)
+	}
+	if v, err := d.SchemaVersion(ctx); err != nil || v != LatestVersion() || LatestVersion() < 22 {
+		t.Fatal(v, LatestVersion(), err)
+	}
+	files, err := ListSnapshots(SnapshotsDir(filepath.Dir(p)))
+	if err != nil || len(files) != 1 || !strings.HasPrefix(files[0].Name, "pre-022-") {
+		t.Fatal("want one pre-022 copy:", files, err)
 	}
 }

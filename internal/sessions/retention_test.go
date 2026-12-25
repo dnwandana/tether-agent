@@ -430,3 +430,26 @@ func TestPruneRemovesCodeCallRows(t *testing.T) {
 		t.Fatal("the prune must keep the code_calls rows of a chat session")
 	}
 }
+
+func TestDeleteRemovesLimitWaitRows(t *testing.T) {
+	d := openTestDB(t)
+	s := New(d)
+	ctx := context.Background()
+	sess, _ := s.Create(ctx, Session{Key: "telegram:1", Source: "telegram"})
+	other, _ := s.Create(ctx, Session{Key: "telegram:2", Source: "telegram"})
+	for _, x := range []*Session{sess, other} {
+		if _, err := d.ExecContext(ctx, `INSERT INTO limit_waits (stamp, session_key, session_id, user_id, entry, state, next_at, since)
+			VALUES ('ab12', ?, ?, '42', 'primary', 'waiting', 5, 4)`, x.Key, x.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Delete(ctx, sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := rowCount(t, d, `SELECT count(*) FROM limit_waits WHERE session_id = ?`, sess.ID); n != 0 {
+		t.Fatalf("Delete left %d limit_waits rows", n)
+	}
+	if n := rowCount(t, d, `SELECT count(*) FROM limit_waits WHERE session_id = ?`, other.ID); n != 1 {
+		t.Fatal("Delete must keep the limit_waits row of another session")
+	}
+}

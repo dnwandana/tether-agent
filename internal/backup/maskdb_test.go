@@ -402,3 +402,18 @@ func TestMaskDBKeepsTextsAndRollsBack(t *testing.T) {
 		t.Fatal("the mask of compactions must roll back:", summary)
 	}
 }
+
+// The user id and the key of a wait are state. A mask would stop the owner check after a restore.
+func TestMaskDBKeepsLimitWaits(t *testing.T) {
+	d := maskOpenDB(t)
+	maskExec(t, d, `INSERT INTO limit_waits(stamp, session_key, session_id, user_id, entry, state, next_at, since, outside)
+		VALUES('ab12', 'telegram:123456789', 's1', '123456789', 'primary', 'waiting', 5, 4, '{"Hosts":["a.example"]}')`)
+	n, err := maskDB(context.Background(), d, map[string]string{"123456789": "TELEGRAM_USER"})
+	if err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	var key, user string
+	if err := d.QueryRow("SELECT session_key, user_id FROM limit_waits").Scan(&key, &user); err != nil || key != "telegram:123456789" || user != "123456789" {
+		t.Fatal(key, user, err)
+	}
+}
