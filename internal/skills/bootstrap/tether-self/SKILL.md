@@ -61,6 +61,10 @@ or a child can only make its set smaller. You do not see a tool that is not in y
 - It keeps the system prompt, the first 3 messages, and the last 20 messages.
 - A summary from the same model replaces the messages between them.
 - The stored transcript does not change. The `/compact` command starts compaction at once.
+- A summary must have 3 or more heading lines. Tether Agent refuses a summary that is cut at the output limit, blocked, empty, or without these headings. The chat then keeps all its messages.
+- After a failed compaction, the next automatic try waits 1 minute, then 5 minutes, and then 15 minutes after each later failure. Over 85% of the context window, the wait is at most 1 minute. `/compact` ignores the wait. After 3 failures in a row (`context.compact_max_failures`), the user sees a warning with the cause.
+- When the newest stored summary is bad, the agent uses the last good summary and the messages after it. With no good summary, it uses all the messages. When that view is larger than the context window, the agent keeps the newest summary.
+- When the context window is full and compaction fails, the user can select another model with `/model` and then send `/compact`, or send `/new`.
 - After each automatic compaction, the user sees a notice with the number of replaced messages and the context size. `context.compact_notice: false` turns it off.
 - When 2 compactions in a row (`context.compact_max_ineffective`) leave the context over the compaction trigger, automatic compaction stops, and the user sees a warning. When `context.compact_at_tokens` was the lower trigger, automatic compaction then waits for `context.compact_threshold` of the context window. A check that finds the context at or under `context.compact_at_tokens` uses that trigger again. Else automatic compaction starts again when the context is under the trigger. `/compact` still runs, but it does not help when the system prompt and the tools are too large. `context.compact_notice` does not turn off this warning.
 - An open task list of `todo_list` stays after a compaction.

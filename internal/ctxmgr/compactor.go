@@ -36,7 +36,8 @@ func StripTodoSnapshot(summary string) string {
 }
 
 // maxFailures is the number of failed compactions in a row after which the user is told.
-// It is the fallback when context.compact_max_failures is 0.
+// It is the fallback when context.compact_max_failures is 0. The user is told again at each
+// multiple of it.
 const maxFailures = 3
 
 // The limits of the summary size in tokens (Hermes _MIN_SUMMARY_TOKENS and
@@ -46,6 +47,10 @@ const (
 	minSummaryTokens = 2000
 	maxSummaryTokens = 12000
 )
+
+// maxThinkingRoom is the largest number of tokens that a summary call gets for the thinking of
+// the model.
+const maxThinkingRoom = 12000
 
 // The limits of one serialized message in the summary request (Hermes
 // _serialize_for_summary).
@@ -61,8 +66,7 @@ const (
 // context.summary_timeout_s is 0.
 const summaryTimeout = 5 * time.Minute
 
-// ErrCompactionFailed is the error of Maybe after context.compact_max_failures failed
-// compactions in a row (maxFailures when the key is 0).
+// ErrCompactionFailed matches each *FailedError with errors.Is.
 var ErrCompactionFailed = errors.New("compaction failed")
 
 // ErrCompactionStopped is the error of Maybe in the automatic check where
@@ -153,11 +157,14 @@ type Compactor struct {
 	Todo func(ctx context.Context, sessionID string) string
 	// Record records the usage of the summary call. It can be nil.
 	Record provider.RecordUsage
+	// Now is the clock of the wait after a failed compaction. Nil means time.Now.
+	Now func() time.Time
 
 	mu       sync.Mutex
-	failures map[string]int
+	failures map[string]failState
 	thrash   map[string]*thrashState
 	capStop  map[string]bool // the sessions in a cap stop
+	repaired map[string]bool // the sessions whose repair is in the log
 }
 
 // maxIneffective is the number of compactions in a row that leave the view over the
@@ -255,23 +262,30 @@ func (c *Compactor) compactedNow(sessionID string, force bool) {
 // a compaction or with a provider that gives no usage.
 //
 // It returns the result of the compaction and the compactions that the check read with
-// LatestCompaction. A compaction ran when res.Replaced is more than 0. Else res is the zero
+// SelectCompaction. When the newest summary is not usable, the check uses the last usable one,
+// and it writes one warning to the log for each session.
+// A compaction ran when res.Replaced is more than 0. Else res is the zero
 // value. comps is nil when the read failed. comps is also nil when a compaction ran, because
 // the new compaction row makes the read old.
 //
-// A failed summary call returns a zero res and a nil error, and the next call tries again.
-// At the failure number context.compact_max_failures in a row (3 when the key is 0), the
-// error wraps ErrCompactionFailed, so the caller can tell the user. In the automatic check
-// that stops automatic compaction, the error wraps ErrCompactionStopped, res is the zero
-// value, and comps is the valid read. When the cap was the lower trigger, the stop error
-// also wraps ErrCompactionCapStopped.
+// After a failed compaction, the automatic check waits (failureWait) and returns a zero res,
+// the read comps, and a nil error in that time. force ignores the wait. A failed compaction
+// returns a zero res. With force, the error is then a *FailedError. Without force, it is one only
+// at each multiple of context.compact_max_failures failures in a row (3 when the key is 0), else
+// nil. A canceled ctx is not a failure.
+//
+// In the automatic check that stops automatic compaction, the error wraps ErrCompactionStopped,
+// res is the zero value, and comps is the valid read. When the cap was the lower trigger, the
+// stop error also wraps ErrCompactionCapStopped.
 func (c *Compactor) Maybe(ctx context.Context, s *sessions.Session, prov provider.Provider, window int, force bool, stored []sessions.StoredMessage, fixed int) (res Result, comps []Compaction, err error) {
-	comps, err = LatestCompaction(ctx, c.DB, s.ID)
+	sel, err := SelectCompaction(ctx, c.DB, s.ID, stored, window, fixed)
 	if err != nil {
 		return Result{}, nil, err
 	}
+	c.logRepair(s.ID, sel)
+	comps = sel.Comps
 	view := BuildStoredView(stored, comps)
-	last, at := lastPrompt(stored, comps)
+	last, at := promptCount(stored, sel, fixed, view)
 	before := ViewSize(last, at, fixed, view)
 	if !force && c.Cfg.CompactAtTokens > 0 && !OverTrigger(before, c.Cfg.CompactAtTokens) {
 		c.mu.Lock()
@@ -290,6 +304,9 @@ func (c *Compactor) Maybe(ctx context.Context, s *sessions.Session, prov provide
 			return Result{}, comps, fmt.Errorf("%w: %d compactions in a row left the view over the compaction trigger", ErrCompactionStopped, c.IneffectiveLimit())
 		}
 		if !allow || !over {
+			return Result{}, comps, nil
+		}
+		if c.waiting(s.ID, before, window) {
 			return Result{}, comps, nil
 		}
 	}
@@ -313,12 +330,12 @@ func (c *Compactor) Maybe(ctx context.Context, s *sessions.Session, prov provide
 	if from == 0 || upto == 0 {
 		return Result{}, comps, nil
 	}
-	summary, err := c.summarize(ctx, prov, s.ID, msgs[start:end], trigger)
+	summary, err := c.summarize(ctx, prov, s.ID, msgs[start:end], trigger, window)
 	if err != nil {
 		if ctx.Err() != nil {
 			return Result{}, comps, nil
 		}
-		return Result{}, comps, c.fail(s.ID, err)
+		return Result{}, comps, c.fail(s.ID, err, before, window, force)
 	}
 	// A summary model can copy the old snapshot, and the summary must keep one snapshot.
 	// The snapshot is part of the stored summary, so each later request has the same bytes.
@@ -331,7 +348,7 @@ func (c *Compactor) Maybe(ctx context.Context, s *sessions.Session, prov provide
 	if _, err := c.DB.ExecContext(context.WithoutCancel(ctx), `INSERT INTO compactions
 		(session_id, from_message_id, upto_message_id, summary, created_at) VALUES (?, ?, ?, ?, ?)`,
 		s.ID, from, upto, summary, time.Now().UnixMilli()); err != nil {
-		return Result{}, comps, c.fail(s.ID, fmt.Errorf("save the summary: %w", err))
+		return Result{}, comps, c.fail(s.ID, fmt.Errorf("%w: %w", causeSave, err), before, window, force)
 	}
 	c.mu.Lock()
 	delete(c.failures, s.ID)
@@ -386,58 +403,55 @@ func OutsideIn(stored []sessions.StoredMessage, from, upto int64) []string {
 // summarize sends msgs to prov and returns the summary text. sessionID is the session
 // that the summary call records its usage to. The call also sends it as the OpenCode
 // session, not as a cache key, because the summary prefix differs from the chat prefix.
-func (c *Compactor) summarize(ctx context.Context, prov provider.Provider, sessionID string, msgs []provider.Message, trigger int) (string, error) {
+// window is the context window of the model. A limit above the output limit of the model gives
+// HTTP 400 or 422. summarize then sends the call one more time with no room for the thinking.
+// A result that checkSummary refuses is an error.
+func (c *Compactor) summarize(ctx context.Context, prov provider.Provider, sessionID string, msgs []provider.Message, trigger, window int) (string, error) {
 	lo, hi := c.summaryTokenLimits()
 	target := min(max(int(c.Cfg.SummaryTargetRatio*float64(trigger)), lo), hi)
 	body := fmt.Sprintf("Make the checkpoint summary of the conversation turns below. Target about %d tokens.\n\nTURNS TO SUMMARIZE:\n\n%s",
 		target, serialize(msgs))
-	cctx, cancel := context.WithTimeout(ctx, c.summaryTimeLimit())
-	defer cancel()
-	ch, err := prov.Stream(cctx, provider.Request{
+	req := provider.Request{
 		System:    SummaryPrompt,
 		Messages:  []provider.Message{{Role: provider.RoleUser, Content: body}},
-		MaxTokens: target * 13 / 10,
 		Session:   sessionID,
-	})
+		MaxEffort: "low",
+	}
+	base := target * 13 / 10
+	req.MaxTokens = base + thinkingRoom(window, EstimateFixed(req.System, nil)+EstimateChars(req.Messages), base)
+	cctx, cancel := context.WithTimeout(ctx, c.summaryTimeLimit())
+	defer cancel()
+	ch, err := prov.Stream(cctx, req)
+	if se, ok := errors.AsType[*provider.HTTPStatusError](err); ok && (se.Code == 400 || se.Code == 422) && req.MaxTokens > base {
+		req.MaxTokens = base
+		ch, err = prov.Stream(cctx, req)
+	}
+	var res provider.Result
+	if err == nil {
+		res, err = provider.Collect(ch, nil)
+	}
 	if err != nil {
+		if errors.Is(cctx.Err(), context.DeadlineExceeded) {
+			err = fmt.Errorf("%w: %w", causeTimeout, err)
+		}
 		return "", err
 	}
-	res, err := provider.Collect(ch, nil)
-	if err != nil {
-		return "", err
-	}
-	// The provider billed the call, also when the text is empty. Record the usage before the
-	// empty-text check.
+	// The provider billed the call, also when the summary is refused. Record the usage before
+	// the check.
 	if c.Record != nil {
 		c.Record(ctx, sessionID, "compaction", prov, res)
 	}
-	text := strings.TrimSpace(res.Text)
-	if text == "" {
-		return "", errors.New("the model sent an empty summary")
-	}
-	return text, nil
+	return checkSummary(res, req.MaxTokens)
 }
 
-// fail counts one failure of the session. It returns an error that wraps
-// ErrCompactionFailed at each context.compact_max_failures-th failure in a row (maxFailures
-// when the key is 0), else nil.
-func (c *Compactor) fail(sessionID string, cause error) error {
-	limit := c.failureLimit()
-	c.mu.Lock()
-	if c.failures == nil {
-		c.failures = map[string]int{}
+// thinkingRoom returns the tokens that a summary call gets above base, the limit of the summary
+// text. The thinking of the model uses the same limit as the text. The input, the text, and the
+// room fit in window. A window of 0 or less is not known, so it does not make the room smaller.
+func thinkingRoom(window, input, base int) int {
+	if window <= 0 {
+		return maxThinkingRoom
 	}
-	c.failures[sessionID]++
-	n := c.failures[sessionID]
-	if n >= limit {
-		delete(c.failures, sessionID)
-	}
-	c.mu.Unlock()
-	c.logger().Warn("compaction failed; the turn continues without compaction", "session", sessionID, "failures", n, "err", cause.Error())
-	if n < limit {
-		return nil
-	}
-	return fmt.Errorf("%w %d times in a row; the conversation continues without compaction: %v", ErrCompactionFailed, n, cause)
+	return max(min(maxThinkingRoom, window-input-base), 0)
 }
 
 // failureLimit returns the failures in a row after which the user is told.
@@ -501,14 +515,6 @@ func LoadCompactions(ctx context.Context, d *db.DB, sessionID string) ([]Compact
 		FROM compactions WHERE session_id = ? ORDER BY id`)
 }
 
-// LatestCompaction returns the latest compaction of the session, or no compaction. The
-// model view uses only the latest compaction, because each summary also holds the
-// previous summary. Thus the read does not get the old summaries.
-func LatestCompaction(ctx context.Context, d *db.DB, sessionID string) ([]Compaction, error) {
-	return loadCompactions(ctx, d, sessionID, `SELECT id, from_message_id, upto_message_id, summary, created_at
-		FROM compactions WHERE session_id = ? ORDER BY id DESC LIMIT 1`)
-}
-
 // loadCompactions returns the compactions that query gives for the session.
 func loadCompactions(ctx context.Context, d *db.DB, sessionID, query string) ([]Compaction, error) {
 	if d == nil {
@@ -537,18 +543,18 @@ func loadCompactions(ctx context.Context, d *db.DB, sessionID, query string) ([]
 	return out, nil
 }
 
-// StoredSize returns the size in tokens of the model view of stored with the compaction
-// comps. It is the size that Maybe compares with the compaction trigger. fixed is the
+// StoredSize returns the size in tokens of the model view of stored with the compaction of
+// sel. It is the size that Maybe compares with the compaction trigger. fixed is the
 // estimate of the system prompt and the tool schemas (EstimateFixed), or 0.
-func StoredSize(stored []sessions.StoredMessage, comps []Compaction, fixed int) int {
-	view := BuildStoredView(stored, comps)
-	last, at := lastPrompt(stored, comps)
+func StoredSize(stored []sessions.StoredMessage, sel Selection, fixed int) int {
+	view := BuildStoredView(stored, sel.Comps)
+	last, at := promptCount(stored, sel, fixed, view)
 	return ViewSize(last, at, fixed, view)
 }
 
 // lastPrompt returns the prompt tokens of the last response, and the id before that
-// response, so ViewSize also counts the response text. A response from before the latest
-// compaction does not count, because its prompt held the messages that the summary
+// response, so ViewSize also counts the response text. A response from before the
+// compaction in use does not count, because its prompt held the messages that the summary
 // replaced. The prompt tokens are the input, the cache reads, and the cache writes.
 func lastPrompt(stored []sessions.StoredMessage, comps []Compaction) (tokens int, atMessage int64) {
 	var after time.Time

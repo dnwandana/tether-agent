@@ -90,14 +90,14 @@ func TestViewStoredRepairsWithCompaction(t *testing.T) {
 	}
 	before := messages(t, a, sess.ID)
 	if _, err := a.DB.ExecContext(ctx, `INSERT INTO compactions (session_id, from_message_id, upto_message_id, summary)
-		VALUES (?, ?, ?, 'SUM')`, sess.ID, before[0].ID, before[3].ID); err != nil {
+		VALUES (?, ?, ?, ?)`, sess.ID, before[0].ID, before[3].ID, okSum); err != nil {
 		t.Fatal(err)
 	}
 	v, err := a.viewStored(ctx, sess.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(v) != 3 || v[0].Msg.Content != ctxmgr.SummaryPrefix+"SUM" {
+	if len(v) != 3 || v[0].Msg.Content != ctxmgr.SummaryPrefix+okSum {
 		t.Fatalf("%+v", v)
 	}
 	wantSynthetic(t, v[2], "c1")

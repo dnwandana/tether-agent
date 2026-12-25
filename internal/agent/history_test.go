@@ -93,7 +93,7 @@ func TestTurnHistoryRowOfAnotherWriter(t *testing.T) {
 func TestTurnHistoryMidTurnCompaction(t *testing.T) {
 	fp := scripted(
 		toolCalls(tc("c1", "big", `{}`)), // round 1: under the compaction limit
-		text("SUM"),                      // round 2: the summary call of the compaction
+		text(okSum),                      // round 2: the summary call of the compaction
 		toolCalls(tc("c2", "echo", `{"s":"y"}`)),
 		text("done"), // round 3
 	)

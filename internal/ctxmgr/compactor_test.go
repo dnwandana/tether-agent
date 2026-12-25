@@ -2,11 +2,13 @@ package ctxmgr
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,11 +22,18 @@ import (
 
 var ctx = context.Background()
 
+// okSummary is a usable summary, and okSummary2 is the usable summary of a second compaction.
+const (
+	okSummary  = "## Goal\nS\n## Active State\nS\n## Critical Context\nS"
+	okSummary2 = "## Goal\nS2\n## Active State\nS2\n## Critical Context\nS2"
+)
+
 // fakeSummarizer is a provider that replies with reply, or fails with err. It records
 // each request.
 type fakeSummarizer struct {
 	mu       sync.Mutex
 	reply    string
+	finish   string // the finish reason of the EventDone; "" sends "stop"
 	err      error
 	usage    provider.Usage // the usage of the EventDone
 	midErr   error          // when set, the stream sends an EventError in place of EventDone
@@ -37,7 +46,7 @@ func (f *fakeSummarizer) Model() string { return "test-model" }
 func (f *fakeSummarizer) Stream(_ context.Context, req provider.Request) (<-chan provider.Event, error) {
 	f.mu.Lock()
 	f.requests = append(f.requests, req)
-	reply, err, u, midErr := f.reply, f.err, f.usage, f.midErr
+	reply, finish, err, u, midErr := f.reply, cmp.Or(f.finish, "stop"), f.err, f.usage, f.midErr
 	f.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -47,7 +56,7 @@ func (f *fakeSummarizer) Stream(_ context.Context, req provider.Request) (<-chan
 	if midErr != nil {
 		ch <- provider.Event{Type: provider.EventError, Err: midErr}
 	} else {
-		ch <- provider.Event{Type: provider.EventDone, FinishReason: "stop", Usage: &u}
+		ch <- provider.Event{Type: provider.EventDone, FinishReason: finish, Usage: &u}
 	}
 	close(ch)
 	return ch, nil
@@ -79,7 +88,7 @@ func appendPlain(t *testing.T, st *sessions.Store, sessID string, from, n int) [
 }
 
 // compactorWithSession returns a Compactor, a session with n messages, and a summarizer
-// that replies "S".
+// that replies okSummary.
 func compactorWithSession(t *testing.T, n int) (*Compactor, *sessions.Session, *fakeSummarizer) {
 	t.Helper()
 	d := dbtest.Open(t)
@@ -90,7 +99,7 @@ func compactorWithSession(t *testing.T, n int) (*Compactor, *sessions.Session, *
 	}
 	appendPlain(t, st, sess.ID, 0, n)
 	c := &Compactor{Store: st, DB: d, Cfg: config.Default().Context}
-	return c, sess, &fakeSummarizer{reply: "S"}
+	return c, sess, &fakeSummarizer{reply: okSummary}
 }
 
 // usageCall is one call of a provider.RecordUsage function.
@@ -116,7 +125,7 @@ func TestCompactionRecordsTheSummaryCall(t *testing.T) {
 		t.Fatal(did, err)
 	}
 	if len(got) != 1 || got[0].sessionID != sess.ID || got[0].task != "compaction" || got[0].prov != fp ||
-		got[0].out.Text != "S" || got[0].out.Usage.InputTokens != 1200 ||
+		got[0].out.Text != okSummary || got[0].out.Usage.InputTokens != 1200 ||
 		got[0].out.Usage.CacheReadTokens != 300 || got[0].out.Usage.OutputTokens != 40 {
 		t.Fatalf("%+v", got)
 	}
@@ -138,6 +147,48 @@ func TestCompactionRecordsAnEmptySummary(t *testing.T) {
 	if len(got) != 1 || got[0].sessionID != sess.ID || got[0].task != "compaction" ||
 		got[0].out.Usage.InputTokens != 1200 {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// A refused summary stores no row, and the log has the fixed cause. The provider billed the
+// call, so the usage record stays.
+func TestRefusedSummaryKeepsTheMessages(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply, finish string
+		out                 int
+		cause               summaryCause
+	}{
+		{"cut by the finish reason", okSummary, "length", 40, causeOutputLimit},
+		{"cut by the token count", okSummary, "stop", 1 << 20, causeOutputLimit},
+		{"blocked", okSummary, "content_filter", 40, causeBlocked},
+		{"only the marker", "##", "stop", 40, causeNoHeadings},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, sess, fp := compactorWithSession(t, 80)
+			fp.reply, fp.finish = tc.reply, tc.finish
+			fp.usage = provider.Usage{InputTokens: 1200, OutputTokens: tc.out}
+			var (
+				got  []usageCall
+				logs bytes.Buffer
+			)
+			c.Record = recordTo(&got)
+			c.Log = slog.New(slog.NewTextHandler(&logs, nil))
+			if did, err := maybe(ctx, c, sess, fp, 2000, false); did || err != nil {
+				t.Fatal(did, err)
+			}
+			if comps, err := LoadCompactions(ctx, c.DB, sess.ID); err != nil || len(comps) != 0 {
+				t.Fatalf("a refused summary must not be stored: %+v %v", comps, err)
+			}
+			if n := len(viewOf(t, c, sess)); n != 80 {
+				t.Fatal("the view must keep all messages:", n)
+			}
+			if !strings.Contains(logs.String(), string(tc.cause)) {
+				t.Fatalf("the log must have the cause %q: %s", tc.cause, &logs)
+			}
+			if len(got) != 1 || got[0].task != "compaction" || got[0].out.Usage.OutputTokens != tc.out {
+				t.Fatalf("the usage of a refused summary must be recorded: %+v", got)
+			}
+		})
 	}
 }
 
@@ -164,11 +215,13 @@ func TestCompactionFailedCallRecordsNothing(t *testing.T) {
 // A nil Record records nothing, and the compaction still runs.
 func TestCompactionNilRecord(t *testing.T) {
 	c, sess, fp := compactorWithSession(t, 80)
+	move := moveClock(c)
 	fp.reply = "  "
 	if did, err := maybe(ctx, c, sess, fp, 2000, false); did || err != nil {
 		t.Fatal(did, err)
 	}
-	fp.reply = "S"
+	fp.reply = okSummary
+	move(time.Minute)
 	if did, err := maybe(ctx, c, sess, fp, 2000, false); !did || err != nil {
 		t.Fatal(did, err)
 	}
@@ -199,13 +252,13 @@ func summaries(view []provider.Message) int {
 }
 
 func TestCompactsAbove50PercentKeepsHeadTail(t *testing.T) {
-	c, sess, fp := compactorWithSession(t, 80) // 80 messages, fake summarizer replies "S"
+	c, sess, fp := compactorWithSession(t, 80) // 80 messages, fake summarizer replies okSummary
 	did, err := maybe(ctx, c, sess, fp, 2000 /* small window */, false)
 	if err != nil || !did {
 		t.Fatal(did, err)
 	}
 	view := viewOf(t, c, sess)
-	if view[3].Content != "[conversation summary]\nS" || len(view) != 3+1+20 {
+	if view[3].Content != "[conversation summary]\n"+okSummary || len(view) != 3+1+20 {
 		t.Fatal(len(view))
 	}
 	if !strings.HasPrefix(view[2].Content, "message 002") || !strings.HasPrefix(view[4].Content, "message 060") {
@@ -258,11 +311,13 @@ func TestTooFewMessagesNoop(t *testing.T) {
 func TestFailureThreeTimesTellsUser(t *testing.T) {
 	c, sess, fp := compactorWithSession(t, 80)
 	fp.err = errors.New("summary down")
+	move := moveClock(c)
 	for i := 1; i <= 2; i++ {
 		did, err := maybe(ctx, c, sess, fp, 2000, false)
 		if did || err != nil {
 			t.Fatal(i, did, err)
 		}
+		move(15 * time.Minute)
 	}
 	did, err := maybe(ctx, c, sess, fp, 2000, false)
 	if did || err == nil || !strings.Contains(err.Error(), "compaction failed 3 times") || !errors.Is(err, ErrCompactionFailed) {
@@ -270,6 +325,7 @@ func TestFailureThreeTimesTellsUser(t *testing.T) {
 	}
 	// A success resets the count.
 	fp.err = nil
+	move(15 * time.Minute)
 	if did, err := maybe(ctx, c, sess, fp, 2000, false); !did || err != nil {
 		t.Fatal(did, err)
 	}
@@ -367,7 +423,7 @@ func TestOnCompactRunsAfterTheSummaryIsSaved(t *testing.T) {
 }
 
 func TestOnCompactRunsOnceForTheSavedRange(t *testing.T) {
-	// One failure keeps the failure count. maxFailures failures reset it.
+	// With maxFailures failures, the user was told. The next attempt must still run.
 	for _, failures := range []int{1, maxFailures} {
 		t.Run(fmt.Sprint(failures), func(t *testing.T) { onCompactAfterFailures(t, failures) })
 	}
@@ -391,10 +447,12 @@ func onCompactAfterFailures(t *testing.T, n int) {
 		calls = append(calls, call{view, start, end})
 	}
 	fp.err = errors.New("summary down")
+	move := moveClock(c)
 	for i := 1; i <= n; i++ {
-		if did, _ := maybe(ctx, c, sess, fp, 2000, false); did {
+		if did, _ := maybe(ctx, c, sess, fp, 2000, false); did || fp.calls() != i {
 			t.Fatal(i, "a failed summary must not compact")
 		}
+		move(15 * time.Minute)
 	}
 	// The session grows before the next attempt, so the range moves.
 	appendPlain(t, c.Store, sess.ID, 80, 20)
@@ -431,15 +489,15 @@ func TestSecondCompactionSummarizesPreviousSummary(t *testing.T) {
 	}
 	first, _ := LoadCompactions(ctx, c.DB, sess.ID)
 	appendPlain(t, c.Store, sess.ID, 80, 40)
-	fp.reply = "S2"
+	fp.reply = okSummary2
 	if did, err := maybe(ctx, c, sess, fp, 2000, false); !did || err != nil {
 		t.Fatal("second", err)
 	}
 	view := viewOf(t, c, sess)
-	if summaries(view) != 1 || view[3].Content != SummaryPrefix+"S2" || len(view) != 3+1+20 {
+	if summaries(view) != 1 || view[3].Content != SummaryPrefix+okSummary2 || len(view) != 3+1+20 {
 		t.Fatal(len(view), summaries(view))
 	}
-	if body := fp.requests[1].Messages[0].Content; !strings.Contains(body, "PREVIOUS SUMMARY") || !strings.Contains(body, "\nS\n") {
+	if body := fp.requests[1].Messages[0].Content; !strings.Contains(body, "PREVIOUS SUMMARY") || !strings.Contains(body, "\n"+okSummary+"\n") {
 		t.Fatal(body)
 	}
 	all, _ := LoadCompactions(ctx, c.DB, sess.ID)
@@ -448,22 +506,22 @@ func TestSecondCompactionSummarizesPreviousSummary(t *testing.T) {
 	}
 }
 
-func TestLatestCompactionGivesOnlyTheNewest(t *testing.T) {
+func TestSelectCompactionGivesOnlyTheNewest(t *testing.T) {
 	c, sess, fp := compactorWithSession(t, 80)
-	if latest, err := LatestCompaction(ctx, c.DB, sess.ID); err != nil || len(latest) != 0 {
+	if latest, err := inUse(ctx, c, sess.ID); err != nil || len(latest) != 0 {
 		t.Fatal(latest, err)
 	}
 	if did, _ := maybe(ctx, c, sess, fp, 2000, false); !did {
 		t.Fatal("first")
 	}
 	appendPlain(t, c.Store, sess.ID, 80, 40)
-	fp.reply = "S2"
+	fp.reply = okSummary2
 	if did, err := maybe(ctx, c, sess, fp, 2000, false); !did || err != nil {
 		t.Fatal("second", err)
 	}
 	all, _ := LoadCompactions(ctx, c.DB, sess.ID)
-	latest, err := LatestCompaction(ctx, c.DB, sess.ID)
-	if err != nil || len(all) != 2 || len(latest) != 1 || latest[0] != all[1] || latest[0].Summary != "S2" {
+	latest, err := inUse(ctx, c, sess.ID)
+	if err != nil || len(all) != 2 || len(latest) != 1 || latest[0] != all[1] || latest[0].Summary != okSummary2 {
 		t.Fatalf("%+v %+v %v", latest, all, err)
 	}
 }
@@ -494,13 +552,20 @@ func maybe(ctx context.Context, c *Compactor, s *sessions.Session, prov provider
 	return res.Replaced > 0, err
 }
 
-// view returns the stored view of the session with the latest compaction applied.
+// inUse returns the compaction that the model view of the session uses, with no test of the
+// size.
+func inUse(ctx context.Context, c *Compactor, id string) ([]Compaction, error) {
+	sel, err := SelectCompaction(ctx, c.DB, id, nil, 0, 0)
+	return sel.Comps, err
+}
+
+// view returns the stored view of the session with the compaction in use applied.
 func view(ctx context.Context, c *Compactor, id string) ([]StoredView, error) {
 	stored, err := c.Store.Messages(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	comps, err := LatestCompaction(ctx, c.DB, id)
+	comps, err := inUse(ctx, c, id)
 	if err != nil {
 		return nil, err
 	}
@@ -531,6 +596,7 @@ func TestMaybeReturnsTheCompactionsThatItRead(t *testing.T) {
 		protectTail bool  // protect the last 21 messages, so the old summary is in the tail
 		sumErr      error // the error of each summary call
 		before      int   // failed checks before the check under test
+		wait        bool  // the check under test runs in the wait after the last failure
 		cancel      bool  // cancel the context of the check
 		window      int
 		force       bool
@@ -544,6 +610,7 @@ func TestMaybeReturnsTheCompactionsThatItRead(t *testing.T) {
 		{name: "old summary in the protected tail", prior: true, protectTail: true, window: 2000, force: true, wantLen: 1},
 		{name: "summary call fails", prior: true, more: 40, sumErr: errors.New("summary down"), window: 2000, wantLen: 1},
 		{name: "third failure in a row", prior: true, more: 40, sumErr: errors.New("summary down"), before: 2, window: 2000, wantErr: true, wantLen: 1},
+		{name: "wait after a failure", prior: true, more: 40, sumErr: errors.New("summary down"), before: 1, wait: true, window: 2000, wantLen: 1},
 		{name: "compaction done", window: 2000, wantDid: true, wantLen: -1},
 		{name: "read fails", prior: true, cancel: true, window: 2000, wantErr: true, wantLen: -1},
 	}
@@ -564,9 +631,13 @@ func TestMaybeReturnsTheCompactionsThatItRead(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			move := moveClock(c)
 			for range tt.before {
 				if res, _, err := c.Maybe(ctx, sess, fp, tt.window, tt.force, stored, 0); res != (Result{}) || err != nil {
 					t.Fatal("a failure before the limit:", res, err)
+				}
+				if !tt.wait {
+					move(15 * time.Minute)
 				}
 			}
 			cctx := ctx
@@ -591,7 +662,7 @@ func TestMaybeReturnsTheCompactionsThatItRead(t *testing.T) {
 				}
 				return
 			}
-			want, err := LatestCompaction(ctx, c.DB, sess.ID)
+			want, err := inUse(ctx, c, sess.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -629,7 +700,7 @@ func TestMaybeReturnsTheResult(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			oldComps, err := LatestCompaction(ctx, c.DB, sess.ID)
+			oldComps, err := inUse(ctx, c, sess.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -638,7 +709,7 @@ func TestMaybeReturnsTheResult(t *testing.T) {
 			if err != nil || comps != nil {
 				t.Fatal(res, comps, err)
 			}
-			newComps, err := LatestCompaction(ctx, c.DB, sess.ID)
+			newComps, err := inUse(ctx, c, sess.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -681,7 +752,7 @@ func TestMaybeEstimatesFixedFromTheProviderCount(t *testing.T) {
 	if err != nil || res.Replaced == 0 {
 		t.Fatal(res, err)
 	}
-	comps, err := LatestCompaction(ctx, c.DB, sess.ID)
+	comps, err := inUse(ctx, c, sess.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -712,7 +783,7 @@ func TestCompactionAddsOneTodoSnapshot(t *testing.T) {
 		t.Fatal(did, err)
 	}
 	comps, _ := LoadCompactions(ctx, c.DB, sess.ID)
-	if len(comps) != 1 || comps[0].Summary != "S\n\n"+testSnap || len(asked) != 1 || asked[0] != sess.ID {
+	if len(comps) != 1 || comps[0].Summary != okSummary+"\n\n"+testSnap || len(asked) != 1 || asked[0] != sess.ID {
 		t.Fatalf("%+v %v", comps, asked)
 	}
 }
@@ -723,7 +794,7 @@ func TestCompactionWithNoOpenItemAddsNothing(t *testing.T) {
 	if did, _ := maybe(ctx, c, sess, fp, 1_000_000, true); !did {
 		t.Fatal("no compaction")
 	}
-	if comps, _ := LoadCompactions(ctx, c.DB, sess.ID); comps[0].Summary != "S" {
+	if comps, _ := LoadCompactions(ctx, c.DB, sess.ID); comps[0].Summary != okSummary {
 		t.Fatalf("%q", comps[0].Summary)
 	}
 }
@@ -736,12 +807,12 @@ func TestSecondCompactionStripsTheOldSnapshot(t *testing.T) {
 	}
 	appendPlain(t, c.Store, sess.ID, 80, 40)
 	// The summary model copies the old snapshot into its reply.
-	fp.reply = "S2\n\n" + TodoSnapshotHeader + "\n- [ ] 1. old item (pending)"
+	fp.reply = okSummary2 + "\n\n" + TodoSnapshotHeader + "\n- [ ] 1. old item (pending)"
 	if did, err := maybe(ctx, c, sess, fp, 2000, false); !did || err != nil {
 		t.Fatal("second", err)
 	}
 	body := fp.requests[1].Messages[0].Content
-	if !strings.Contains(body, "[PREVIOUS SUMMARY]:\nS\n") || strings.Contains(body, TodoSnapshotHeader) {
+	if !strings.Contains(body, "[PREVIOUS SUMMARY]:\n"+okSummary+"\n") || strings.Contains(body, TodoSnapshotHeader) {
 		t.Fatalf("the old snapshot must not go to the summary model: %q", body)
 	}
 	view := viewOf(t, c, sess)
@@ -749,7 +820,7 @@ func TestSecondCompactionStripsTheOldSnapshot(t *testing.T) {
 		t.Fatal(summaries(view))
 	}
 	for _, m := range view {
-		if strings.HasPrefix(m.Content, SummaryPrefix) && (m.Content != SummaryPrefix+"S2\n\n"+testSnap || strings.Count(m.Content, TodoSnapshotHeader) != 1) {
+		if strings.HasPrefix(m.Content, SummaryPrefix) && (m.Content != SummaryPrefix+okSummary2+"\n\n"+testSnap || strings.Count(m.Content, TodoSnapshotHeader) != 1) {
 			t.Fatalf("%q", m.Content)
 		}
 	}
@@ -788,7 +859,7 @@ func TestCompactionStopsAfterTwoIneffectiveCompactions(t *testing.T) {
 		}
 		res, comps, err := c.Maybe(ctx, sess, fp, 4000, force, stored, fixed)
 		if errors.Is(err, ErrCompactionStopped) {
-			want, lerr := LatestCompaction(ctx, c.DB, sess.ID)
+			want, lerr := inUse(ctx, c, sess.ID)
 			if lerr != nil {
 				t.Fatal(lerr)
 			}
@@ -868,11 +939,13 @@ func TestCompactionSummaryTimeoutFromConfig(t *testing.T) {
 }
 
 func TestCompactionSummaryTokensFromConfig(t *testing.T) {
-	// Window 2000: the trigger is 1000 tokens, and the ratio 0.2 gives 200 tokens.
-	for _, tc := range []struct{ min, max, want int }{
-		{0, 0, 2000},
-		{100, 150, 150},
-		{500, 12000, 500},
+	// Window 2000: the trigger is 1000 tokens, and the ratio 0.2 gives 200 tokens. The input is
+	// 1064 tokens of messages and 425 tokens of the system prompt. The limit is target*13/10
+	// plus the room 2000 - 1489 - target*13/10, not less than 0.
+	for _, tc := range []struct{ min, max, want, limit int }{
+		{0, 0, 2000, 2600},
+		{100, 150, 150, 511},
+		{500, 12000, 500, 650},
 	} {
 		c, sess, fp := compactorWithSession(t, 80)
 		c.Cfg.SummaryMinTokens, c.Cfg.SummaryMaxTokens = tc.min, tc.max
@@ -880,32 +953,112 @@ func TestCompactionSummaryTokensFromConfig(t *testing.T) {
 			t.Fatal(did, err)
 		}
 		req := fp.requests[0]
-		if req.MaxTokens != tc.want*13/10 || !strings.Contains(req.Messages[0].Content, fmt.Sprintf("Target about %d tokens.", tc.want)) {
-			t.Fatalf("min %d, max %d: max tokens %d", tc.min, tc.max, req.MaxTokens)
+		if req.MaxTokens != tc.limit || !strings.Contains(req.Messages[0].Content, fmt.Sprintf("Target about %d tokens.", tc.want)) {
+			t.Fatalf("min %d, max %d: max tokens %d, want %d", tc.min, tc.max, req.MaxTokens, tc.limit)
 		}
+	}
+}
+
+// The limit has room for the thinking, because the thinking uses the same limit as the text.
+func TestSummaryCallHasRoomForTheThinking(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		window, limit int
+	}{
+		{"a large window: 15600 + 12000", 1_000_000, 27600},
+		{"the window limits the room: 6000 - 1489", 6000, 4511},
+		{"no room in the window", 4000, 2600},
+		{"the window is not known: 2600 + 12000", 0, 14600},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, sess, fp := compactorWithSession(t, 80)
+			if did, err := maybe(ctx, c, sess, fp, tc.window, true); !did || err != nil {
+				t.Fatal(did, err)
+			}
+			if req := fp.requests[0]; req.MaxTokens != tc.limit || req.MaxEffort != "low" || req.Effort != "" {
+				t.Fatalf("max tokens %d, want %d; max effort %q, effort %q", req.MaxTokens, tc.limit, req.MaxEffort, req.Effort)
+			}
+		})
+	}
+}
+
+// limitSummarizer rejects each request whose limit is above max with the HTTP status code.
+type limitSummarizer struct {
+	*fakeSummarizer
+	code, max int
+}
+
+func (l *limitSummarizer) Stream(ctx context.Context, req provider.Request) (<-chan provider.Event, error) {
+	if req.MaxTokens <= l.max {
+		return l.fakeSummarizer.Stream(ctx, req)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.requests = append(l.requests, req)
+	return nil, fmt.Errorf("provider primary: %w", &provider.HTTPStatusError{Code: l.code, Body: "max_tokens is too large"})
+}
+
+func TestSummaryCallIsSentAgainWithoutTheRoom(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		code   int
+		window int
+		max    int // the largest limit that the provider accepts
+		out    int // the output tokens of the answer
+		limits []int
+		did    bool
+	}{
+		{"HTTP 400", 400, 1_000_000, 16384, 40, []int{27600, 15600}, true},
+		{"HTTP 422", 422, 1_000_000, 16384, 40, []int{27600, 15600}, true},
+		{"another status", 404, 1_000_000, 16384, 40, []int{27600}, false},
+		{"the first limit had no room", 400, 4000, 100, 40, []int{2600}, false},
+		{"the second call reaches its own limit", 400, 1_000_000, 16384, 15600, []int{27600, 15600}, false},
+		{"the first call has the larger limit", 400, 1_000_000, 32000, 15600, []int{27600}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, sess, fp := compactorWithSession(t, 80)
+			fp.usage = provider.Usage{OutputTokens: tc.out}
+			// A failure of a forced compaction can give an error, and did shows the result.
+			did, _ := maybe(ctx, c, sess, &limitSummarizer{fp, tc.code, tc.max}, tc.window, true)
+			var limits []int
+			for _, r := range fp.requests {
+				limits = append(limits, r.MaxTokens)
+				r.MaxTokens = fp.requests[0].MaxTokens
+				if !reflect.DeepEqual(r, fp.requests[0]) {
+					t.Fatalf("only the limit can change:\n%+v\n%+v", r, fp.requests[0])
+				}
+			}
+			if did != tc.did || !slices.Equal(limits, tc.limits) {
+				t.Fatalf("did %v, limits %v; want %v, %v", did, limits, tc.did, tc.limits)
+			}
+		})
 	}
 }
 
 func TestCompactionMaxFailuresFromConfig(t *testing.T) {
 	c, sess, fp := compactorWithSession(t, 80)
 	fp.err = errors.New("summary down")
-	c.Cfg.CompactMaxFailures = 2
-	if did, err := maybe(ctx, c, sess, fp, 2000, false); did || err != nil {
-		t.Fatal(did, err)
-	}
-	did, err := maybe(ctx, c, sess, fp, 2000, false)
-	if did || !errors.Is(err, ErrCompactionFailed) || !strings.Contains(err.Error(), "compaction failed 2 times") {
-		t.Fatal(did, err)
-	}
-	c.Cfg.CompactMaxFailures = 0 // the const: 3
-	for i := 1; i <= 2; i++ {
-		if did, err := maybe(ctx, c, sess, fp, 2000, false); did || err != nil {
-			t.Fatal(i, did, err)
+	move := moveClock(c)
+	// check makes one failed try, and wants an error with the count n, or no error for 0.
+	check := func(n int) {
+		t.Helper()
+		did, err := maybe(ctx, c, sess, fp, 2000, false)
+		if did || (err != nil) != (n > 0) {
+			t.Fatal(did, err)
 		}
+		if n > 0 && (!errors.Is(err, ErrCompactionFailed) || !strings.HasPrefix(err.Error(), fmt.Sprintf("compaction failed %d times", n))) {
+			t.Fatal(err)
+		}
+		move(15 * time.Minute)
 	}
-	if _, err := maybe(ctx, c, sess, fp, 2000, false); !strings.Contains(fmt.Sprint(err), "compaction failed 3 times") {
-		t.Fatal(err)
-	}
+	c.Cfg.CompactMaxFailures = 2
+	check(0)
+	check(2)
+	check(0)
+	check(4)
+	c.Cfg.CompactMaxFailures = 0 // the const: 3
+	check(0)
+	check(6)
 }
 
 func TestCompactionMaxIneffectiveFromConfig(t *testing.T) {
@@ -966,11 +1119,11 @@ func checkAt(t *testing.T, c *Compactor, sess *sessions.Session, fp *fakeSummari
 	if err != nil {
 		t.Fatal(err)
 	}
-	comps, err := LatestCompaction(ctx, c.DB, sess.ID)
+	comps, err := inUse(ctx, c, sess.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixed := size - StoredSize(stored, comps, 0)
+	fixed := size - StoredSize(stored, Selection{Comps: comps}, 0)
 	if fixed < 0 {
 		t.Fatalf("the messages alone are over %d tokens", size)
 	}
@@ -1015,8 +1168,8 @@ func TestCompactionSummaryTargetFollowsTheCap(t *testing.T) {
 		t.Fatal(did, err)
 	}
 	req := fp.requests[0]
-	if !strings.Contains(req.Messages[0].Content, "Target about 4000 tokens.") || req.MaxTokens != 5200 {
-		t.Fatalf("max tokens %d, want 5200 and the target 4000", req.MaxTokens)
+	if !strings.Contains(req.Messages[0].Content, "Target about 4000 tokens.") || req.MaxTokens != 17200 {
+		t.Fatalf("max tokens %d, want 5200 + 12000 and the target 4000", req.MaxTokens)
 	}
 }
 

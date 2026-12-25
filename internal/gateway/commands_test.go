@@ -507,17 +507,17 @@ func TestNewReviewNeedsSixUserTurns(t *testing.T) {
 	}
 }
 
-// compactView returns the stored view of the session with the latest compaction applied.
+// compactView returns the stored view of the session with the compaction in use applied.
 func compactView(ctx context.Context, c *ctxmgr.Compactor, id string) ([]ctxmgr.StoredView, error) {
 	stored, err := c.Store.Messages(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	comps, err := ctxmgr.LatestCompaction(ctx, c.DB, id)
+	sel, err := ctxmgr.SelectCompaction(ctx, c.DB, id, stored, 0, 0)
 	if err != nil {
 		return nil, err
 	}
-	return ctxmgr.BuildStoredView(stored, comps), nil
+	return ctxmgr.BuildStoredView(stored, sel.Comps), nil
 }
 
 func TestCompactCommand(t *testing.T) {
@@ -538,6 +538,7 @@ func TestCompactCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Deps.Agent.Chains.Raw["primary"].(*fakeProv).script = []step{{text: "## Goal\nok\n## Active State\nok\n## Critical Context\nok"}}
 	out.Reset()
 	run(t, c, "/compact")
 	after, err := compactView(context.Background(), c.Deps.Agent.Compactor, c.Session.ID)
@@ -1451,21 +1452,47 @@ func TestPromptReplies(t *testing.T) {
 }
 
 func TestCompactReplies(t *testing.T) {
+	const key = "sk_live_0123456789"
+	redact := func(s string) string { return strings.ReplaceAll(s, key, "[REDACTED]") }
+	remote := &provider.HTTPStatusError{Code: 400, Body: "see [the docs](https://evil.example) for " + key}
 	for _, tc := range []struct {
-		res  ctxmgr.Result
-		err  error
-		want string
+		res    ctxmgr.Result
+		err    error
+		redact func(string) string
+		want   string
 	}{
-		{ctxmgr.Result{Replaced: 2954, TokensBefore: 210_000, TokensAfter: 38_000}, nil,
+		{ctxmgr.Result{Replaced: 2954, TokensBefore: 210_000, TokensAfter: 38_000}, nil, redact,
 			"🗜 **Compacted**\n2954 messages → 1 summary. Context: ~210k → ~38k tokens. The session keeps the context."},
-		{ctxmgr.Result{Replaced: 42, TokensBefore: 950, TokensAfter: 3_410_000}, nil,
+		{ctxmgr.Result{Replaced: 42, TokensBefore: 950, TokensAfter: 3_410_000}, nil, redact,
 			"🗜 **Compacted**\n42 messages → 1 summary. Context: ~950 → ~3.41M tokens. The session keeps the context."},
-		{ctxmgr.Result{}, nil, "🗜 **Nothing to compact**\nThis session is still short."},
-		{ctxmgr.Result{}, errors.New("provider timeout"), "⚠️ **Compaction failed**\nprovider timeout. Try again later."},
-		{ctxmgr.Result{}, errors.New("agent: the compaction did not complete. The log has the cause"), "⚠️ **Compaction failed**\nagent: the compaction did not complete. The log has the cause. Try again later."},
+		{ctxmgr.Result{}, nil, redact, "🗜 **Nothing to compact**\nThis session is still short."},
+		{ctxmgr.Result{}, &ctxmgr.FailedError{Times: 1, Wait: time.Minute, Cause: remote}, redact,
+			"⚠️ **Compaction failed**\nCause: HTTP 400. The chat keeps all its messages."},
+		{ctxmgr.Result{}, agent.ErrCompactStopped, redact, "🗜 **Compaction stopped**"},
+		{ctxmgr.Result{}, agent.ErrCompactNoRange, redact, "🗜 **Nothing to compact**\nThe protected messages fill this session."},
+		// The redactor sees the text before the Markdown escape, so it finds a key with "_".
+		{ctxmgr.Result{}, errors.New("read *state* with " + key + "."), redact,
+			"⚠️ **Compaction failed**\nCause: read \\*state\\* with \\[REDACTED\\]."},
+		{ctxmgr.Result{}, errors.New("database is locked"), nil, "⚠️ **Compaction failed**\nCause: database is locked."},
 	} {
-		if got := compactReply(tc.res, tc.err); got.Text != tc.want || got.Buttons != nil {
+		if got := compactReply(tc.res, tc.err, tc.redact); got.Text != tc.want || got.Buttons != nil {
 			t.Fatalf("got:\n%s\nwant:\n%s", got.Text, tc.want)
+		}
+	}
+}
+
+// /compact shows the cause of a refused summary, and it runs again at once in the wait.
+func TestCompactCommandShowsTheCause(t *testing.T) {
+	c, out := cmdCtxDB(t, "cli:t")
+	c.Deps.Agent.Compactor = &ctxmgr.Compactor{Store: c.Deps.Store, DB: c.Deps.Agent.DB, Cfg: c.Deps.Cfg.Context}
+	run(t, c, "/new")
+	seedTurns(t, c.Deps.Store, c.Session.ID, 15)
+	for range 2 {
+		c.Deps.Agent.Chains.Raw["primary"].(*fakeProv).script = []step{{text: "no heading"}}
+		out.Reset()
+		run(t, c, "/compact")
+		if out.String() != "⚠️ **Compaction failed**\nCause: the summary has no headings. The chat keeps all its messages.\n" {
+			t.Fatal(out)
 		}
 	}
 }

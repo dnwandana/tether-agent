@@ -67,7 +67,7 @@ func (a *Agent) roundRequest(ctx context.Context, run *turnRun, round int, summa
 			a.Reviews.remember(t.Session.ID, run.system, run.schemas, run.env, t.Notify, t.Card, t.Mode)
 		}
 	}
-	// The check read the latest compaction in this round. No other writer adds a
+	// The check read the compaction in use in this round. No other writer adds a
 	// compaction row to the session during the turn, so the request uses that read.
 	// Compactor.DB and Agent.DB are the same handle.
 	var known *[]ctxmgr.Compaction

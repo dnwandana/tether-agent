@@ -41,6 +41,11 @@ const NoteLimitNotice = "⚠️ This turn used all %d tool rounds. The model now
 // the replaced message count and the context size before and after, from obs.HumanTokens.
 const NoteCompacted = "🗜 Context compacted. %d messages → 1 summary. Context: ~%s → ~%s tokens."
 
+// NoteCompactionFailed is the warning to the user when the automatic compaction fails
+// context.compact_max_failures times in a row, or a multiple of it. The values are the count
+// of the failures, the cause, and the wait before the next automatic try.
+const NoteCompactionFailed = "⚠️ Context compaction failed %s in a row. Cause: %s. The chat keeps all its messages. The next automatic try is in %s or later. Send /compact to try now."
+
 // NoteCompactionStopped is the warning to the user when automatic compaction stops. %d is
 // the effective limit of context.compact_max_ineffective.
 const NoteCompactionStopped = "⚠️ Automatic compaction stopped. After %d compactions in a row, the context is still over the compaction trigger. The system prompt and the tools can be too large for this model. Automatic compaction starts again when the context is under the compaction trigger. Send /new to start a new session."
@@ -221,7 +226,7 @@ type Agent struct {
 	// reviewHook is a test hook. When it is set, a triggered review calls it in place of
 	// RunReview.
 	reviewHook func(r ReviewRequest)
-	// compactionRead is a test hook. viewOf calls it before it reads the latest compaction.
+	// compactionRead is a test hook. viewOf calls it before it reads the compaction in use.
 	compactionRead func()
 	// streamIdle is a test hook. When it is above 0, it wins over agent.stream_idle_timeout_s.
 	streamIdle time.Duration
@@ -605,7 +610,7 @@ func (a *Agent) steerStored(ctx context.Context, q *SteerQueue, ts *turnState, o
 // requestMessages returns the view for the next request. The user message of the turn
 // gets its images back, because the store keeps only a marker for each image. The
 // observed group messages go into a context-only block at the start of the user message
-// of the turn (withObserved). A nil comps makes viewOf read the latest compaction.
+// of the turn (withObserved). A nil comps makes viewOf read the compaction in use.
 func (a *Agent) requestMessages(ctx context.Context, ts *turnState, msgs []sessions.StoredMessage, comps *[]ctxmgr.Compaction) ([]provider.Message, error) {
 	stored, err := a.viewOf(ctx, ts.sessionID, msgs, comps)
 	if err != nil {

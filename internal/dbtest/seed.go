@@ -21,7 +21,7 @@ const (
 	// SeedJobs is the number of cron jobs in the seed.
 	SeedJobs = 10
 	// SeedVersion is part of the name of the seeded template. Change it when the seed changes.
-	SeedVersion = "v3"
+	SeedVersion = "v4"
 )
 
 // The shape of the seed.
@@ -352,8 +352,12 @@ func seedMessageRows(ctx context.Context, tx seedExec, r *rand.Rand, ss []seedSe
 	return bigIDs, nil
 }
 
+// seedSummaryHead gives a seeded summary its headings.
+const seedSummaryHead = "## Goal\nSeed goal.\n## Active State\nSeed state.\n## Critical Context\n"
+
 // seedCompactions inserts two compactions of the big session. The first covers rows 1 to 300,
-// and the second covers rows 301 to 600.
+// and the second covers rows 301 to 600. Each summary has 3 headings, as a real summary has, so
+// the model view uses it.
 func seedCompactions(ctx context.Context, tx seedExec, r *rand.Rand, ss []seedSession, ids []int64, at func(int) int64) error {
 	var start int
 	for _, s := range ss {
@@ -365,7 +369,7 @@ func seedCompactions(ctx context.Context, tx seedExec, r *rand.Rand, ss []seedSe
 		first, last := i*300, i*300+299
 		if _, err := tx.ExecContext(ctx, `INSERT INTO compactions
 			(session_id, from_message_id, upto_message_id, summary, created_at) VALUES (?, ?, ?, ?, ?)`,
-			SeedBigSessionID, ids[first], ids[last], text(r, 2000, true), at(start+last+1)); err != nil {
+			SeedBigSessionID, ids[first], ids[last], seedSummaryHead+text(r, 2000, true), at(start+last+1)); err != nil {
 			return err
 		}
 	}

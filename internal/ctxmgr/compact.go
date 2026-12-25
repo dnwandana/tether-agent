@@ -52,7 +52,7 @@ func hasToolCalls(m provider.Message) bool {
 }
 
 // BuildStoredView returns the model view with the stored id of each message. One RoleUser
-// message that starts with SummaryPrefix replaces the messages that the latest compaction
+// message that starts with SummaryPrefix replaces the messages that the last of compactions
 // covers. The summary has id 0.
 func BuildStoredView(stored []sessions.StoredMessage, compactions []Compaction) []StoredView {
 	out := make([]StoredView, 0, len(stored)+1)

@@ -44,7 +44,7 @@ func TestContextEstimateUsesProviderCount(t *testing.T) {
 
 // The estimate is the number that the compaction check uses, and it drops after a compaction.
 func TestContextEstimateMatchesCompactionCheck(t *testing.T) {
-	a, sess := compactingAgent(t, scripted(text("SUM")))
+	a, sess := compactingAgent(t, scripted(text(okSum)))
 	before, _, _, err := a.ContextEstimate(ctx, sess.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +62,7 @@ func TestContextEstimateMatchesCompactionCheck(t *testing.T) {
 // The ratio of ContextEstimate is the trigger of the compaction check: the cap when it is
 // lower than threshold × window. The check compacts just above it and not at it.
 func TestContextEstimateGivesTheCompactionTrigger(t *testing.T) {
-	fp := scripted(text("SUM"))
+	fp := scripted(text(okSum))
 	a, sess := compactingAgent(t, fp)
 	a.Cfg.Providers["primary"] = config.Provider{Format: "openai", Model: "test-model", ContextWindow: 4000, Vision: true}
 	a.Compactor.Cfg.CompactAtTokens = 1500 // below 0.5 × 4000
@@ -92,5 +92,43 @@ func TestContextEstimateGivesTheCompactionTrigger(t *testing.T) {
 	a.Cfg.Context.CompactAtTokens = 0
 	if _, _, threshold, err := a.ContextEstimate(ctx, sess.ID); err != nil || threshold != 0.5 {
 		t.Fatal("no compactor, no cap:", threshold, err)
+	}
+}
+
+// After a bad newest summary, the estimate and the compaction check give the same size,
+// before and after the first call with the repaired view.
+func TestContextEstimateMatchesTheCheckAfterABadSummary(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		count int // the prompt tokens of the last response
+		want  int // 0: the estimate of the repaired view
+	}{
+		{"the count is from the small view", 500, 0},
+		{"the count is from the repaired view", 1900, 1905},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, sess := compactingAgent(t, scripted(text(okSum)))
+			badOnTop(t, a, sess.ID)
+			if _, err := a.Store.Append(ctx, sess.ID, provider.Message{Role: provider.RoleAssistant, Content: "answer"},
+				sessions.MessageMeta{Usage: provider.Usage{InputTokens: tc.count}}); err != nil {
+				t.Fatal(err)
+			}
+			v, err := a.View(ctx, sess.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := tc.want
+			if want == 0 {
+				want = ctxmgr.EstimateChars(v)
+			}
+			tokens, _, _, err := a.ContextEstimate(ctx, sess.ID)
+			if err != nil || tokens != want {
+				t.Fatalf("the estimate is %d, want %d (%v)", tokens, want, err)
+			}
+			res, err := a.CompactNow(ctx, sess)
+			if err != nil || res.TokensBefore != tokens {
+				t.Fatalf("the check gives %d, the estimate %d (%v)", res.TokensBefore, tokens, err)
+			}
+		})
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/dnwandana/tether-agent/internal/ctxmgr"
 	"github.com/dnwandana/tether-agent/internal/obs"
@@ -30,8 +31,8 @@ func plain(stored []sessions.StoredMessage) []provider.Message {
 	return out
 }
 
-// viewStored returns the messages of the model view, with their stored ids. The latest
-// compaction replaces the messages that it covers with one summary message, which has id 0.
+// viewStored returns the messages of the model view, with their stored ids. The
+// compaction in use replaces the messages that it covers with one summary message, which has id 0.
 // Meta.Observed is the only metadata that each message keeps. A tool call with no result
 // gets a synthetic result with id 0.
 func (a *Agent) viewStored(ctx context.Context, sessionID string) ([]sessions.StoredMessage, error) {
@@ -43,18 +44,18 @@ func (a *Agent) viewStored(ctx context.Context, sessionID string) ([]sessions.St
 }
 
 // viewOf is viewStored with the stored messages of the session that the caller read. A
-// non-nil comps holds the latest compaction that the caller read, so viewOf does not read
-// it again. A nil comps makes viewOf read the latest compaction.
+// non-nil comps holds the compaction in use that the caller read, so viewOf does not read
+// it again. A nil comps makes viewOf read the compaction in use.
 func (a *Agent) viewOf(ctx context.Context, sessionID string, msgs []sessions.StoredMessage, comps *[]ctxmgr.Compaction) ([]sessions.StoredMessage, error) {
 	if comps == nil {
 		if a.compactionRead != nil {
 			a.compactionRead()
 		}
-		read, err := ctxmgr.LatestCompaction(ctx, a.DB, sessionID)
+		sel, err := a.selectCompaction(ctx, sessionID, msgs)
 		if err != nil {
 			return nil, fmt.Errorf("agent: read the history: %w", err)
 		}
-		comps = &read
+		comps = &sel.Comps
 	}
 	if len(*comps) == 0 {
 		return repairToolCalls(msgs), nil
@@ -79,12 +80,41 @@ func (a *Agent) viewOf(ctx context.Context, sessionID string, msgs []sessions.St
 	return repairToolCalls(out), nil
 }
 
+// selectCompaction returns the compaction that the model view of the session uses. It gives
+// SelectCompaction the window and the fixed size that the compaction check uses. With no
+// provider set, no window is known, and the newest usable summary is in use.
+func (a *Agent) selectCompaction(ctx context.Context, sessionID string, stored []sessions.StoredMessage) (ctxmgr.Selection, error) {
+	if a.DB == nil {
+		return ctxmgr.Selection{}, nil
+	}
+	window := 0
+	if a.Chains != nil {
+		s, err := a.Store.Get(ctx, sessionID)
+		if err != nil {
+			return ctxmgr.Selection{}, err
+		}
+		window = a.servedWindow(a.ProviderFor(s))
+	}
+	return ctxmgr.SelectCompaction(ctx, a.DB, sessionID, stored, window, a.fixedSize(sessionID))
+}
+
+// fixedSize returns the token estimate of the system prompt and the tool schemas. The last turn
+// of the session remembered them. When no turn did, the size is 0.
+func (a *Agent) fixedSize(sessionID string) int {
+	sh := a.Reviews.shape(sessionID)
+	if !sh.haveShape {
+		return 0
+	}
+	return ctxmgr.EstimateFixed(sh.system, sh.schemas)
+}
+
 // compact runs the compactor before a model call. did is true when the session was
-// compacted. When read is true, comps is the latest compaction of the session that the
+// compacted. When read is true, comps is the compaction in use of the session that the
 // check read. A failure does not stop the turn. After a compaction, the sink gets a notice
 // with the numbers when context.compact_notice is true. When automatic compaction stops,
-// the sink gets a warning. After the third failure in a row, the sink tells the user. In a
-// chat turn, the summary call sends the notices of the chain to sink.
+// the sink gets a warning. At each context.compact_max_failures-th failure in a row, the sink
+// gets a warning with the cause and the wait. In a chat turn, the summary call sends the
+// notices of the chain to sink.
 func (a *Agent) compact(ctx context.Context, t Turn, prov provider.Provider, sink Sink, stored []sessions.StoredMessage, fixed int) (did bool, comps []ctxmgr.Compaction, read bool) {
 	// A review run reads a copy of the parent view, so it does not compact.
 	if a.Compactor == nil || !turnPolicyOf(&t, t.Session).compact {
@@ -93,6 +123,7 @@ func (a *Agent) compact(ctx context.Context, t Turn, prov provider.Provider, sin
 	ctx = withNotices(ctx, liveNotices(t), sink)
 	res, comps, err := a.Compactor.Maybe(ctx, t.Session, prov, a.servedWindow(prov), false, stored, fixed)
 	did = res.Replaced > 0
+	var failed *ctxmgr.FailedError
 	switch {
 	case errors.Is(err, ctxmgr.ErrCompactionStopped):
 		// context.compact_notice does not stop this warning. The comps of the check are valid.
@@ -112,8 +143,8 @@ func (a *Agent) compact(ctx context.Context, t Turn, prov provider.Provider, sin
 		}
 		sink.Notice(text)
 		return false, comps, true
-	case errors.Is(err, ctxmgr.ErrCompactionFailed):
-		sink.Notice("⚠️ " + err.Error())
+	case errors.As(err, &failed):
+		sink.Notice(a.compactionFailedText(failed))
 	case err != nil:
 		a.logger().Warn("agent: cannot check the compaction", "session", t.Session.ID, "err", err.Error())
 	case did && a.config().Context.CompactNotice:
@@ -127,21 +158,50 @@ func (a *Agent) compact(ctx context.Context, t Turn, prov provider.Provider, sin
 	return false, comps, true
 }
 
+// compactionFailedText returns the warning for the failure e of the automatic compaction.
+func (a *Agent) compactionFailedText(e *ctxmgr.FailedError) string {
+	return fmt.Sprintf(NoteCompactionFailed, countText(e.Times, "time"),
+		cardEscape(a.Redactor.Redact(e.CauseText())), countText(int(e.Wait/time.Minute), "minute"))
+}
+
+// countText returns n and word, with an "s" when n is not 1.
+func countText(n int, word string) string {
+	if n != 1 {
+		word += "s"
+	}
+	return fmt.Sprintf("%d %s", n, word)
+}
+
 // ErrNoCompactor is the error of CompactNow when the agent has no compactor.
 var ErrNoCompactor = errors.New("agent: compaction is not configured")
 
+// ErrCompactStopped is the error of CompactNow when the context ended before a summary was
+// saved.
+var ErrCompactStopped = errors.New("agent: the compaction was stopped")
+
+// ErrCompactNoRange is the error of CompactNow when no range of messages can be replaced.
+var ErrCompactNoRange = errors.New("agent: the protected messages fill the session")
+
 // CompactNow compacts the session now, below the compaction trigger too (the /compact command). It
 // returns what the compaction did. The result is the zero value and the error is nil when
-// the session is too short to compact. A summary call that fails is an error.
+// the session is too short to compact. A failure of the summary gives the
+// *ctxmgr.FailedError of the compactor. The other errors are ErrCompactStopped,
+// ErrCompactNoRange, and a read error.
 func (a *Agent) CompactNow(ctx context.Context, s *sessions.Session) (ctxmgr.Result, error) {
 	if a.Compactor == nil {
 		return ctxmgr.Result{}, ErrNoCompactor
 	}
 	stored, err := a.Store.Messages(ctx, s.ID)
+	if ctx.Err() != nil {
+		return ctxmgr.Result{}, ErrCompactStopped
+	}
 	if err != nil {
 		return ctxmgr.Result{}, fmt.Errorf("agent: read the history: %w", err)
 	}
 	view, err := a.viewOf(ctx, s.ID, stored, nil)
+	if ctx.Err() != nil {
+		return ctxmgr.Result{}, ErrCompactStopped
+	}
 	if err != nil {
 		return ctxmgr.Result{}, err
 	}
@@ -151,18 +211,17 @@ func (a *Agent) CompactNow(ctx context.Context, s *sessions.Session) (ctxmgr.Res
 	}
 	// The shape that the last turn of the session remembered gives the size of the system
 	// prompt and the tools. With no shape, for example after a restart, fixed is 0.
-	fixed := 0
-	if sh := a.Reviews.shape(s.ID); sh.haveShape {
-		fixed = ctxmgr.EstimateFixed(sh.system, sh.schemas)
-	}
+	fixed := a.fixedSize(s.ID)
 	prov := a.ProviderFor(s)
 	res, _, err := a.Compactor.Maybe(ctx, s, prov, a.servedWindow(prov), true, stored, fixed)
-	if err != nil {
+	// A saved summary is a success, also when the context ended after the save.
+	switch {
+	case res.Replaced > 0:
+		return res, nil
+	case ctx.Err() != nil:
+		return ctxmgr.Result{}, ErrCompactStopped
+	case err != nil:
 		return ctxmgr.Result{}, err
 	}
-	if res.Replaced == 0 {
-		// Maybe logs the cause of a failed summary call and returns no error for it.
-		return ctxmgr.Result{}, errors.New("agent: the compaction did not complete. The log has the cause")
-	}
-	return res, nil
+	return ctxmgr.Result{}, ErrCompactNoRange
 }

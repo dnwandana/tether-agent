@@ -21,16 +21,12 @@ func (a *Agent) ContextEstimate(ctx context.Context, sessionID string) (tokens, 
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("agent: read the history: %w", err)
 	}
-	comps, err := ctxmgr.LatestCompaction(ctx, a.DB, sessionID)
+	sel, err := a.selectCompaction(ctx, sessionID, stored)
 	if err != nil {
 		return 0, 0, 0, err
 	}
 	// With no shape, a provider count in the history already holds the prompt and the tools.
-	fixed := 0
-	if sh := a.Reviews.shape(sessionID); sh.haveShape {
-		fixed = ctxmgr.EstimateFixed(sh.system, sh.schemas)
-	}
-	tokens = ctxmgr.StoredSize(stored, comps, fixed)
+	tokens = ctxmgr.StoredSize(stored, sel, a.fixedSize(sessionID))
 	window = a.servedWindow(a.ProviderFor(s))
 	var trigger int
 	if a.Compactor != nil {

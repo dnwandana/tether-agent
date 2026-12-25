@@ -144,7 +144,7 @@ func TestViewKeepsOutside(t *testing.T) {
 		t.Fatal(flags(v))
 	}
 	if _, err := a.DB.ExecContext(ctx, `INSERT INTO compactions (session_id, from_message_id, upto_message_id, summary)
-		VALUES (?, ?, ?, 'SUM')`, sess.ID, rows[1].ID, rows[2].ID); err != nil {
+		VALUES (?, ?, ?, ?)`, sess.ID, rows[1].ID, rows[2].ID, okSum); err != nil {
 		t.Fatal(err)
 	}
 	v, err = a.viewStored(ctx, sess.ID)
@@ -152,7 +152,7 @@ func TestViewKeepsOutside(t *testing.T) {
 		t.Fatal(err)
 	}
 	want = [][]string{nil, {"mcp_x", "web_fetch"}, nil, {"terminal:curl"}, nil}
-	if v[1].Msg.Content != ctxmgr.SummaryPrefix+"SUM" || !reflect.DeepEqual(flags(v), want) {
+	if v[1].Msg.Content != ctxmgr.SummaryPrefix+okSum || !reflect.DeepEqual(flags(v), want) {
 		t.Fatalf("%q %v", v[1].Msg.Content, flags(v))
 	}
 }

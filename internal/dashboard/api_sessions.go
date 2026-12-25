@@ -544,6 +544,8 @@ func (a *SessionsAPI) views(ctx context.Context, sessionID string, page []sessio
 	if err != nil {
 		return nil, err
 	}
+	// The model view does not use a bad summary, so its messages are not compacted.
+	comps = slices.DeleteFunc(comps, func(c ctxmgr.Compaction) bool { return !ctxmgr.UsableSummary(c.Summary) })
 	toolText := map[string]string{} // tool call id to the result text, for calls on this page
 	hasCall := map[string]bool{}
 	for _, m := range page {

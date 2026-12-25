@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dnwandana/tether-agent/internal/ctxmgr"
 	"github.com/dnwandana/tether-agent/internal/db"
 	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/provider"
@@ -266,7 +267,7 @@ func TestTranscriptCompactionBlock(t *testing.T) {
 		ids = append(ids, id)
 	}
 	if _, err := d.ExecContext(ctx, `INSERT INTO compactions (session_id, from_message_id, upto_message_id, summary, created_at)
-		VALUES (?, ?, ?, ?, ?)`, sess.ID, ids[0], ids[1], "summary sk-live-123", 1763600000000); err != nil {
+		VALUES (?, ?, ?, ?, ?)`, sess.ID, ids[0], ids[1], "## Goal\nsummary sk-live-123\n## Active State\nS\n## Critical Context\nS", 1763600000000); err != nil {
 		t.Fatal(err)
 	}
 	var page MessagePage
@@ -277,8 +278,66 @@ func TestTranscriptCompactionBlock(t *testing.T) {
 	if !views[0].Compacted || !views[1].Compacted || views[3].Compacted || views[3].Text != "three" {
 		t.Fatalf("%+v", views)
 	}
-	if s := views[2]; s.ID >= 0 || s.Role != "summary" || s.Text != "summary ***" || !s.Compacted {
+	if s := views[2]; s.ID >= 0 || s.Role != "summary" || s.Text != "## Goal\nsummary ***\n## Active State\nS\n## Critical Context\nS" || !s.Compacted {
 		t.Fatalf("%+v", s)
+	}
+}
+
+// The model view does not use a bad summary, so the transcript does not mark its messages and
+// does not show it.
+func TestTranscriptHidesABadSummary(t *testing.T) {
+	const (
+		good = "## Goal\nS\n## Active State\nS\n## Critical Context\nS"
+		list = "##\n\n" + ctxmgr.TodoSnapshotHeader + "\n- [ ] 1. Deploy (pending)"
+	)
+	// Each summary covers one message, in the order of the messages.
+	for _, tc := range []struct {
+		name      string
+		summaries []string
+		roles     []string
+		compacted []bool
+	}{
+		{"all summaries are bad", []string{"##", list, "<invoke name=\"terminal\">"},
+			[]string{"user", "assistant", "user"}, []bool{false, false, false}},
+		{"a bad summary after a good one", []string{good, "##"},
+			[]string{"user", "summary", "assistant", "user"}, []bool{true, true, false, false}},
+		{"a good summary after a bad one", []string{"##", good},
+			[]string{"user", "assistant", "summary", "user"}, []bool{false, true, true, false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux, st, d := sessionsTestMux(t)
+			ctx := context.Background()
+			sess, _ := st.Create(ctx, sessions.Session{Key: SessionKey, Source: ChannelName, ChatID: OwnerChatID})
+			var ids []int64
+			for _, m := range []provider.Message{{Role: provider.RoleUser, Content: "one"}, {Role: provider.RoleAssistant, Content: "two"},
+				{Role: provider.RoleUser, Content: "three"}} {
+				id, err := st.Append(ctx, sess.ID, m, sessions.MessageMeta{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ids = append(ids, id)
+			}
+			for i, sum := range tc.summaries {
+				if _, err := d.ExecContext(ctx, `INSERT INTO compactions (session_id, from_message_id, upto_message_id, summary, created_at)
+					VALUES (?, ?, ?, ?, ?)`, sess.ID, ids[i], ids[i], sum, 1763600000000); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var page MessagePage
+			if code := sessGet(t, mux, "/api/sessions/"+sess.ID+"/messages", &page); code != 200 {
+				t.Fatal(code)
+			}
+			var (
+				roles     []string
+				compacted []bool
+			)
+			for _, v := range page.Rows {
+				roles, compacted = append(roles, v.Role), append(compacted, v.Compacted)
+			}
+			if !slices.Equal(roles, tc.roles) || !slices.Equal(compacted, tc.compacted) {
+				t.Fatalf("got %v %v, want %v %v", roles, compacted, tc.roles, tc.compacted)
+			}
+		})
 	}
 }
 
@@ -322,7 +381,7 @@ func TestSearchRoute(t *testing.T) {
 		hits[0].SessionID != sess.ID || hits[0].MessageID != mid || hits[0].Snippet != "[deploy] with ***" || hits[0].Title != "Deploy ***" {
 		t.Fatalf("%d %+v", code, hits)
 	}
-	for _, q := range []string{"", "%22open"} {
+	for _, q := range []string{"", "***"} {
 		if code := sessGet(t, mux, "/api/search?q="+q, nil); code != http.StatusBadRequest {
 			t.Errorf("q=%q: %d", q, code)
 		}

@@ -2,9 +2,11 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/dnwandana/tether-agent/internal/agent"
 	"github.com/dnwandana/tether-agent/internal/ctxmgr"
 	"github.com/dnwandana/tether-agent/internal/obs"
 )
@@ -95,16 +97,30 @@ func cmdCompact(ctx context.Context, c *CommandCtx, _ string) error {
 		return err
 	}
 	res, err := c.Deps.Agent.CompactNow(ctx, s)
-	c.send(compactReply(res, err))
+	c.send(compactReply(res, err, c.Deps.Redact))
 	return nil
 }
 
 // compactReply returns the reply to /compact after the compaction res, or after the error err.
-func compactReply(res ctxmgr.Result, err error) Reply {
+// redact masks the secrets in the cause of a failure. A nil redact changes nothing.
+func compactReply(res ctxmgr.Result, err error, redact func(string) string) Reply {
+	// The redactor runs before the escape, because an escape can split a secret.
+	cause := func(s string) string {
+		if redact != nil {
+			s = redact(s)
+		}
+		return EscapeMarkdown(strings.TrimSuffix(s, "."))
+	}
+	var failed *ctxmgr.FailedError
 	switch {
+	case errors.Is(err, agent.ErrCompactStopped):
+		return Reply{Text: "🗜 **Compaction stopped**"}
+	case errors.Is(err, agent.ErrCompactNoRange):
+		return Reply{Text: "🗜 **Nothing to compact**\nThe protected messages fill this session."}
+	case errors.As(err, &failed):
+		return Reply{Text: fmt.Sprintf("⚠️ **Compaction failed**\nCause: %s. The chat keeps all its messages.", cause(failed.CauseText()))}
 	case err != nil:
-		return Reply{Text: fmt.Sprintf("⚠️ **Compaction failed**\n%s. Try again later.",
-			EscapeMarkdown(strings.TrimSuffix(err.Error(), ".")))}
+		return Reply{Text: fmt.Sprintf("⚠️ **Compaction failed**\nCause: %s.", cause(err.Error()))}
 	case res.Replaced == 0:
 		return Reply{Text: "🗜 **Nothing to compact**\nThis session is still short."}
 	default:

@@ -16,8 +16,12 @@ import (
 	"github.com/dnwandana/tether-agent/internal/ctxmgr"
 	"github.com/dnwandana/tether-agent/internal/obs"
 	"github.com/dnwandana/tether-agent/internal/provider"
+	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 )
+
+// okSum is the text of a usable summary call.
+const okSum = "## Goal\nSUM\n## Active State\nSUM\n## Critical Context\nSUM"
 
 // maybe reads the stored rows and runs the one entry point, as the old Maybe did.
 func maybe(ctx context.Context, c *ctxmgr.Compactor, s *sessions.Session, prov provider.Provider, window int, force bool) (bool, error) {
@@ -29,17 +33,17 @@ func maybe(ctx context.Context, c *ctxmgr.Compactor, s *sessions.Session, prov p
 	return res.Replaced > 0, err
 }
 
-// view returns the stored view of the session with the latest compaction applied.
+// view returns the stored view of the session with the compaction in use applied.
 func view(ctx context.Context, c *ctxmgr.Compactor, id string) ([]ctxmgr.StoredView, error) {
 	stored, err := c.Store.Messages(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	comps, err := ctxmgr.LatestCompaction(ctx, c.DB, id)
+	sel, err := ctxmgr.SelectCompaction(ctx, c.DB, id, stored, 0, 0)
 	if err != nil {
 		return nil, err
 	}
-	return ctxmgr.BuildStoredView(stored, comps), nil
+	return ctxmgr.BuildStoredView(stored, sel.Comps), nil
 }
 
 // noticeSink records the notices of a turn.
@@ -79,7 +83,7 @@ func compactingAgent(t *testing.T, fp *fakeProv) (*Agent, *sessions.Session) {
 }
 
 func TestRunTurnCompactsBeforeModelCall(t *testing.T) {
-	fp := scripted(text("SUM"), text("ok"))
+	fp := scripted(text(okSum), text("ok"))
 	a, sess := compactingAgent(t, fp)
 	builds := 0
 	a.Prompts = NewPromptCache(func(_ context.Context, s *sessions.Session, _ PromptKey, ch string) (string, time.Time) {
@@ -98,7 +102,7 @@ func TestRunTurnCompactsBeforeModelCall(t *testing.T) {
 	if req.System != "P2" || builds != 2 {
 		t.Fatal("the compaction rebuilds the prompt:", req.System, builds)
 	}
-	if req.Messages[3].Content != ctxmgr.SummaryPrefix+"SUM" || len(req.Messages) != 3+1+20 {
+	if req.Messages[3].Content != ctxmgr.SummaryPrefix+okSum || len(req.Messages) != 3+1+20 {
 		t.Fatal(len(req.Messages), req.Messages[3].Content)
 	}
 	last := req.Messages[len(req.Messages)-1]
@@ -109,13 +113,13 @@ func TestRunTurnCompactsBeforeModelCall(t *testing.T) {
 		t.Fatal("the transcript does not change", n)
 	}
 	v, err := a.View(ctx, sess.ID)
-	if err != nil || len(v) != 3+1+20+1 || v[3].Content != ctxmgr.SummaryPrefix+"SUM" {
+	if err != nil || len(v) != 3+1+20+1 || v[3].Content != ctxmgr.SummaryPrefix+okSum {
 		t.Fatal(len(v), err)
 	}
 }
 
 func TestSteerPatchAfterCompaction(t *testing.T) {
-	fp := scripted(text("SUM"), toolCalls(tc("c1", "echo", `{"s":"x"}`)), text("done"))
+	fp := scripted(text(okSum), toolCalls(tc("c1", "echo", `{"s":"x"}`)), text("done"))
 	a, sess := compactingAgent(t, fp)
 	q := NewSteerQueue()
 	// The pre-call drain patches the stored tool message by its id.
@@ -130,7 +134,7 @@ func TestSteerPatchAfterCompaction(t *testing.T) {
 	if got := lastToolContent(fp.requests[2]); !strings.Contains(got, "also check y") {
 		t.Fatal("the steer text reaches the tool result after a compaction:", got)
 	}
-	if fp.requests[2].Messages[3].Content != ctxmgr.SummaryPrefix+"SUM" {
+	if fp.requests[2].Messages[3].Content != ctxmgr.SummaryPrefix+okSum {
 		t.Fatal("the request keeps the summary")
 	}
 }
@@ -140,13 +144,16 @@ func TestCompactionFailureTellsUserAfterThree(t *testing.T) {
 	a, sess := compactingAgent(t, fp)
 	fail := &failingSummary{fakeProv: fp}
 	useProviders(t, a, map[string]provider.Provider{"primary": fail})
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	a.Compactor.Now = func() time.Time { return now }
 	sink := &noticeSink{}
 	for i := range 3 {
 		if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "q", Sink: sink}); err != nil {
 			t.Fatal(i, err)
 		}
+		now = now.Add(15 * time.Minute) // the wait after a failure is over
 	}
-	if len(sink.notices) != 1 || !strings.Contains(sink.notices[0], "compaction failed 3 times") {
+	if len(sink.notices) != 1 || !strings.HasPrefix(sink.notices[0], "⚠️ Context compaction failed 3 times in a row. Cause: error. ") {
 		t.Fatal(sink.notices)
 	}
 }
@@ -159,6 +166,59 @@ func (f *failingSummary) Stream(c context.Context, req provider.Request) (<-chan
 		return nil, errors.New("summary down")
 	}
 	return f.fakeProv.Stream(c, req)
+}
+
+// The automatic compaction tells the user at each context.compact_max_failures-th failure in
+// a row. The warning shows a short cause, and no text of the remote body.
+func TestCompactionFailureNotice(t *testing.T) {
+	remote := &provider.HTTPStatusError{Code: 400, Body: "see [the docs](https://evil.example) for sk-live-0123456789abcdef"}
+	for _, tc := range []struct {
+		name  string
+		limit int   // context.compact_max_failures
+		fixed int   // the size of the system prompt and the tools
+		err   error // the error of each summary call; nil gives a summary with no heading
+		want  string
+	}{
+		{"three failures of the provider", 3, 0, remote,
+			"⚠️ Context compaction failed 3 times in a row. Cause: HTTP 400. The chat keeps all its messages. The next automatic try is in 15 minutes or later. Send /compact to try now."},
+		{"limit 2", 2, 0, remote,
+			"⚠️ Context compaction failed 2 times in a row. Cause: HTTP 400. The chat keeps all its messages. The next automatic try is in 5 minutes or later. Send /compact to try now."},
+		{"limit 1 and a refused summary", 1, 0, nil,
+			"⚠️ Context compaction failed 1 time in a row. Cause: the summary has no headings. The chat keeps all its messages. The next automatic try is in 1 minute or later. Send /compact to try now."},
+		{"a view near the window", 3, 400, remote,
+			"⚠️ Context compaction failed 3 times in a row. Cause: HTTP 400. The chat keeps all its messages. The next automatic try is in 1 minute or later. Send /compact to try now."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fp := scriptedForever(step{text: "no heading", err: tc.err})
+			a, sess := compactingAgent(t, fp)
+			a.Compactor.Cfg.CompactMaxFailures = tc.limit
+			now := time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
+			a.Compactor.Now = func() time.Time { return now }
+			stored := messages(t, a, sess.ID)
+			sink := &noticeSink{}
+			for i := range tc.limit {
+				if len(sink.notices) != 0 {
+					t.Fatal("no warning before the limit:", i, sink.notices)
+				}
+				if did, _, _ := a.compact(ctx, Turn{Session: sess}, fp, sink, stored, tc.fixed); did {
+					t.Fatal("a failed summary must not compact")
+				}
+				now = now.Add(time.Hour)
+			}
+			if len(sink.notices) != 1 || sink.notices[0] != tc.want {
+				t.Fatalf("got  %q\nwant %q", sink.notices, tc.want)
+			}
+		})
+	}
+}
+
+// The cause goes through the redactor and then through the Markdown escape.
+func TestCompactionFailedTextIsSafe(t *testing.T) {
+	a := &Agent{Redactor: security.NewNamedRedactor(map[string]string{"HOST_KEY": "HTTP 400"})}
+	got := a.compactionFailedText(&ctxmgr.FailedError{Times: 3, Wait: 15 * time.Minute, Cause: &provider.HTTPStatusError{Code: 400}})
+	if !strings.Contains(got, `Cause: «HOST\_KEY». The chat keeps`) {
+		t.Fatal(got)
+	}
 }
 
 // countReads sets the compactionRead hook of a. It returns the count of the reads in viewOf.
@@ -179,7 +239,7 @@ func threeToolRounds() []step {
 }
 
 func TestRoundReusesTheCompactionReadOfTheCheck(t *testing.T) {
-	fp := scripted(append([]step{text("SUM")}, threeToolRounds()...)...)
+	fp := scripted(append([]step{text(okSum)}, threeToolRounds()...)...)
 	a, sess := compactingAgent(t, fp)
 	if did, err := maybe(ctx, a.Compactor, sess, fp, 2000, false); !did || err != nil {
 		t.Fatal("the old compaction:", did, err)
@@ -195,7 +255,7 @@ func TestRoundReusesTheCompactionReadOfTheCheck(t *testing.T) {
 		t.Fatal("4 model calls after the summary call:", len(fp.requests))
 	}
 	for i, req := range fp.requests[1:] {
-		if req.Messages[3].Content != ctxmgr.SummaryPrefix+"SUM" {
+		if req.Messages[3].Content != ctxmgr.SummaryPrefix+okSum {
 			t.Fatal("the request keeps the summary:", i)
 		}
 	}
@@ -205,7 +265,7 @@ func TestRoundReusesTheCompactionReadOfTheCheck(t *testing.T) {
 }
 
 func TestCompactingRoundReadsTheNewCompaction(t *testing.T) {
-	fp := scripted(append([]step{text("SUM")}, threeToolRounds()...)...)
+	fp := scripted(append([]step{text(okSum)}, threeToolRounds()...)...)
 	a, sess := compactingAgent(t, fp)
 	reads := countReads(a)
 	res, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "go", Toolsets: all(), Sink: &recSink{}})
@@ -216,7 +276,7 @@ func TestCompactingRoundReadsTheNewCompaction(t *testing.T) {
 		t.Fatal("one summary call and 4 model calls:", len(fp.requests))
 	}
 	for i, req := range fp.requests[1:] {
-		if req.Messages[3].Content != ctxmgr.SummaryPrefix+"SUM" {
+		if req.Messages[3].Content != ctxmgr.SummaryPrefix+okSum {
 			t.Fatal("the request has the new summary:", i)
 		}
 	}
@@ -239,7 +299,7 @@ func TestNoCompactorReadsEachRound(t *testing.T) {
 }
 
 func TestCanceledCompactionCheckReadsAgain(t *testing.T) {
-	fp := scripted(text("SUM"))
+	fp := scripted(text(okSum))
 	a, sess := compactingAgent(t, fp)
 	if did, err := maybe(ctx, a.Compactor, sess, fp, 2000, false); !did || err != nil {
 		t.Fatal("the old compaction:", did, err)
@@ -256,7 +316,7 @@ func TestCanceledCompactionCheckReadsAgain(t *testing.T) {
 		t.Fatal("a canceled check gives no compactions:", did, comps, read)
 	}
 	msgs, err := a.requestMessages(ctx, &turnState{sessionID: sess.ID}, stored, nil)
-	if err != nil || msgs[3].Content != ctxmgr.SummaryPrefix+"SUM" {
+	if err != nil || msgs[3].Content != ctxmgr.SummaryPrefix+okSum {
 		t.Fatal("the request keeps the summary:", err)
 	}
 	if n := reads.Load(); n != 1 {
@@ -269,7 +329,7 @@ func TestCanceledCompactionCheckReadsAgain(t *testing.T) {
 const overFixed = 5000
 
 func TestCompactionNoticeAfterCompaction(t *testing.T) {
-	fp := scripted(text("SUM"))
+	fp := scripted(text(okSum))
 	a, sess := compactingAgent(t, fp)
 	stored := messages(t, a, sess.ID)
 	before := ctxmgr.ViewSize(0, 0, 0, ctxmgr.BuildStoredView(stored, nil))
@@ -307,7 +367,7 @@ func TestNoCompactionNoNotice(t *testing.T) {
 }
 
 func TestCompactionStopTellsUserOnce(t *testing.T) {
-	fp := scripted(text("SUM"))
+	fp := scripted(text(okSum))
 	a, sess := compactingAgent(t, fp)
 	a.Compactor.Cfg.CompactMaxIneffective = 1
 	var logs bytes.Buffer
@@ -337,7 +397,7 @@ func TestCompactionStopTellsUserOnce(t *testing.T) {
 }
 
 func TestCompactionStopWarningUsesTheLimit(t *testing.T) {
-	fp := scripted(text("SUM"), text("SUM2"))
+	fp := scripted(text(okSum), text(okSum))
 	a, sess := compactingAgent(t, fp)
 	sink := &noticeSink{}
 	if did, _, _ := a.compact(ctx, Turn{Session: sess}, fp, sink, messages(t, a, sess.ID), overFixed); !did {
@@ -358,7 +418,7 @@ func TestCompactionStopWarningUsesTheLimit(t *testing.T) {
 }
 
 func TestCompactNoticeOffKeepsTheStopWarning(t *testing.T) {
-	fp := scripted(text("SUM"))
+	fp := scripted(text(okSum))
 	a, sess := compactingAgent(t, fp)
 	a.Cfg.Context.CompactNotice = false
 	a.Compactor.Cfg.CompactMaxIneffective = 1
@@ -390,7 +450,7 @@ func TestCompactionStopNoteTexts(t *testing.T) {
 
 // A stop under the cap gives the cap note one time. The next check uses the ratio trigger.
 func TestCompactionCapStopNote(t *testing.T) {
-	fp := scripted(text("SUM"))
+	fp := scripted(text(okSum))
 	a, sess := compactingAgent(t, fp)
 	a.Cfg.Providers["primary"] = config.Provider{Format: "openai", Model: "test-model", ContextWindow: 1_000_000, Vision: true}
 	a.Compactor.Cfg.CompactAtTokens = 200000
@@ -415,7 +475,7 @@ func TestCompactionCapStopNote(t *testing.T) {
 
 // The check uses the window of the entry that serves the calls.
 func TestCompactionUsesTheServedWindow(t *testing.T) {
-	fp := scripted(text("SUM"))
+	fp := scripted(text(okSum))
 	a, sess := compactingAgent(t, fp)
 	a.Cfg.Providers["primary"] = config.Provider{Format: "openai", Model: "test-model", ContextWindow: 1_000_000, Vision: true}
 	a.Cfg.Providers["fallback"] = config.Provider{Format: "openai", Model: "deepseek/deepseek-v4.1-flash-1017", ContextWindow: 2000}
@@ -432,7 +492,7 @@ func TestCompactionUsesTheServedWindow(t *testing.T) {
 
 // /compact sizes the summary from the window of the entry that serves the calls.
 func TestCompactNowUsesTheServedWindow(t *testing.T) {
-	fp := scripted(text("SUM"))
+	fp := scripted(text(okSum))
 	a, sess := compactingAgent(t, fp)
 	a.Cfg.Providers["primary"] = config.Provider{Format: "openai", Model: "test-model", ContextWindow: 1_000_000, Vision: true}
 	a.Cfg.Providers["fallback"] = config.Provider{Format: "openai", Model: "deepseek/deepseek-v4.1-flash-1017", ContextWindow: 2000}
@@ -441,8 +501,73 @@ func TestCompactNowUsesTheServedWindow(t *testing.T) {
 	if res, err := a.CompactNow(ctx, sess); err != nil || res.Replaced == 0 {
 		t.Fatal(res, err)
 	}
-	// The trigger 1000 gives the target 2000 (summary_min_tokens), so max tokens is 2600.
+	// The trigger 1000 gives the target 2000 (summary_min_tokens), so max tokens is 2600. The window has no room for more.
 	if got := fp.requests[0].MaxTokens; got != 2600 {
 		t.Fatalf("max tokens %d, want 2600 from the fallback window", got)
+	}
+}
+
+// addCompaction saves one compaction row that is older than each message of the session.
+func addCompaction(t *testing.T, a *Agent, sessID string, from, upto int64, summary string) {
+	t.Helper()
+	if _, err := a.DB.ExecContext(ctx, `INSERT INTO compactions (session_id, from_message_id, upto_message_id, summary, created_at)
+		VALUES (?, ?, ?, ?, 5)`, sessID, from, upto, summary); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// badOnTop adds two summaries to a session with 80 old messages. The good one replaces messages
+// 3 to 9. The newer one is bad and replaces messages 3 to 59.
+func badOnTop(t *testing.T, a *Agent, sessID string) {
+	t.Helper()
+	stored := messages(t, a, sessID)
+	addCompaction(t, a, sessID, stored[3].ID, stored[9].ID, okSum)
+	addCompaction(t, a, sessID, stored[3].ID, stored[59].ID, "##")
+}
+
+// A request holds the last good summary and all messages after it, with a compactor and
+// with none.
+func TestRequestUsesTheLastGoodSummary(t *testing.T) {
+	for _, name := range []string{"compactor", "no compactor"} {
+		t.Run(name, func(t *testing.T) {
+			fp := scripted(text("ok"))
+			a, sess := compactingAgent(t, fp)
+			a.Cfg.Providers["primary"] = config.Provider{Format: "openai", Model: "test-model", ContextWindow: 1_000_000, Vision: true}
+			badOnTop(t, a, sess.ID)
+			if name == "no compactor" {
+				a.Compactor = nil
+			}
+			if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "go", Toolsets: all(), Sink: &recSink{}}); err != nil {
+				t.Fatal(err)
+			}
+			// 3 old messages, the summary, the 70 messages after it, and the user message.
+			req := fp.requests[0].Messages
+			if len(req) != 3+1+70+1 || req[3].Content != ctxmgr.SummaryPrefix+okSum ||
+				!strings.HasPrefix(req[4].Content, "old 010") || !strings.HasPrefix(req[73].Content, "old 079") {
+				t.Fatal(len(req), req[3].Content, req[4].Content)
+			}
+		})
+	}
+}
+
+// The newest row stays in use when the repaired view is over the window.
+func TestViewKeepsTheNewestSummaryOverTheWindow(t *testing.T) {
+	a, sess := compactingAgent(t, scripted())
+	a.Cfg.Providers["primary"] = config.Provider{Format: "openai", Model: "test-model", ContextWindow: 1000, Vision: true}
+	badOnTop(t, a, sess.ID)
+	v, err := a.View(ctx, sess.ID)
+	if err != nil || len(v) != 3+1+20 || v[3].Content != ctxmgr.SummaryPrefix+"##" {
+		t.Fatal(len(v), err)
+	}
+}
+
+// An agent with no provider set has no window, so the view has no test of the size.
+func TestViewWithNoProviderSet(t *testing.T) {
+	a, sess := compactingAgent(t, scripted())
+	badOnTop(t, a, sess.ID)
+	a.Chains = nil
+	v, err := a.View(ctx, sess.ID)
+	if err != nil || len(v) != 3+1+70 || v[3].Content != ctxmgr.SummaryPrefix+okSum {
+		t.Fatal(len(v), err)
 	}
 }

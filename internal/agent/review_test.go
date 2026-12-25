@@ -733,7 +733,7 @@ func TestCompactionReviewNeeds6UserTurnsAndIsBackground(t *testing.T) {
 	a.Compactor = &ctxmgr.Compactor{Store: a.Store, DB: a.DB, Cfg: a.Cfg.Context, OnCompact: a.ReviewOnCompaction}
 	seedHistory(t, a, sess.ID, 40)
 	fp := a.Chains.Raw["primary"].(*fakeProv)
-	fp.script = []step{text("SUMMARY")}
+	fp.script = []step{text(okSum)}
 	did, err := maybe(ctx, a.Compactor, sess, fp, 2000, true)
 	if err != nil || !did {
 		t.Fatal(did, err)
@@ -786,7 +786,7 @@ func TestTriggeredReviewRunsAndNotifies(t *testing.T) {
 }
 
 func TestCompactNowForcesAndCounts(t *testing.T) {
-	fp := scripted(text("SUM"))
+	fp := scripted(text(okSum))
 	a, sess := newAgent(t, fp, echoTool{})
 	a.Compactor = &ctxmgr.Compactor{Store: a.Store, DB: a.DB, Cfg: a.Cfg.Context}
 	seedHistory(t, a, sess.ID, 10)
@@ -830,7 +830,7 @@ func TestCompactNowForcesAndCounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fp.script = []step{text("SUM")}
+	fp.script = []step{text(okSum)}
 	if res, err := a.CompactNow(ctx, other); err != nil || res.TokensBefore != ctxmgr.ViewSize(0, 0, 0, view) {
 		t.Fatal(res, err)
 	}
@@ -840,22 +840,55 @@ func TestCompactNowForcesAndCounts(t *testing.T) {
 	}
 }
 
-// A forced compaction whose summary fails below context.compact_max_failures gives no
-// compaction and no error from the compactor. CompactNow must not report it as "Nothing to
-// compact".
-func TestCompactNowFailedSummaryDidNotComplete(t *testing.T) {
-	fp := scripted(step{err: errors.New("boom")})
-	a, sess := newAgent(t, fp, echoTool{})
-	a.Compactor = &ctxmgr.Compactor{Store: a.Store, DB: a.DB, Cfg: a.Cfg.Context}
-	a.Compactor.Cfg.CompactMaxFailures = 3
-	seedHistory(t, a, sess.ID, 30)
-	res, err := a.CompactNow(ctx, sess)
-	if err == nil || err.Error() != "agent: the compaction did not complete. The log has the cause" {
-		t.Fatal("a failed summary must be an error:", err)
+// Each /compact that saves no summary gives an error that tells why, also below
+// context.compact_max_failures.
+func TestCompactNowErrors(t *testing.T) {
+	setup := func(t *testing.T, st step) (*Agent, *sessions.Session, *fakeProv) {
+		fp := scripted(st)
+		a, sess := newAgent(t, fp, echoTool{})
+		a.Compactor = &ctxmgr.Compactor{Store: a.Store, DB: a.DB, Cfg: a.Cfg.Context}
+		a.Compactor.Cfg.CompactMaxFailures = 3
+		seedHistory(t, a, sess.ID, 30)
+		return a, sess, fp
 	}
-	if res != (ctxmgr.Result{}) {
-		t.Fatalf("%+v", res)
-	}
+	t.Run("a failed summary", func(t *testing.T) {
+		a, sess, _ := setup(t, step{err: errors.New("boom")})
+		res, err := a.CompactNow(ctx, sess)
+		var failed *ctxmgr.FailedError
+		if !errors.As(err, &failed) || failed.Times != 1 || res != (ctxmgr.Result{}) {
+			t.Fatal(res, err)
+		}
+	})
+	t.Run("stopped", func(t *testing.T) {
+		a, sess, fp := setup(t, step{stall: true})
+		cctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		fp.onRequest = func(int) { cancel() }
+		if res, err := a.CompactNow(cctx, sess); !errors.Is(err, ErrCompactStopped) || res != (ctxmgr.Result{}) {
+			t.Fatal(res, err)
+		}
+	})
+	t.Run("stopped before the first read", func(t *testing.T) {
+		a, sess, fp := setup(t, text(okSum))
+		cctx, cancel := context.WithCancel(ctx)
+		cancel()
+		if res, err := a.CompactNow(cctx, sess); !errors.Is(err, ErrCompactStopped) || res != (ctxmgr.Result{}) || fp.reqCount() != 0 {
+			t.Fatal(res, err, fp.reqCount())
+		}
+	})
+	t.Run("the protected messages fill the session", func(t *testing.T) {
+		a, sess, fp := setup(t, text(okSum))
+		stored := messages(t, a, sess.ID)
+		// The old summary is in the protected tail, after the range that a compaction can replace.
+		if _, err := a.DB.ExecContext(ctx, `INSERT INTO compactions (session_id, from_message_id, upto_message_id, summary, created_at)
+			VALUES (?, ?, ?, ?, 5)`, sess.ID, stored[20].ID, stored[29].ID, okSum); err != nil {
+			t.Fatal(err)
+		}
+		a.Compactor.Cfg.ProtectFirstN, a.Compactor.Cfg.ProtectLastN = 0, 1
+		if res, err := a.CompactNow(ctx, sess); !errors.Is(err, ErrCompactNoRange) || res != (ctxmgr.Result{}) || fp.reqCount() != 0 {
+			t.Fatal(res, err, fp.reqCount())
+		}
+	})
 }
 
 func TestNoticeQuote(t *testing.T) {
@@ -1070,7 +1103,7 @@ func TestNoReviewContextStopsCompactionAndNewReviews(t *testing.T) {
 
 func TestMemberTurnMarksTheCompactionHook(t *testing.T) {
 	for _, member := range []bool{true, false} {
-		fp := scripted(text("SUM"), text("ok"))
+		fp := scripted(text(okSum), text("ok"))
 		a, sess := compactingAgent(t, fp)
 		var got []bool
 		a.Compactor.OnCompact = func(c context.Context, _ *sessions.Session, _ []provider.Message, _, _ int, _ []string) {
@@ -1124,7 +1157,7 @@ func TestReadOnlyTurnStartsNoReview(t *testing.T) {
 
 func TestReadOnlyTurnMarksTheCompactionHook(t *testing.T) {
 	for _, mode := range []string{security.ModeReadOnly, security.ModeFull, ""} {
-		fp := scripted(text("SUM"), text("ok"))
+		fp := scripted(text(okSum), text("ok"))
 		a, sess := compactingAgent(t, fp)
 		var got []bool
 		a.Compactor.OnCompact = func(c context.Context, _ *sessions.Session, _ []provider.Message, _, _ int, _ []string) {

@@ -69,7 +69,7 @@ func TestReviewOptsGateCapsSkillCalls(t *testing.T) {
 
 // A member turn that compacts starts no review: the compaction hook sees NoReview.
 func TestMemberCompactionStartsNoReview(t *testing.T) {
-	a, sess, reviews := reviewAgent(t, scriptedForever(text("SUM")))
+	a, sess, reviews := reviewAgent(t, scriptedForever(text(okSum)))
 	p := a.Cfg.Providers["primary"]
 	p.ContextWindow = 2000
 	a.Cfg.Providers["primary"] = p
@@ -77,6 +77,9 @@ func TestMemberCompactionStartsNoReview(t *testing.T) {
 	seedHistory(t, a, sess.ID, 80)
 	if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "new", Member: true, Toolsets: all(), Sink: &recSink{}}); err != nil {
 		t.Fatal(err)
+	}
+	if comps, err := ctxmgr.LoadCompactions(ctx, a.DB, sess.ID); err != nil || len(comps) == 0 {
+		t.Fatal("the turn must compact, else the hook does not run:", len(comps), err)
 	}
 	time.Sleep(20 * time.Millisecond)
 	if n := len(reviews()); n != 0 {

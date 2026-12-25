@@ -198,7 +198,7 @@ func TestViewAppliesObservedBlock(t *testing.T) {
 }
 
 func TestObservedSkippedAfterCompaction(t *testing.T) {
-	fp := scripted(text("SUM"), text("ok"))
+	fp := scripted(text(okSum), text("ok"))
 	a, sess := compactingAgent(t, fp)
 	observe(t, a, sess.ID, "[Alice|111]\nside talk")
 	if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "[Bob|222]\nq", Toolsets: all(), Sink: &recSink{}}); err != nil {
