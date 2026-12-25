@@ -69,7 +69,7 @@ const GLYPH_ROWS: [string, string, string, string, string][] = [
   ["💸", "cost", "CircleDollarSign", "warn", "cost alert"],
   ["📜", "runs", "ScrollText", "muted", "runs"],
   ["📎", "file", "Paperclip", "muted", "file"],
-  ["⚡", "full", "Zap", "warn", "full"],
+  ["⚡", "auto", "Zap", "warn", "auto"],
   ["👁", "read-only", "Eye", "muted", "read-only"],
   ["🎯", "goal", "Target", "muted", "goal"],
 ]
@@ -177,7 +177,7 @@ describe("toolIcon and MODES", () => {
     expect(MODES).toEqual({
       "read-only": { label: "Read-only", icon: ICONS.Eye.component },
       guarded: { label: "Guarded", icon: ICONS.Shield.component },
-      full: { label: "Full", icon: ICONS.Zap.component },
+      auto: { label: "Auto", icon: ICONS.Zap.component },
     })
   })
 })

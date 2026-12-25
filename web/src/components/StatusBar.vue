@@ -229,8 +229,8 @@ onBeforeUnmount(() => {
       <Button
         variant="ghost"
         size="sm"
-        :class="cn(status.mode === 'full' && 'text-warning')"
-        :data-tone="status.mode === 'full' ? 'warn' : undefined"
+        :class="cn(status.mode === 'auto' && 'text-warning')"
+        :data-tone="status.mode === 'auto' ? 'warn' : undefined"
         data-act="security"
         :title="modeTitle"
         @click="go('security')"

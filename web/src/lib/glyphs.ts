@@ -42,7 +42,7 @@ export const GLYPH_TONE_CLASS: Record<GlyphTone, string> = {
 export const MODES: Record<string, { label: string; icon: Component }> = {
   "read-only": { label: "Read-only", icon: ICONS.Eye.component },
   guarded: { label: "Guarded", icon: ICONS.Shield.component },
-  full: { label: "Full", icon: ICONS.Zap.component },
+  auto: { label: "Auto", icon: ICONS.Zap.component },
 }
 
 // Returns the mark of a mode that no command set. Each place that shows a mode uses it.

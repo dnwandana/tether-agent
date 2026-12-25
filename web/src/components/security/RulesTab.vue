@@ -29,13 +29,15 @@ const PROCESS: [string, string][] = [
     "In a guarded chat, dangerous commands run with no question. The hardline list, the sudo guard, and the human-only rules still apply.",
   ],
 ]
-const CHAT: [string, string][] = [
+const CHAT = computed<[string, string][]>(() => [
   ["guarded", "A chat with no stored mode asks as the Process mode says."],
   [
-    "full",
-    "The CLI, the dashboard, and a Telegram private chat of an owner with no stored mode run dangerous commands with no question. A protected path and a command that the gate cannot read still ask. A group or topic with no stored mode is guarded.",
+    "auto",
+    props.processMode === "off"
+      ? "The CLI, the dashboard, and a Telegram private chat of an owner with no stored mode run commands with no question and no check, because approvals.mode is off. Hardline and human-only rules still apply. A group or topic with no stored mode is guarded."
+      : "The CLI, the dashboard, and a Telegram private chat of an owner with no stored mode run commands with no question. A check model reads a command that is hard to undo or that changes a skill or the memory, and blocks it when you did not ask for it. A change of the config, the database, the secrets, or a program start still asks. A group or topic with no stored mode is guarded.",
   ],
-]
+])
 const CRON: [string, string][] = [
   ["deny", "A cron run refuses a dangerous command with no question."],
   ["approve", "A cron run lets a dangerous command run."],

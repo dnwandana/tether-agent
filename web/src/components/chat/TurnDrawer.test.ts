@@ -93,11 +93,11 @@ it("shows the icon of the tool name and the mode from MODES", () => {
 })
 
 it("adds the default mark to the mode row", () => {
-  status.mode = "full"
+  status.mode = "auto"
   status.mode_default = true
   mk(tool)
   const mode = screen.getByText("Mode").nextElementSibling!
-  expect(mode.textContent!.replace(/\s+/g, " ").trim()).toBe("Full (default)")
+  expect(mode.textContent!.replace(/\s+/g, " ").trim()).toBe("Auto (default)")
   status.mode_default = false
   status.mode = "odd"
 })

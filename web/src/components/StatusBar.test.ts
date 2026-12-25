@@ -113,25 +113,33 @@ afterEach(() => {
 
 describe("StatusBar", () => {
   it("adds the default mark to the mode label, and hides the mark on a phone", async () => {
-    Object.assign(status, { mode: "full", mode_default: true })
+    Object.assign(status, { mode: "auto", mode_default: true })
     await mountBar()
     const button = act("security")!
-    expect(button.textContent).toContain("Full")
+    expect(button.textContent).toContain("Auto")
     const mark = within(button).getByText("(default)")
     expect(mark.className).toContain("max-tab:hidden")
     expect(button.getAttribute("title")).toBe("Mode of the dashboard scope (default)")
-    // The text has its own space, so a screen reader reads "Full (default)".
-    expect(button.textContent).toContain("Full (default)")
+    // The text has its own space, so a screen reader reads "Auto (default)".
+    expect(button.textContent).toContain("Auto (default)")
     expect(button.dataset.tone).toBe("warn")
   })
 
   it("shows no default mark when a command set the mode", async () => {
-    Object.assign(status, { mode: "full", mode_default: false })
+    Object.assign(status, { mode: "auto", mode_default: false })
     await mountBar()
     const button = act("security")!
     expect(within(button).queryByText("(default)")).toBeNull()
     expect(button.getAttribute("title")).toBe("Mode of the dashboard scope")
     expect(button.dataset.tone).toBe("warn")
+  })
+
+  it("gives the guarded mode no warning tone", async () => {
+    Object.assign(status, { mode: "guarded", mode_default: false })
+    await mountBar()
+    const button = act("security")!
+    expect(button.dataset.tone).toBeUndefined()
+    expect(button.textContent).toContain("Guarded")
   })
 
   it("shows the model, the mode, the waiting count, the running count, and the spend", async () => {
@@ -149,12 +157,12 @@ describe("StatusBar", () => {
     expect(document.title).toBe("(3) Tether Agent Dashboard")
   })
 
-  it("warns on a fallback, on Full mode, on an unknown price, and on a lost stream", async () => {
+  it("warns on a fallback, on Auto mode, on an unknown price, and on a lost stream", async () => {
     Object.assign(status, {
       fallback: true,
       fallback_cause: "HTTP 503",
       model: "deepseek-chat",
-      mode: "full",
+      mode: "auto",
       unpriced: true,
       stream: "reconnecting",
     })
@@ -168,7 +176,7 @@ describe("StatusBar", () => {
     expect(act("models")!.textContent).toContain("deepseek-chat")
     expect(act("models")!.textContent).toContain("fallback answers · HTTP 503")
     expect(act("security")!.dataset.tone).toBe("warn")
-    expect(act("security")!.textContent).toContain("Full")
+    expect(act("security")!.textContent).toContain("Auto")
     expect(act("security")!.textContent).not.toContain("⚡")
     expect(act("security")!.querySelector("svg.lucide-zap")).not.toBeNull()
     expect(screen.getByRole("banner").textContent).toContain("$1.84+")
@@ -504,14 +512,14 @@ describe("StatusBar on a phone", () => {
     expect(cls(within(b).getByText("deepseek-chat"))).toContain("max-tab:hidden")
   })
 
-  it("keeps Full mode visible on a phone", async () => {
-    Object.assign(status, { mode: "full" })
+  it("keeps Auto mode visible on a phone", async () => {
+    Object.assign(status, { mode: "auto" })
     await mountBar()
     const b = act("security")!
     expect(cls(b)).not.toContain("max-tab:hidden")
     expect(b.dataset.tone).toBe("warn")
     expect(b.querySelector("svg.lucide-zap")).not.toBeNull()
-    expect(b.textContent).toContain("Full")
+    expect(b.textContent).toContain("Auto")
   })
 
   it("shows the offline alarm as an icon and a word on a phone", async () => {

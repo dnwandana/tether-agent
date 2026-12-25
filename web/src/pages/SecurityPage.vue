@@ -59,25 +59,27 @@ async function command(text: string, which: NoteKey, title: string): Promise<voi
   await refresh()
 }
 
-// Sets a mode. The Full mode asks first, and then sends the confirm form of the command.
-async function setMode(m: "read-only" | "guarded" | "full"): Promise<void> {
-  if (m !== "full") return command(`/mode ${m}`, "modes", "Mode")
+// Sets a mode. The Auto mode asks first, and then sends the confirm form of the command.
+async function setMode(m: "read-only" | "guarded" | "auto"): Promise<void> {
+  if (m !== "auto") return command(`/mode ${m}`, "modes", "Mode")
   const now = MODES[view.value?.mode ?? ""]?.label ?? view.value?.mode ?? ""
   const ok = await confirm({
-    title: "Set Full for the Dashboard?",
+    title: "Set Auto for the Dashboard?",
     body:
       `Now: ${now}.\n` +
-      "Dangerous commands run with no question in this scope. A protected path that the gate can see and human-only rules still ask.\n" +
+      (view.value?.process_mode === "off"
+        ? "Commands run with no question and no check in this scope, because approvals.mode is off. Hardline and human-only rules still apply.\n"
+        : "Commands run with no question in this scope. A check model blocks a dangerous command that you did not ask for. A change of the config, the database, the secrets, or a program start still asks. Human-only rules still apply.\n") +
       "A script can then add a dashboard session.",
-    confirmLabel: "Set Full",
+    confirmLabel: "Set Auto",
     danger: true,
   })
-  if (ok) await command("/mode full confirm", "modes", "Mode")
+  if (ok) await command("/mode auto confirm", "modes", "Mode")
 }
 
 // Sets the mode from the toggle group. A tap on the pressed item gives no value.
 function onMode(v: unknown): void {
-  if (v === "read-only" || v === "guarded" || v === "full") void setMode(v)
+  if (v === "read-only" || v === "guarded" || v === "auto") void setMode(v)
 }
 
 function setTab(t: Tab): void {
@@ -193,7 +195,7 @@ const tabModel = computed({
                     <ToggleGroupItem value="guarded" class="max-tab:h-11">
                       Guarded
                     </ToggleGroupItem>
-                    <ToggleGroupItem value="full" class="max-tab:h-11"> Full </ToggleGroupItem>
+                    <ToggleGroupItem value="auto" class="max-tab:h-11"> Auto </ToggleGroupItem>
                   </ToggleGroup>
                   <span v-if="view.mode_default" class="text-muted-foreground">default</span>
                 </div>

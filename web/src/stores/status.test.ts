@@ -11,7 +11,7 @@ describe("status store", () => {
     applyStatusEvents([
       {
         name: "hello",
-        data: { turn: null, cards: [], status: { mode: "full", mode_default: true } },
+        data: { turn: null, cards: [], status: { mode: "auto", mode_default: true } },
       },
     ])
     expect(status.mode_default).toBe(true)
@@ -73,7 +73,7 @@ describe("status store", () => {
         data: {
           model: "deepseek-chat",
           fallback: true,
-          mode: "full",
+          mode: "auto",
           waiting: 0,
           running: 0,
           spend24h: 2.1,
@@ -82,7 +82,7 @@ describe("status store", () => {
     ])
     expect(status.model).toBe("deepseek-chat")
     expect(status.fallback).toBe(true)
-    expect(status.mode).toBe("full")
+    expect(status.mode).toBe("auto")
     expect(status.entry).toBe("primary")
     expect(status.spend24h).toBe(2.1)
     expect(status.stream).not.toBe("signed-out")

@@ -188,6 +188,7 @@ const allCols: Column[] = [
   { key: "rule", label: "Rule", type: "text" },
   { key: "decision", label: "Decision", type: "badge" },
   { key: "answer", label: "Answer", type: "badge", optional: true },
+  { key: "reason", label: "Reason", type: "text", optional: true, phone: "hide" },
   { key: "preview", label: "Preview", type: "block" },
 ]
 const phoneCols: Column[] = [
@@ -222,6 +223,7 @@ const fields = computed(() => {
     ["Decision", d.decision],
     ["Source", d.source],
     ["Answer", d.answer],
+    ["Reason", d.reason],
   ] as [string, string][]
 })
 </script>
@@ -289,6 +291,11 @@ const fields = computed(() => {
         <template #cell-rule="{ row }"
           ><span class="block truncate" :title="row.rule as string">{{
             row.rule_description || row.rule
+          }}</span></template
+        >
+        <template #cell-reason="{ row }"
+          ><span class="block truncate" :title="row.reason as string">{{
+            row.reason
           }}</span></template
         >
         <template #cell-decision="{ row }">

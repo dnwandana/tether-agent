@@ -351,7 +351,7 @@ describe("ChatHeader", () => {
         [
           { text: "👁 Read-only", data: "/mode read-only" },
           { text: "🛡 Guarded ✓", data: "/mode guarded" },
-          { text: "⚡ Full", data: "/mode full" },
+          { text: "⚡ Auto", data: "/mode auto" },
         ],
       ]),
     )
@@ -369,7 +369,7 @@ describe("ChatHeader", () => {
     expect(
       within(pop).getByRole("button", { name: "Read-only" }).hasAttribute("aria-pressed"),
     ).toBe(false)
-    await user.click(within(pop).getByRole("button", { name: "Full" }))
-    expect(runCommand).toHaveBeenLastCalledWith("/mode full")
+    await user.click(within(pop).getByRole("button", { name: "Auto" }))
+    expect(runCommand).toHaveBeenLastCalledWith("/mode auto")
   })
 })

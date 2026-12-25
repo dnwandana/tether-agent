@@ -21,9 +21,9 @@ beforeEach(() => {
   })) as any
 })
 
-const mk = (f = fixed, chatMode = "full") =>
+const mk = (f = fixed, chatMode = "auto", processMode = "smart") =>
   render(RulesTab, {
-    props: { fixed: f as any, processMode: "smart", chatMode, cronMode: "deny" },
+    props: { fixed: f as any, processMode, chatMode, cronMode: "deny" },
   })
 // Returns the Card that holds the title.
 const card = (r: ReturnType<typeof mk>, title: string) =>
@@ -68,13 +68,21 @@ describe("RulesTab", () => {
     const chat = card(r, "Chat mode")
     expect(chat.textContent).toContain("approvals.chat_mode")
     const lines = within(chat).getAllByRole("listitem")
-    expect(lines.map((l) => l.querySelector("code")!.textContent)).toEqual(["guarded", "full"])
+    expect(lines.map((l) => l.querySelector("code")!.textContent)).toEqual(["guarded", "auto"])
     const now = within(lines[1]).getByText("now")
     expect(now.getAttribute("data-slot")).toBe("badge")
     expect(within(lines[0]).queryByText("now")).toBeNull()
     expect(lines[1].textContent).toContain(
-      "A protected path and a command that the gate cannot read still ask.",
+      "The CLI, the dashboard, and a Telegram private chat of an owner with no stored mode run commands with no question. A check model reads a command that is hard to undo or that changes a skill or the memory, and blocks it when you did not ask for it. A change of the config, the database, the secrets, or a program start still asks. A group or topic with no stored mode is guarded.",
     )
+  })
+
+  it("promises no check for the auto chat mode when approvals.mode is off", () => {
+    const line = within(card(mk(fixed, "auto", "off"), "Chat mode")).getAllByRole("listitem")[1]
+    expect(line.textContent).toContain(
+      "run commands with no question and no check, because approvals.mode is off. Hardline and human-only rules still apply. A group or topic with no stored mode is guarded.",
+    )
+    expect(line.textContent).not.toContain("check model")
   })
 
   it("marks guarded as the current chat mode", () => {

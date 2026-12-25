@@ -36,6 +36,7 @@ const entry = (o: object) => ({
   source: "owner",
   answer: "once",
   preview: "rm -rf build/",
+  reason: "",
   ...o,
 })
 const logPage = {
@@ -43,7 +44,13 @@ const logPage = {
   offset: 0,
   limit: 20,
   rows: [
-    entry({ session_id: "0123456789abcdef012" }),
+    entry({
+      session_id: "0123456789abcdef012",
+      decision: "blocked",
+      source: "auto-block",
+      answer: "",
+      reason: "deletes data that the owner did not name",
+    }),
     entry({
       scope: "telegram:-100:7",
       scope_label: "Telegram › Ops › topic 7",
@@ -194,6 +201,7 @@ describe("ApprovalLog", () => {
       "Rule",
       "Decision",
       "Answer",
+      "Reason",
       "Preview",
     ])
     expect(screen.queryByRole("link", { name: "0123456789abcdef012" })).toBeNull()
@@ -204,6 +212,45 @@ describe("ApprovalLog", () => {
     await user.click(bodyRows()[1])
     expect(screen.getByText("gmail")).toBeTruthy()
     expect(screen.getByText("send_message")).toBeTruthy()
+  })
+
+  it("shows the reason in its column, with the whole text in the tooltip", async () => {
+    await mk()
+    const reason = within(cells(0)[6]).getByText("deletes data that the owner did not name")
+    expect(reason.getAttribute("title")).toBe("deletes data that the owner did not name")
+    expect(reason.classList.contains("truncate")).toBe(true)
+    expect(cells(1)[6].textContent!.trim()).toBe("")
+  })
+
+  it("shows the reason in the detail of a row, and a dash for a row with no reason", async () => {
+    const { user } = await mk()
+    await user.click(bodyRows()[0])
+    const label = screen.getByText("Reason", { selector: "dt" })
+    expect(label.nextElementSibling!.textContent).toBe("deletes data that the owner did not name")
+    await user.click(bodyRows()[1])
+    expect(screen.getByText("Reason", { selector: "dt" }).nextElementSibling!.textContent).toBe("—")
+  })
+
+  it("hides the reason in the phone row", async () => {
+    window.matchMedia = ((q: string) => ({
+      matches: true,
+      media: q,
+      addEventListener() {},
+      removeEventListener() {},
+    })) as any
+    await mk()
+    expect(screen.getAllByText("rm -rf build/").length).toBeGreaterThan(0)
+    expect(screen.queryByText("deletes data that the owner did not name")).toBeNull()
+  })
+
+  it("keeps the filter keys with the reason column", async () => {
+    const { user } = await mk()
+    await user.click(screen.getByRole("checkbox", { name: "No answer" }))
+    await flushPromises()
+    expect(api).toHaveBeenLastCalledWith(
+      "GET",
+      base + "scope=&decision=&source=timeout&q=&offset=0&limit=20",
+    )
   })
 
   it("shows the rule description with the rule id in the tooltip", async () => {

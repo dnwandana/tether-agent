@@ -53,7 +53,7 @@
     "💸": { "key": "cost", "icon": "CircleDollarSign", "tone": "warn", "word": "cost alert" },
     "📜": { "key": "runs", "icon": "ScrollText", "tone": "muted", "word": "runs" },
     "📎": { "key": "file", "icon": "Paperclip", "tone": "muted", "word": "file" },
-    "⚡": { "key": "full", "icon": "Zap", "tone": "warn", "word": "full" },
+    "⚡": { "key": "auto", "icon": "Zap", "tone": "warn", "word": "auto" },
     "👁": { "key": "read-only", "icon": "Eye", "tone": "muted", "word": "read-only" },
     "🎯": { "key": "goal", "icon": "Target", "tone": "muted", "word": "goal" },
     "⏩": { "key": "note", "icon": "FastForward", "tone": "info", "word": "note" },

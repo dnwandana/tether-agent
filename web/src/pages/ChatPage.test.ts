@@ -131,12 +131,12 @@ describe("ChatPage", () => {
   it("adds the default mark to the mode in the line of an empty session", () => {
     const before = status.mode
     session.id = ""
-    status.mode = "full"
+    status.mode = "auto"
     status.mode_default = true
     mk()
     const line = screen.getByText(/· Dashboard · glm-4\.6\. Ask anything, or try one of these\./)
     expect(line.textContent!.replace(/\s+/g, " ").trim()).toBe(
-      "Full (default) · Dashboard · glm-4.6. Ask anything, or try one of these.",
+      "Auto (default) · Dashboard · glm-4.6. Ask anything, or try one of these.",
     )
     status.mode = before
     status.mode_default = false

@@ -199,14 +199,14 @@ beforeEach(() => {
   seen.note = seen.log = seen.rules = null
 })
 
-// Serves a view with the default full for the dashboard scope.
-const serveDefaultFull = () =>
+// Serves a view with the default auto for the dashboard scope.
+const serveDefaultAuto = () =>
   vi
     .mocked(api)
     .mockImplementation(
       async (_m: string, p: string) =>
         (p === "/api/security"
-          ? { ...view, mode: "full", mode_default: true, chat_mode: "full" }
+          ? { ...view, mode: "auto", mode_default: true, chat_mode: "auto" }
           : logPage) as any,
     )
 
@@ -224,7 +224,7 @@ const modeCell = (text: string) =>
 
 describe("SecurityPage", () => {
   it("shows the text default next to the toggle group when no command set the mode", async () => {
-    serveDefaultFull()
+    serveDefaultAuto()
     await mk()
     const dash = bodyRows().find((r) => r.textContent!.includes("this dashboard"))!
     expect(within(dash).getByText("default")).toBeTruthy()
@@ -237,16 +237,16 @@ describe("SecurityPage", () => {
   })
 
   it("explains the default of a private chat and a group under the Modes table", async () => {
-    serveDefaultFull()
+    serveDefaultAuto()
     await mk()
-    line("A private chat with no stored mode is full. A group with no stored mode is guarded.")
+    line("A private chat with no stored mode is auto. A group with no stored mode is guarded.")
   })
 
   it("shows the Chat mode line between the Process mode line and the Cron mode line", async () => {
-    serveDefaultFull()
+    serveDefaultAuto()
     await mk()
     const process = line("Process mode: smart")
-    const chat = line("Chat mode: full")
+    const chat = line("Chat mode: auto")
     const cron = line("Cron mode: deny")
     expect(process.nextElementSibling).toBe(chat)
     expect(chat.nextElementSibling).toBe(cron)
@@ -281,27 +281,54 @@ describe("SecurityPage", () => {
     expect(rows).toHaveLength(3)
   })
 
-  it("sets Full through the confirm of the page and sends /mode full confirm", async () => {
+  it("promises no check in the confirm of Auto when approvals.mode is off", async () => {
+    vi.mocked(api).mockResolvedValue({ ...view, process_mode: "off" })
+    const { user } = await mk()
+    await user.click(btn("Auto"))
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body:
+          "Now: Guarded.\n" +
+          "Commands run with no question and no check in this scope, because approvals.mode is off. Hardline and human-only rules still apply.\n" +
+          "A script can then add a dashboard session.",
+      }),
+    )
+  })
+
+  it("sets Auto through the confirm of the page and sends /mode auto confirm", async () => {
     const { user } = await mk()
     expect(document.body.textContent).toContain("View only. Send /mode in that chat.")
     expect(document.body.textContent).toContain("Telegram › Ops › topic 7")
     const group = screen.getByRole("group", { name: "Mode of the Dashboard" })
     expect(within(group).getAllByRole("button")).toHaveLength(3)
-    await user.click(btn("Full"))
+    await user.click(btn("Auto"))
     await flushPromises()
     expect(confirm).toHaveBeenCalledWith(
       expect.objectContaining({
-        title: "Set Full for the Dashboard?",
+        title: "Set Auto for the Dashboard?",
         body:
           "Now: Guarded.\n" +
-          "Dangerous commands run with no question in this scope. A protected path that the gate can see and human-only rules still ask.\n" +
+          "Commands run with no question in this scope. A check model blocks a dangerous command that you did not ask for. A change of the config, the database, the secrets, or a program start still asks. Human-only rules still apply.\n" +
           "A script can then add a dashboard session.",
-        confirmLabel: "Set Full",
+        confirmLabel: "Set Auto",
         danger: true,
       }),
     )
     expect(runCommand).toHaveBeenCalledTimes(1)
-    expect(runCommand).toHaveBeenCalledWith("/mode full confirm")
+    expect(runCommand).toHaveBeenCalledWith("/mode auto confirm")
+  })
+
+  it("shows the stored auto mode as pressed, with the label Auto in the table", async () => {
+    vi.mocked(api).mockImplementation(
+      async (_m: string, p: string) =>
+        (p === "/api/security" ? { ...view, mode: "auto", mode_default: false } : logPage) as any,
+    )
+    await mk()
+    expect(btn("Auto").getAttribute("aria-pressed")).toBe("true")
+    expect(modeCell("this dashboard").textContent!.trim()).toBe("Auto")
+    expect(modeCell("this dashboard").querySelector("svg.lucide-zap")).not.toBeNull()
+    expect(document.body.textContent).not.toContain("Full")
   })
 
   it("shows the mode of each scope with its icon and no mark", async () => {
@@ -315,7 +342,7 @@ describe("SecurityPage", () => {
       within(group)
         .getAllByRole("button")
         .map((b) => b.textContent!.trim()),
-    ).toEqual(["Read-only", "Guarded", "Full"])
+    ).toEqual(["Read-only", "Guarded", "Auto"])
     expect(group.querySelector("svg")).toBeNull()
     expect(document.body.textContent).not.toMatch(/[👁🛡⚡]/u)
   })
@@ -328,13 +355,13 @@ describe("SecurityPage", () => {
     expect(document.body.textContent).not.toContain("✅")
   })
 
-  it("sends nothing when the owner cancels the Full confirm", async () => {
+  it("sends nothing when the owner cancels the Auto confirm", async () => {
     vi.mocked(confirm).mockResolvedValue(false)
     const { user } = await mk()
-    await user.click(btn("Full"))
+    await user.click(btn("Auto"))
     await flushPromises()
     expect(runCommand).not.toHaveBeenCalled()
-    expect(btn("Full").getAttribute("aria-pressed")).toBe("false")
+    expect(btn("Auto").getAttribute("aria-pressed")).toBe("false")
   })
 
   it("removes grants with the codes of the list and shows the damaged store", async () => {
