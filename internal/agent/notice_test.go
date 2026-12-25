@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/config"
+	"github.com/dnwandana/tether-agent/internal/limitwait"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 )
@@ -173,38 +174,49 @@ func TestRunTurnClearsParentNotify(t *testing.T) {
 	}
 }
 
-func TestQuotaFailText(t *testing.T) {
+func TestLimitReply(t *testing.T) {
 	wib := time.FixedZone("WIB", 7*3600)
 	now := time.Date(2026, 12, 5, 9, 0, 0, 0, wib)
-	classed := func(entry string, c provider.Class, reset time.Time) *provider.ClassedError {
+	classed := func(entry string, c provider.Class, code int, reset time.Time) *provider.ClassedError {
 		return &provider.ClassedError{Entry: entry, Class: c, ResetAt: reset,
-			Err: fmt.Errorf("provider %s: %w: %w", entry, provider.ErrBeforeFirstByte, &provider.HTTPStatusError{Code: 429})}
+			Err: fmt.Errorf("provider %s: %w: %w", entry, provider.ErrBeforeFirstByte, &provider.HTTPStatusError{Code: code})}
 	}
 	wrap := func(errs ...error) error {
 		return fmt.Errorf("agent: the model call to primary failed: %w", errors.Join(errs...))
 	}
+	const unknown = "⚠️ The quota of `primary` is used up. The reset time is not known. Add a fallback entry to keep working until then."
 	cases := []struct {
-		name string
-		err  error
-		want string
-		ok   bool
+		name   string
+		err    error
+		want   string // the reply of an owner turn
+		ok     bool
+		member bool // a member turn gets the fixed text
 	}{
 		// 11:30 UTC is 18:30 WIB. The text uses the zone of now.
-		{"reset today", wrap(classed("primary", provider.ClassQuota, time.Date(2026, 12, 5, 11, 30, 0, 0, time.UTC))),
-			"⚠️ The quota of `primary` is used up. It resets at 18:30 WIB. Add a fallback entry to keep working until then.", true},
-		{"reset another day", wrap(classed("primary", provider.ClassQuota, time.Date(2026, 12, 6, 2, 0, 0, 0, time.UTC))),
-			"⚠️ The quota of `primary` is used up. It resets at Sun 6 Dec 09:00 WIB. Add a fallback entry to keep working until then.", true},
-		{"reset not known", wrap(classed("primary", provider.ClassQuota, time.Time{})),
-			"⚠️ The quota of `primary` is used up. The reset time is not known. Add a fallback entry to keep working until then.", true},
-		{"quota and another entry", wrap(classed("primary", provider.ClassQuota, time.Time{}), classed("openrouter", provider.ClassRetry, time.Time{})), "", false},
-		{"not a quota", wrap(classed("primary", provider.ClassRetry, time.Time{})), "", false},
-		{"plain error", errors.New("boom"), "", false},
-		{"nil", nil, "", false},
+		{"reset today", wrap(classed("primary", provider.ClassQuota, 429, time.Date(2026, 12, 5, 11, 30, 0, 0, time.UTC))),
+			"⚠️ The quota of `primary` is used up. It resets at 18:30 WIB. Add a fallback entry to keep working until then.", true, true},
+		{"reset another day", wrap(classed("primary", provider.ClassQuota, 429, time.Date(2026, 12, 6, 2, 0, 0, 0, time.UTC))),
+			"⚠️ The quota of `primary` is used up. It resets at Sun 6 Dec 09:00 WIB. Add a fallback entry to keep working until then.", true, true},
+		{"reset not known", wrap(classed("primary", provider.ClassQuota, 429, time.Time{})), unknown, true, true},
+		{"quota and a busy entry", wrap(classed("primary", provider.ClassQuota, 429, time.Time{}), classed("openrouter", provider.ClassRetry, 429, time.Time{})), unknown, true, true},
+		{"quota and an outage", wrap(classed("primary", provider.ClassQuota, 429, time.Date(2026, 12, 6, 2, 0, 0, 0, time.UTC)), classed("openrouter", provider.ClassRetry, 503, time.Time{})), unknown, true, true},
+		{"busy", wrap(classed("primary", provider.ClassRetry, 429, time.Time{})), "", false, true},
+		{"no credit", wrap(classed("primary", provider.ClassNoCredit, 402, time.Time{})),
+			"⚠️ **The account of `primary` has no credit**\nA wait does not help. Add credit or change the model with /model. Then send \"continue\".", true, true},
+		{"an outage", wrap(classed("primary", provider.ClassRetry, 503, time.Time{})), "", false, false},
+		{"plain error", errors.New("boom"), "", false, false},
+		{"nil", nil, "", false, false},
 	}
 	for _, c := range cases {
-		got, ok := QuotaFailText(c.err, now)
-		if got != c.want || ok != c.ok {
+		if got, ok := LimitReply(c.err, now, false); got != c.want || ok != c.ok {
 			t.Errorf("%s:\ngot  %q %v\nwant %q %v", c.name, got, ok, c.want, c.ok)
+		}
+		want := ""
+		if c.member {
+			want = limitwait.TextMemberTurn
+		}
+		if got, ok := LimitReply(c.err, now, true); got != want || ok != c.member {
+			t.Errorf("%s, member: got %q %v, want %q %v", c.name, got, ok, want, c.member)
 		}
 	}
 }

@@ -16,6 +16,7 @@ var ownerWordsWholeSkip = []string{
 	ResumeNote,
 	"[Goal set]",
 	"[Continuing toward your standing goal",
+	LimitNote,
 }
 
 // ownerWordsCuts lists the markers that start a block that the program adds to the end of a

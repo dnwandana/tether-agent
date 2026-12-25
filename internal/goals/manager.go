@@ -44,8 +44,10 @@ type Deps struct {
 	// Now returns the time. Nil uses time.Now.
 	Now func() time.Time
 	// RetryDelay is the wait before the one retry after a failed or empty turn. 0 means the
-	// RetryDelay const.
+	// RetryDelay const. A turn that stopped at a limit gets no retry when LimitWaitMax is on.
 	RetryDelay time.Duration
+	// LimitWaitMax returns the longest wait for a provider limit. Nil or 0 turns the wait off.
+	LimitWaitMax func() time.Duration
 	// Log receives the warnings. Nil uses slog.Default.
 	Log *slog.Logger
 	// Redact masks the secrets in a text before the judge prompt gets it, and in the output of
@@ -219,14 +221,16 @@ func (m *Manager) JudgeProvider(sess *sessions.Session) provider.Provider {
 
 // Judge returns a judge with the timeout of the config. Its Record writes each call to the
 // judge session of st. The judge sends the id of sess, the chat session, as the OpenCode
-// session. A failed record logs a warning and does not stop the step.
+// session. A failed record logs a warning and does not stop the step. After a limit wait, the
+// judge forces its call, because the chain can still skip the entry.
 func (m *Manager) Judge(sess *sessions.Session, st *State) *Judge {
 	cfg := m.cfg()
 	timeout := time.Duration(cfg.JudgeTimeoutS) * time.Second
 	if timeout <= 0 {
 		timeout = defaultJudgeTimeout
 	}
-	j := &Judge{Timeout: timeout, MaxTokens: cfg.JudgeMaxTokens, DraftChars: cfg.DraftObjectiveChars, Chars: cfg.JudgeChars, Session: sess.ID}
+	j := &Judge{Timeout: timeout, MaxTokens: cfg.JudgeMaxTokens, DraftChars: cfg.DraftObjectiveChars, Chars: cfg.JudgeChars, Session: sess.ID,
+		Force: st.LimitEntry != ""}
 	if m.d.Sessions != nil {
 		j.Record = func(ctx context.Context, prompt string, prov provider.Provider, out provider.Result) {
 			if err := m.judgeLog.Record(ctx, sess, st, prompt, prov, out); err != nil {

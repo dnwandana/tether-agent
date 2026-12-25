@@ -71,6 +71,8 @@ func StatusLine(st State, now time.Time) string {
 		case st.WaitingOnPID != nil:
 			reason := orText(st.WaitingReason, fmt.Sprintf("pid %d", *st.WaitingOnPID))
 			return fmt.Sprintf("⏳ Goal (parked on %s, %s): %s", reason, meta, st.Goal)
+		case st.LimitWaiting() && st.SecondsDeadline() > nowS:
+			return fmt.Sprintf("⏳ Goal (waits for %s, %s): %s", st.WaitTarget(now), meta, st.Goal)
 		case st.WaitingUntil != 0 && st.SecondsDeadline() > nowS:
 			remaining := int(st.SecondsDeadline() - nowS)
 			reason := orText(st.WaitingReason, fmt.Sprintf("%ds", remaining))

@@ -113,8 +113,9 @@ func (a *Agent) fixedSize(sessionID string) int {
 // check read. A failure does not stop the turn. After a compaction, the sink gets a notice
 // with the numbers when context.compact_notice is true. When automatic compaction stops,
 // the sink gets a warning. At each context.compact_max_failures-th failure in a row, the sink
-// gets a warning with the cause and the wait. In a chat turn, the summary call sends the
-// notices of the chain to sink.
+// gets a warning with the cause and the wait. A limit of the provider counts no failure and
+// gives no warning, because the model call of the turn reports it. In a chat turn, the summary
+// call sends the notices of the chain to sink.
 func (a *Agent) compact(ctx context.Context, t Turn, prov provider.Provider, sink Sink, stored []sessions.StoredMessage, fixed int) (did bool, comps []ctxmgr.Compaction, read bool) {
 	// A review run reads a copy of the parent view, so it does not compact.
 	if a.Compactor == nil || !turnPolicyOf(&t, t.Session).compact {

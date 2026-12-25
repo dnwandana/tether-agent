@@ -91,7 +91,20 @@ func (c *Compactor) waiting(sessionID string, size, window int) bool {
 // fail counts one failure of the session and starts a new wait. It returns a *FailedError at
 // each multiple of context.compact_max_failures (maxFailures when the key is 0), and at each
 // failure when force is true. Else it returns nil.
+//
+// A limit (provider.LimitOf) is not a fault of the compaction, so it changes no state. fail then
+// returns nil, or with force a *FailedError with the earlier failures and no wait.
 func (c *Compactor) fail(sessionID string, cause error, size, window int, force bool) error {
+	if l, ok := provider.LimitOf(cause); ok {
+		c.mu.Lock()
+		times := c.failures[sessionID].times
+		c.mu.Unlock()
+		c.logger().Info("compaction stopped at a provider limit", "session", sessionID, "entry", l.Entry)
+		if !force {
+			return nil
+		}
+		return &FailedError{Times: times, Cause: cause}
+	}
 	c.mu.Lock()
 	if c.failures == nil {
 		c.failures = map[string]failState{}

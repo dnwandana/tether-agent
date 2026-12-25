@@ -98,6 +98,18 @@ type Deps struct {
 	// TasksRunning reports whether a turn, a background delegation batch, or a cron agent run
 	// is active. /rollback refuses a restore while it is true. Nil means that no task runs.
 	TasksRunning func() bool
+	// LimitOwner reports whether userID is still an owner of sess, before a wait starts a
+	// turn. Nil means owner. An error leaves the row for the next tick.
+	LimitOwner func(ctx context.Context, sess *sessions.Session, userID string) (bool, error)
+}
+
+// limitWaitMax returns the longest wait for the reset of a limit. 0 means that the waits are
+// off.
+func (d *Deps) limitWaitMax() time.Duration {
+	if d == nil || d.Cfg == nil {
+		return 0
+	}
+	return time.Duration(d.Cfg.Agent.LimitWaitMaxS) * time.Second
 }
 
 // LearnDeps holds what /notice, /memory, and /skills need to read and undo the changes.
@@ -157,24 +169,46 @@ type TurnInput struct {
 	// function with agent.HoldCards, so that a line or a card waits for the answer. It can
 	// be nil.
 	Card func(agent.Notice)
+	// Force makes the first model call of the turn also try the entries that the chain
+	// skips after a usage limit.
+	Force bool
+	// ReuseNote makes the turn use the last stored row in place of a new user row, when
+	// that row has the same text. Thus many tries keep one row in the history.
+	ReuseNote bool
+	// Limit is true for a turn that continues work after a usage limit. The notices of the
+	// sink wait for the first good stream event, and the reviews get no user turn.
+	Limit bool
+	// OnStream runs one time, at the first stream event of the turn that is not an error,
+	// before the first text. It can be nil.
+	OnStream func()
+	// OutsideFacts holds the outside facts of the turn that stopped. The turn starts with
+	// them.
+	OutsideFacts tools.OutsideFacts
 }
 
 // Turn runs one agent turn for sess with the toolsets of the channel. After a turn with
-// an answer, it sets the session title from the user text when the title is empty.
+// an answer, it sets the session title when the title is empty. The title comes from the
+// user text. For a turn with Limit, the user text is a note of the program, so the title
+// comes from the first owner words of the session.
 func (d *Deps) Turn(ctx context.Context, sess *sessions.Session, in TurnInput) (agent.TurnResult, error) {
 	log := d.logger()
 	t := agent.Turn{
-		Session:     sess,
-		UserText:    in.Text,
-		Images:      in.Images,
-		Toolsets:    d.Toolsets(in.Channel),
-		Sink:        in.Sink,
-		Steer:       in.Steer,
-		Notify:      in.Notify,
-		Card:        in.Card,
-		OnSteerRead: in.OnSteerRead,
-		Member:      !in.Owner,
-		Shared:      in.Shared,
+		Session:      sess,
+		UserText:     in.Text,
+		Images:       in.Images,
+		Toolsets:     d.Toolsets(in.Channel),
+		Sink:         in.Sink,
+		Steer:        in.Steer,
+		Notify:       in.Notify,
+		Card:         in.Card,
+		OnSteerRead:  in.OnSteerRead,
+		Member:       !in.Owner,
+		Shared:       in.Shared,
+		Force:        in.Force,
+		ReuseNote:    in.ReuseNote,
+		Limit:        in.Limit,
+		OnStream:     in.OnStream,
+		OutsideFacts: in.OutsideFacts,
 	}
 	if !in.Owner {
 		// A member in a shared session keeps the channel schemas, so the prompt cache stays
@@ -226,7 +260,11 @@ func (d *Deps) Turn(ctx context.Context, sess *sessions.Session, in TurnInput) (
 	}
 	log.Info("turn end", attrs...)
 	if err == nil && res.Final != "" && d.Store != nil {
-		if terr := d.Store.SetTitleIfEmpty(context.WithoutCancel(ctx), sess.ID, in.Text); terr != nil {
+		title := in.Text
+		if in.Limit {
+			title = d.Agent.TitleText(context.WithoutCancel(ctx), sess.ID)
+		}
+		if terr := d.Store.SetTitleIfEmpty(context.WithoutCancel(ctx), sess.ID, title); terr != nil {
 			log.Warn("cannot set the session title", "session", sess.ID, "err", terr.Error())
 		}
 	}

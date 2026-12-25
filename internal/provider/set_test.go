@@ -28,7 +28,7 @@ func TestNewSetMatchesFromConfig(t *testing.T) {
 		t.Fatal("All holds the raw entries and the default chain as primary")
 	}
 	if !reflect.DeepEqual(s.fallback, want.fallback) || !reflect.DeepEqual(s.vision, want.vision) ||
-		!reflect.DeepEqual(s.effort, want.effort) || !reflect.DeepEqual(s.zai, want.zai) ||
+		!reflect.DeepEqual(s.effort, want.effort) || !reflect.DeepEqual(s.vendor, want.vendor) ||
 		!reflect.DeepEqual(s.codingPlan, want.codingPlan) || !reflect.DeepEqual(s.routed, want.routed) {
 		t.Fatalf("NewSet must copy the same config values as FromConfig: %+v", s)
 	}

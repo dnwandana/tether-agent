@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/dnwandana/tether-agent/internal/limitwait"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
@@ -529,5 +530,50 @@ func TestChildEnvGetsItsOwnState(t *testing.T) {
 	}
 	if env.Depth != 0 {
 		t.Fatalf("Depth stays empty: %+v", env)
+	}
+}
+
+// afterCalls answers like fakeProv for the first n calls, and then fails with err.
+type afterCalls struct {
+	*fakeProv
+	n   int
+	err error
+}
+
+func (p *afterCalls) Stream(c context.Context, req provider.Request) (<-chan provider.Event, error) {
+	if p.reqCount() >= p.n {
+		return nil, p.err
+	}
+	return p.fakeProv.Stream(c, req)
+}
+
+// A child that stops at a limit tells the parent when to delegate again. The partial text stays.
+func TestChildLimitTexts(t *testing.T) {
+	reset := time.Now().Add(72 * time.Hour)
+	status := func(se *provider.HTTPStatusError) error {
+		return errors.Join(provider.ErrBeforeFirstByte, se)
+	}
+	for _, c := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"known reset", usedUp("primary", reset),
+			"the quota of `primary` is used up; it resets at " + limitwait.ResetText(reset, time.Now()) + ". Delegate this task again after the reset."},
+		{"unknown reset", usedUp("primary", time.Time{}), "`primary` refuses more calls now. Delegate this task again later."},
+		{"busy", status(&provider.HTTPStatusError{Code: 429, Body: "too many requests"}), "`primary` refuses more calls now. Delegate this task again later."},
+		{"no credit", status(&provider.HTTPStatusError{Code: 402, Body: "payment required"}),
+			"the account of `primary` has no credit. Do not delegate this task again."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fp := scripted(step{text: "found one file", calls: []provider.ToolCall{tc("c1", "echo", `{"s":"x"}`)}})
+			a, parent := newAgent(t, fp, echoTool{})
+			useProviders(t, a, map[string]provider.Provider{"primary": &afterCalls{fakeProv: fp, n: 1, err: c.err}})
+			a.Chains.Health.Sleep = func(context.Context, time.Duration) error { return nil }
+			r := a.RunChild(ctx, ChildSpec{Goal: "x", ParentSession: parent, ParentToolsets: all()})
+			if r.Status != ChildError || r.Error != c.want || r.Summary != "found one file" || r.ToolCalls != 1 {
+				t.Fatalf("%+v\nwant %q", r, c.want)
+			}
+		})
 	}
 }

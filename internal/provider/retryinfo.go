@@ -20,11 +20,26 @@ const HeaderTimeout = 300 * time.Second
 // postJSON wraps it with ErrBeforeFirstByte and ErrConnection.
 var ErrHeaderTimeout = errors.New("provider sent no response headers in time")
 
-// maxRetryAfter is the largest wait that parseRetryAfter returns.
-const maxRetryAfter = 24 * time.Hour
+// ResetSource tells where the reset time of a failed call comes from.
+type ResetSource int
 
-// maxResetAhead is the largest distance to a reset time that parseResetAt accepts.
-const maxResetAhead = 8 * 24 * time.Hour
+const (
+	// ResetNone shows that the reset time is not known.
+	ResetNone ResetSource = iota
+	// ResetBody is a reset time from the response body.
+	ResetBody
+	// ResetRetryAfter is a reset time from retry-after-ms or Retry-After.
+	ResetRetryAfter
+	// ResetRateHeader is a reset time from X-RateLimit-Reset.
+	ResetRateHeader
+)
+
+// maxRetryAfter is the largest wait that parseRetryAfter returns. resetOf treats a wait of
+// this size as not known, because it can be a cut value.
+const maxRetryAfter = 32 * 24 * time.Hour
+
+// maxResetAhead is the largest distance to a reset time that resetOf and parseResetAt accept.
+const maxResetAhead = 32 * 24 * time.Hour
 
 // codeRE finds a four-digit business code in a body that is not valid JSON.
 var codeRE = regexp.MustCompile(`"code"\s*:\s*"?(\d{4})(?:[^\d]|$)`)
@@ -32,8 +47,12 @@ var codeRE = regexp.MustCompile(`"code"\s*:\s*"?(\d{4})(?:[^\d]|$)`)
 // resetRE finds the text that comes after "reset at" or "resets at".
 var resetRE = regexp.MustCompile(`(?i)resets? at\s+`)
 
-// resetsAtRE finds the "resetsAt" field of an OpenCode budget error body.
-var resetsAtRE = regexp.MustCompile(`(?i)"resetsAt"\s*:\s*"([^"]+)"`)
+// resetFieldRE finds a "resetsAt", "resets_at", or "reset_at" field of an error body, with
+// or without quotes around the value. It is a pattern, because the body can be cut.
+var resetFieldRE = regexp.MustCompile(`(?i)"(?:resetsAt|resets_at|reset_at)"\s*:\s*"?([^",}\]\s]+)`)
+
+// regainRE finds the UTC date and time of a "regain access on" text.
+var regainRE = regexp.MustCompile(`(?i)regain access on (\d{4}-\d{2}-\d{2}) at (\d{2}:\d{2}) UTC`)
 
 // utc8 is the zone of a reset time that has no zone.
 var utc8 = time.FixedZone("UTC+8", 8*60*60)
@@ -160,17 +179,79 @@ func isDigits(s string) bool {
 	return true
 }
 
-// parseResetAt returns the reset time that msg names after "reset at", or
-// the zero time. It also returns the zero time for a time that is not after
-// now or is more than 8 days after now. A "2006-01-02 15:04:05" time uses the
-// zone that follows it, else UTC+8. A zone name that it cannot read gives the
-// zero time. It also reads the RFC 3339 time of a "resetsAt" JSON field.
+// resetOf returns the reset time of a failed call and its source. The first source with a
+// time after now and at most maxResetAhead after now wins: the body (see parseResetAt), then
+// retry-after-ms or Retry-After, then X-RateLimit-Reset. With no such time, it returns the
+// zero time and ResetNone. h can be nil. The caller drops ResetRateHeader for a status that
+// is not 429.
+func resetOf(h http.Header, body []byte, now time.Time) (at time.Time, src ResetSource) {
+	if t := parseResetAt(string(body), now); !t.IsZero() {
+		return t, ResetBody
+	}
+	if d := parseRetryAfter(h, now); d > 0 && d < maxRetryAfter {
+		return now.Add(d), ResetRetryAfter
+	}
+	if t := unixTime(strings.TrimSpace(h.Get("X-RateLimit-Reset"))); inResetRange(t, now) {
+		return t, ResetRateHeader
+	}
+	return time.Time{}, ResetNone
+}
+
+// inResetRange returns true when t is after now and at most maxResetAhead after now.
+func inResetRange(t, now time.Time) bool {
+	return t.After(now) && t.Sub(now) <= maxResetAhead
+}
+
+// unixTime returns the time of s in Unix seconds, or in Unix milliseconds when s has 13
+// digits or more. It returns the zero time when s is not only digits or does not fit.
+func unixTime(s string) time.Time {
+	if !isDigits(s) {
+		return time.Time{}
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return time.Time{}
+	}
+	if len(s) >= 13 {
+		return time.UnixMilli(n)
+	}
+	return time.Unix(n, 0)
+}
+
+// stampTime returns the time of s, which is an RFC 3339 time or a Unix time, else the zero
+// time.
+func stampTime(s string) time.Time {
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t
+	}
+	return unixTime(s)
+}
+
+// parseResetAt returns the reset time that the body msg names, or the zero time. It reads,
+// in order, each "resetsAt", "resets_at", or "reset_at" JSON field, the time after "reset
+// at", and the time of "regain access on". It skips a time that is not after now or is more
+// than maxResetAhead after now.
 func parseResetAt(msg string, now time.Time) time.Time {
-	if m := resetsAtRE.FindStringSubmatch(msg); m != nil {
-		if t, err := time.Parse(time.RFC3339, m[1]); err == nil && t.After(now) && t.Sub(now) <= maxResetAhead {
+	for _, m := range resetFieldRE.FindAllStringSubmatch(msg, -1) {
+		if t := stampTime(m[1]); inResetRange(t, now) {
 			return t
 		}
 	}
+	if t := resetTextTime(msg); inResetRange(t, now) {
+		return t
+	}
+	if m := regainRE.FindStringSubmatch(msg); m != nil {
+		if t, err := time.Parse("2006-01-02 15:04", m[1]+" "+m[2]); err == nil && inResetRange(t, now) {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
+// resetTextTime returns the time that msg names after "reset at", or the zero time. A
+// "2006-01-02 15:04:05" time uses the zone that follows it, else UTC+8. A zone name that it
+// cannot read gives the zero time.
+func resetTextTime(msg string) time.Time {
 	loc := resetRE.FindStringIndex(msg)
 	if loc == nil {
 		return time.Time{}
@@ -181,29 +262,15 @@ func parseResetAt(msg string, now time.Time) time.Time {
 		end = len(rest)
 	}
 	token := strings.TrimRight(rest[:end], ".")
-	var t time.Time
-	if p, err := time.Parse(time.RFC3339, token); err == nil {
-		t = p
-	} else if len(rest) >= 19 {
+	if t, err := time.Parse(time.RFC3339, token); err == nil {
+		return t
+	}
+	if len(rest) >= 19 {
 		if zone, ok := zoneAfter(rest[19:]); ok {
-			if p, err := time.ParseInLocation("2006-01-02 15:04:05", rest[:19], zone); err == nil {
-				t = p
+			if t, err := time.ParseInLocation("2006-01-02 15:04:05", rest[:19], zone); err == nil {
+				return t
 			}
 		}
 	}
-	if t.IsZero() && isDigits(token) {
-		n, err := strconv.ParseInt(token, 10, 64)
-		if err != nil {
-			return time.Time{}
-		}
-		if len(token) >= 13 {
-			t = time.UnixMilli(n)
-		} else {
-			t = time.Unix(n, 0)
-		}
-	}
-	if t.IsZero() || !t.After(now) || t.Sub(now) > maxResetAhead {
-		return time.Time{}
-	}
-	return t
+	return unixTime(token)
 }

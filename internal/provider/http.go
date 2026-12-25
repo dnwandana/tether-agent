@@ -28,10 +28,14 @@ const maxJSONBody = 16 << 20
 // caller does not read the channel any more.
 const finalSendWait = 2 * time.Second
 
-// billingTexts are the texts of an HTTP 400 body that show a billing or
-// quota failure. Some providers send such a failure as a 400, not as a 402.
-// The match is without regard to case.
-var billingTexts = []string{"credit balance", "spend limit", "insufficient balance", "insufficient_quota", "arrearage"}
+// billingTexts are the texts of an error body that show an account with no
+// credit. Providers send them with HTTP 400, 403, or 429. The match is
+// without regard to case.
+var billingTexts = []string{
+	"credit_balance_exhausted", "credit balance", "insufficient balance", "balance is insufficient",
+	"insufficient_quota", "exceeded_current_quota_error", "billing_not_active",
+	"used all available credits", "arrearage", "allocationquota.freetieronly",
+}
 
 // defaultUserAgent is the user agent of a provider call when cmd/tether sets no version.
 const defaultUserAgent = "tether-agent"
@@ -66,8 +70,8 @@ func userAgent() string {
 //
 // A bad status wraps only an HTTPStatusError, and Classify decides the
 // action. The HTTPStatusError holds the short body, the wait of Retry-After,
-// the business code of the body, the reset time of the message text, and the
-// billing flag. apiKey is removed from the error text and from the body.
+// the business code of the body, the reset time with its source and its wait,
+// the X-Should-Retry flag, and the billing flag. apiKey is removed from the error text and from the body.
 func postJSON(ctx context.Context, hc *http.Client, name, url string, header http.Header, body any, apiKey string) (*http.Response, error) {
 	if hc == nil {
 		hc = http.DefaultClient
@@ -109,8 +113,15 @@ func postJSON(ctx context.Context, hc *http.Client, name, url string, header htt
 		Body:         msg,
 		RetryAfter:   parseRetryAfter(resp.Header, now),
 		ProviderCode: parseProviderCode(b),
-		ResetAt:      parseResetAt(string(b), now),
+		NoRetry:      strings.EqualFold(resp.Header.Get("X-Should-Retry"), "false"),
 		Billing:      hasBillingText(string(b)),
+	}
+	// X-RateLimit-Reset tells of a limit only on a 429.
+	if at, src := resetOf(resp.Header, b, now); src != ResetRateHeader || resp.StatusCode == http.StatusTooManyRequests {
+		status.ResetAt, status.ResetSource = at, src
+		if src != ResetNone {
+			status.Wait = at.Sub(now)
+		}
 	}
 	return nil, fmt.Errorf("provider %s: %w: %s", name, status, msg)
 }

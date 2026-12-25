@@ -60,8 +60,12 @@ func (s *sendRenderer) Notice(text string) { s.send(text) }
 // so the line is escaped.
 func (s *sendRenderer) GoalLine(line string) { s.Ack(EscapeMarkdown(line)) }
 
+// Done sends the final text. It sends nothing for a silent end and no error part for a paused end.
 func (s *sendRenderer) Done(final string, err error) {
-	if err != nil && !errors.Is(err, context.Canceled) {
+	if SilentEnd(err) {
+		return
+	}
+	if err != nil && !PausedEnd(err) && !errors.Is(err, context.Canceled) {
 		final = strings.TrimSpace(final + "\n\nerror: " + doneErrorText(err, s.redact))
 	}
 	s.send(final)

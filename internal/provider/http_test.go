@@ -35,18 +35,18 @@ func TestClassifyHTTPCodes(t *testing.T) {
 		body string
 		want Class
 	}{
-		{503, "", ClassRetry}, {429, "", ClassRetry}, {401, "bad key", ClassNextEntry}, {402, "no credit", ClassNextEntry},
+		{503, "", ClassRetry}, {429, "", ClassRetry}, {401, "bad key", ClassNextEntry}, {402, "no credit", ClassNoCredit},
 		{403, "plan denied", ClassNextEntry}, {408, "timeout", ClassRetry},
-		{400, `{"error":"Your credit balance is too low"}`, ClassNextEntry},
-		{400, `{"code":"Arrearage"}`, ClassNextEntry},
-		{400, "you hit your SPEND LIMIT", ClassNextEntry},
-		{400, "insufficient balance", ClassNextEntry}, {400, "insufficient_quota", ClassNextEntry},
+		{400, `{"error":"Your credit balance is too low"}`, ClassNoCredit},
+		{400, `{"code":"Arrearage"}`, ClassNoCredit},
+		{400, "you hit your SPEND LIMIT", ClassQuota},
+		{400, "insufficient balance", ClassNoCredit}, {400, "insufficient_quota", ClassNoCredit},
 		{400, "bad request", ClassStop}, {404, "", ClassStop}, {413, "", ClassStop}, {422, "", ClassStop},
 	}
 	for _, c := range cases {
 		srv := bodyServer(t, c.code, c.body)
 		_, err := NewOpenAI("p", srv.URL, "k", "m", srv.Client()).Stream(ctx, Request{})
-		if got := Classify(err, false); got != c.want {
+		if got := Classify(err, VendorNone); got != c.want {
 			t.Errorf("%d %q: class %v, want %v, err %v", c.code, c.body, got, c.want, err)
 		}
 	}
@@ -186,7 +186,8 @@ func TestParseResetAt(t *testing.T) {
 		{"Your limit will reset soon", time.Time{}},
 		{"Resets at tomorrow", time.Time{}},
 		{"Resets at 2026-11-25 08:00:00", time.Time{}}, // in the past
-		{"Resets at 2026-12-10 00:00:00", time.Time{}}, // more than 8 days ahead
+		{"Resets at 2026-12-10 00:00:00", time.Date(2026, 12, 9, 16, 0, 0, 0, time.UTC)},
+		{"Resets at 2026-12-28 00:00:00 UTC", time.Time{}}, // more than 32 days ahead
 		{"Rate limit reached", time.Time{}},
 		{`{"type":"error","error":{"type":"BudgetLimitError","message":"A budget policy for this model has been reached"},"metadata":{"coverage":"all","resetsAt":"2026-11-25T12:00:00Z"}}`,
 			time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)},
@@ -225,6 +226,109 @@ func TestStatusErrorRetryFields(t *testing.T) {
 	se, ok = errors.AsType[*HTTPStatusError](err)
 	if !ok || se.RetryAfter != 0 || se.ProviderCode != "" || !se.ResetAt.IsZero() {
 		t.Fatalf("%+v %v", se, err)
+	}
+}
+
+func TestResetOf(t *testing.T) {
+	unix := func(d time.Duration) string { return fmt.Sprint(retryNow.Add(d).Unix()) }
+	ms := func(d time.Duration) string { return fmt.Sprint(retryNow.Add(d).UnixMilli()) }
+	const h1 = time.Hour
+	cases := []struct {
+		name string
+		h    http.Header
+		body string
+		want time.Duration // the distance from retryNow, 0 for the zero time
+		src  ResetSource
+	}{
+		{"resetsAt, RFC 3339", nil, `{"metadata":{"resetsAt":"2026-11-25T11:00:00Z"}}`, h1, ResetBody},
+		{"resets_at, Unix seconds", nil, `{"error":{"resets_at":` + unix(h1) + `}}`, h1, ResetBody},
+		{"reset_at, Unix ms in a string", nil, `{"reset_at": "` + ms(h1) + `"}`, h1, ResetBody},
+		{"a cut body", nil, `{"error":{"resets_at":"2026-11-25T11:00:00Z","message":"You have rea`, h1, ResetBody},
+		{"the first field is in the past", nil, `{"reset_at":"2026-11-25T09:00:00Z","resets_at":"2026-11-25T11:00:00Z"}`, h1, ResetBody},
+		{"null, then a text", nil, `{"resets_at":null,"message":"Your limit will reset at 2026-11-25 11:00:00 UTC"}`, h1, ResetBody},
+		{"regain access", nil, `You have reached your specified API usage limits. You will regain access on 2026-12-01 at 00:00 UTC.`, 134 * h1, ResetBody},
+		{"the body wins", hdr("Retry-After", "120", "X-RateLimit-Reset", unix(3*h1)), `{"resets_at":` + unix(h1) + `}`, h1, ResetBody},
+		{"a body in the past, then the header", hdr("Retry-After", "120"), `{"resets_at":` + unix(-h1) + `}`, 2 * time.Minute, ResetRetryAfter},
+		{"Retry-After", hdr("Retry-After", "7200", "X-RateLimit-Reset", unix(h1)), "", 2 * h1, ResetRetryAfter},
+		{"retry-after-ms", hdr("retry-after-ms", "90000"), "", 90 * time.Second, ResetRetryAfter},
+		{"Retry-After over 24 h", hdr("Retry-After", "432000"), "", 120 * h1, ResetRetryAfter},
+		{"X-RateLimit-Reset, seconds", hdr("X-RateLimit-Reset", unix(h1)), "", h1, ResetRateHeader},
+		{"X-RateLimit-Reset, ms", hdr("X-RateLimit-Reset", ms(h1)), "", h1, ResetRateHeader},
+		{"31 days", nil, `{"resets_at":` + unix(31*24*h1) + `}`, 31 * 24 * h1, ResetBody},
+		{"33 days, body", nil, `{"resets_at":` + unix(33*24*h1) + `}`, 0, ResetNone},
+		{"33 days, Retry-After", hdr("Retry-After", "2851200"), "", 0, ResetNone},
+		{"33 days, X-RateLimit-Reset", hdr("X-RateLimit-Reset", unix(33*24*h1)), "", 0, ResetNone},
+		{"the token headers are not read", hdr("x-ratelimit-reset-requests", "1s", "x-ratelimit-reset-tokens", "6m0s",
+			"anthropic-ratelimit-requests-reset", "2026-11-25T11:00:00Z"), "", 0, ResetNone},
+		{"nothing", nil, "", 0, ResetNone},
+	}
+	for _, c := range cases {
+		at, src := resetOf(c.h, []byte(c.body), retryNow)
+		want := time.Time{}
+		if c.want != 0 {
+			want = retryNow.Add(c.want)
+		}
+		if !at.Equal(want) || src != c.src {
+			t.Errorf("%s: got %v %v, want %v %v", c.name, at, src, want, c.src)
+		}
+	}
+}
+
+// A hostile value gives no known reset, no overflow, and no panic.
+func TestResetOfHostileValues(t *testing.T) {
+	for _, v := range []string{"-1", "-9223372036854775808", "0", "99999999999999999999", "9223372036854775807", "NaN", "Infinity", "1e300", ""} {
+		for name, in := range map[string]struct {
+			h    http.Header
+			body string
+		}{
+			"number":            {nil, `{"resets_at":` + v + `}`},
+			"string":            {nil, `{"resetsAt":"` + v + `"}`},
+			"text":              {nil, "Your limit will reset at " + v},
+			"Retry-After":       {hdr("Retry-After", v), ""},
+			"retry-after-ms":    {hdr("retry-after-ms", v), ""},
+			"X-RateLimit-Reset": {hdr("X-RateLimit-Reset", v), ""},
+		} {
+			if at, src := resetOf(in.h, []byte(in.body), retryNow); !at.IsZero() || src != ResetNone {
+				t.Errorf("%s %q: got %v %v", name, v, at, src)
+			}
+		}
+	}
+}
+
+// postJSON stores the reset, its source, the wait, and X-Should-Retry. X-RateLimit-Reset
+// counts only on a 429.
+func TestStatusErrorResetFields(t *testing.T) {
+	reset := fmt.Sprint(time.Now().Add(2 * time.Hour).Unix())
+	for _, c := range []struct {
+		name    string
+		code    int
+		h       http.Header
+		src     ResetSource
+		wait    time.Duration
+		noRetry bool
+	}{
+		{"Retry-After", 429, hdr("Retry-After", "7200"), ResetRetryAfter, 2 * time.Hour, false},
+		{"X-RateLimit-Reset on a 429", 429, hdr("X-RateLimit-Reset", reset), ResetRateHeader, 2 * time.Hour, false},
+		{"X-RateLimit-Reset on a 403", 403, hdr("X-RateLimit-Reset", reset), ResetNone, 0, false},
+		{"X-Should-Retry", 429, hdr("X-Should-Retry", "False"), ResetNone, 0, true},
+		{"X-Should-Retry: true", 429, hdr("X-Should-Retry", "true"), ResetNone, 0, false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			for k := range c.h {
+				w.Header().Set(k, c.h.Get(k))
+			}
+			w.WriteHeader(c.code)
+		}))
+		t.Cleanup(srv.Close)
+		_, err := NewOpenAI("p", srv.URL, "k", "m", srv.Client()).Stream(ctx, Request{})
+		se, ok := errors.AsType[*HTTPStatusError](err)
+		if !ok {
+			t.Fatal(c.name, err)
+		}
+		if diff := c.wait - se.Wait; se.ResetSource != c.src || se.NoRetry != c.noRetry || diff < 0 || diff > 5*time.Second ||
+			se.ResetAt.IsZero() != (c.src == ResetNone) {
+			t.Errorf("%s: %+v", c.name, se)
+		}
 	}
 }
 

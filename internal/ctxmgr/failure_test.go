@@ -234,3 +234,59 @@ func TestFailedErrorTexts(t *testing.T) {
 		}
 	}
 }
+
+// limitErr returns the used-up quota of the entry primary, as the chain returns it.
+func limitErr() error {
+	return errors.Join(&provider.ClassedError{Entry: "primary", Class: provider.ClassQuota,
+		Err: &provider.HTTPStatusError{Code: 429, Body: "GoUsageLimitError"}})
+}
+
+// A limit is not a failure of the compaction: no count, no wait, and no error for the user.
+func TestLimitIsNoCompactionFailure(t *testing.T) {
+	c, sess, fp := compactorWithSession(t, 80)
+	fp.err = limitErr()
+	moveClock(c)
+	for i := range 4 {
+		if did, err := maybe(ctx, c, sess, fp, 2000, false); did || err != nil || fp.calls() != i+1 {
+			t.Fatalf("check %d: %v %v, %d calls", i, did, err, fp.calls())
+		}
+	}
+	// A forced compaction reports the limit, and it also counts nothing.
+	_, err := maybe(ctx, c, sess, fp, 2000, true)
+	if fe := failedError(t, err); fe.CauseText() != "HTTP 429" {
+		t.Fatalf("%q", fe.CauseText())
+	}
+	// The next real failure is number 1.
+	fp.err = errors.New("summary down")
+	_, err = maybe(ctx, c, sess, fp, 2000, true)
+	if fe := failedError(t, err); fe.Times != 1 || fe.Wait != time.Minute {
+		t.Fatalf("%+v", fe)
+	}
+}
+
+// A limit inside the stream of the summary call gets its class from the chain.
+func TestLimitInTheSummaryStreamIsNoFailure(t *testing.T) {
+	c, sess, fp := compactorWithSession(t, 80)
+	c.Cfg.CompactMaxFailures = 1
+	fp.midErr = fmt.Errorf("provider primary: %w", &provider.HTTPStatusError{Code: 429, Body: `{"type":"GoUsageLimitError"}`})
+	chain := provider.NewChain([]provider.ChainEntry{{Name: "primary", P: fp}}, nil, nil)
+	if did, err := maybe(ctx, c, sess, chain, 2000, false); did || err != nil {
+		t.Fatal(did, err)
+	}
+}
+
+func TestSummaryCallUsesTheForceOfTheContext(t *testing.T) {
+	for _, force := range []bool{true, false} {
+		c, sess, fp := compactorWithSession(t, 80)
+		cctx := ctx
+		if force {
+			cctx = WithForcedCall(ctx)
+		}
+		if did, err := maybe(cctx, c, sess, fp, 2000, false); !did || err != nil {
+			t.Fatal(did, err)
+		}
+		if fp.requests[0].Force != force {
+			t.Fatal("Force of the summary call:", fp.requests[0].Force)
+		}
+	}
+}

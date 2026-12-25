@@ -8,6 +8,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/dnwandana/tether-agent/internal/limitwait"
+	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
@@ -16,7 +18,7 @@ import (
 const MaxBarrierWait = 30 * time.Minute
 
 // MaxWaitSeconds is the longest seconds wait of a goal. A rate-limit wait can be some hours,
-// and no wait of a goal is longer than one day.
+// and no seconds wait of a goal is longer than one day. A limit wait can be longer.
 const MaxWaitSeconds = 24 * 60 * 60
 
 // WaitEnv gives IsWaiting the live facts that a barrier depends on.
@@ -76,9 +78,10 @@ func (env WaitEnv) procWaiting(id string) bool {
 func secsOf(t time.Time) float64 { return float64(t.UnixNano()) / 1e9 }
 
 // park replaces the barrier with a new one. It sets the reason and the start
-// time, and the caller sets the barrier field.
+// time, and the caller sets the barrier field. The new barrier ends a limit wait.
 func (st *State) park(reason string, now time.Time) {
 	st.ClearWait()
+	st.ClearLimit()
 	if r := strings.TrimSpace(reason); r != "" {
 		st.WaitingReason = &r
 	}
@@ -109,12 +112,38 @@ func (st *State) WaitFor(seconds float64, delegations int, reason string, now ti
 	return seconds
 }
 
+// WaitForLimit parks the goal until next because of the limit l. It keeps the start of a limit
+// wait that exists, and it does not change LimitTries, LimitOutside, or LimitUser.
+func (st *State) WaitForLimit(l provider.Limit, next, now time.Time) {
+	st.ClearWait()
+	reason := limitwait.PauseReason(l.Entry)
+	if l.Busy {
+		reason = l.Entry + " refuses more calls now"
+	}
+	st.WaitingReason = &reason
+	st.WaitingSince = secsOf(now)
+	st.WaitingUntil = secsOf(next)
+	st.LimitEntry = l.Entry
+	st.LimitBusy = l.Busy
+	st.LimitReset = 0
+	if !l.ResetAt.IsZero() {
+		st.LimitReset = secsOf(l.ResetAt)
+	}
+	if st.LimitSince == 0 {
+		st.LimitSince = secsOf(now)
+	}
+}
+
+// LimitWaiting reports if the barrier of the goal is a limit wait.
+func (st *State) LimitWaiting() bool { return st.LimitEntry != "" && st.WaitingUntil != 0 }
+
 // SecondsDeadline returns the end of a seconds wait in Unix seconds, or 0 with no such wait.
 // It is at most MaxWaitSeconds after the start of the wait, so a wait that an older version
-// stored with a later end also ends there.
+// stored with a later end also ends there. A limit wait can last for days, so it has no such
+// maximum.
 func (st *State) SecondsDeadline() float64 {
-	if st.WaitingUntil == 0 {
-		return 0
+	if st.WaitingUntil == 0 || st.LimitEntry != "" {
+		return st.WaitingUntil
 	}
 	return min(st.WaitingUntil, st.WaitingSince+MaxWaitSeconds)
 }
@@ -152,14 +181,17 @@ func (st *State) IsWaiting(env WaitEnv) bool {
 	return still
 }
 
-// WaitTarget returns the barrier in a short form: "session X", "pid N", or
-// "Ns remaining". It returns "" when no barrier is set.
+// WaitTarget returns the barrier in a short form: "session X", "pid N",
+// "ENTRY until TIME" for a limit wait, or "Ns remaining". It returns "" when no barrier is set.
 func (st *State) WaitTarget(now time.Time) string {
 	switch {
 	case st.WaitingOnSession != nil:
 		return "session " + *st.WaitingOnSession
 	case st.WaitingOnPID != nil:
 		return fmt.Sprintf("pid %d", *st.WaitingOnPID)
+	case st.LimitWaiting():
+		until := time.UnixMilli(int64(st.WaitingUntil * 1000))
+		return st.LimitEntry + " until " + limitwait.ResetText(until, now)
 	case st.WaitingUntil != 0:
 		return fmt.Sprintf("%ds remaining", max(0, int(st.SecondsDeadline()-secsOf(now))))
 	}

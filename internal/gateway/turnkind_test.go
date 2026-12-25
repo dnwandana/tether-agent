@@ -12,6 +12,7 @@ func TestPendingTurnAccessors(t *testing.T) {
 		{"system", &pendingTurn{kind: turnSystem}, false, false},
 		// A goal turn is also a system turn.
 		{"goal", &pendingTurn{kind: turnGoal}, false, true},
+		{"limit", &pendingTurn{kind: turnLimit}, false, false},
 	}
 	for _, c := range kinds {
 		if c.p.isSender() != c.sender || c.p.isGoal() != c.goal {

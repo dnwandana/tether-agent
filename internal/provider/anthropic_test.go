@@ -343,7 +343,7 @@ func TestAnthropic429IsBeforeFirstByte(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(429) }))
 	defer srv.Close()
 	_, err := NewAnthropic("a", srv.URL, "k", "m", srv.Client()).Stream(ctx, Request{})
-	if Classify(err, false) != ClassRetry {
+	if Classify(err, VendorNone) != ClassRetry {
 		t.Fatal(err)
 	}
 }
@@ -630,6 +630,30 @@ func TestAnthropicFinishReason(t *testing.T) {
 		p := NewAnthropic("a", srv.URL, "k", "claude-x", nil)
 		if r := mustCollect(t, p, Request{Messages: []Message{{Role: RoleUser, Content: "hi"}}}); r.FinishReason != want {
 			t.Errorf("stop reason %q gives %q, want %q", stop, r.FinishReason, want)
+		}
+	}
+}
+
+func TestAnthropicStreamLimit(t *testing.T) {
+	const textEvent = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"half\"}}\n\n"
+	for _, c := range []struct {
+		name, start, raw string
+		text             string
+		want             Class
+	}{
+		{"limit before the text", "", `{"type":"rate_limit_error","message":"You have reached your specified API usage limits."}`, "", ClassQuota},
+		{"limit after the text", textEvent, `{"type":"rate_limit_error","message":"slow down"}`, "half", ClassRetry},
+		{"no credit", "", `{"type":"billing_error","message":"Update your payment method"}`, "", ClassNoCredit},
+		{"overloaded", "", `{"type":"overloaded_error","message":"Overloaded"}`, "", ClassStop},
+	} {
+		srv := inlineServer(t, c.start+"event: error\ndata: {\"type\":\"error\",\"error\":"+c.raw+"}\n\n")
+		ch, err := NewAnthropic("a", srv.URL, "k", "m", srv.Client()).Stream(ctx, Request{})
+		if err != nil {
+			t.Fatal(c.name, err)
+		}
+		r, err := Collect(ch, nil)
+		if r.Text != c.text || err == nil || Classify(err, VendorNone) != c.want {
+			t.Errorf("%s: %q %v", c.name, r.Text, err)
 		}
 	}
 }

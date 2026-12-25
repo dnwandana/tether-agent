@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"time"
 )
@@ -44,9 +45,9 @@ type ChainEntry struct {
 	Model  string
 	Vision bool
 	Effort string
-	// ZAI tells whether a Z.AI code in an error body counts. CodingPlan tells whether the
-	// entry is a Z.AI Coding Plan entry, which gets the 1305 ladder on a chain with one entry.
-	ZAI        bool
+	// Vendor selects the error rules of one vendor. CodingPlan tells whether the entry is a
+	// Z.AI Coding Plan entry, which gets the 1305 ladder on a chain with one entry.
+	Vendor     Vendor
 	CodingPlan bool
 	// AnyEffortReject tells whether any HTTP 400 or 422 starts the resend with no effort. It
 	// is true when the preset of the entry picks the format of each model (config.RoutesOf).
@@ -137,11 +138,15 @@ func (c *Chain) healthModel(i int, req Request) string {
 // records the failure in Health and goes to the next entry. A Stop-class error
 // or a cancel returns at once. After the first byte, no other entry gets the
 // call. With req.NeedVision, only the entries with vision get the call.
-// A used-up quota skips the entry, with all its models, until the reset time. When all
-// entries wait, Stream leaves out each entry in a quota skip. When only such entries are
-// left, Stream returns the quota error with no call. A call with a notify function in ctx
+// A used-up quota skips the entry, or only one model of it when the limit is for that model. The
+// skip ends at the reset time, but a skip from a Retry-After header ends after at most 4 hours.
+// When all entries wait, Stream leaves out each entry in a quota skip. When only such entries are
+// left, Stream returns their stored errors with no call. The error of Stream names each entry.
+// It joins the errors of the tried entries and then the stored errors of the entries that it
+// left out because of a skip. A Stop-class error and a cancel return alone. A call with a notify function in ctx
 // sends the pending quota notice of a skipped entry. It sends the notice after the next
-// entry returned a stream.
+// entry returned a stream. With req.Force, Stream tries the entries that do not wait, and then
+// each entry that waits, also an entry in a quota skip.
 func (c *Chain) Stream(ctx context.Context, req Request) (<-chan Event, error) {
 	order := c.order(req.StartAt)
 	if req.NeedVision {
@@ -156,23 +161,33 @@ func (c *Chain) Stream(ctx context.Context, req Request) (<-chan Event, error) {
 			try = append(try, i)
 		}
 	}
-	if len(try) == 0 {
-		// All entries wait. Try them all, but not an entry in a quota skip: its quota does not
-		// clear before the reset time.
-		last := ""
+	if req.Force {
 		for _, i := range order {
-			if name := c.entries[i].Name; c.health.inQuota(name) {
-				last = name
-			} else {
+			if !slices.Contains(try, i) {
 				try = append(try, i)
 			}
 		}
-		if len(try) == 0 {
-			if err := c.health.quotaErr(last); err != nil {
-				return nil, err
+	}
+	if len(try) == 0 {
+		// All entries wait. Try them all, but not an entry in a quota skip: its quota does not
+		// clear before the reset time.
+		for _, i := range order {
+			if !c.health.inQuota(c.entries[i].Name, c.healthModel(i, req)) {
+				try = append(try, i)
 			}
-			try = order
 		}
+	}
+	var stored []error // the errors of the entries that a skip leaves out
+	for _, i := range order {
+		if !slices.Contains(try, i) {
+			stored = append(stored, c.health.lastErr(c.entries[i].Name, c.healthModel(i, req)))
+		}
+	}
+	if len(try) == 0 {
+		if err := errors.Join(stored...); err != nil {
+			return nil, err
+		}
+		try = order // a concurrent success removed the records
 	}
 	var errs []error
 	for k, i := range try {
@@ -182,16 +197,10 @@ func (c *Chain) Stream(ctx context.Context, req Request) (<-chan Event, error) {
 			c.sendQuotaNotices(ctx, order, i, req)
 			return ch, nil
 		}
-		switch cls {
-		case ClassStop:
+		if cls == ClassStop {
 			return nil, err
-		case ClassTimeout:
-			c.health.failTimeout(e.Name, model, err)
-		case ClassQuota:
-			c.recordQuota(e.Name, model, err)
-		default: // ClassRetry and ClassNextEntry
-			c.health.fail(e.Name, model, err, retryAfterSkip(err, c.health.now()))
 		}
+		c.recordFailure(e.Name, model, cls, err)
 		errs = append(errs, err)
 		if k+1 < len(try) {
 			j := try[k+1]
@@ -201,31 +210,78 @@ func (c *Chain) Stream(ctx context.Context, req Request) (<-chan Event, error) {
 				"err", err.Error())
 		}
 	}
-	return nil, errors.Join(errs...)
+	return nil, errors.Join(append(errs, stored...)...)
 }
 
-// recordQuota records the used-up quota of entry name in Health. The reset time is the one
-// that the error carries. Else it is now plus the Retry-After value, at most 4 hours. Else
-// it is not known. It also sets the reset time on the *ClassedError. The first quota of an
-// episode with no known reset time logs the body.
+// recordFailure records in Health the failure err of entry name, whose class is cls. cls is
+// not ClassStop.
+func (c *Chain) recordFailure(name, model string, cls Class, err error) {
+	switch cls {
+	case ClassTimeout:
+		c.health.failTimeout(name, model, err)
+	case ClassQuota:
+		c.recordQuota(name, model, err)
+	case ClassNoCredit:
+		c.health.fail(name, model, err, time.Time{})
+	default: // ClassRetry, ClassNextEntry, and ClassBusy
+		c.health.fail(name, model, err, retryAfterSkip(err, c.health.now()))
+	}
+}
+
+// recordQuota records the used-up quota of entry name in Health. The reset time is the one of
+// the body or of X-RateLimit-Reset, and the skip ends then. A reset time from Retry-After ends
+// the skip after at most 4 hours. Else the reset time is not known, and the skip grows. It
+// also sets the full reset time on the *ClassedError. The first quota of an episode with no
+// known reset time logs the status, the code, and the error type.
 func (c *Chain) recordQuota(name, model string, err error) {
-	var reset time.Time
-	body := ""
-	if se, ok := errors.AsType[*HTTPStatusError](err); ok {
-		body = se.Body
-		switch {
-		case !se.ResetAt.IsZero():
+	var reset, until time.Time
+	se, hasStatus := errors.AsType[*HTTPStatusError](err)
+	if hasStatus {
+		if se.ResetSource != ResetRetryAfter && !se.ResetAt.IsZero() {
+			reset, until = se.ResetAt, se.ResetAt
+		} else {
+			now := c.health.now()
 			reset = se.ResetAt
-		case se.RetryAfter > 0:
-			reset = c.health.now().Add(min(se.RetryAfter, 4*time.Hour))
+			// A wait of maxRetryAfter is a header value that was too large to use.
+			if reset.IsZero() && se.RetryAfter > 0 && se.RetryAfter < maxRetryAfter {
+				reset = now.Add(se.RetryAfter)
+			}
+			if !reset.IsZero() {
+				until = now.Add(maxSkip)
+				if reset.Before(until) {
+					until = reset
+				}
+			}
 		}
 	}
 	if ce, ok := err.(*ClassedError); ok {
 		ce.ResetAt = reset
 	}
-	if c.health.failQuota(name, model, err, reset) && reset.IsZero() {
-		c.log.Warn("provider quota reset time not known", "entry", name, "model", model, "body", body)
+	if c.health.failQuota(name, model, err, reset, until) && reset.IsZero() {
+		status, code, kind := 0, "", ""
+		if hasStatus {
+			status, code, kind = se.Code, se.ProviderCode, errorType(se.Body)
+		}
+		c.log.Warn("provider quota reset time not known", "entry", name, "model", model,
+			"status", status, "code", code, "type", kind)
 	}
+}
+
+// errorTypeRE matches a "type" field of an error body.
+var errorTypeRE = regexp.MustCompile(`"type"\s*:\s*"([^"]*)"`)
+
+// errorTypeValueRE matches a type value that is safe for the log.
+var errorTypeValueRE = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+
+// errorType returns the first "type" value of body that is not "error" and that is safe for
+// the log. Else it returns "".
+func errorType(body string) string {
+	for _, m := range errorTypeRE.FindAllStringSubmatch(body, -1) {
+		if v := m[1]; v != "error" && errorTypeValueRE.MatchString(v) {
+			return v
+		}
+	}
+	return ""
 }
 
 // sendQuotaNotices sends the pending quota notice of each entry before the serving entry
@@ -239,7 +295,7 @@ func (c *Chain) sendQuotaNotices(ctx context.Context, order []int, served int, r
 		if j == served {
 			return
 		}
-		if reset, ok := c.health.takeNotice(c.entries[j].Name); ok {
+		if reset, ok := c.health.takeNotice(c.entries[j].Name, c.healthModel(j, req)); ok {
 			notify(Notice{Kind: NoticeQuota, Entry: c.entries[j].Name, Model: c.healthModel(j, req),
 				NextEntry: c.entries[served].Name, NextModel: c.healthModel(served, req), ResetAt: reset})
 		}
@@ -271,13 +327,14 @@ func (c *Chain) tryEntry(ctx context.Context, i int, model string, req Request, 
 			h.clear(e.Name, model, started)
 			return ch, ClassStop, nil
 		}
-		cls := Classify(err, e.ZAI)
+		cls := Classify(err, e.Vendor)
 		if ctx.Err() != nil {
 			cls = ClassStop
 		}
 		wait, ok := c.retryWait(e, cls, err, waits, hasNext, single)
 		if !ok || !fitsDeadline(ctx, wait) {
-			return nil, cls, &ClassedError{Entry: e.Name, Class: cls, Err: err}
+			only := cls == ClassQuota && modelOnly(err)
+			return nil, cls, &ClassedError{Entry: e.Name, Class: cls, Err: err, ModelOnly: only}
 		}
 		if cls == ClassRetry {
 			h.setHold(e.Name, h.now().Add(wait))
@@ -309,6 +366,10 @@ func (c *Chain) retryWait(e ChainEntry, cls Class, err error, waits int, hasNext
 		}
 	case ClassRetry:
 		se, hasStatus := errors.AsType[*HTTPStatusError](err)
+		// A wait over 60 s gets no retry. The skip of the entry uses the header.
+		if hasStatus && se.RetryAfter > 60*time.Second {
+			return 0, false
+		}
 		if n <= 2 {
 			if hasStatus && se.RetryAfter > 0 {
 				switch {
@@ -323,7 +384,7 @@ func (c *Chain) retryWait(e ChainEntry, cls Class, err error, waits int, hasNext
 			}
 			return short(), true
 		}
-		if n <= 6 && single && e.ZAI && e.CodingPlan && hasStatus && se.ProviderCode == "1305" {
+		if n <= 6 && single && e.Vendor == VendorZAI && e.CodingPlan && hasStatus && se.ProviderCode == "1305" {
 			d := time.Duration(n-2) * 30 * time.Second
 			return d + time.Duration(float64(d)*0.2*h.jitter()), true
 		}
@@ -337,11 +398,11 @@ func fitsDeadline(ctx context.Context, d time.Duration) bool {
 	return !ok || !time.Now().Add(d+5*time.Second).After(dl)
 }
 
-// retryAfterSkip returns now plus the Retry-After value of err when the value is over 10 s and
-// at most 60 s. Else it returns the zero time.
+// retryAfterSkip returns now plus the Retry-After value of err, at most 4 hours, when the value
+// is over 10 s. Else it returns the zero time.
 func retryAfterSkip(err error, now time.Time) time.Time {
-	if se, ok := errors.AsType[*HTTPStatusError](err); ok && se.RetryAfter > 10*time.Second && se.RetryAfter <= 60*time.Second {
-		return now.Add(se.RetryAfter)
+	if se, ok := errors.AsType[*HTTPStatusError](err); ok && se.RetryAfter > 10*time.Second {
+		return now.Add(min(se.RetryAfter, maxSkip))
 	}
 	return time.Time{}
 }

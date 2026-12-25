@@ -13,6 +13,7 @@ import (
 
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/dbtest"
+	"github.com/dnwandana/tether-agent/internal/limitwait"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
@@ -23,7 +24,8 @@ import (
 var stepNow = time.Unix(1_800_000_000, 0)
 
 // stepProv is a judge provider. Call n gets replies[n], and the last reply repeats. The
-// reply "ERR" fails the call before the first byte. onCall runs before the reply.
+// reply "ERR" fails the call before the first byte. The reply "LIMIT" fails the call with a
+// used-up quota and no known reset. onCall runs before the reply.
 type stepProv struct {
 	mu      sync.Mutex
 	replies []string
@@ -46,6 +48,9 @@ func (p *stepProv) Stream(_ context.Context, req provider.Request) (<-chan provi
 	}
 	if reply == "ERR" {
 		return nil, fmt.Errorf("HTTP 503: %w", provider.ErrBeforeFirstByte)
+	}
+	if reply == "LIMIT" {
+		return nil, limitErr("judge", time.Time{})
 	}
 	ch := make(chan provider.Event, 2)
 	ch <- provider.Event{Type: provider.EventText, Delta: reply}
@@ -482,6 +487,7 @@ func TestContinuationStatusLine(t *testing.T) {
 		{Continuation{LineKind: LineContinue, Reason: "the fix is not verified", Used: 2, Max: 20}, "↻ Goal 2/20: the fix is not verified"},
 		{Continuation{LineKind: LineLifted, Used: 3, Max: 20}, "▶ Goal barrier lifted — resuming."},
 		{Continuation{LineKind: LineRetry, Used: 3, Max: 20}, "↻ Goal 3/20: retry after a failed turn."},
+		{Continuation{LineKind: LineLimit, Limit: true, Used: 3, Max: 20}, limitwait.LineAvailable},
 	}
 	for _, c := range cases {
 		if got := c.c.StatusLine(); got != c.want {

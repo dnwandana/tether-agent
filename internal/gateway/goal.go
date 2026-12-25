@@ -240,13 +240,14 @@ func (h *heldStarts) release() {
 }
 
 // startGoalTurn queues c as a goal turn of the key of in. The turn answers through
-// newRenderer, the renderer of the command message.
+// newRenderer, the renderer of the command message. The owner started the turn, so a turn
+// after a limit wait answers also when the limit is still active.
 func (g *Gateway) startGoalTurn(ctx context.Context, in Inbound, newRenderer func() Renderer, c goals.Continuation) {
 	g.mu.Lock()
 	ks := g.key(in.Key)
 	ks.last, ks.lastRenderer = routeOf(in), newRenderer
 	g.mu.Unlock()
-	if err := g.enqueueGoal(ctx, in.Key, c); err != nil {
+	if err := g.enqueueGoalBy(ctx, in.Key, c, true); err != nil {
 		g.logger().Warn("gateway: cannot start the goal turn", "key", in.Key, "session", c.SessionID, "err", err.Error())
 	}
 }

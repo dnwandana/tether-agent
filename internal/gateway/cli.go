@@ -17,6 +17,8 @@ import (
 
 	"github.com/dnwandana/tether-agent/internal/agent"
 	"github.com/dnwandana/tether-agent/internal/goals"
+	"github.com/dnwandana/tether-agent/internal/limitwait"
+	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 )
@@ -38,6 +40,9 @@ type CLI struct {
 	Turn func(ctx context.Context, sess *sessions.Session, text string, out io.Writer) (agent.TurnResult, error)
 	// Interrupts receives one value for each Ctrl-C. Nil listens for SIGINT of the process.
 	Interrupts <-chan os.Signal
+	// LimitTimer calls fire after d and returns the stop of the timer. Nil uses
+	// time.AfterFunc.
+	LimitTimer func(d time.Duration, fire func()) (stop func())
 
 	stopMu sync.Mutex
 	// stopTurn stops the running turn. It is nil when no turn runs.
@@ -53,6 +58,19 @@ type CLI struct {
 	// slashText is the slash text of the skill command that runs now. AgentTurn marks the
 	// turn with this text as a slash command, and then clears the field.
 	slashText string
+
+	// wait is the wait after a usage limit, or nil. waitGen is the number of its newest
+	// timer. The REPL goroutine owns both.
+	wait    *cliWait
+	waitGen int
+	// limitWakes gives the number of a timer to the REPL loop. It holds one value.
+	limitWakes chan int
+	// run marks the next turn as a continuation after a usage limit, and force makes the
+	// next turn also try the entries in a skip. AgentTurn reads and clears both.
+	run   *limitRun
+	force bool
+	// turnRun is run for the turn that runs now. runTurn reads it after the turn.
+	turnRun *limitRun
 }
 
 // refresher is a lineReader that can show its prompt again, for example readline.
@@ -98,7 +116,8 @@ type cliTurnFunc = func(context.Context, *sessions.Session, string, io.Writer) (
 // Run reads lines until /exit, /quit, EOF, or Ctrl-C at the prompt. A slash command runs at once.
 // Each other line runs one turn. Ctrl-C during a turn stops the turn and pauses an active
 // goal. After each turn, the goal step runs, and a continuation runs at once. A turn error
-// prints one "error: ..." line, and the loop continues.
+// prints one "error: ..." line, and the loop continues. After a usage limit, the chat waits
+// and continues the task at the prompt. The wait ends when the chat closes.
 func (c *CLI) Run(ctx context.Context) error {
 	store := c.Deps.Store
 	sess, err := store.ActiveOrCreate(ctx, c.Key, sessions.Session{Source: "cli", Kind: "chat"})
@@ -132,6 +151,13 @@ func (c *CLI) Run(ctx context.Context) error {
 	}
 	feed := newLineFeed(lr, c.interruptWake)
 	defer feed.close()
+	c.limitWakes = make(chan int, 1)
+	feed.limits, feed.current = c.limitWakes, c.limitCurrent
+	defer func() {
+		if c.endLimit() {
+			fmt.Fprintln(c.Out, limitwait.TextChatClosed)
+		}
+	}()
 	if ask := c.Deps.CLIAsk; ask != nil {
 		defer ask.attach(c.Out, c.askReader(lr, feed), c.secretReader(lr, feed))()
 	}
@@ -155,6 +181,10 @@ func (c *CLI) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
+		if errors.Is(err, errLimitWake) {
+			c.runLimitWake(ctx, turn, sess, c.waitGen, ints, lr, feed)
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("cli: cannot read the input: %w", err)
 		}
@@ -176,7 +206,7 @@ func (c *CLI) Run(ctx context.Context) error {
 			}
 			continue
 		}
-		c.turnLoop(ctx, turn, sess, text, "", ints)
+		c.turnLoop(ctx, turn, sess, text, "", false, ints)
 	}
 	return nil
 }
@@ -219,11 +249,19 @@ func (c *CLI) runWake(ctx context.Context, turn cliTurnFunc, sess *sessions.Sess
 		c.logger().Debug("goal wake dropped", "session", wake.SessionID, "epoch", wake.Epoch)
 		return
 	}
+	c.wakeTurn(lr, feed, func() {
+		c.run = goalRun(wake)
+		c.turnLoop(ctx, turn, sess, wake.Text, cliGoalLine(wake), true, ints)
+	})
+}
+
+// wakeTurn runs the turns of f while the prompt shows.
+func (c *CLI) wakeTurn(lr lineReader, feed *lineFeed, f func()) {
 	// The prompt shows, so the output starts on a new line.
 	fmt.Fprintln(c.Out)
 	// The read of the prompt goes on during the turns, so Ctrl-C comes through the feed.
 	feed.inTurn.Store(true)
-	c.turnLoop(ctx, turn, sess, wake.Text, cliGoalLine(wake), ints)
+	f()
 	feed.inTurn.Store(false)
 	// A Ctrl-C after the last step of the loop must not stop a later turn.
 	c.stopMu.Lock()
@@ -269,7 +307,8 @@ func (c *CLI) interruptible(ctx context.Context, ints <-chan os.Signal, f func(c
 	return <-result && ctx.Err() == nil
 }
 
-// runTurn runs one turn. A Ctrl-C during the turn cancels the context of the turn.
+// runTurn runs one turn. A Ctrl-C during the turn cancels the context of the turn. It prints
+// no error for a turn that handledLimit reports.
 func (c *CLI) runTurn(ctx context.Context, turn cliTurnFunc, sess *sessions.Session, text string,
 	ints <-chan os.Signal) (res agent.TurnResult, stopped bool, err error) {
 	stopped = c.interruptible(ctx, ints, func(tctx context.Context) {
@@ -282,20 +321,26 @@ func (c *CLI) runTurn(ctx context.Context, turn cliTurnFunc, sess *sessions.Sess
 	}
 	if err != nil && ctx.Err() == nil {
 		c.logger().Error("turn failed", "session", sess.ID, "err", err.Error())
-		if text, ok := agent.QuotaFailText(err, time.Now()); ok {
-			fmt.Fprintln(c.Out, text)
-		} else {
-			fmt.Fprintf(c.Out, "error: %s\n", termSafe(err.Error()))
+		if !c.handledLimit(res, err) {
+			if text, ok := agent.LimitReply(err, nowFunc(), false); ok {
+				if _, noCredit := provider.NoCreditOf(err); noCredit {
+					text = StripMarkdown(text)
+				}
+				fmt.Fprintln(c.Out, text)
+			} else {
+				fmt.Fprintf(c.Out, "error: %s\n", termSafe(err.Error()))
+			}
 		}
 	}
 	return res, false, err
 }
 
 // cliGoalLine returns the dim line that the CLI prints before the goal turn of gc, or ""
-// for no line. A continuation after a judge verdict uses the Hermes CLI text.
+// for no line. A continuation after a judge verdict uses the Hermes CLI text. A start after a
+// limit wait has no line here, because its line comes at the first good stream event.
 func cliGoalLine(gc goals.Continuation) string {
 	switch gc.LineKind {
-	case "":
+	case "", goals.LineLimit:
 		return ""
 	case goals.LineContinue:
 		return fmt.Sprintf("↻ Continuing toward goal (%d/%d): %s", gc.Used, gc.Max, gc.Reason)
@@ -303,45 +348,66 @@ func cliGoalLine(gc goals.Continuation) string {
 	return gc.StatusLine()
 }
 
-// turnLoop runs one turn and then the goal step. A continuation of the step runs at once
-// as the next turn, with no read of input. The loop ends when the step gives no
-// continuation. Ctrl-C during a turn or during the step pauses an active goal.
+// turnLoop runs one turn, the goal step, and then the limit wait of the chat. A continuation
+// of the step runs at once as the next turn, with no read of input. The loop ends when the
+// step gives no continuation. goal is true when the first turn is a goal turn. Ctrl-C during a
+// turn or during the step pauses an active goal.
 func (c *CLI) turnLoop(ctx context.Context, turn cliTurnFunc, sess *sessions.Session, text, goalLine string,
-	ints <-chan os.Signal) {
-	for {
+	goal bool, ints <-chan os.Signal) {
+	// Only the first turn can be the continuation of a limit wait.
+	run := c.run
+	for first := true; ; first = false {
 		if goalLine != "" {
 			_, _ = io.WriteString(c.Out, ansiDim+termSafe(goalLine)+ansiReset+"\n")
 		}
+		c.run, c.turnRun = run, run
+		// A message during a wait also tries the entries in a skip.
+		c.force = false
+		if first && run == nil && !goal && c.Deps.limitWaitMax() > 0 {
+			_, goalWaits := c.goalWait(ctx, sess.ID)
+			c.force = c.wait != nil || goalWaits
+		}
 		res, stopped, err := c.runTurn(ctx, turn, sess, text, ints)
+		c.run, c.turnRun, c.force = nil, nil, false
 		d := c.Deps
-		if d.Goals == nil || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			// At the end of ctx, the exit of Run pauses the goal.
 			return
 		}
 		if stopped {
 			// No step runs after a stopped turn.
-			c.pauseInterrupted(ctx, sess)
+			if d.Goals != nil {
+				c.pauseInterrupted(ctx, sess)
+			}
 			return
 		}
 		var step goals.StepResult
-		out := goals.TurnOutcome{Key: c.Key, Session: sess, Final: res.Final, Err: err}
-		// interruptible waits for the step to return, so the pause below is the last write.
-		if c.interruptible(ctx, ints, func(sctx context.Context) { step = d.Goals.AfterTurn(sctx, out) }) {
-			c.logger().Info("goal step stopped by the user", "session", sess.ID)
-			fmt.Fprintln(c.Out, StoppedReply)
-			c.pauseInterrupted(ctx, sess)
-			return
+		if d.Goals != nil {
+			out := goals.TurnOutcome{Key: c.Key, Session: sess, Final: res.Final, Err: err,
+				Streamed: res.Streamed, Outside: res.Outside}
+			// interruptible waits for the step to return, so the pause below is the last write.
+			if c.interruptible(ctx, ints, func(sctx context.Context) { step = d.Goals.AfterTurn(sctx, out) }) {
+				c.logger().Info("goal step stopped by the user", "session", sess.ID)
+				fmt.Fprintln(c.Out, StoppedReply)
+				c.pauseInterrupted(ctx, sess)
+				return
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			for _, n := range step.Notices {
+				fmt.Fprintln(c.Out, StripMarkdown(FormatNotice(n).Text))
+				if n.Kind == goals.NoticeParkedLimit {
+					c.printLimit(limitwait.HintCLIGoal)
+				}
+			}
+			c.afterStep(ctx, sess, step)
 		}
-		if ctx.Err() != nil {
-			return
-		}
-		for _, n := range step.Notices {
-			fmt.Fprintln(c.Out, StripMarkdown(FormatNotice(n).Text))
-		}
-		c.afterStep(ctx, sess, step)
+		c.limitAfter(ctx, sess, run, goal, res, err, step)
 		if step.Continuation == nil {
 			return
 		}
+		run, goal = nil, true
 		text, goalLine = step.Continuation.Text, cliGoalLine(*step.Continuation)
 	}
 }
@@ -498,7 +564,8 @@ func (c *CLI) command(ctx context.Context, sess *sessions.Session, name, args, t
 		Reply:   func(text string) { fmt.Fprintln(c.Out, StripMarkdown(text)) },
 		Confirm: func(prompt string) bool {
 			fmt.Fprintf(c.Out, "%s [y/N] ", prompt)
-			line, _, err := feed.next(ctx, ints, nil)
+			// A limit wake waits for the end of the question.
+			line, err := feed.nextPrompt(ctx, ints, "")
 			if err != nil {
 				fmt.Fprintln(c.Out)
 				return false
@@ -507,18 +574,28 @@ func (c *CLI) command(ctx context.Context, sess *sessions.Session, name, args, t
 			return a == "y" || a == "yes"
 		},
 		// No turn runs while the REPL reads a command. So /stop and /stop keep find no
-		// task, but they pause a parked goal, so that its wake starts no turn. /now finds
-		// no waiting message (no Now hook), and /steer runs its text as a normal message.
-		// The CLI has no queue, so no goal turn waits to be dropped.
+		// task, but they pause a parked goal, so that its wake starts no turn, and they end
+		// the limit wait. /now finds no waiting message (no Now hook), and /steer runs its
+		// text as a normal message. The CLI has no queue, so no goal turn waits to be
+		// dropped. "/wait now" marks the wait, and its turn runs after the reply.
 		Hooks: CommandHooks{
 			Stop: func() {
-				fmt.Fprintln(c.Out, StripMarkdown(stopGoalText(NoTaskReply, c.pauseStopped(ctx, sess))))
+				paused := c.pauseStopped(ctx, sess)
+				reply := NoTaskReply
+				if c.endLimit() {
+					reply = limitwait.TextCancelled
+				}
+				fmt.Fprintln(c.Out, StripMarkdown(stopGoalText(reply, paused)))
 			},
 			StopKeep:      func() (bool, int, bool) { return false, 0, c.pauseStopped(ctx, sess) },
-			Steer:         func(text string) { c.turnLoop(ctx, turn, sess, text, "", ints) },
+			Steer:         func(text string) { c.turnLoop(ctx, turn, sess, text, "", false, ints) },
 			StartGoalTurn: func(gc goals.Continuation) { kick = &gc },
 			DropGoalTurns: func() {},
 			ArmWake:       func(id string, st goals.State) { c.GoalWaker().Arm(c.Key, id, st) },
+			WaitShow:      c.waitShow,
+			WaitCancel:    c.waitCancel,
+			WaitNow:       func(_ context.Context, ref string) bool { return c.waitNow(ref) },
+			WaitOK:        c.waitOK,
 		},
 	}
 	if err := cmd.Run(ctx, cc, args); err != nil {
@@ -527,10 +604,22 @@ func (c *CLI) command(ctx context.Context, sess *sessions.Session, name, args, t
 	}
 	// A command can point the key at another session, or delete the current one.
 	next, err := c.Deps.Store.ActiveOrCreate(ctx, c.Key, sessions.Session{Source: "cli", Kind: "chat"})
-	if err != nil || kick == nil || kick.SessionID != next.ID {
-		return next, err
+	// A wait belongs to one session. /new, /resume, and /fork end it with no text.
+	if err == nil && c.wait != nil && c.wait.row.SessionID != next.ID {
+		c.endLimit()
 	}
-	c.turnLoop(ctx, turn, next, kick.Text, cliGoalLine(*kick), ints)
+	switch {
+	case err != nil:
+		return next, err
+	case c.wait != nil && c.wait.row.State == sessions.LimitRunning:
+		// "/wait now" marked the wait.
+		c.continueLimit(ctx, turn, next, true, ints)
+	case kick != nil && kick.SessionID == next.ID:
+		c.run = goalRun(*kick)
+		c.turnLoop(ctx, turn, next, kick.Text, cliGoalLine(*kick), true, ints)
+	default:
+		return next, nil
+	}
 	return c.Deps.Store.ActiveOrCreate(ctx, c.Key, sessions.Session{Source: "cli", Kind: "chat"})
 }
 
@@ -546,7 +635,7 @@ func (c *CLI) skillCommand(ctx context.Context, sess *sessions.Session, name, te
 	_, _ = io.WriteString(c.Out, ansiDim+termSafe("⚡ Loading skill: "+sc.Skill.Name)+ansiReset+"\n")
 	// Deps.Turn resolves the skill again and builds the text, because the turn is marked.
 	c.slashText = text
-	c.turnLoop(ctx, turn, sess, text, "", ints)
+	c.turnLoop(ctx, turn, sess, text, "", false, ints)
 	// A custom Turn does not call AgentTurn, so the field is cleared here too.
 	c.slashText = ""
 	return sess
@@ -580,7 +669,17 @@ func (c *CLI) AgentTurn(ctx context.Context, sess *sessions.Session, text string
 	// has another text, and the field is empty then.
 	slash := text != "" && text == c.slashText
 	c.slashText = ""
-	res, err := d.Turn(ctx, sess, TurnInput{Text: text, Channel: "cli", Sink: sink, Notify: notify, Card: card, Slash: slash, Owner: true})
+	in := TurnInput{Text: text, Channel: "cli", Sink: sink, Notify: notify, Card: card, Slash: slash, Owner: true,
+		Force: c.force}
+	if run := c.run; run != nil {
+		in.Force, in.ReuseNote, in.Limit = true, true, true
+		in.OutsideFacts = run.outside
+		if run.line != "" {
+			in.OnStream = func() { sink.Notice(run.line) }
+		}
+	}
+	c.run, c.force = nil, false
+	res, err := d.Turn(ctx, sess, in)
 	sink.Finish()
 	// The stream already showed each other final text.
 	if res.NoSummary {

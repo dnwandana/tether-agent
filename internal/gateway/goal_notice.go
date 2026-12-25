@@ -3,8 +3,10 @@ package gateway
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/dnwandana/tether-agent/internal/goals"
+	"github.com/dnwandana/tether-agent/internal/limitwait"
 	"github.com/dnwandana/tether-agent/internal/obs"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 )
@@ -18,10 +20,15 @@ func StopButtons() [][]Button {
 	return [][]Button{{{Text: "Resume", Data: "/goal resume"}, {Text: "Clear", Data: "/goal clear"}}}
 }
 
+// goalLimitKeyboard returns the buttons of the notice of a goal that waits for a limit.
+func goalLimitKeyboard() [][]Button {
+	return [][]Button{{{Text: "❌ Cancel", Data: "/goal pause"}}, {{Text: "▶ Try now", Data: "/goal unwait"}}}
+}
+
 // FormatNotice returns the reply of a goal notice. The texts come from Hermes. The judge
 // failure texts name goals.judge_provider, because the Hermes config path does not exist
-// here. Each user or model string goes through EscapeMarkdown. An unknown kind gives an
-// empty Reply.
+// here. The limit texts come from limitwait. Each user or model string goes through
+// EscapeMarkdown. An unknown kind gives an empty Reply.
 func FormatNotice(n goals.Notice) Reply {
 	reason := EscapeMarkdown(n.Reason)
 	var text string
@@ -56,6 +63,13 @@ func FormatNotice(n goals.Notice) Reply {
 		text = "⏸ Goal paused — the gateway was down for " + obs.FormatMinutes(n.Down) + "." + goOnText
 	case goals.NoticeLoopPause:
 		text = "⏸ Goal paused — " + reason + "." + goOnText
+	// The limit texts hold an entry name in a code span, so they get no escape.
+	case goals.NoticeParkedLimit:
+		return Reply{Text: limitwait.GoalText(n.Limit), Buttons: goalLimitKeyboard()}
+	case goals.NoticeLimitPause:
+		text = limitwait.EndText(n.Limit)
+	case goals.NoticeNoCredit:
+		text = limitwait.NoCreditText(n.Limit.Entry)
 	default:
 		return Reply{}
 	}
@@ -66,41 +80,60 @@ func FormatNotice(n goals.Notice) Reply {
 	return rep
 }
 
-// sendGoalNotice sends a goal notice to the owner of key. A turn renderer r shows it in the
-// turn. With no turn, Deps.SendNotice sends it with the buttons. Else the channel of sess
-// gets the text only, because Channel.Send puts the raw data into a button.
+// sendGoalNotice sends a goal notice to the owner of key with sendReplyNotice.
 func (g *Gateway) sendGoalNotice(ctx context.Context, key string, sess *sessions.Session, r Renderer, n goals.Notice) {
-	rep := FormatNotice(n)
+	g.sendReplyNotice(ctx, key, sess, r, FormatNotice(n))
+}
+
+// sendReplyNotice sends rep to the owner of key. A ReplyRenderer r shows it in the turn
+// with its buttons. Else Deps.SendNotice sends it with the buttons. Else r shows the text,
+// or with no turn the channel of sess gets the text only, because Channel.Send puts the raw
+// data into a button. An empty text sends nothing.
+func (g *Gateway) sendReplyNotice(ctx context.Context, key string, sess *sessions.Session, r Renderer, rep Reply) {
 	if rep.Text == "" {
 		return
 	}
-	if r != nil {
-		// The CLI renderer has no buttons, and the texts name the commands.
-		if rr, ok := r.(ReplyRenderer); ok {
-			rr.AckReply(rep)
-		} else {
-			r.Ack(rep.Text)
-		}
+	if rr, ok := r.(ReplyRenderer); ok {
+		rr.AckReply(rep)
 		return
 	}
 	log := g.Deps.logger()
 	if g.Deps.SendNotice != nil {
 		if err := g.Deps.SendNotice(ctx, key, sess, rep); err != nil {
-			log.Warn("cannot send the goal notice", "key", key, "kind", n.Kind, "err", err.Error())
+			log.Warn("cannot send the notice", "key", key, "err", err.Error())
 		}
 		return
 	}
+	text := textWithHint(rep)
+	if r != nil {
+		// The CLI renderer is one of these. It has no buttons.
+		r.Ack(text)
+		return
+	}
 	if sess == nil {
-		log.Warn("cannot send the goal notice: no session", "key", key, "kind", n.Kind)
+		log.Warn("cannot send the notice: no session", "key", key)
 		return
 	}
 	ch := g.Channels[sess.Source]
 	if ch == nil {
-		log.Warn("cannot send the goal notice: no channel for the source", "key", key, "kind", n.Kind, "source", sess.Source)
+		log.Warn("cannot send the notice: no channel for the source", "key", key, "source", sess.Source)
 		return
 	}
 	to := Target{Source: sess.Source, ChatID: sess.ChatID, ThreadID: sess.ThreadID}
-	if err := ch.Send(ctx, to, Outbound{Text: rep.Text}); err != nil {
-		log.Warn("cannot send the goal notice", "key", key, "kind", n.Kind, "err", err.Error())
+	if err := ch.Send(ctx, to, Outbound{Text: text}); err != nil {
+		log.Warn("cannot send the notice", "key", key, "err", err.Error())
 	}
+}
+
+// textWithHint returns the text of rep for a path that shows no buttons. The other notices
+// name their commands, but a limit notice does not, so it gets one more line.
+func textWithHint(rep Reply) string {
+	for _, row := range rep.Buttons {
+		for _, b := range row {
+			if strings.HasPrefix(b.Data, "/wait ") || b.Data == "/goal unwait" {
+				return rep.Text + "\n" + limitwait.HintCommands
+			}
+		}
+	}
+	return rep.Text
 }

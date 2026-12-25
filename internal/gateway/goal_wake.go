@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/goals"
+	"github.com/dnwandana/tether-agent/internal/limitwait"
 )
 
 // pidCheckEvery is the interval of the alive check of a pid that the process registry does
@@ -26,8 +28,9 @@ var errWakeStale = errors.New("gateway: the goal changed before the barrier was 
 
 // GoalWaker wakes a parked goal with no owner message. It sets a timer for the deadline of a
 // timed wait or for the limit of a pid or a process barrier, and an alive check for a pid
-// outside the process registry. Wake also runs on an event, for example a process exit or a
-// batch end. It also fires the one retry after a failed turn.
+// outside the process registry. A timed wait can also be a limit wait of some days. Wake also
+// runs on an event, for example a process exit or a batch end. It also fires the one retry
+// after a failed turn.
 type GoalWaker struct {
 	Goals *goals.Manager
 	// Fire enqueues the continuation c for key. An error keeps the barrier.
@@ -99,7 +102,7 @@ func (w *GoalWaker) Arm(key, sessionID string, st goals.State) {
 		timers = append(timers, time.AfterFunc(0, wake))
 	}
 	if !deadline.IsZero() {
-		timers = append(timers, time.AfterFunc(time.Until(deadline)+wakeSlack, wake))
+		timers = append(timers, w.deadlineLocked(sessionID, deadline.Add(wakeSlack)))
 	}
 	if pid, ok := barrierPID(st); ok {
 		// The exit event of the registry wakes only the session that started the process.
@@ -115,6 +118,25 @@ func (w *GoalWaker) Arm(key, sessionID string, st goals.State) {
 	if len(timers) > 0 {
 		w.timers[sessionID] = timers
 	}
+}
+
+// deadlineLocked starts the timer that calls Wake when the wall clock reaches at. The timer
+// checks the clock at least each wallStep, because a timer stops during a sleep of the
+// computer. The caller holds w.mu.
+func (w *GoalWaker) deadlineLocked(sessionID string, at time.Time) *time.Timer {
+	var t *time.Timer
+	t = time.AfterFunc(wallLeft(at), func() {
+		if time.Until(at) > 0 {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			if !w.stopped && slices.Contains(w.timers[sessionID], t) {
+				t.Reset(wallLeft(at))
+			}
+			return
+		}
+		w.Wake(context.Background(), sessionID)
+	})
+	return t
 }
 
 // checkLocked starts the alive check of sessionID. The check calls Wake, and it sets itself
@@ -258,8 +280,7 @@ func (w *GoalWaker) wakeOnce(ctx context.Context, key, sessionID string) bool {
 	if st.IsWaiting(w.Goals.WaitEnv(key)) {
 		return false
 	}
-	c := goals.Continuation{SessionID: sessionID, Text: goals.ContinuationPrompt(st, nil), Epoch: st.Epoch,
-		LineKind: goals.LineLifted, Used: st.TurnsUsed, Max: st.MaxTurns}
+	c := liftedContinuation(sessionID, st)
 	if err := w.Fire(ctx, key, sessionID, c); err != nil {
 		w.logger().Warn("gateway: cannot enqueue the goal after the barrier lifted; the barrier stays",
 			"key", key, "session", sessionID, "err", err.Error())
@@ -279,6 +300,76 @@ func (w *GoalWaker) wakeOnce(ctx context.Context, key, sessionID string) bool {
 	}
 	w.stopTimers(sessionID, gen)
 	return true
+}
+
+// liftedContinuation returns the continuation of a goal whose barrier ended. A goal with
+// limit fields waited for a usage limit, so its turn follows the rules of such a wait.
+func liftedContinuation(sessionID string, st goals.State) goals.Continuation {
+	c := goals.Continuation{SessionID: sessionID, Text: goals.ContinuationPrompt(st, nil), Epoch: st.Epoch,
+		LineKind: goals.LineLifted, Used: st.TurnsUsed, Max: st.MaxTurns}
+	if st.LimitEntry == "" {
+		return c
+	}
+	c.LineKind, c.Limit, c.User = goals.LineLimit, true, st.LimitUser
+	if st.LimitOutside != nil {
+		c.Outside = *st.LimitOutside
+	}
+	return c
+}
+
+// retryWake calls Wake for sessionID after d. A stopped waker does nothing.
+func (w *GoalWaker) retryWake(sessionID string, d time.Duration) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopped {
+		return
+	}
+	w.initLocked()
+	// The timer goes with the barrier timers, so a later Arm replaces it.
+	w.timers[sessionID] = append(w.timers[sessionID],
+		time.AfterFunc(d, func() { w.Wake(context.Background(), sessionID) }))
+}
+
+// ownerRetry is the time to the next wake after a failed owner check.
+const ownerRetry = time.Minute
+
+// fireGoal enqueues the continuation c of a wake. After a limit wait, it first checks that the
+// user of c, or of the session, is still an owner. When the user is not an owner, it pauses the goal.
+func (g *Gateway) fireGoal(ctx context.Context, key string, c goals.Continuation) error {
+	if !c.Limit || g.Deps == nil || g.Deps.LimitOwner == nil {
+		return g.enqueueGoal(ctx, key, c)
+	}
+	// The timer of the barrier fired already, so a failed check needs a new wake.
+	fail := func(err error) error {
+		g.GoalWaker().retryWake(c.SessionID, ownerRetry)
+		return err
+	}
+	sess, err := g.Deps.Store.Get(ctx, c.SessionID)
+	if err != nil {
+		return fail(err)
+	}
+	user := cmp.Or(c.User, sess.UserID)
+	// A shared topic stores no user. Only an owner can set a goal, so the goal continues.
+	if user == "" && sess.Source == "telegram" && strings.HasPrefix(sess.ChatID, "-") {
+		g.logger().Info("gateway: the goal continues with no owner check, because its user is not known",
+			"key", key, "session", sess.ID)
+		return g.enqueueGoal(ctx, key, c)
+	}
+	owner, err := g.Deps.LimitOwner(ctx, sess, user)
+	if err != nil {
+		return fail(err)
+	}
+	if owner {
+		return g.enqueueGoal(ctx, key, c)
+	}
+	paused, err := pauseGoal(ctx, g.Deps, sess.ID, "the owner of this chat changed")
+	if err != nil {
+		return fail(err)
+	}
+	if paused {
+		g.sendLimit(context.WithoutCancel(ctx), key, sess, nil, user, Reply{Text: limitwait.TextOwnerChanged})
+	}
+	return nil
 }
 
 // Stop stops each timer. Each later Arm, ArmRetry, and Wake does nothing.

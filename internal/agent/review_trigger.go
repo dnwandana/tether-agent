@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -135,6 +136,8 @@ func noReviews(kind string) bool {
 //   - A count needs its tool (memory or skill_manage) in lastReq.Tools.
 //   - A turn that called the tool itself resets the count of the tool (Hermes). A memory
 //     search or read does not count.
+//   - A turn that continues work after a limit (Turn.Limit) adds no user turn. It still adds
+//     its tool rounds.
 //
 // The review gets notify and card. MaybeStartReviews does not wait for the review.
 func (a *Agent) MaybeStartReviews(ctx context.Context, sess *sessions.Session, lastReq provider.Request, res TurnResult, notify func(string), card func(Notice)) {
@@ -157,9 +160,13 @@ func (a *Agent) MaybeStartReviews(ctx context.Context, sess *sessions.Session, l
 	prior := 0
 	if !hydrated && memOn {
 		// A new process starts the count from the stored user turns, and keeps the
-		// 1-in-N cadence (Hermes). The turn that just ended is not a prior turn.
+		// 1-in-N cadence (Hermes). The turn that just ended is not a prior turn. The row of
+		// LimitNote is not in n.
 		if n, err := a.userTurns(ctx, sess.ID); err == nil && n > 0 {
-			prior = (n - 1) % memEvery
+			if !res.limitNote {
+				n--
+			}
+			prior = n % memEvery
 		} else if err != nil {
 			a.logger().Warn("agent: cannot count the user turns", "session", sess.ID, "err", err.Error())
 		}
@@ -172,7 +179,9 @@ func (a *Agent) MaybeStartReviews(ctx context.Context, sess *sessions.Session, l
 		st.userTurns = prior
 	}
 	if memOn {
-		st.userTurns++
+		if !res.limitTurn {
+			st.userTurns++
+		}
 		if res.usedMemory {
 			st.userTurns = 0
 		}
@@ -442,19 +451,20 @@ func (a *Agent) WaitReviews(timeout time.Duration) bool {
 	return waitTimeout(&a.reviewWG, timeout)
 }
 
-// userTurns returns the number of user messages of the session. Observed group messages
-// do not count.
+// userTurns returns the number of user messages of the session. Observed group messages and
+// the rows with LimitNote do not count.
 func (a *Agent) userTurns(ctx context.Context, sessionID string) (int, error) {
 	if a.DB != nil {
 		var n int
 		err := a.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages
-			WHERE session_id = ? AND role = 'user' AND observed = 0`, sessionID).Scan(&n)
+			WHERE session_id = ? AND role = 'user' AND observed = 0 AND instr(content, ?) = 0`,
+			sessionID, LimitNote).Scan(&n)
 		return n, err
 	}
 	msgs, err := a.Store.Messages(ctx, sessionID)
 	n := 0
 	for _, m := range msgs {
-		if m.Msg.Role == provider.RoleUser && !m.Meta.Observed {
+		if m.Msg.Role == provider.RoleUser && !m.Meta.Observed && !strings.Contains(m.Msg.Content, LimitNote) {
 			n++
 		}
 	}

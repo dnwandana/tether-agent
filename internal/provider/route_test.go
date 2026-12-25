@@ -263,8 +263,8 @@ func TestRoutedErrorNamesRoute(t *testing.T) {
 			t.Fatalf("%d: the status error is lost: %v", code, err)
 		}
 		_, bare := p.(*routed).adapters[i].Stream(ctx, Request{})
-		if bare == nil || Classify(err, false) != Classify(bare, false) {
-			t.Fatalf("%d: class %v, bare class %v", code, Classify(err, false), Classify(bare, false))
+		if bare == nil || Classify(err, VendorNone) != Classify(bare, VendorNone) {
+			t.Fatalf("%d: class %v, bare class %v", code, Classify(err, VendorNone), Classify(bare, VendorNone))
 		}
 	}
 }

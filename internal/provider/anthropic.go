@@ -521,7 +521,7 @@ func (p *anthropic) parse(e *emitter, resp *http.Response, start time.Time, mode
 		case "message_stop":
 			return errStreamDone
 		case "error":
-			return fmt.Errorf("provider %s: stream error: %s", p.name, shortBody(redact(errorText(ev.Error), p.apiKey)))
+			return streamStatusError(p.name, ev.Error, "", p.apiKey)
 		}
 		return nil
 	})

@@ -20,10 +20,17 @@ type HTTPStatusError struct {
 	// ProviderCode is the business code from the body, for example 1308.
 	// Classify uses it only on a Z.AI entry.
 	ProviderCode string
-	// ResetAt is the reset time from the message text. It is the zero time
-	// when the time is not known.
+	// ResetAt is the reset time from the body or from a header. It is the
+	// zero time when the time is not known.
 	ResetAt time.Time
-	// Billing is true when the first 2048 bytes of the body tell of a billing or quota failure.
+	// ResetSource tells where ResetAt comes from.
+	ResetSource ResetSource
+	// Wait is ResetAt minus the time of the answer. It is 0 when the reset
+	// time is not known.
+	Wait time.Duration
+	// NoRetry is true when the header X-Should-Retry is false.
+	NoRetry bool
+	// Billing is true when the first 2048 bytes of the body show an account with no credit.
 	Billing bool
 }
 

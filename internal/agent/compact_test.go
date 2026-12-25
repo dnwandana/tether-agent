@@ -571,3 +571,34 @@ func TestViewWithNoProviderSet(t *testing.T) {
 		t.Fatal(len(v), err)
 	}
 }
+
+// The compaction before the first model call of a turn with Force also has Force.
+func TestCompactionUsesTheForceOfTheTurn(t *testing.T) {
+	fp := scripted(text(okSum), text("done"))
+	a, sess := compactingAgent(t, fp)
+	if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "q", Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(fp.requests) != 2 || fp.requests[0].System != ctxmgr.SummaryPrompt || !fp.requests[0].Force || !fp.requests[1].Force {
+		t.Fatalf("%d requests", len(fp.requests))
+	}
+}
+
+// A turn that ends with a limit shows no warning about the compaction.
+func TestLimitGivesNoCompactionWarning(t *testing.T) {
+	fp := scripted()
+	a, sess := compactingAgent(t, fp)
+	p := &limitProv{fakeProv: fp, err: usedUp("primary", time.Now().Add(2*time.Hour))}
+	useProviders(t, a, map[string]provider.Provider{"primary": p})
+	a.Compactor.Cfg.CompactMaxFailures = 1
+	sink := &noticeSink{}
+	for range 3 {
+		_, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "q", Sink: sink, Force: true})
+		if _, ok := provider.LimitOf(err); !ok {
+			t.Fatal(err)
+		}
+	}
+	if len(sink.notices) != 0 {
+		t.Fatalf("%q", sink.notices)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/dnwandana/tether-agent/internal/agent"
+	"github.com/dnwandana/tether-agent/internal/limitwait"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 )
@@ -17,17 +18,19 @@ import (
 // quotaFailure returns the error of a chain with one entry whose quota is used up, with no
 // known reset time.
 func quotaFailure() error {
+	body := `{"type":"error","error":{"type":"GoUsageLimitError","message":"Go usage limit exceeded"}}`
 	return errors.Join(&provider.ClassedError{Entry: "primary", Class: provider.ClassQuota,
-		Err: fmt.Errorf("provider primary: %w: %w: %s", provider.ErrBeforeFirstByte, &provider.HTTPStatusError{Code: 429},
-			`{"type":"error","error":{"type":"GoUsageLimitError","message":"Go usage limit exceeded"}}`)})
+		Err: fmt.Errorf("provider primary: %w: %w: %s", provider.ErrBeforeFirstByte,
+			&provider.HTTPStatusError{Code: 429, Body: body}, body)})
 }
 
 // A failed turn with a used-up quota shows the quota text. The turn end keeps the raw error
 // for the log. Another error keeps its raw text.
 func TestQuotaFailReplyInGateway(t *testing.T) {
 	ctx := context.Background()
-	fp := &fakeProv{script: []step{{err: quotaFailure()}, {err: errors.New("provider down")}}}
-	g := &Gateway{Deps: testDeps(t, fp)}
+	g := &Gateway{Deps: testDeps(t, &fakeProv{script: []step{{err: quotaFailure()}}})}
+	// This test is for the text with the waits off.
+	g.Deps.Cfg.Agent.LimitWaitMaxS = 0
 	f := &recFactory{}
 
 	end := g.turn(ctx, &pendingTurn{in: inb("k1", "hi"), newRenderer: f.new})
@@ -39,6 +42,8 @@ func TestQuotaFailReplyInGateway(t *testing.T) {
 		t.Fatalf("%v", r.err)
 	}
 
+	// The first gateway skips the entry until the reset, so the other error needs a new one.
+	g = &Gateway{Deps: testDeps(t, &fakeProv{script: []step{{err: errors.New("provider down")}}})}
 	end = g.turn(ctx, &pendingTurn{in: inb("k1", "again"), newRenderer: f.new})
 	if r := f.list[1]; end.err == nil || r.err == nil || !strings.Contains(r.err.Error(), "provider down") {
 		t.Fatalf("%v", r.err)
@@ -62,6 +67,32 @@ func TestQuotaFailReplyInCLI(t *testing.T) {
 	want := fmt.Sprintf(agent.NoteQuotaAloneUnknown, "primary") + "\n"
 	if !strings.Contains(got, want) || strings.Contains(got, "GoUsageLimitError") || !strings.Contains(got, "error: provider down\n") {
 		t.Fatalf("%q", got)
+	}
+}
+
+// A member sees no account state. The owner sees the text for an account with no credit.
+func TestLimitReplyByRole(t *testing.T) {
+	ctx := context.Background()
+	noCredit := errors.Join(&provider.ClassedError{Entry: "primary", Class: provider.ClassNoCredit,
+		Err: &provider.HTTPStatusError{Code: 402}})
+	for _, c := range []struct {
+		name  string
+		err   error
+		owner bool
+		want  string
+	}{
+		{"member, quota", quotaFailure(), false, limitwait.TextMemberTurn},
+		{"member, no credit", noCredit, false, limitwait.TextMemberTurn},
+		{"owner, no credit", noCredit, true, limitwait.NoCreditText("primary")},
+	} {
+		g := &Gateway{Deps: testDeps(t, &fakeProv{script: []step{{err: c.err}}})}
+		f := &recFactory{}
+		in := inb("k1", "hi")
+		in.Owner = c.owner
+		g.turn(ctx, &pendingTurn{in: in, newRenderer: f.new})
+		if r := f.list[0]; r.err == nil || r.err.Error() != c.want {
+			t.Errorf("%s: %v", c.name, r.err)
+		}
 	}
 }
 

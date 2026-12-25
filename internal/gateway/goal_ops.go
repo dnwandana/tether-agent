@@ -110,14 +110,7 @@ func goalUnwait(ctx context.Context, c *CommandCtx, sess *sessions.Session, _ go
 		return Reply{}, err
 	}
 	if st.Status == goals.StatusActive && c.Hooks.StartGoalTurn != nil {
-		c.Hooks.StartGoalTurn(goals.Continuation{
-			SessionID: sess.ID,
-			Text:      goals.ContinuationPrompt(st, nil),
-			Epoch:     st.Epoch,
-			LineKind:  goals.LineLifted,
-			Used:      st.TurnsUsed,
-			Max:       st.MaxTurns,
-		})
+		c.Hooks.StartGoalTurn(liftedContinuation(sess.ID, st))
 	}
 	return Reply{Text: unwaitDoneReply}, nil
 }

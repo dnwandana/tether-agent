@@ -33,7 +33,14 @@ type lineFeed struct {
 	interrupt func() bool
 	// inTurn is true while a turn runs during a read, for example a wake turn.
 	inTurn atomic.Bool
+	// limits gives the numbers of the limit wait timers to next. Nil gets no wake. current
+	// reports whether a number is the number of the newest timer.
+	limits  <-chan int
+	current func(gen int) bool
 }
+
+// errLimitWake is the result of next when the timer of the limit wait fires.
+var errLimitWake = errors.New("cli: the limit wait is over")
 
 // feedReq is one read request of the feed. A secret read uses the masked read of the reader
 // and writes no history line.
@@ -96,23 +103,23 @@ func readPrompt(lr lineReader, prompt string) (string, error) {
 
 // next returns the next line, or a goal wake from wakes. It returns errInterrupted on
 // Ctrl-C and ctx.Err() at the end of ctx. A read that did not finish gives its line to the
-// next call, also after a wake. A nil wakes gets no wake.
+// next call, also after a wake. A nil wakes gets no wake. It returns errLimitWake when the
+// newest timer of the limit wait fires, and it ignores an older timer.
 func (f *lineFeed) next(ctx context.Context, ints <-chan os.Signal, wakes <-chan goals.Continuation) (line string, wake *goals.Continuation, err error) {
-	return f.read(ctx, ints, wakes, "")
+	return f.read(ctx, ints, wakes, f.limits, "")
 }
 
-// nextPrompt is next with a readline prompt for this line and no wake. A CLIAsk question
-// uses it, so a wake waits for the end of the question. An empty prompt keeps the REPL
+// nextPrompt is next with a readline prompt for this line and no wake. A question uses it, so a wake waits for the end of the question. An empty prompt keeps the REPL
 // prompt. A nil ints ignores Ctrl-C.
 func (f *lineFeed) nextPrompt(ctx context.Context, ints <-chan os.Signal, prompt string) (string, error) {
-	line, _, err := f.read(ctx, ints, nil, prompt)
+	line, _, err := f.read(ctx, ints, nil, nil, prompt)
 	return line, err
 }
 
-// read asks for one line with prompt and waits for the line, a Ctrl-C, a wake, or the end
-// of ctx.
+// read asks for one line with prompt and waits for the line, a Ctrl-C, a wake, a limit
+// wake, or the end of ctx.
 func (f *lineFeed) read(ctx context.Context, ints <-chan os.Signal, wakes <-chan goals.Continuation,
-	prompt string) (string, *goals.Continuation, error) {
+	limits <-chan int, prompt string) (string, *goals.Continuation, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.pendingSecret {
@@ -134,16 +141,22 @@ func (f *lineFeed) read(ctx context.Context, ints <-chan os.Signal, wakes <-chan
 		f.showPrompt(prompt)
 		defer f.showPrompt(replPrompt)
 	}
-	select {
-	case r := <-f.res:
-		f.pending = false
-		return r.line, nil, r.err
-	case w := <-wakes:
-		return "", &w, nil
-	case <-ints:
-		return "", nil, errInterrupted
-	case <-ctx.Done():
-		return "", nil, ctx.Err()
+	for {
+		select {
+		case r := <-f.res:
+			f.pending = false
+			return r.line, nil, r.err
+		case w := <-wakes:
+			return "", &w, nil
+		case gen := <-limits:
+			if f.current(gen) {
+				return "", nil, errLimitWake
+			}
+		case <-ints:
+			return "", nil, errInterrupted
+		case <-ctx.Done():
+			return "", nil, ctx.Err()
+		}
 	}
 }
 

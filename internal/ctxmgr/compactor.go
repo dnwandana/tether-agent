@@ -272,7 +272,8 @@ func (c *Compactor) compactedNow(sessionID string, force bool) {
 // the read comps, and a nil error in that time. force ignores the wait. A failed compaction
 // returns a zero res. With force, the error is then a *FailedError. Without force, it is one only
 // at each multiple of context.compact_max_failures failures in a row (3 when the key is 0), else
-// nil. A canceled ctx is not a failure.
+// nil. A canceled ctx is not a failure. A limit of the provider (provider.LimitOf) is also not a
+// failure. It counts nothing, and without force the error is nil.
 //
 // In the automatic check that stops automatic compaction, the error wraps ErrCompactionStopped,
 // res is the zero value, and comps is the valid read. When the cap was the lower trigger, the
@@ -400,12 +401,22 @@ func OutsideIn(stored []sessions.StoredMessage, from, upto int64) []string {
 	return out
 }
 
+// forcedCallKey is the context key of WithForcedCall.
+type forcedCallKey struct{}
+
+// WithForcedCall returns a copy of ctx whose summary call also tries the entries that the
+// chain skips (provider.Request.Force).
+func WithForcedCall(ctx context.Context) context.Context {
+	return context.WithValue(ctx, forcedCallKey{}, true)
+}
+
 // summarize sends msgs to prov and returns the summary text. sessionID is the session
 // that the summary call records its usage to. The call also sends it as the OpenCode
 // session, not as a cache key, because the summary prefix differs from the chat prefix.
 // window is the context window of the model. A limit above the output limit of the model gives
 // HTTP 400 or 422. summarize then sends the call one more time with no room for the thinking.
-// A result that checkSummary refuses is an error.
+// A result that checkSummary refuses is an error. The call has Force when ctx comes from
+// WithForcedCall.
 func (c *Compactor) summarize(ctx context.Context, prov provider.Provider, sessionID string, msgs []provider.Message, trigger, window int) (string, error) {
 	lo, hi := c.summaryTokenLimits()
 	target := min(max(int(c.Cfg.SummaryTargetRatio*float64(trigger)), lo), hi)
@@ -416,6 +427,7 @@ func (c *Compactor) summarize(ctx context.Context, prov provider.Provider, sessi
 		Messages:  []provider.Message{{Role: provider.RoleUser, Content: body}},
 		Session:   sessionID,
 		MaxEffort: "low",
+		Force:     ctx.Value(forcedCallKey{}) != nil,
 	}
 	base := target * 13 / 10
 	req.MaxTokens = base + thinkingRoom(window, EstimateFixed(req.System, nil)+EstimateChars(req.Messages), base)
@@ -429,6 +441,10 @@ func (c *Compactor) summarize(ctx context.Context, prov provider.Provider, sessi
 	var res provider.Result
 	if err == nil {
 		res, err = provider.Collect(ch, nil)
+		// Only the chain can class a limit that comes inside the stream.
+		if cctx.Err() == nil {
+			err = provider.StreamError(prov, res, err)
+		}
 	}
 	if err != nil {
 		if errors.Is(cctx.Err(), context.DeadlineExceeded) {

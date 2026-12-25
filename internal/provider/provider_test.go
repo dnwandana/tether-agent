@@ -166,26 +166,28 @@ func TestFromConfigSetsProviderKeys(t *testing.T) {
 	}
 }
 
-func TestChainForZAIFlags(t *testing.T) {
+func TestChainForVendor(t *testing.T) {
 	c := setConfig("")
 	c.Providers["zai"] = config.Provider{Preset: "zai-coding", Format: "openai", BaseURL: "https://api.z.ai/api/coding/paas/v4", Model: "glm-5.3"}
 	c.Providers["zai-api"] = config.Provider{Format: "openai", BaseURL: "https://api.z.ai/api/paas/v4/", Model: "glm-5.3"}
+	c.Providers["ali"] = config.Provider{Format: "openai", BaseURL: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", Model: "qwen3-max"}
 	s, err := FromConfig(c, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name      string
-		zai, plan bool
-	}{{"zai", true, true}, {"zai-api", true, false}, {"primary", false, false}} {
-		if e := s.ChainFor(tc.name, "").entries[0]; e.Name != tc.name || e.ZAI != tc.zai || e.CodingPlan != tc.plan {
+		name string
+		want Vendor
+		plan bool
+	}{{"zai", VendorZAI, true}, {"zai-api", VendorZAI, false}, {"ali", VendorAlibaba, false}, {"primary", VendorNone, false}} {
+		if e := s.ChainFor(tc.name, "").entries[0]; e.Name != tc.name || e.Vendor != tc.want || e.CodingPlan != tc.plan {
 			t.Fatalf("%+v", e)
 		}
 	}
 	// A fallback entry gets its flags too.
 	c.Agent.Fallback = []string{"zai"}
 	s, _ = FromConfig(c, nil, nil)
-	if e := s.Default.entries[1]; e.Name != "zai" || !e.ZAI || !e.CodingPlan {
+	if e := s.Default.entries[1]; e.Name != "zai" || e.Vendor != VendorZAI || !e.CodingPlan {
 		t.Fatalf("%+v", e)
 	}
 }

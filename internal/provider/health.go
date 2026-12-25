@@ -30,7 +30,7 @@ func growingSkip(n int) time.Duration {
 // not mark the other models of the entry.
 type healthKey struct{ name, model string }
 
-// failure is the last failure of one entry and model, or the quota record of one entry.
+// failure is the last failure of one entry and model, or one quota record.
 type failure struct {
 	at    time.Time
 	cause string
@@ -39,14 +39,14 @@ type failure struct {
 	timeout bool
 	// count is the timeouts in a row, or the quota skips in a row of a quota record.
 	count int
+	err   error // the error of the failure
 	// The fields of a quota record only.
 	model   string    // the model of the call that found the quota
-	err     error     // the last quota error
 	resetAt time.Time // the reset time of err, or the zero time when it is not known
 	notice  bool      // a quota notice is pending
 }
 
-// Health holds the last failure of each entry and model, the quota record of each entry, and
+// Health holds the last failure of each entry and model, the quota records of each entry, and
 // the retry hold of each entry. All chains share one Health, because it describes a provider,
 // not one session. It lives in memory, so a restart clears it.
 type Health struct {
@@ -64,7 +64,8 @@ type Health struct {
 
 	mu       sync.Mutex
 	fails    map[healthKey]failure // the last failure of each entry and model
-	quota    map[string]failure    // the quota record of each entry
+	quota    map[healthKey]failure // the quota records; an empty model is the full entry
+	cleared  map[healthKey]failure // the quota records that the last success removed
 	hold     map[string]time.Time  // the end of the retry hold of each entry
 	noEffort map[healthKey]bool    // the entries that reject the effort field
 }
@@ -77,7 +78,8 @@ func NewHealth(now func() time.Time) *Health {
 	return &Health{
 		now:      now,
 		fails:    map[healthKey]failure{},
-		quota:    map[string]failure{},
+		quota:    map[healthKey]failure{},
+		cleared:  map[healthKey]failure{},
 		hold:     map[string]time.Time{},
 		noEffort: map[healthKey]bool{},
 	}
@@ -129,7 +131,8 @@ func (h *Health) skip() time.Duration {
 	return waitTime
 }
 
-// waiting reports whether the model skip of the entry is active, or the quota skip of the entry.
+// waiting reports whether the failure skip of the entry and model is active, or a quota skip
+// that covers them.
 func (h *Health) waiting(name, model string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -137,19 +140,39 @@ func (h *Health) waiting(name, model string) bool {
 	if f, ok := h.fails[healthKey{name, model}]; ok && f.until.After(now) {
 		return true
 	}
-	return h.inQuotaLocked(name, now)
+	q, ok := h.quotaLocked(name, model, now)
+	return ok && q.until.After(now)
 }
 
-// inQuota reports whether the quota skip of the entry is active.
-func (h *Health) inQuota(name string) bool {
+// inQuota reports whether a quota skip of the entry covers the model.
+func (h *Health) inQuota(name, model string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.inQuotaLocked(name, h.now())
+	now := h.now()
+	q, ok := h.quotaLocked(name, model, now)
+	return ok && q.until.After(now)
 }
 
-func (h *Health) inQuotaLocked(name string, now time.Time) bool {
-	q, ok := h.quota[name]
-	return ok && q.until.After(now)
+// quotaKeys returns the keys of the two quota records that cover the model: the full entry
+// first, then the model.
+func quotaKeys(name, model string) [2]healthKey {
+	return [2]healthKey{{name: name}, {name, model}}
+}
+
+// quotaLocked returns the quota record that counts for the model. A record in its skip wins
+// over one that is not, and the record of the full entry wins when both are. With no skip, the
+// newer record wins.
+func (h *Health) quotaLocked(name, model string, now time.Time) (failure, bool) {
+	k := quotaKeys(name, model)
+	full, okFull := h.quota[k[0]]
+	one, okOne := h.quota[k[1]]
+	switch {
+	case okFull && full.until.After(now):
+		return full, true
+	case okOne && (!okFull || one.until.After(now) || one.at.After(full.at)):
+		return one, true
+	}
+	return full, okFull
 }
 
 // last returns the last failure of the entry and model. When the entry has a newer quota
@@ -158,11 +181,18 @@ func (h *Health) inQuotaLocked(name string, now time.Time) bool {
 func (h *Health) last(name, model string) (failure, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	now := h.now()
 	f, ok := h.fails[healthKey{name, model}]
-	if q, qok := h.quota[name]; qok && (!ok || q.at.After(f.at) || q.until.After(h.now())) {
+	if q, qok := h.quotaLocked(name, model, now); qok && (!ok || q.at.After(f.at) || q.until.After(now)) {
 		return q, true
 	}
 	return f, ok
+}
+
+// lastErr returns the error of the failure that last returns, or nil.
+func (h *Health) lastErr(name, model string) error {
+	f, _ := h.last(name, model)
+	return f.err
 }
 
 // fail records a failure of the entry with the short cause of err. A zero until means now plus
@@ -178,7 +208,7 @@ func (h *Health) fail(name, model string, err error, until time.Time) {
 	if old, ok := h.fails[k]; ok && old.until.After(until) {
 		until = old.until
 	}
-	h.fails[k] = failure{at: now, cause: ShortCause(err), until: until}
+	h.fails[k] = failure{at: now, cause: ShortCause(err), until: until, err: err}
 }
 
 // failTimeout records a Timeout-class failure. The skip grows with each timeout in a row.
@@ -196,18 +226,24 @@ func (h *Health) failTimeout(name, model string, err error) {
 	if ok && old.until.After(until) {
 		until = old.until
 	}
-	h.fails[k] = failure{at: now, cause: ShortCause(err), until: until, timeout: true, count: n}
+	h.fails[k] = failure{at: now, cause: ShortCause(err), until: until, timeout: true, count: n, err: err}
 }
 
-// failQuota records a used-up quota of the entry. The count goes up only outside a quota skip.
-// Thus calls that get the error at the same moment count as one. In a skip, a
-// zero resetAt keeps the reset time that the record has. The result is true when the call
-// started a quota episode.
-func (h *Health) failQuota(name, model string, err error, resetAt time.Time) (episode bool) {
+// failQuota records a used-up quota. It covers the full entry, or only the model when err is a
+// *ClassedError with ModelOnly. resetAt is the reset time, and until is the end of the skip. A
+// zero until gives a skip that grows. The count goes up only outside a quota skip. Thus calls
+// that get the error at the same moment count as one. In a skip, a zero resetAt keeps the
+// reset time that the record has. The result is true when the call started a quota episode.
+func (h *Health) failQuota(name, model string, err error, resetAt, until time.Time) (episode bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	now := h.now()
-	q := h.quota[name]
+	ce, classed := err.(*ClassedError)
+	k := healthKey{name: name}
+	if classed && ce.ModelOnly {
+		k.model = model
+	}
+	q := h.quota[k]
 	inSkip := q.until.After(now)
 	if !inSkip {
 		q.count++
@@ -216,53 +252,51 @@ func (h *Health) failQuota(name, model string, err error, resetAt time.Time) (ep
 		}
 		q.until = time.Time{}
 	}
-	end := resetAt
-	if end.IsZero() {
-		end = now.Add(growingSkip(q.count))
+	if until.IsZero() {
+		until = now.Add(growingSkip(q.count))
 	}
-	if end.After(q.until) {
-		q.until = end
+	if until.After(q.until) {
+		q.until = until
 	}
 	if !resetAt.IsZero() || !inSkip {
 		q.resetAt = resetAt
 	}
 	// A second quota error in the skip with no reset time keeps the known reset on the stored
 	// error, so the quota reply of a later turn still shows the reset time.
-	if ce, ok := err.(*ClassedError); ok && inSkip && resetAt.IsZero() {
+	if classed && inSkip && resetAt.IsZero() {
 		ce.ResetAt = q.resetAt
 	}
 	q.at, q.cause, q.model, q.err = now, ShortCause(err), model, err
-	h.quota[name] = q
+	h.quota[k] = q
 	return episode
 }
 
-// quotaErr returns the stored quota error of the entry, or nil.
-func (h *Health) quotaErr(name string) error {
+// takeNotice returns the reset time when a quota notice that covers the model is pending, and
+// clears it. A notice whose quota skip ended goes away with no result, because its reset time
+// is old.
+func (h *Health) takeNotice(name, model string) (resetAt time.Time, ok bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.quota[name].err
+	now := h.now()
+	for _, k := range quotaKeys(name, model) {
+		q, found := h.quota[k]
+		if !found || !q.notice {
+			continue
+		}
+		q.notice = false
+		h.quota[k] = q
+		if !ok && q.until.After(now) {
+			resetAt, ok = q.resetAt, true
+		}
+	}
+	return resetAt, ok
 }
 
-// takeNotice returns the reset time when a quota notice of the entry is pending, and clears it.
-// A notice whose quota skip ended goes away with no result, because its reset time is old.
-func (h *Health) takeNotice(name string) (resetAt time.Time, ok bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	q, found := h.quota[name]
-	if !found || !q.notice {
-		return time.Time{}, false
-	}
-	q.notice = false
-	h.quota[name] = q
-	if !q.until.After(h.now()) {
-		return time.Time{}, false
-	}
-	return q.resetAt, true
-}
-
-// clear removes the failures of the entry after a success. It keeps a failure that is newer
-// than started, because the call began before that failure. A removed quota record ends the
-// quota episode, its count, and its pending notice.
+// clear removes the failures of the entry and model after a success. It keeps a failure that
+// is newer than started, because the call began before that failure. It removes the quota
+// record of the full entry and of this model, not the record of another model. A removed quota
+// record ends the quota episode, its count, and its pending notice. clear keeps the removed
+// record until the next success, because a stream can still fail after the HTTP status.
 func (h *Health) clear(name, model string, started time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -270,8 +304,29 @@ func (h *Health) clear(name, model string, started time.Time) {
 	if f, ok := h.fails[k]; ok && !f.at.After(started) {
 		delete(h.fails, k)
 	}
-	if q, ok := h.quota[name]; ok && !q.at.After(started) {
-		delete(h.quota, name)
+	for _, k := range quotaKeys(name, model) {
+		delete(h.cleared, k)
+		if q, ok := h.quota[k]; ok && !q.at.After(started) {
+			h.cleared[k] = q
+			delete(h.quota, k)
+		}
+	}
+}
+
+// restoreQuota puts back the quota records that the last success of the entry and model
+// removed. A quota that comes inside a stream then continues its episode.
+func (h *Health) restoreQuota(name, model string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, k := range quotaKeys(name, model) {
+		q, ok := h.cleared[k]
+		if !ok {
+			continue
+		}
+		delete(h.cleared, k)
+		if _, newer := h.quota[k]; !newer {
+			h.quota[k] = q
+		}
 	}
 }
 
@@ -299,7 +354,8 @@ type HealthRow struct {
 }
 
 // Snapshot returns the last failure of each entry and model, sorted by entry, then by model.
-// A quota record shows as one row of its entry and model. The dashboard Models page reads it.
+// A quota record shows in the row of its entry and of the model that found the quota. The
+// dashboard Models page reads it.
 func (h *Health) Snapshot(now time.Time) []HealthRow {
 	h.mu.Lock()
 	rows := make(map[healthKey]HealthRow, len(h.fails)+len(h.quota))
@@ -313,8 +369,8 @@ func (h *Health) Snapshot(now time.Time) []HealthRow {
 	for k, f := range h.fails {
 		rows[k] = row(k, f)
 	}
-	for name, q := range h.quota {
-		k := healthKey{name, q.model}
+	for qk, q := range h.quota {
+		k := healthKey{qk.name, q.model}
 		r := row(k, q)
 		if old, ok := rows[k]; ok {
 			if old.FailedAt.After(r.FailedAt) {

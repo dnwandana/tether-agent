@@ -8,26 +8,37 @@ import (
 	"slices"
 
 	"github.com/dnwandana/tether-agent/internal/goals"
+	"github.com/dnwandana/tether-agent/internal/limitwait"
+	"github.com/dnwandana/tether-agent/internal/provider"
+	"github.com/dnwandana/tether-agent/internal/sessions"
 )
 
 // beforeStepCancel is a test seam. It is nil in production.
 var beforeStepCancel func()
 
-// goalStep runs the goal step after the turn of p. It returns the continuation to queue,
-// or nil. It does not hold g.mu, so the key stays busy and an owner text steers the run.
-// A panic in the step gives nil, so the queue of the key goes on, as after a panic in the
+// goalStep runs the goal step after the turn of p and returns its result. The result is the
+// zero value when no step ran. The caller queues the continuation. goalStep does not hold g.mu, so the key stays busy and an owner text steers the run.
+// A panic in the step gives the zero value, so the queue of the key goes on, as after a panic in the
 // turn.
-func (g *Gateway) goalStep(ctx context.Context, p *pendingTurn, end turnEnd) (cont *goals.Continuation) {
+func (g *Gateway) goalStep(ctx context.Context, p *pendingTurn, end turnEnd) (res goals.StepResult) {
 	if g.Deps.Goals == nil || !end.ran || end.sess == nil || end.sess.Kind != "chat" || g.stopping.Load() {
-		return nil
+		return goals.StepResult{}
 	}
 	key := p.in.Key
 	defer func() {
 		if v := recover(); v != nil {
 			g.logger().Error("gateway: the goal step panicked", "key", key, "panic", fmt.Sprint(v), "stack", string(debug.Stack()))
-			cont = nil
+			res = goals.StepResult{}
 		}
 	}()
+	if p.isSender() && !p.in.Owner {
+		_, limited := provider.LimitOf(end.err)
+		if _, noCredit := provider.NoCreditOf(end.err); limited || noCredit {
+			// A member starts no wait and sees no state of the account. The next turn of the
+			// goal finds the limit itself.
+			return goals.StepResult{}
+		}
+	}
 	g.mu.Lock()
 	skip := p.dropped()
 	rs := g.key(key).running
@@ -36,12 +47,12 @@ func (g *Gateway) goalStep(ctx context.Context, p *pendingTurn, end turnEnd) (co
 	}
 	g.mu.Unlock()
 	if skip {
-		return nil
+		return goals.StepResult{}
 	}
 	// This read keeps a turn with no active goal free of marker writes.
 	before, ok, err := g.Deps.Goals.Load(ctx, end.sess.ID)
 	if err != nil || !ok || before.Status != goals.StatusActive {
-		return nil
+		return goals.StepResult{}
 	}
 	if beforeStepCancel != nil {
 		beforeStepCancel()
@@ -53,7 +64,7 @@ func (g *Gateway) goalStep(ctx context.Context, p *pendingTurn, end turnEnd) (co
 	if rs.stopped || p.dropped() {
 		g.mu.Unlock()
 		cancel()
-		return nil
+		return goals.StepResult{}
 	}
 	rs.StepCancel = cancel
 	g.mu.Unlock()
@@ -80,16 +91,79 @@ func (g *Gateway) goalStep(ctx context.Context, p *pendingTurn, end turnEnd) (co
 			log.Warn("gateway: cannot clear the goal step in the turn marker", "key", key, "err", err.Error())
 		}
 	}()
-	res := g.Deps.Goals.AfterTurn(stepCtx, goals.TurnOutcome{Key: key, Session: end.sess, Final: end.res.Final, Err: end.err})
+	res = g.Deps.Goals.AfterTurn(stepCtx, goals.TurnOutcome{Key: key, Session: end.sess, Final: end.res.Final, Err: end.err,
+		Streamed: end.res.Streamed, Outside: end.res.Outside, User: g.limitUser(p, end.sess)})
 	g.applyGoalDecision(key, end.sess.ID, before.Epoch, p, rs, res)
 	// The waker must know the barrier before the notices go out. A process can exit while a
 	// notice is sent, and Wake ignores a session that Arm did not see.
 	armAfterStep(ctx, *g.Deps, g.GoalWaker(), key, end.sess.ID, res, log)
+	// The owner tapped "Try now", and the limit is still active. The reply of the turn is
+	// silent, so the owner gets one answer in place of the notice of the wait.
+	still := p.limit != nil && p.limit.byOwner && res.LimitPark && end.err != nil && !end.res.Streamed
 	// The reply of the turn is already out, so each notice comes after it.
 	for _, n := range res.Notices {
+		if still && n.Kind == goals.NoticeParkedLimit {
+			continue
+		}
 		g.sendGoalNotice(ctx, key, end.sess, end.r, n)
 	}
-	return res.Continuation
+	if res.LimitPark {
+		g.afterLimitPark(ctx, p, end, res, still)
+	}
+	return res
+}
+
+// afterLimitPark logs the limit wait of the goal. A message of the owner that got the limit
+// during the wait parks with no notice, so the owner then gets one line with the next time.
+// still is true after "Try now" got the limit again.
+func (g *Gateway) afterLimitPark(ctx context.Context, p *pendingTurn, end turnEnd, res goals.StepResult, still bool) {
+	key := p.in.Key
+	st, ok, err := g.Deps.Goals.Load(ctx, end.sess.ID)
+	if err != nil {
+		g.logger().Warn("gateway: cannot read the goal that waits for a limit", "key", key, "session", end.sess.ID, "err", err.Error())
+	}
+	if !ok {
+		return
+	}
+	g.logger().Info("gateway: the goal waits for a limit", "key", key, "session", end.sess.ID, "entry", st.LimitEntry)
+	if still {
+		info := limitwait.Info{Entry: st.LimitEntry, Busy: st.LimitBusy, Now: nowFunc()}
+		if st.LimitReset != 0 {
+			info.ResetAt = timeOfSecs(st.LimitReset)
+		}
+		if st.WaitingUntil != 0 {
+			info.Next = timeOfSecs(st.WaitingUntil)
+		}
+		g.sendReplyNotice(ctx, key, end.sess, end.r, Reply{Text: limitwait.StillText(info), Buttons: goalLimitKeyboard()})
+		return
+	}
+	noticed := slices.ContainsFunc(res.Notices, func(n goals.Notice) bool { return n.Kind == goals.NoticeParkedLimit })
+	if noticed || end.err == nil || !p.isSender() || !p.in.Owner || st.WaitingUntil == 0 {
+		return
+	}
+	next := timeOfSecs(st.WaitingUntil)
+	g.sendReplyNotice(ctx, key, end.sess, end.r, Reply{Text: limitwait.JoinText(next, nowFunc())})
+}
+
+// limitUser returns the owner for a wait that starts after the turn p, or "" when not known.
+// It is the sender of an owner message, or else the owner who sent the newest message of the
+// key, or else the user of sess. A shared topic has no user in its session.
+func (g *Gateway) limitUser(p *pendingTurn, sess *sessions.Session) string {
+	if p.isSender() && p.in.Owner {
+		if user := senderOf(p.in); user != "" {
+			return user
+		}
+	}
+	var last string
+	g.mu.Lock()
+	if ks := g.keys[p.in.Key]; ks != nil && ks.last.Owner {
+		last = senderOf(ks.last)
+	}
+	g.mu.Unlock()
+	if last != "" || sess == nil {
+		return last
+	}
+	return sess.UserID
 }
 
 // applyGoalDecision makes the step result res the only open decision of the goal of
@@ -119,13 +193,13 @@ func (g *Gateway) applyGoalDecision(key, sessionID string, epoch int64, p *pendi
 	}
 }
 
-// newPark reports if the step itself parked the goal. Only a judge park writes a new
-// barrier. A barrier that still holds, or a park of the owner during the step, has no
-// NoticeParkedJudge, and the owner command handles its own queue.
+// newPark reports if the step itself parked the goal. Only a judge park and a limit park
+// write a barrier. A barrier that still holds, or a park of the owner during the step, has
+// neither mark, and the owner command handles its own queue.
 func newPark(res goals.StepResult) bool {
-	return res.Parked && slices.ContainsFunc(res.Notices, func(n goals.Notice) bool {
+	return res.Parked && (res.LimitPark || slices.ContainsFunc(res.Notices, func(n goals.Notice) bool {
 		return n.Kind == goals.NoticeParkedJudge
-	})
+	}))
 }
 
 // newGoalTurnLocked returns a goal turn for text on the key of ks. It uses the newest

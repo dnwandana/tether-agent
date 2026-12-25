@@ -161,12 +161,13 @@ type Set struct {
 	Raw     map[string]Provider
 	Health  *Health
 
-	log             *slog.Logger
-	fallback        []string
-	vision          map[string]bool
-	effort          map[string]string
-	zai, codingPlan map[string]bool
-	routed          map[string]bool
+	log        *slog.Logger
+	fallback   []string
+	vision     map[string]bool
+	effort     map[string]string
+	vendor     map[string]Vendor
+	codingPlan map[string]bool
+	routed     map[string]bool
 }
 
 // FromConfig builds the adapter of every entry of cfg.Providers, one Health,
@@ -209,7 +210,7 @@ func newSet(cfg *config.Config, raw map[string]Provider, log *slog.Logger) *Set 
 		fallback:   cfg.FallbackList(),
 		vision:     make(map[string]bool, len(raw)),
 		effort:     make(map[string]string, len(raw)),
-		zai:        make(map[string]bool, len(raw)),
+		vendor:     make(map[string]Vendor, len(raw)),
 		codingPlan: make(map[string]bool, len(raw)),
 		routed:     make(map[string]bool, len(raw)),
 	}
@@ -217,7 +218,7 @@ func newSet(cfg *config.Config, raw map[string]Provider, log *slog.Logger) *Set 
 		s.Raw[name] = p
 		pc := cfg.Providers[name]
 		s.vision[name], s.effort[name] = pc.Vision, pc.Effort
-		s.zai[name], s.codingPlan[name] = ZAIFlags(pc)
+		s.vendor[name], s.codingPlan[name] = VendorOf(pc)
 		s.routed[name] = len(config.RoutesOf(pc)) > 0
 	}
 	s.Default = s.ChainFor("primary", "")
@@ -251,7 +252,7 @@ func (s *Set) ChainFor(first, model string) *Chain {
 			continue
 		}
 		e := ChainEntry{Name: name, P: p, Vision: s.vision[name], Effort: s.effort[name],
-			ZAI: s.zai[name], CodingPlan: s.codingPlan[name], AnyEffortReject: s.routed[name]}
+			Vendor: s.vendor[name], CodingPlan: s.codingPlan[name], AnyEffortReject: s.routed[name]}
 		if name == first {
 			e.Model = model
 		}

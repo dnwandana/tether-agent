@@ -32,7 +32,8 @@ const (
 	// ResumeNone means that the key did not resume: its session changed, or the
 	// enqueue failed.
 	ResumeNone ResumeOutcome = iota
-	// ResumeResumed means that the cut turn runs again after agent.ResumeNote.
+	// ResumeResumed means that the cut turn runs again after agent.ResumeNote. For a cut
+	// continuation after a limit, the wait row starts it again, so it gets no note.
 	ResumeResumed
 	// ResumeTooOld means that the marker was older than the freshness, or the resume is
 	// off.
@@ -53,7 +54,8 @@ var errBarrierChanged = errors.New("gateway: the barrier of the goal changed")
 
 // ResumeInterrupted continues the turns that a restart cut. For each fresh marker, it
 // enqueues agent.ResumeNote and then each queued text of the marker. It never runs a tool
-// call again: the only new turns are the enqueued texts.
+// call again: the only new turns are the enqueued texts. A key whose continuation after a
+// limit was cut gets no note, because RecoverLimits set its wait to start again.
 //
 // cut is the time when the last gateway stopped. A zero cut uses the UpdatedAt of each
 // marker. A marker older than freshness is deleted. A zero freshness deletes every marker
@@ -103,7 +105,9 @@ func (g *Gateway) ResumeInterrupted(ctx context.Context, cut time.Time, freshnes
 // resumeMarker enqueues the note turn and the queued texts of m. A key with a different
 // active session does not resume, because the user started a new session after the cut.
 // A key with no session goes to EnqueueAs, which fails, so the marker is deleted. A marker
-// in the goal step gets no note, because the reply of its turn went out before the cut.
+// in the goal step gets no note, because the reply of its turn went out before the cut. A
+// marker of a cut continuation after a limit gets no note, because its wait row starts it
+// again. It returns ResumeResumed, so ResumeGoals starts no second turn.
 func (g *Gateway) resumeMarker(ctx context.Context, m sessions.TurnMarker) ResumeOutcome {
 	log := g.logger()
 	sess, err := g.Deps.Store.Active(ctx, m.SessionKey)
@@ -117,6 +121,12 @@ func (g *Gateway) resumeMarker(ctx context.Context, m sessions.TurnMarker) Resum
 			"key", m.SessionKey, "session", m.SessionID, "active", sess.ID)
 		g.deleteMarker(ctx, m.SessionKey)
 		return ResumeNone
+	}
+	if g.limitRestarted[m.SessionKey] {
+		if g.resumeInStep(ctx, m) == ResumeNone {
+			return ResumeNone
+		}
+		return ResumeResumed
 	}
 	if m.InStep {
 		return g.resumeInStep(ctx, m)
@@ -142,7 +152,8 @@ func (g *Gateway) resumeMarker(ctx context.Context, m sessions.TurnMarker) Resum
 
 // resumeInStep resumes a marker that a restart cut in the goal step. It clears the in_step
 // flag, because the next turn of the key writes the same row and must not keep the flag.
-// It enqueues only the queued texts. ResumeGoals gives the goal its continuation.
+// It enqueues only the queued texts. ResumeGoals gives the goal its continuation. A cut
+// continuation after a limit uses it too, because that marker also gets no note.
 func (g *Gateway) resumeInStep(ctx context.Context, m sessions.TurnMarker) ResumeOutcome {
 	log := g.logger()
 	if err := g.Deps.Store.SetMarkerInStep(ctx, m.SessionKey, false); err != nil {
@@ -157,7 +168,7 @@ func (g *Gateway) resumeInStep(ctx context.Context, m sessions.TurnMarker) Resum
 		g.deleteMarker(ctx, m.SessionKey)
 		return ResumeNone
 	}
-	log.Info("gateway: resume the queued messages after the goal step", "key", m.SessionKey,
+	log.Info("gateway: resume the queued messages with no resume note", "key", m.SessionKey,
 		"session", m.SessionID, "resumes", m.Resumes+1, "queued", len(m.Queued))
 	sess, err := g.Deps.Store.Active(ctx, m.SessionKey)
 	unknown := err != nil

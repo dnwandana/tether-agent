@@ -203,11 +203,12 @@ func (w *markerWriter) run(op markerOp) {
 // queuedTexts returns the texts of the queued messages for a marker. A slash command is
 // left out, because the queue drops it. Lost counts the images and the files of a message,
 // because the marker keeps the text only. A goal turn is left out, so a restart does not
-// run an old continuation. The goal state makes the continuation again.
+// run an old continuation. The goal state makes the continuation again. A continuation after a
+// limit is left out, because its wait row starts it again one time.
 func queuedTexts(q []*pendingTurn) []sessions.QueuedText {
 	var out []sessions.QueuedText
 	for _, p := range q {
-		if p.isGoal() || isCommandText(p.in) {
+		if p.isGoal() || p.kind == turnLimit || isCommandText(p.in) {
 			continue
 		}
 		owner := p.in.Owner // a copy, so no two entries share one pointer

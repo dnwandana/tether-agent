@@ -79,6 +79,16 @@ type CommandHooks struct {
 	DropGoalTurnsFor func(key string)
 	// ArmWake arms the waker of the key for a goal that waits on a barrier. Nil does nothing.
 	ArmWake func(sessionID string, st goals.State)
+	// WaitShow returns the card of the limit wait of the key. ok is false when no wait
+	// exists. Nil counts as no wait. In the three hooks below, an empty ref names the wait of
+	// the key, false means that no such wait exists, and nil counts as false.
+	WaitShow func(ctx context.Context) (Reply, bool)
+	// WaitCancel ends the wait and stops its continuation.
+	WaitCancel func(ctx context.Context, ref string) bool
+	// WaitNow tries the task again before the planned time.
+	WaitNow func(ctx context.Context, ref string) bool
+	// WaitOK starts a wait that stopped and asked the owner.
+	WaitOK func(ctx context.Context, ref string) bool
 }
 
 // Command is one slash command.

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/dnwandana/tether-agent/internal/goals"
+	"github.com/dnwandana/tether-agent/internal/limitwait"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 )
 
@@ -33,7 +34,8 @@ const commandErrorReply = "⚠️ **/%s failed**\n%s. Try again later."
 // its BusyOK accepts the arguments. The command can change the session of the turn
 // (Hermes). A WhileBusy command can refuse some arguments on a busy key through its
 // BusyCheck, and can take a slow form through its SlowPath. A command with
-// StopsKey (/new and /reset) first stops the run of the key and drops its queue.
+// StopsKey (/new and /reset) first stops the run of the key and drops its queue. For an
+// owner, such a command also ends the limit wait of the key.
 // It returns the rest of the command: the turn of /steer on a free key.
 func (g *Gateway) runCommand(ctx context.Context, in Inbound, newRenderer func() Renderer, cmd Command, args string) (rest func() error) {
 	rest = func() error { return nil }
@@ -93,6 +95,10 @@ func (g *Gateway) runCommand(ctx context.Context, in Inbound, newRenderer func()
 	}
 	if cmd.StopsKey {
 		g.stopKey(in.Key)
+		if in.Owner {
+			// The delete comes after the stop, and before the command changes the session.
+			g.forgetLimit(ctx, in.Key)
+		}
 	}
 	sess, err := g.Deps.Store.ActiveOrCreate(ctx, in.Key, sessions.Session{
 		Source: in.Source, ChatID: in.ChatID, ThreadID: in.ThreadID, UserID: in.UserID, Kind: "chat",
@@ -110,15 +116,22 @@ func (g *Gateway) runCommand(ctx context.Context, in Inbound, newRenderer func()
 		Reply:   func(text string) { r.Ack(text) },
 		Hooks: CommandHooks{
 			// The pause comes before the stop. So the after-turn step finds the new epoch
-			// when its write conflicts, and it drops its result.
+			// when its write conflicts, and it drops its result. The wait ends after the
+			// stop, so a turn that stores a wait at the same moment sees the stop.
 			Stop: func() {
 				paused := g.pauseGoalForStop(ctx, in.Key, sess)
-				if g.stopKey(in.Key) {
-					r.Ack(stopGoalText(StopReply, paused))
-				} else {
-					r.Ack(stopGoalText(NoTaskReply, paused))
+				stopped := g.stopKey(in.Key)
+				cancelled := in.Owner && g.cancelLimit(ctx, in.Key, "")
+				reply := NoTaskReply
+				switch {
+				case stopped:
+					reply = StopReply
+				case cancelled:
+					reply = limitwait.TextCancelled
 				}
+				r.Ack(stopGoalText(reply, paused))
 			},
+			// stopKeep ends the wait through WaitCancel after this hook.
 			StopKeep: func() (bool, int, bool) {
 				paused := g.pauseGoalForStop(ctx, in.Key, sess)
 				stopped, waiting := g.stopKeepQueue(in.Key)
@@ -130,6 +143,16 @@ func (g *Gateway) runCommand(ctx context.Context, in Inbound, newRenderer func()
 			DropGoalTurns:    func() { g.dropGoalTurns(in.Key) },
 			DropGoalTurnsFor: func(key string) { g.dropGoalTurns(key) },
 			ArmWake:          func(id string, st goals.State) { g.GoalWaker().Arm(in.Key, id, st) },
+			WaitShow: func(ctx context.Context) (Reply, bool) {
+				rep, ok := g.waitShow(ctx, in.Key)
+				if _, buttons := r.(ReplyRenderer); !buttons && len(rep.Buttons) > 0 {
+					rep.Text += "\n" + limitwait.HintCommands
+				}
+				return rep, ok
+			},
+			WaitCancel: func(ctx context.Context, ref string) bool { return g.cancelLimit(ctx, in.Key, ref) },
+			WaitNow:    func(ctx context.Context, ref string) bool { return g.waitNow(ctx, in.Key, ref) },
+			WaitOK:     func(ctx context.Context, ref string) bool { return g.waitOK(ctx, in.Key, ref) },
 		},
 	}
 	if rr, ok := r.(ReplyRenderer); ok {

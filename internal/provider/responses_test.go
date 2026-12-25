@@ -320,3 +320,23 @@ func TestResponsesMaxEffort(t *testing.T) {
 		}
 	}
 }
+
+func TestResponsesStreamLimit(t *testing.T) {
+	const textEvent = `data: {"type":"response.output_text.delta","delta":"half"}` + "\n\n"
+	for _, c := range []struct {
+		name, body, text, msg string
+		want                  Class
+	}{
+		{"response.failed", `data: {"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded","message":"slow down"}}}`, "", "slow down", ClassRetry},
+		{"response.failed after a text", textEvent + `data: {"type":"response.failed","response":{"error":{"code":"insufficient_quota","message":"no quota"}}}`, "half", "no quota", ClassNoCredit},
+		{"response.failed with no error value", `data: {"type":"response.failed","response":{}}`, "", "the response failed", ClassStop},
+		{"error event, fields at the top", `data: {"type":"error","code":"rate_limit_exceeded","message":"weekly usage limit"}`, "", "weekly usage limit", ClassQuota},
+		{"error event, error value", `data: {"type":"error","error":{"type":"billing_error","message":"pay"}}`, "", "pay", ClassNoCredit},
+		{"another error", `data: {"type":"error","code":"server_error","message":"the model is busy"}`, "", "the model is busy", ClassStop},
+	} {
+		r, err := rsCollect(t, inlineServer(t, c.body+"\n\n"))
+		if r.Text != c.text || err == nil || !strings.HasSuffix(err.Error(), c.msg) || Classify(err, VendorNone) != c.want {
+			t.Errorf("%s: %q %v", c.name, r.Text, err)
+		}
+	}
+}

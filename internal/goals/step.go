@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/dnwandana/tether-agent/internal/limitwait"
+	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/sessions"
+	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 // The kinds of the goal line that a continuation turn shows.
@@ -19,12 +23,14 @@ const (
 	LineLifted = "lifted"
 	// LineRetry is a continuation after a failed turn.
 	LineRetry = "retry"
+	// LineLimit is a continuation after a limit wait.
+	LineLimit = "limit"
 )
 
 // RetryDelay is the wait before the one retry after a failed or empty turn. It is the
 // fallback when Deps.RetryDelay is 0. It matches the default skip time of a failed provider
-// entry in provider.Health. A used-up plan quota skips the entry longer, until its reset
-// time, so the retry turn then goes to the next entry.
+// entry in provider.Health. With the limit wait on, a used-up quota gets no retry turn,
+// because the goal waits for the reset.
 const RetryDelay = 60 * time.Second
 
 // Continuation is the next turn of a goal. The caller queues Text as a system turn and drops
@@ -37,6 +43,11 @@ type Continuation struct {
 	Reason    string
 	Used      int
 	Max       int
+	// Limit marks a continuation after a limit wait. Outside and User are the outside facts
+	// and the owner of the turn that stopped. User is empty when not known.
+	Limit   bool
+	Outside tools.OutsideFacts
+	User    string
 }
 
 // StatusLine returns the plain-text goal line of the continuation turn.
@@ -44,6 +55,8 @@ func (c Continuation) StatusLine() string {
 	switch c.LineKind {
 	case LineLifted:
 		return "▶ Goal barrier lifted — resuming."
+	case LineLimit:
+		return limitwait.LineAvailable
 	case LineRetry:
 		return fmt.Sprintf("↻ Goal %d/%d: retry after a failed turn.", c.Used, c.Max)
 	}
@@ -76,6 +89,12 @@ const (
 	NoticeRestartPause = "restart_pause"
 	// NoticeLoopPause tells that the turn loop guard paused the goal.
 	NoticeLoopPause = "loop_pause"
+	// NoticeParkedLimit tells that the goal waits for a provider limit.
+	NoticeParkedLimit = "parked_limit"
+	// NoticeLimitPause tells that a limit paused the goal, because the goal cannot wait for it.
+	NoticeLimitPause = "limit_pause"
+	// NoticeNoCredit tells that an account with no credit paused the goal.
+	NoticeNoCredit = "no_credit"
 )
 
 // Notice is one goal event for the owner. The gateway formats it. Only the fields of its
@@ -94,6 +113,7 @@ type Notice struct {
 	Err         string
 	Down        time.Duration
 	StopButtons bool
+	Limit       limitwait.Info
 }
 
 // TurnOutcome is the end of one turn, the input of the after-turn step.
@@ -102,6 +122,12 @@ type TurnOutcome struct {
 	Session *sessions.Session
 	Final   string
 	Err     error
+	// Streamed reports that the turn got a good stream event before its end.
+	Streamed bool
+	// Outside holds the outside facts of the turn.
+	Outside tools.OutsideFacts
+	// User is the ID of the owner of the turn, or "" when not known.
+	User string
 }
 
 // StepResult is the output of the after-turn step. Ran is false when the session has no
@@ -112,6 +138,8 @@ type StepResult struct {
 	Notices      []Notice
 	Parked       bool
 	RetryAfter   time.Duration
+	// LimitPark reports that the goal waits for a provider limit.
+	LimitPark bool
 }
 
 // stepRun is the slow part of one step: the gate runs and the judge call. The step computes
@@ -123,11 +151,15 @@ type stepRun struct {
 	pidAlive     bool
 	batches      int
 	judgeSession string
+	// outside and user are the outside facts and the owner of the turn.
+	outside tools.OutsideFacts
+	user    string
 }
 
-// AfterTurn runs the goal step after one turn of out.Key, in the Hermes order: the parked
-// check, the count, the gates, the judge, and the write. It returns the continuation and
-// the notices. The caller queues the continuation and sends the notices.
+// AfterTurn runs the goal step after one turn of out.Key: the parked check, the limit
+// check, the failure check, the gates, the judge, and the write. A barrier of a limit wait
+// does not stop a turn that answered. It returns the continuation and the notices. The
+// caller queues the continuation and sends the notices.
 func (m *Manager) AfterTurn(ctx context.Context, out TurnOutcome) StepResult {
 	if out.Session == nil || (out.Session.Kind != "" && out.Session.Kind != "chat") {
 		return StepResult{} // a cron session and a delegate_task child have no goal
@@ -147,7 +179,9 @@ func (m *Manager) AfterTurn(ctx context.Context, out TurnOutcome) StepResult {
 	env.Now = now
 	// A barrier that holds uses no turn and no judge call. IsWaiting clears a lifted
 	// barrier, and the write below saves the clear.
-	if st.IsWaiting(env) {
+	held := st.IsWaiting(env)
+	limited := st.LimitEntry != ""
+	if held && !limited {
 		target := st.WaitTarget(now)
 		reason := target
 		if st.WaitingReason != nil {
@@ -155,9 +189,33 @@ func (m *Manager) AfterTurn(ctx context.Context, out TurnOutcome) StepResult {
 		}
 		return StepResult{Ran: true, Parked: true, Notices: []Notice{{Kind: NoticeStillParked, Target: target, Reason: reason}}}
 	}
+	wait := m.limitWaitMax() > 0
+	if wait {
+		if l, ok := provider.LimitOf(out.Err); ok {
+			return m.writeLimit(ctx, sid, st, rev, out, l, env, now)
+		}
+		if entry, ok := provider.NoCreditOf(out.Err); ok {
+			return m.writeStep(ctx, sid, st, rev, func(s *State, _ bool) StepResult {
+				s.SetStatus(StatusPaused, "the account of "+entry+" has no credit")
+				return StepResult{Ran: true, Notices: []Notice{{Kind: NoticeNoCredit,
+					Limit: limitwait.Info{Entry: entry, Now: now}, StopButtons: true}}}
+			})
+		}
+	}
+	failed := out.Err != nil || strings.TrimSpace(out.Final) == ""
+	if held && failed {
+		return StepResult{Ran: true, Parked: true} // the limit wait stays
+	}
+	// A try after a limit wait that did not reach the provider is one more try of that wait.
+	if wait && limited && !held && !out.Streamed {
+		switch provider.ErrorClass(out.Err) {
+		case provider.ClassRetry, provider.ClassBusy, provider.ClassTimeout:
+			return m.writeLimit(ctx, sid, st, rev, out, provider.Limit{Entry: st.LimitEntry, Busy: st.LimitBusy}, env, now)
+		}
+	}
 	// A failed or empty turn skips the judge and does not count. The first one asks for
 	// one retry. The second one in a row pauses the goal.
-	if out.Err != nil || strings.TrimSpace(out.Final) == "" {
+	if failed {
 		errText := "the turn gave no answer"
 		if out.Err != nil {
 			errText = out.Err.Error()
@@ -172,6 +230,109 @@ func (m *Manager) AfterTurn(ctx context.Context, out TurnOutcome) StepResult {
 	})
 }
 
+// writeLimit writes the step of a turn that stopped at the limit l.
+func (m *Manager) writeLimit(ctx context.Context, sid string, st State, rev int64, out TurnOutcome,
+	l provider.Limit, env WaitEnv, now time.Time) StepResult {
+	return m.writeStep(ctx, sid, st, rev, func(s *State, _ bool) StepResult {
+		held := s.IsWaiting(env)
+		if held && s.LimitEntry == "" {
+			return StepResult{Ran: true, Parked: true} // the owner parked the goal during the step
+		}
+		return m.applyLimit(s, out, l, held, now)
+	})
+}
+
+// applyLimit records the turn out in s. held reports that the limit wait of s still holds.
+// A turn that streamed did some work, so it counts in the budget and starts a new wait.
+func (m *Manager) applyLimit(s *State, out TurnOutcome, l provider.Limit, held bool, now time.Time) StepResult {
+	s.LimitOutside = joinOutside(s.LimitOutside, out.Outside)
+	if out.User != "" {
+		s.LimitUser = out.User
+	}
+	fresh := false
+	switch {
+	case out.Streamed:
+		s.TurnsUsed++
+		s.LastTurnAt = secsOf(now)
+		s.LimitSince, s.LimitReset, s.LimitTries = secsOf(now), 0, 0
+		fresh = true
+		if s.TurnsUsed >= s.MaxTurns {
+			s.SetStatus(StatusPaused, fmt.Sprintf("turn budget exhausted (%d/%d)", s.TurnsUsed, s.MaxTurns))
+			return StepResult{Ran: true, Notices: []Notice{{Kind: NoticeBudget, Used: s.TurnsUsed, Max: s.MaxTurns, StopButtons: true}}}
+		}
+	case s.LimitSince == 0:
+		s.LimitTries = 0
+		fresh = true
+	case held:
+		// A message during the wait is not a try.
+		if l.ResetAt.IsZero() {
+			return StepResult{Ran: true, Parked: true, LimitPark: true}
+		}
+	default:
+		s.LimitTries++
+	}
+	return m.parkAtLimit(s, l, fresh, now)
+}
+
+// parkAtLimit parks s until the next start that limitwait plans, or pauses the goal when it
+// cannot wait. fresh marks a new wait, which the owner must see.
+func (m *Manager) parkAtLimit(s *State, l provider.Limit, fresh bool, now time.Time) StepResult {
+	if s.LimitSince == 0 {
+		s.LimitSince = secsOf(now)
+	}
+	oldReset := s.LimitReset
+	// The time with no known reset starts at a known reset that passed. Else a long wait
+	// would end at its first try.
+	if !fresh && l.ResetAt.IsZero() && oldReset != 0 && oldReset <= secsOf(now) {
+		s.LimitSince = max(s.LimitSince, oldReset)
+	}
+	since := time.UnixMilli(int64(s.LimitSince * 1000))
+	maxWait := m.limitWaitMax()
+	next, ok := limitwait.Plan(limitwait.Input{ResetAt: l.ResetAt, Since: since, Now: now, Busy: l.Busy,
+		Tries: s.LimitTries, Max: maxWait})
+	info := limitwait.Info{Entry: l.Entry, Busy: l.Busy, FreeModel: l.FreeModel, ResetAt: l.ResetAt, Next: next,
+		End: limitwait.End(since, maxWait), Now: now}
+	if !ok {
+		s.SetStatus(StatusPaused, limitwait.PauseReason(l.Entry))
+		return StepResult{Ran: true, Notices: []Notice{{Kind: NoticeLimitPause, Limit: info, StopButtons: true}}}
+	}
+	s.WaitForLimit(l, next, now)
+	res := StepResult{Ran: true, Parked: true, LimitPark: true}
+	// The owner saw the old reset time, so a later start needs a new notice.
+	later := oldReset != 0 && !next.Before(time.UnixMilli(int64(oldReset*1000)).Add(limitwait.Slack+time.Minute))
+	if fresh || later {
+		res.Notices = []Notice{{Kind: NoticeParkedLimit, Limit: info}}
+	}
+	return res
+}
+
+// joinOutside returns the union of old and add with the larger count of each tool. A wake
+// turn already holds the old facts, so a sum would count them two times. Empty facts keep
+// old.
+func joinOutside(old *tools.OutsideFacts, add tools.OutsideFacts) *tools.OutsideFacts {
+	if len(add.Sources) == 0 && len(add.Hosts) == 0 && len(add.ToolCounts) == 0 {
+		return old
+	}
+	var out tools.OutsideFacts
+	if old != nil {
+		out = *old
+	}
+	union := func(a, b []string) []string {
+		all := slices.Concat(a, b)
+		slices.Sort(all)
+		return slices.Compact(all)
+	}
+	out.Sources = union(out.Sources, add.Sources)
+	out.Hosts = union(out.Hosts, add.Hosts)
+	counts := map[string]int{}
+	maps.Copy(counts, out.ToolCounts)
+	for name, n := range add.ToolCounts {
+		counts[name] = max(counts[name], n)
+	}
+	out.ToolCounts = counts
+	return &out
+}
+
 // applyFailedTurn counts one failed or empty turn in s.
 func applyFailedTurn(s *State, errText string, delay time.Duration) StepResult {
 	s.ConsecutiveTurnFailures++
@@ -180,6 +341,14 @@ func applyFailedTurn(s *State, errText string, delay time.Duration) StepResult {
 		return StepResult{Ran: true, Notices: []Notice{{Kind: NoticeTurnFailed, Err: errText, StopButtons: true}}}
 	}
 	return StepResult{Ran: true, RetryAfter: delay}
+}
+
+// limitWaitMax returns the longest limit wait, or 0 when the wait is off.
+func (m *Manager) limitWaitMax() time.Duration {
+	if m.d.LimitWaitMax == nil {
+		return 0
+	}
+	return m.d.LimitWaitMax()
 }
 
 // retryDelay returns the wait before the retry of a failed turn.
@@ -211,7 +380,7 @@ func (m *Manager) execFor(sess *sessions.Session) ExecFunc {
 func (m *Manager) runChecks(ctx context.Context, out TurnOutcome, work State, env WaitEnv, now time.Time) stepRun {
 	sid := out.Session.ID
 	work.TurnsUsed++
-	var run stepRun
+	run := stepRun{outside: out.Outside, user: out.User}
 	if len(work.Gates) > 0 {
 		run.gates = runGates(ctx, &work, m.execFor(out.Session), func(c string) GateCheck {
 			return CheckGateCommand(c, m.d.InGateway, m.d.SudoPasswordSet, m.d.Workdir)
@@ -291,7 +460,8 @@ func (m *Manager) writeStep(ctx context.Context, sid string, st State, rev int64
 }
 
 // applyRun applies the gates and the verdict of run to the row s. The verdict order is the
-// Hermes order: wait, blocked, done, the failure counters, the budget, and continue.
+// Hermes order: wait, blocked, done, the failure counters, the budget, and continue. A judge
+// call that stopped at a limit gives no verdict, so the goal waits.
 func (m *Manager) applyRun(s *State, sid string, run stepRun, env WaitEnv, now time.Time, again bool) StepResult {
 	s.TurnsUsed++
 	s.LastTurnAt = secsOf(now)
@@ -303,12 +473,18 @@ func (m *Manager) applyRun(s *State, sid string, run stepRun, env WaitEnv, now t
 			s.Gates[i].LastOutputTail = run.gateRuns[i].LastOutputTail
 		}
 	}
+	// The turn answered, so the barrier of a limit wait ends. The check below must not read
+	// it as a park of the owner.
+	if s.LimitEntry != "" {
+		s.ClearWait()
+	}
 	if again && s.IsWaiting(env) {
 		return StepResult{Ran: true, Parked: true} // the owner parked the goal during the step
 	}
 	budgetReason := func() string { return fmt.Sprintf("turn budget exhausted (%d/%d)", s.TurnsUsed, s.MaxTurns) }
 
 	if run.gates.Failed {
+		s.ClearLimit()
 		f := run.gates.Failure
 		switch {
 		case run.gates.Refused:
@@ -333,6 +509,23 @@ func (m *Manager) applyRun(s *State, sid string, run stepRun, env WaitEnv, now t
 	}
 
 	v := run.verdict
+	// This path keeps LimitSince and LimitTries, so the longest wait counts from the first
+	// limit. The failure counters and the last verdict do not change.
+	if l, ok := provider.LimitOf(v.LimitErr); ok && m.limitWaitMax() > 0 {
+		if s.JudgeSessionID == "" {
+			s.JudgeSessionID = run.judgeSession
+		}
+		if s.TurnsUsed >= s.MaxTurns {
+			s.SetStatus(StatusPaused, budgetReason())
+			return StepResult{Ran: true, Notices: []Notice{{Kind: NoticeBudget, Used: s.TurnsUsed, Max: s.MaxTurns, StopButtons: true}}}
+		}
+		s.LimitOutside = joinOutside(s.LimitOutside, run.outside)
+		if run.user != "" {
+			s.LimitUser = run.user
+		}
+		return m.parkAtLimit(s, l, s.LimitSince == 0, now)
+	}
+	s.ClearLimit()
 	kindCopy, reasonCopy := v.Kind, v.Reason
 	s.LastVerdict, s.LastReason = &kindCopy, &reasonCopy
 	if s.JudgeSessionID == "" {

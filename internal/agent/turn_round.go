@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -59,7 +60,13 @@ func (a *Agent) roundRequest(ctx context.Context, run *turnRun, round int, summa
 		return provider.Request{}, fmt.Errorf("agent: read the history: %w", err)
 	}
 	stored := run.hist.rows()
-	did, comps, read := a.compact(ctx, t, run.prov, run.sink, stored, ctxmgr.EstimateFixed(run.system, run.schemas))
+	// A turn with Force also gives it to the compaction before its first model call. Else the
+	// summary call fails in a skip.
+	compactCtx := ctx
+	if t.Force && round == 1 {
+		compactCtx = ctxmgr.WithForcedCall(ctx)
+	}
+	did, comps, read := a.compact(compactCtx, t, run.prov, run.sink, stored, ctxmgr.EstimateFixed(run.system, run.schemas))
 	if did && t.System == "" {
 		// The compaction count is part of the prompt key, so the prompt is rebuilt.
 		run.system, _ = a.turnSystem(ctx, t, run.channel)
@@ -79,7 +86,7 @@ func (a *Agent) roundRequest(ctx context.Context, run *turnRun, round int, summa
 		return provider.Request{}, err
 	}
 	req := provider.Request{System: run.system, Messages: msgs, Tools: run.schemas,
-		CacheKey: run.cacheKey, Effort: t.Session.Effort, StartAt: ts.served,
+		CacheKey: run.cacheKey, Effort: t.Session.Effort, StartAt: ts.served, Force: t.Force && round == 1,
 		SystemStable: systemStable(run.system), CacheTTL: a.roundCacheTTL(t.Session, round)}
 	if summary {
 		// The nudge goes only into the request. It is never saved.
@@ -138,12 +145,54 @@ func (a *Agent) summaryPass(ctx context.Context, run *turnRun, req provider.Requ
 	return nil
 }
 
+// streamStarted records the first good stream event of the turn, runs Turn.OnStream, and then
+// sends the notices that a quietSink holds. Only the first call does this.
+func (run *turnRun) streamStarted() {
+	if run.res.Streamed {
+		return
+	}
+	run.res.Streamed = true
+	if run.t.OnStream != nil {
+		run.t.OnStream()
+	}
+	if q, ok := run.sink.(*quietSink); ok {
+		q.release()
+		run.sink = q.Sink
+	}
+}
+
+// callAgain reports whether the round makes its call one more time: the stream of the first
+// call ended with an error of a known class before a good event, and another entry is free.
+func callAgain(ctx context.Context, prov provider.Provider, w *streamWatch, err error) bool {
+	if ctx.Err() != nil || !w.opened || w.good {
+		return false
+	}
+	ce, ok := errors.AsType[*provider.ClassedError](err)
+	if !ok || ce.Class == provider.ClassStop {
+		return false
+	}
+	chain, ok := prov.(*provider.Chain)
+	return ok && chain.HasFree()
+}
+
 // modelRound makes the model call of a round, saves the answer, and runs the tool calls of the
 // answer. It returns done true when the turn ends.
 func (a *Agent) modelRound(ctx context.Context, run *turnRun, round int, req provider.Request) (done bool, err error) {
 	res, ts, dbCtx := run.res, run.ts, run.dbCtx
-	out, cerr := a.callModel(ctx, run.prov, req, run.sink, run.live)
+	w := streamWatch{onGood: run.streamStarted}
+	out, cerr := a.callModel(ctx, run.prov, req, run.sink, run.live, &w)
 	addUsage(&res.Usage, out.Usage, round == 1)
+	if callAgain(ctx, run.prov, &w, cerr) {
+		// The first call sent no good event, so the sink and the store have nothing of it.
+		first := cerr
+		w = streamWatch{onGood: run.streamStarted}
+		out, cerr = a.callModel(ctx, run.prov, req, run.sink, run.live, &w)
+		addUsage(&res.Usage, out.Usage, round == 1)
+		if cerr != nil {
+			// The join keeps both entries in the limit of the turn.
+			cerr = errors.Join(first, cerr)
+		}
+	}
 	meta := a.Meta(run.prov, out)
 	if cerr != nil {
 		// A tool call of a failed stream has no result, so only the text is saved.

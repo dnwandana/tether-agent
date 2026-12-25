@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/config"
+	"github.com/dnwandana/tether-agent/internal/limitwait"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
@@ -180,9 +181,21 @@ func (a *Agent) RunChild(ctx context.Context, spec ChildSpec) (res ChildResult) 
 		}
 		res.Summary = joinNote(partial, activity+"]")
 	default:
-		res.Status, res.Summary, res.Error = ChildError, firstNonEmpty(tr.Final, partial), err.Error()
+		res.Status, res.Summary, res.Error = ChildError, firstNonEmpty(tr.Final, partial), childErrorText(err, time.Now())
 	}
 	return res
+}
+
+// childErrorText returns the error of a failed child for the parent model. A limit and an
+// account with no credit have a fixed text that tells when to delegate again.
+func childErrorText(err error, now time.Time) string {
+	if l, ok := provider.LimitOf(err); ok {
+		return limitwait.ChildText(limitwait.Info{Entry: l.Entry, Busy: l.Busy, ResetAt: l.ResetAt, Now: now})
+	}
+	if entry, ok := provider.NoCreditOf(err); ok {
+		return limitwait.ChildNoCreditText(entry)
+	}
+	return err.Error()
 }
 
 // delegationLimits returns cfg.Delegation, with the defaults in place of values that are

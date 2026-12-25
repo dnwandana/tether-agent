@@ -421,7 +421,7 @@ func (p *openAI) parse(e *emitter, resp *http.Response, start time.Time, model s
 			return fmt.Errorf("provider %s: bad stream chunk: %w", p.name, err)
 		}
 		if len(c.Error) > 0 && string(c.Error) != "null" {
-			return fmt.Errorf("provider %s: stream error: %s", p.name, shortBody(redact(errorText(c.Error), p.apiKey)))
+			return streamStatusError(p.name, c.Error, "", p.apiKey)
 		}
 		if c.Usage != nil {
 			usage.OutputTokens = c.Usage.CompletionTokens

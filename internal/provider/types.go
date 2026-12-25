@@ -157,6 +157,9 @@ type Request struct {
 	// Session is the session id for the x-opencode-session header of a call with no
 	// CacheKey. No other adapter reads it.
 	Session string
+	// Force makes a chain also try the entries in a skip, after the entries that do not wait.
+	// A turn sets it only on its first model call. No adapter reads it.
+	Force bool
 }
 
 // Result is the assembled result of one stream. Reasoning comes from the

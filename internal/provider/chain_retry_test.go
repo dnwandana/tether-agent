@@ -104,7 +104,7 @@ func TestRetryZAIRateLimitThenOK(t *testing.T) {
 	h, sl := retryHealth(nil)
 	zai := &flaky{name: "zai", fail: failFirst(1, statusErr("zai", 429, "1302", 0))}
 	next := &stub{name: "openrouter"}
-	ch := NewChain([]ChainEntry{{Name: "zai", P: zai, ZAI: true}, {Name: "openrouter", P: next}}, h, discardLog)
+	ch := NewChain([]ChainEntry{{Name: "zai", P: zai, Vendor: VendorZAI}, {Name: "openrouter", P: next}}, h, discardLog)
 	r := mustCollect(t, ch, Request{})
 	eq(t, r.Provider, "zai")
 	eq(t, zai.calls.Load(), int32(2))
@@ -145,7 +145,7 @@ func TestRetryZAIOverloadLadder(t *testing.T) {
 	overload := statusErr("zai", 429, "1305", 0)
 	h, sl := retryHealth(nil)
 	z := &flaky{name: "zai", fail: failEach(overload)}
-	if _, err := NewChain([]ChainEntry{{Name: "zai", P: z, ZAI: true, CodingPlan: true}}, h, discardLog).Stream(ctx, Request{}); err == nil {
+	if _, err := NewChain([]ChainEntry{{Name: "zai", P: z, Vendor: VendorZAI, CodingPlan: true}}, h, discardLog).Stream(ctx, Request{}); err == nil {
 		t.Fatal("want the overload error")
 	}
 	eq(t, z.calls.Load(), int32(7))
@@ -156,7 +156,7 @@ func TestRetryZAIOverloadLadder(t *testing.T) {
 	hj, slj := retryHealth(nil)
 	hj.Jitter = func() float64 { return 0.5 }
 	zj := &flaky{name: "zai", fail: failEach(overload)}
-	_, _ = NewChain([]ChainEntry{{Name: "zai", P: zj, ZAI: true, CodingPlan: true}}, hj, discardLog).Stream(ctx, Request{})
+	_, _ = NewChain([]ChainEntry{{Name: "zai", P: zj, Vendor: VendorZAI, CodingPlan: true}}, hj, discardLog).Stream(ctx, Request{})
 	want := []time.Duration{2500 * time.Millisecond, 5 * time.Second, 33 * time.Second, 66 * time.Second, 99 * time.Second, 132 * time.Second}
 	if !slices.Equal(slj.list(), want) {
 		t.Fatal(slj.list())
@@ -164,7 +164,7 @@ func TestRetryZAIOverloadLadder(t *testing.T) {
 	// With a fallback, the entry gets no ladder.
 	hf, slf := retryHealth(nil)
 	zf := &flaky{name: "zai", fail: failEach(overload)}
-	r := mustCollect(t, NewChain([]ChainEntry{{Name: "zai", P: zf, ZAI: true, CodingPlan: true}, {Name: "openrouter", P: &stub{name: "openrouter"}}}, hf, discardLog), Request{})
+	r := mustCollect(t, NewChain([]ChainEntry{{Name: "zai", P: zf, Vendor: VendorZAI, CodingPlan: true}, {Name: "openrouter", P: &stub{name: "openrouter"}}}, hf, discardLog), Request{})
 	eq(t, r.Provider, "openrouter")
 	eq(t, zf.calls.Load(), int32(3))
 	if !slices.Equal(slf.list(), secs(2, 4)) {
@@ -367,7 +367,7 @@ func TestRetryWaitNotice(t *testing.T) {
 	got = nil
 	hz, _ := retryHealth(nil)
 	z := &flaky{name: "zai", fail: failEach(statusErr("zai", 429, "1305", 0))}
-	_, _ = NewChain([]ChainEntry{{Name: "zai", P: z, ZAI: true, CodingPlan: true}}, hz, discardLog).Stream(nctx, Request{})
+	_, _ = NewChain([]ChainEntry{{Name: "zai", P: z, Vendor: VendorZAI, CodingPlan: true}}, hz, discardLog).Stream(nctx, Request{})
 	want = Notice{Kind: NoticeWait, Entry: "zai", Model: "zai-model", Wait: 30 * time.Second, Cause: "HTTP 429"}
 	if len(got) != 1 || got[0] != want {
 		t.Fatalf("%+v", got)

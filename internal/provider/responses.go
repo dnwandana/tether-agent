@@ -239,9 +239,9 @@ type (
 		ItemID   string          `json:"item_id"`
 		Item     json.RawMessage `json:"item"`
 		Response *rsResponse     `json:"response"`
-		// Message and Error are the fields of an "error" event.
-		Message string          `json:"message"`
-		Error   json.RawMessage `json:"error"`
+		// Error is the error value of an "error" event. Some servers send no such value,
+		// and put the fields of the error at the top of the event.
+		Error json.RawMessage `json:"error"`
 	}
 	rsResponse struct {
 		Usage             *rsUsage `json:"usage"`
@@ -372,12 +372,14 @@ func (p *responses) parse(e *emitter, resp *http.Response, start time.Time, mode
 			if ev.Response != nil {
 				raw = ev.Response.Error
 			}
-			return p.streamError(raw, "the response failed")
+			return streamStatusError(p.name, raw, "the response failed", p.apiKey)
 		case "error":
-			if ev.Message != "" {
-				return p.streamError(nil, ev.Message)
+			raw := ev.Error
+			if len(raw) == 0 || string(raw) == "null" {
+				// The code and the message are at the top of the event.
+				raw = json.RawMessage(data)
 			}
-			return p.streamError(ev.Error, "error event")
+			return streamStatusError(p.name, raw, "", p.apiKey)
 		}
 		return nil
 	})
@@ -424,13 +426,4 @@ func (p *responses) doneCall(it rsOutputItem, acc *rsCall, n int) *ToolCall {
 		tc.ID = "call_" + strconv.Itoa(n)
 	}
 	return tc
-}
-
-// streamError returns the error of a failed stream. raw is the error value
-// of the provider, and text is the message when raw is empty.
-func (p *responses) streamError(raw json.RawMessage, text string) error {
-	if len(raw) > 0 && string(raw) != "null" {
-		text = errorText(raw)
-	}
-	return fmt.Errorf("provider %s: stream error: %s", p.name, shortBody(redact(text, p.apiKey)))
 }

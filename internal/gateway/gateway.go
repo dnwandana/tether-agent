@@ -203,6 +203,9 @@ type Gateway struct {
 	// last user row or the last new goal of the owner. ownerSteerSeq counts the changes. mu guards both.
 	ownerSteers   map[string]*ownerSteerLog
 	ownerSteerSeq int64
+	// limitRestarted holds the keys whose continuation a restart cut. RecoverLimits sets it
+	// before the first turn, so it needs no lock.
+	limitRestarted map[string]bool
 }
 
 // ackMark is the turn, the time, and the slot of the last busy ack of one kind in a session.
@@ -246,6 +249,8 @@ const (
 	turnSystem
 	// turnGoal is a turn from the goal loop. It is also a system turn.
 	turnGoal
+	// turnLimit continues a turn that stopped at a limit. It is also a system turn.
+	turnLimit
 )
 
 // stopMark tells how /stop, /new, /now, or the slash command rule ended a pendingTurn.
@@ -297,6 +302,11 @@ type pendingTurn struct {
 	goalLine string
 	// goalStart is true for the first turn of a goal that the owner set.
 	goalStart bool
+	// limit marks a continuation after a usage limit. It is nil for other turns.
+	limit *limitRun
+	// force makes the turn also try the entries that the chain skips, for example for a
+	// message of the owner on a key with a wait. A continuation does this without the flag.
+	force bool
 }
 
 // isSender is true for a message of the sender.
@@ -510,7 +520,7 @@ func (g *Gateway) GoalWaker() *GoalWaker {
 			w.Log = g.logger()
 		}
 		w.Fire = func(ctx context.Context, key, _ string, c goals.Continuation) error {
-			return g.enqueueGoal(ctx, key, c)
+			return g.fireGoal(ctx, key, c)
 		}
 		g.waker = w
 	})
@@ -593,7 +603,9 @@ func (g *Gateway) run(ctx context.Context, p *pendingTurn) {
 	end := g.turn(ctx, p)
 	// The goal step runs while the key is still busy, so a sender text that comes during
 	// the step goes into the steer queue of the run, and the steer turn runs first.
-	cont := g.goalStep(ctx, p, end)
+	step := g.goalStep(ctx, p, end)
+	// The key is also busy while limitStep starts, joins, or ends the wait of a limit.
+	g.limitStep(ctx, p, end, step)
 	g.mu.Lock()
 	ks := g.key(p.in.Key)
 	var pending string
@@ -632,7 +644,7 @@ func (g *Gateway) run(ctx context.Context, p *pendingTurn) {
 	// queued sender message. It replaces a goal turn that a wake queued during the step.
 	// /stop or the stop of the gateway can come during the step, so the check runs again
 	// under g.mu. A goal turn has no marker text, so it needs no marker op.
-	if cont != nil && !p.dropped() && (rs == nil || !rs.stopped) && !g.stopping.Load() {
+	if cont := step.Continuation; cont != nil && !p.dropped() && (rs == nil || !rs.stopped) && !g.stopping.Load() {
 		queueGoalTurnLocked(ks, g.goalTurnLocked(ks, p, *cont))
 		g.queueChangedLocked(p.in.Key)
 	}
@@ -712,7 +724,8 @@ type turnEnd struct {
 // turn, so the queue of the key goes on. A message that /stop dropped before its start
 // runs no turn. While the gateway stops, no agent starts: BeginStopping saved the text of
 // the message in the marker. A goal turn runs only when its goal is still current and its
-// session is still the active session of the key.
+// session is still the active session of the key. A continuation after a limit runs only when
+// its wait row still names it and its session is still the active session of the key.
 func (g *Gateway) turn(ctx context.Context, p *pendingTurn) (end turnEnd) {
 	g.mu.Lock()
 	skip := p.dropped() || g.stopping.Load()
@@ -748,6 +761,9 @@ func (g *Gateway) turn(ctx context.Context, p *pendingTurn) (end turnEnd) {
 	})
 	if err != nil {
 		g.logger().Error("gateway: cannot get the session", "key", p.in.Key, "err", err.Error())
+		if p.kind == turnLimit {
+			g.requeueLimit(context.WithoutCancel(tctx), p, agent.TurnResult{})
+		}
 		end.err = err
 		r.Done("", err)
 		return end
@@ -760,8 +776,13 @@ func (g *Gateway) turn(ctx context.Context, p *pendingTurn) (end turnEnd) {
 		r.Done("", context.Canceled)
 		return end
 	}
+	if p.kind == turnLimit && !g.limitTurnCurrent(context.WithoutCancel(tctx), p, sess) {
+		r.Done("", context.Canceled)
+		return end
+	}
 	rs.SessionID = sess.ID
 	r.SetSession(sess.ID)
+	p.force = p.force || g.limitForce(context.WithoutCancel(tctx), p, sess)
 	g.mu.Lock()
 	if p.dropped() || g.stopping.Load() {
 		// /stop or the stop of the gateway came while the turn started.
@@ -795,12 +816,21 @@ func (g *Gateway) turn(ctx context.Context, p *pendingTurn) (end turnEnd) {
 		r.GoalLine(p.goalLine)
 	}
 	end.ran = true
-	res, err := g.Deps.Turn(tctx, sess, TurnInput{
+	in := TurnInput{
 		Text: p.in.Text, Images: p.in.Images, Channel: p.in.Source, UserID: turnUser, Sink: r, Steer: rs.Steer, Notify: notify,
 		Slash: p.in.Slash, Card: card,
 		Owner: p.in.Owner, Shared: p.in.Shared,
 		OnSteerRead: func(seq uint64) { g.steerRead(rs, seq) },
-	})
+		Force:       p.force,
+	}
+	if l := p.limit; l != nil {
+		in.Force, in.ReuseNote, in.Limit = true, true, true
+		in.OutsideFacts = l.outside
+		if l.line != "" {
+			in.OnStream = func() { r.GoalLine(l.line) }
+		}
+	}
+	res, err := g.Deps.Turn(tctx, sess, in)
 	end.res, end.err = res, err
 	// Put the steer that the turn did not deliver back before the answer goes out. The send
 	// can take long, and BeginStopping in that time saves the steer queue in the marker.
@@ -808,9 +838,9 @@ func (g *Gateway) turn(ctx context.Context, p *pendingTurn) (end turnEnd) {
 	// The renderer sends the files of the MEDIA tags. A TTS file goes out also when the
 	// model left out its tag (Hermes _collect_auto_append_media_tags).
 	final := agent.AppendMediaTags(res.Final, res.Media)
-	doneErr := err
-	if text, ok := agent.QuotaFailText(err, time.Now()); ok {
-		doneErr = &replyError{text: text, err: err}
+	doneErr := g.limitDone(p, sess.ID, res, err)
+	if SilentEnd(doneErr) {
+		final = ""
 	}
 	r.Done(final, doneErr)
 	if err == nil && final != "" && g.Deps.TurnAnswered != nil {
@@ -821,21 +851,78 @@ func (g *Gateway) turn(ctx context.Context, p *pendingTurn) (end turnEnd) {
 	return end
 }
 
+// endKind is the way a turn ends for a renderer.
+type endKind int
+
+const (
+	// endReply shows the text of the replyError. It is the zero value.
+	endReply endKind = iota
+	// endPaused is a turn that waits for a usage limit. A renderer shows only the partial text.
+	endPaused
+	// endSilent is a try that got the limit again. A renderer shows nothing.
+	endSilent
+)
+
 // replyError shows text in the reply of a failed turn in place of the text of err. It wraps
-// err, so the renderers still see a failed turn and errors.Is still works.
+// err, so that errors.Is and errors.As still find it. It also marks a paused or a silent end,
+// which have no text.
 type replyError struct {
 	text string
 	err  error
+	kind endKind
 }
 
-func (e *replyError) Error() string { return e.text }
+// Error returns a fixed text for a paused or a silent end, so that a renderer that does not
+// know the end shows no provider body.
+func (e *replyError) Error() string {
+	if e.kind != endReply {
+		return "the turn waits for a usage limit"
+	}
+	return e.text
+}
+
 func (e *replyError) Unwrap() error { return e.err }
 
-// ReplyText returns the text of a reply error of Tether Agent, for example the quota text of
+// PausedEnd reports whether the turn waits for a usage limit.
+func (e *replyError) PausedEnd() bool { return e.kind == endPaused }
+
+// SilentEnd reports whether the turn ends with no output.
+func (e *replyError) SilentEnd() bool { return e.kind == endSilent }
+
+// pausedErr marks the end of a turn that waits for a usage limit. A renderer shows the
+// partial text with no error part.
+func pausedErr(err error) error { return &replyError{err: err, kind: endPaused} }
+
+// silentErr marks the end of a try that got the limit again. A renderer shows nothing.
+func silentErr(err error) error { return &replyError{err: err, kind: endSilent} }
+
+// PausedEnd reports whether err is the end of a turn that waits for a usage limit. A renderer
+// then shows only the partial text, because a card tells the rest. It looks for a method, so
+// that a test of another package can use its own error type.
+func PausedEnd(err error) bool {
+	e, ok := errors.AsType[interface {
+		error
+		PausedEnd() bool
+	}](err)
+	return ok && e.PausedEnd()
+}
+
+// SilentEnd reports whether err is the end of a try that got the limit again. A renderer then
+// shows nothing.
+func SilentEnd(err error) bool {
+	e, ok := errors.AsType[interface {
+		error
+		SilentEnd() bool
+	}](err)
+	return ok && e.SilentEnd()
+}
+
+// ReplyText returns the text of a reply error of Tether Agent, for example the limit text of
 // a failed turn. The text is Markdown of Tether Agent, so a renderer shows it as it is. ok is
-// false for each other error: a renderer redacts and escapes such an error.
+// false for each other error. A renderer redacts and escapes such an error. ok is also false
+// for a paused or a silent end, which have no text.
 func ReplyText(err error) (string, bool) {
-	if re, ok := errors.AsType[*replyError](err); ok {
+	if re, ok := errors.AsType[*replyError](err); ok && re.kind == endReply {
 		return re.text, true
 	}
 	return "", false

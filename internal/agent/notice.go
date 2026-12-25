@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/learn"
+	"github.com/dnwandana/tether-agent/internal/limitwait"
 	"github.com/dnwandana/tether-agent/internal/memory"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/security"
@@ -30,8 +31,8 @@ const NoteQuotaUsedUp = "⚠️ The quota of `%s` is used up. It resets at %s. U
 // are the entry, the next entry, the model of the next entry, and the entry again.
 const NoteQuotaUnknown = "⚠️ The quota of `%s` is used up. The reset time is not known. The calls go to `%s` (`%s`) until `%s` works again."
 
-// NoteQuotaAlone is the reply of a turn that failed because the quota of the only usable
-// entry is used up, with a known reset time. The values are the entry and the reset time.
+// NoteQuotaAlone is the reply of a turn when the quota is used up, no wait starts, and the
+// reset time is known. The values are the entry and the reset time.
 const NoteQuotaAlone = "⚠️ The quota of `%s` is used up. It resets at %s. Add a fallback entry to keep working until then."
 
 // NoteQuotaAloneUnknown is NoteQuotaAlone with no known reset time. The value is the entry.
@@ -49,34 +50,35 @@ func noticeText(n provider.Notice, now time.Time) string {
 		case n.ResetAt.IsZero():
 			return fmt.Sprintf(NoteQuotaUnknown, n.Entry, n.NextEntry, n.NextModel, n.Entry)
 		}
-		return fmt.Sprintf(NoteQuotaUsedUp, n.Entry, resetText(n.ResetAt, now), n.NextEntry, n.NextModel)
+		return fmt.Sprintf(NoteQuotaUsedUp, n.Entry, limitwait.ResetText(n.ResetAt, now), n.NextEntry, n.NextModel)
 	}
 	return ""
 }
 
-// resetText formats a reset time in the zone of now. It adds the day when the date differs.
-func resetText(at, now time.Time) string {
-	at = at.In(now.Location())
-	ay, am, ad := at.Date()
-	ny, nm, nd := now.Date()
-	if ay == ny && am == nm && ad == nd {
-		return at.Format("15:04 MST")
-	}
-	return at.Format("Mon 2 Jan 15:04 MST")
-}
-
-// QuotaFailText returns the reply of a turn that failed because the quota of one entry is
-// used up (provider.QuotaOf). The reset time is in the zone of now. ok is false for another
+// LimitReply returns the reply of a turn that failed because of a limit or an account with no
+// credit, when no wait starts. A reset time is in the zone of now. A member gets a fixed text
+// with no account state. ok is false for a busy limit of an owner turn and for each other
 // error, and then the reply keeps the raw error.
-func QuotaFailText(err error, now time.Time) (string, bool) {
-	entry, resetAt, ok := provider.QuotaOf(err)
-	if !ok {
+func LimitReply(err error, now time.Time, member bool) (text string, ok bool) {
+	l, limited := provider.LimitOf(err)
+	var noCredit string
+	if !limited {
+		var found bool
+		if noCredit, found = provider.NoCreditOf(err); !found {
+			return "", false
+		}
+	}
+	switch {
+	case member:
+		return limitwait.TextMemberTurn, true
+	case !limited:
+		return limitwait.NoCreditText(noCredit), true
+	case l.Busy:
 		return "", false
+	case l.ResetAt.IsZero():
+		return fmt.Sprintf(NoteQuotaAloneUnknown, l.Entry), true
 	}
-	if resetAt.IsZero() {
-		return fmt.Sprintf(NoteQuotaAloneUnknown, entry), true
-	}
-	return fmt.Sprintf(NoteQuotaAlone, entry, resetText(resetAt, now)), true
+	return fmt.Sprintf(NoteQuotaAlone, l.Entry, limitwait.ResetText(l.ResetAt, now)), true
 }
 
 // liveNotices reports whether the model calls of the turn send notices to the sink. A turn of

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/dnwandana/tether-agent/internal/goals"
+	"github.com/dnwandana/tether-agent/internal/limitwait"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 )
 
@@ -17,12 +18,12 @@ func init() {
 	Register(Command{Name: "now", Help: "Stop the task and run your waiting message now", Run: cmdNow, WhileBusy: true, MemberOK: true, MemberOwnSession: true})
 }
 
-// cmdStop stops the run of the key. The Stop hook of the channel sends the reply. With no
-// hook, no task runs. "/stop keep" stops only the running task and keeps the queue. Other
-// arguments do not change /stop.
-func cmdStop(_ context.Context, c *CommandCtx, args string) error {
+// cmdStop stops the run of the key and ends its limit wait. The Stop hook of the channel
+// sends the reply. With no hook, no task runs. "/stop keep" stops only the running task and
+// keeps the queue. Other arguments do not change /stop.
+func cmdStop(ctx context.Context, c *CommandCtx, args string) error {
 	if strings.TrimSpace(args) == "keep" {
-		stopKeep(c)
+		stopKeep(ctx, c)
 		return nil
 	}
 	if c.Hooks.Stop == nil {
@@ -33,14 +34,20 @@ func cmdStop(_ context.Context, c *CommandCtx, args string) error {
 	return nil
 }
 
-// stopKeep runs the StopKeep hook and replies with the number of the waiting messages.
-func stopKeep(c *CommandCtx) {
+// stopKeep runs the StopKeep hook and replies with the number of the waiting messages. For
+// an owner, it also ends the limit wait of the key. With no running task, the reply then
+// tells that the wait is cancelled.
+func stopKeep(ctx context.Context, c *CommandCtx) {
 	if c.Hooks.StopKeep == nil {
 		c.reply("%s", NoTaskReply)
 		return
 	}
 	stopped, waiting, paused := c.Hooks.StopKeep()
+	// The stop comes first. A turn that stores a wait at the same moment then sees the stop.
+	cancelled := c.Owner && c.Hooks.WaitCancel != nil && c.Hooks.WaitCancel(ctx, "")
 	switch {
+	case !stopped && cancelled:
+		c.reply("%s", stopGoalText(limitwait.TextCancelled, paused))
 	case !stopped:
 		c.reply("%s", stopGoalText(NoTaskReply, paused))
 	case waiting == 1:
@@ -224,9 +231,11 @@ func (g *Gateway) haltLocked(ks *keyState, key string, q queuePolicy, front *pen
 		// A stop after /now or /stop keep also drops the steer that the turn holds. For
 		// queueKeep and queueFront, a turn that starts now runs no agent, and the steer
 		// that the turn holds becomes the next turn.
+		// A second halt keeps stopDropped. /stop ends the wait of a continuation after it
+		// stops the turn, and that halt must not keep the steer of the turn.
 		if q == queueDrop {
 			cur.setStop(stopDropped)
-		} else {
+		} else if cur.stop != stopDropped {
 			cur.setStop(stopTookOver)
 		}
 		workCancel = cur.cancel
@@ -307,7 +316,8 @@ func (g *Gateway) stopKey(key string) bool {
 // stopKeepQueue stops the run of key and drops its merged busy text, but it keeps the queue.
 // The end of the stopped turn gives the key to the next queued message. It does not cancel
 // the background work of the key. It returns false when the key had no run, and the number
-// of the queued messages that will run.
+// of the queued messages that will run. A queued continuation of a limit wait does not
+// count, because the end of the wait removes it.
 func (g *Gateway) stopKeepQueue(key string) (stopped bool, waiting int) {
 	g.debouncer().Drop(key)
 	g.mu.Lock()
@@ -315,7 +325,7 @@ func (g *Gateway) stopKeepQueue(key string) (stopped bool, waiting int) {
 	stopped = ks.current != nil || ks.running != nil
 	for _, p := range ks.queue {
 		// next drops a queued slash command, so it does not count.
-		if !isCommandText(p.in) {
+		if !isCommandText(p.in) && p.kind != turnLimit {
 			waiting++
 		}
 	}

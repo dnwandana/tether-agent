@@ -161,7 +161,7 @@ func TestChainZAIOverloadThenRealAdapterServes(t *testing.T) {
 	defer srv.Close()
 	fb := &stub{name: "fallback"}
 	ch := NewChain([]ChainEntry{
-		{Name: "primary", P: NewOpenAI("primary", srv.URL, "k", "m", srv.Client()), ZAI: true, CodingPlan: true},
+		{Name: "primary", P: NewOpenAI("primary", srv.URL, "k", "m", srv.Client()), Vendor: VendorZAI, CodingPlan: true},
 		{Name: "fallback", P: fb},
 	}, quotaHealth(nil), slog.New(slog.DiscardHandler))
 	r := mustCollect(t, ch, Request{})

@@ -24,12 +24,24 @@ func (g *Gateway) EnqueueAs(ctx context.Context, key, text string, owner bool) e
 // enqueueGoal adds the continuation turn c of a goal at the end of the queue of key. It
 // replaces a queued turn of the same goal, so the goal has at most one queued turn. The
 // turn is system, so /now does not count it, and it gets no queue ack. The turn checks
-// before its start that the goal is still current.
+// before its start that the goal is still current. A turn after a limit wait has no goal
+// line, because its line shows only when the model answers.
 func (g *Gateway) enqueueGoal(ctx context.Context, key string, c goals.Continuation) error {
+	return g.enqueueGoalBy(ctx, key, c, false)
+}
+
+// enqueueGoalBy is enqueueGoal. byOwner is true for a turn that a command of the owner
+// started. It has an effect only for a turn after a limit wait.
+func (g *Gateway) enqueueGoalBy(ctx context.Context, key string, c goals.Continuation, byOwner bool) error {
 	g.mu.Lock()
 	p := g.newGoalTurnLocked(g.key(key), c.Text)
 	g.mu.Unlock()
-	p.goalSession, p.goalEpoch, p.goalLine = c.SessionID, c.Epoch, c.StatusLine()
+	p.goalSession, p.goalEpoch = c.SessionID, c.Epoch
+	if c.Limit {
+		p.limit = &limitRun{byOwner: byOwner, line: c.StatusLine(), outside: c.Outside}
+	} else {
+		p.goalLine = c.StatusLine()
+	}
 	p.goalStart = isGoalStart(c)
 	return g.enqueueTurn(ctx, key, p)
 }
@@ -250,7 +262,8 @@ func textTurn(route Inbound, text string, owner bool) Inbound {
 }
 
 // QueueItem is one message that waits for the key: its kind ("goal", "system", "media",
-// "skill", or "text") and a short preview of its text.
+// "skill", or "text") and a short preview of its text. A continuation after a limit has the
+// kind "system", and its preview is its status line, not the text that the model gets.
 type QueueItem struct{ Kind, Preview string }
 
 // Queue returns the messages that wait for key, in order. It is a copy, and it does
@@ -296,9 +309,14 @@ func queueItem(p *pendingTurn) QueueItem {
 	switch {
 	case p.isGoal():
 		it.Kind = "goal"
-		if p.goalLine != "" {
+		switch {
+		case p.limit != nil && p.limit.line != "":
+			text = p.limit.line
+		case p.goalLine != "":
 			text = p.goalLine
 		}
+	case p.kind == turnLimit:
+		it.Kind, text = "system", p.limit.line
 	case !p.isSender():
 		it.Kind = "system"
 	case len(p.in.Images) > 0 || len(p.in.Files) > 0:

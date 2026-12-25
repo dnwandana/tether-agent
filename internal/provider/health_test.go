@@ -34,10 +34,10 @@ func TestHealthFailKeepsLaterEnd(t *testing.T) {
 		t.Fatalf("%+v", rows)
 	}
 	// A 5xx with a 60 s skip cannot shorten a quota skip.
-	h.failQuota("zai", "glm-5.3", errQuota1308, time.Unix(5000, 0))
+	h.failQuota("zai", "glm-5.3", errQuota1308, time.Unix(5000, 0), time.Unix(5000, 0))
 	h.fail("zai", "glm-5.3", errE503, time.Time{})
 	clk.add(1000 * time.Second)
-	if !h.waiting("zai", "glm-5.3") || !h.inQuota("zai") {
+	if !h.waiting("zai", "glm-5.3") || !h.inQuota("zai", "glm-5.3") {
 		t.Fatal("a later failure shortened the quota skip")
 	}
 }
@@ -47,36 +47,36 @@ func TestHealthQuotaBackoff(t *testing.T) {
 	h := NewHealth(clk.now)
 	var wg sync.WaitGroup
 	for range 5 {
-		wg.Go(func() { h.failQuota("zai", "glm-5.3", errQuota1308, time.Time{}) })
+		wg.Go(func() { h.failQuota("zai", "glm-5.3", errQuota1308, time.Time{}, time.Time{}) })
 	}
 	wg.Wait()
 	// Five quota errors at the same moment count as one: the first skip is 60 s.
 	eq(t, skipLeft(t, h, clk.now()), 60*time.Second)
 	clk.add(61 * time.Second)
-	if h.inQuota("zai") {
+	if h.inQuota("zai", "glm-5.3") {
 		t.Fatal("the first quota skip must end after 60 s")
 	}
-	h.failQuota("zai", "glm-5.3", errQuota1308, time.Time{})
+	h.failQuota("zai", "glm-5.3", errQuota1308, time.Time{}, time.Time{})
 	eq(t, skipLeft(t, h, clk.now()), 120*time.Second)
 	for range 10 {
 		clk.add(5 * time.Hour)
-		h.failQuota("zai", "glm-5.3", errQuota1308, time.Time{})
+		h.failQuota("zai", "glm-5.3", errQuota1308, time.Time{}, time.Time{})
 	}
 	eq(t, skipLeft(t, h, clk.now()), 4*time.Hour)
 	// A known reset time sets the end.
 	h2 := NewHealth(clk.now)
 	reset := clk.now().Add(2 * time.Hour)
-	h2.failQuota("zai", "glm-5.3", errQuota1308, reset)
+	h2.failQuota("zai", "glm-5.3", errQuota1308, reset, reset)
 	eq(t, skipLeft(t, h2, clk.now()), 2*time.Hour)
-	if h2.quotaErr("zai") != errQuota1308 || h2.quotaErr("openrouter") != nil {
-		t.Fatal(h2.quotaErr("zai"))
+	if h2.lastErr("zai", "glm-5.3") != errQuota1308 || h2.lastErr("openrouter", "glm-5.3") != nil {
+		t.Fatal(h2.lastErr("zai", "glm-5.3"))
 	}
 }
 
 func TestHealthQuotaIsEntryWide(t *testing.T) {
 	clk := &clock{t: time.Unix(1000, 0)}
 	h := NewHealth(clk.now)
-	h.failQuota("zai", "glm-5.3", errQuota1308, time.Unix(1000+7200, 0))
+	h.failQuota("zai", "glm-5.3", errQuota1308, time.Unix(1000+7200, 0), time.Unix(1000+7200, 0))
 	if !h.waiting("zai", "glm-5.3") || !h.waiting("zai", "glm-4.7") || h.waiting("openrouter", "glm-5.3") {
 		t.Fatal("a quota skip is for the entry, with all its models")
 	}
@@ -92,23 +92,23 @@ func TestHealthClearKeepsNewerFailure(t *testing.T) {
 	h := NewHealth(clk.now)
 	started := clk.now()
 	clk.add(time.Second)
-	h.failQuota("zai", "glm-5.3", errQuota1308, time.Time{})
+	h.failQuota("zai", "glm-5.3", errQuota1308, time.Time{}, time.Time{})
 	h.fail("zai", "glm-5.3", errE503, time.Time{})
 	// A call that started before the quota ran out cannot remove the new skip.
 	h.clear("zai", "glm-4.7", started)
 	h.clear("zai", "glm-5.3", started)
-	if !h.inQuota("zai") || !h.waiting("zai", "glm-5.3") {
+	if !h.inQuota("zai", "glm-5.3") || !h.waiting("zai", "glm-5.3") {
 		t.Fatal("clear removed a failure that is newer than the call")
 	}
 	h.clear("zai", "glm-5.3", clk.now())
-	if h.inQuota("zai") || h.waiting("zai", "glm-5.3") || h.quotaErr("zai") != nil {
+	if h.inQuota("zai", "glm-5.3") || h.waiting("zai", "glm-5.3") || h.lastErr("zai", "glm-5.3") != nil {
 		t.Fatal("a success must clear the failures")
 	}
 	// The success ended the episode: the next skip is 60 s again, with a new notice.
 	clk.add(time.Second)
-	h.failQuota("zai", "glm-5.3", errQuota1308, time.Time{})
+	h.failQuota("zai", "glm-5.3", errQuota1308, time.Time{}, time.Time{})
 	eq(t, skipLeft(t, h, clk.now()), 60*time.Second)
-	if _, ok := h.takeNotice("zai"); !ok {
+	if _, ok := h.takeNotice("zai", "glm-5.3"); !ok {
 		t.Fatal("a new episode must set a pending notice")
 	}
 }
@@ -141,21 +141,21 @@ func TestHealthTimeoutGrowingSkip(t *testing.T) {
 func TestHealthTakeNoticeOncePerEpisode(t *testing.T) {
 	clk := &clock{t: time.Unix(1000, 0)}
 	h := NewHealth(clk.now)
-	if _, ok := h.takeNotice("zai"); ok {
+	if _, ok := h.takeNotice("zai", "glm-5.3"); ok {
 		t.Fatal("no episode, no notice")
 	}
 	reset := time.Unix(1000+3600, 0)
-	h.failQuota("zai", "glm-5.3", errQuota1308, reset)
-	if got, ok := h.takeNotice("zai"); !ok || !got.Equal(reset) {
+	h.failQuota("zai", "glm-5.3", errQuota1308, reset, reset)
+	if got, ok := h.takeNotice("zai", "glm-5.3"); !ok || !got.Equal(reset) {
 		t.Fatal(got, ok)
 	}
-	if _, ok := h.takeNotice("zai"); ok {
+	if _, ok := h.takeNotice("zai", "glm-5.3"); ok {
 		t.Fatal("a notice goes one time")
 	}
 	// A new skip in the same episode sets no new notice.
 	clk.add(3601 * time.Second)
-	h.failQuota("zai", "glm-5.3", errQuota1308, time.Time{})
-	if _, ok := h.takeNotice("zai"); ok {
+	h.failQuota("zai", "glm-5.3", errQuota1308, time.Time{}, time.Time{})
+	if _, ok := h.takeNotice("zai", "glm-5.3"); ok {
 		t.Fatal("a new skip in the same episode set a notice")
 	}
 }
@@ -206,14 +206,14 @@ func TestHealthQuotaKeepsKnownReset(t *testing.T) {
 	clk := &clock{t: time.Unix(1000, 0)}
 	h := NewHealth(clk.now)
 	reset := time.Unix(1000+3600, 0)
-	if !h.failQuota("zai", "glm-5.3", errQuota1308, reset) {
+	if !h.failQuota("zai", "glm-5.3", errQuota1308, reset, reset) {
 		t.Fatal("the first quota error starts an episode")
 	}
 	clk.add(time.Second)
-	if h.failQuota("zai", "glm-5.3", errQuota1308, time.Time{}) {
+	if h.failQuota("zai", "glm-5.3", errQuota1308, time.Time{}, time.Time{}) {
 		t.Fatal("a quota error in the skip starts no episode")
 	}
-	if got, ok := h.takeNotice("zai"); !ok || !got.Equal(reset) {
+	if got, ok := h.takeNotice("zai", "glm-5.3"); !ok || !got.Equal(reset) {
 		t.Fatal(got, ok)
 	}
 }
@@ -222,10 +222,10 @@ func TestHealthQuotaKeepsKnownReset(t *testing.T) {
 func TestHealthOldNoticeGoesAway(t *testing.T) {
 	clk := &clock{t: time.Unix(1000, 0)}
 	h := NewHealth(clk.now)
-	h.failQuota("zai", "glm-5.3", errQuota1308, time.Unix(1060, 0))
+	h.failQuota("zai", "glm-5.3", errQuota1308, time.Unix(1060, 0), time.Unix(1060, 0))
 	clk.add(61 * time.Second)
 	h.fail("zai", "glm-5.3", errE503, time.Time{})
-	if got, ok := h.takeNotice("zai"); ok {
+	if got, ok := h.takeNotice("zai", "glm-5.3"); ok {
 		t.Fatal("a notice of an ended skip:", got)
 	}
 }
@@ -235,7 +235,7 @@ func TestHealthOldNoticeGoesAway(t *testing.T) {
 func TestHealthLastPrefersQuotaInSkip(t *testing.T) {
 	clk := &clock{t: time.Unix(1000, 0)}
 	h := NewHealth(clk.now)
-	h.failQuota("zai", "glm-5.3", errQuota1308, time.Unix(1000+3600, 0))
+	h.failQuota("zai", "glm-5.3", errQuota1308, time.Unix(1000+3600, 0), time.Unix(1000+3600, 0))
 	clk.add(time.Second)
 	h.fail("zai", "glm-5.3", errE503, time.Time{})
 	f, ok := h.last("zai", "glm-5.3")

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"sync"
 
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/provider"
@@ -44,6 +45,37 @@ func turnPolicyOf(t *Turn, sess *sessions.Session) turnPolicy {
 	}
 }
 
+// quietSink holds the notices of a turn that continues work after a limit. Each other method
+// goes to the wrapped sink at once.
+type quietSink struct {
+	Sink
+	mu   sync.Mutex
+	open bool
+	held []string
+}
+
+// Notice keeps the text until release.
+func (q *quietSink) Notice(s string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !q.open {
+		q.held = append(q.held, s)
+		return
+	}
+	q.Sink.Notice(s)
+}
+
+// release sends the held notices in order. A later notice goes out at once.
+func (q *quietSink) release() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.open = true
+	for _, s := range q.held {
+		q.Sink.Notice(s)
+	}
+	q.held = nil
+}
+
 // turnSetup sets the config values, the sink, and the env of the turn. It empties the outside
 // set, the edit list, and the turn tools of the env.
 func (a *Agent) turnSetup(_ context.Context, run *turnRun) {
@@ -61,6 +93,10 @@ func (a *Agent) turnSetup(_ context.Context, run *turnRun) {
 	run.sink = t.Sink
 	if run.sink == nil {
 		run.sink = nopSink{}
+	} else if t.Limit {
+		// streamStarted sets the wrapped sink back before the first tool call, because the
+		// wrapper hides the optional methods of the sink.
+		run.sink = &quietSink{Sink: t.Sink}
 	}
 	env := a.turnEnv(t)
 	// Only a sink that shows a tail gets the output of a running terminal call, and only a sink

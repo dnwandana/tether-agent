@@ -56,6 +56,9 @@ type Verdict struct {
 	WaitSeconds     float64
 	ParseFailed     bool
 	TransportFailed bool
+	// LimitErr is the error of a judge call that stopped at a provider limit, or nil.
+	// TransportFailed is also set, for a goal that cannot wait.
+	LimitErr error
 }
 
 // ParseVerdict parses the reply of the judge, like the Hermes _parse_judge_response. It fails
@@ -280,6 +283,9 @@ type Judge struct {
 	// Session is the id of the chat session. Call sends it as provider.Request.Session, so
 	// OpenCode routes the call with the chat. It is not a cache key.
 	Session string
+	// Force makes the chain also try the entries that it skips. A call after a limit wait
+	// sets it.
+	Force bool
 }
 
 // Call sends one judge request with the low effort and the Hermes output limit. It sends no
@@ -302,12 +308,17 @@ func (j *Judge) Call(ctx context.Context, prov provider.Provider, system, user s
 		MaxTokens: maxTokens,
 		Effort:    judgeEffort,
 		Session:   j.Session,
+		Force:     j.Force,
 	})
 	if err != nil {
 		return provider.Result{}, err
 	}
 	res, err := provider.Collect(ch, nil)
 	if err != nil {
+		// Only the chain can class a limit that comes inside the stream.
+		if callCtx.Err() == nil {
+			err = provider.StreamError(prov, res, err)
+		}
 		return provider.Result{}, err
 	}
 	if j.Record != nil {
@@ -318,7 +329,8 @@ func (j *Judge) Call(ctx context.Context, prov provider.Provider, system, user s
 }
 
 // Evaluate asks the judge whether the reply of the agent completes the goal. An API error or a
-// timeout fails open to continue, with TransportFailed set.
+// timeout fails open to continue, with TransportFailed set. A provider limit also sets
+// LimitErr.
 func (j *Judge) Evaluate(ctx context.Context, prov provider.Provider, in JudgeInput) Verdict {
 	if strings.TrimSpace(in.Response) == "" {
 		return Verdict{Kind: VerdictContinue, Reason: "empty response (nothing to evaluate)"}
@@ -328,7 +340,11 @@ func (j *Judge) Evaluate(ctx context.Context, prov provider.Provider, in JudgeIn
 	}
 	res, err := j.Call(ctx, prov, JudgeSystemPrompt, JudgeUserPrompt(in))
 	if err != nil {
-		return Verdict{Kind: VerdictContinue, Reason: "judge error: " + err.Error(), TransportFailed: true}
+		v := Verdict{Kind: VerdictContinue, Reason: "judge error: " + err.Error(), TransportFailed: true}
+		if _, ok := provider.LimitOf(err); ok {
+			v.LimitErr = err
+		}
+		return v
 	}
 	return ParseVerdict(res.Text)
 }

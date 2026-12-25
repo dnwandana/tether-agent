@@ -284,6 +284,22 @@ type Turn struct {
 	// Card receives the change lines and the held cards of the turn and of the reviews that it
 	// starts. Wrap the send function with HoldCards. When Card is nil, the text goes to Notify.
 	Card func(Notice)
+	// Force makes the first model call of the turn also try the entries that the chain skips
+	// (provider.Request.Force).
+	Force bool
+	// OnStream runs one time, at the first stream event of the turn that is not an error, and
+	// before the sink gets the first text. It can be nil.
+	OnStream func()
+	// ReuseNote makes the turn use the last stored row in place of a new user row. The row
+	// must be an own user row with the same text, of today or with no time prefix due. No
+	// restore note can be pending.
+	ReuseNote bool
+	// OutsideFacts holds the outside facts of an earlier turn. The turn starts with them.
+	OutsideFacts tools.OutsideFacts
+	// Limit tells that the turn continues work after a limit. The turn holds its notices until
+	// the first good stream event, and drops them when no such event comes. It adds no user
+	// turn to the reviews.
+	Limit bool
 
 	// review makes the turn a review run. Only RunReview sets it.
 	review *reviewOpts
@@ -329,11 +345,20 @@ type TurnResult struct {
 	// Outside holds the outside facts of the turn: the sources, the hosts, and the tool counts.
 	// It is set also after an error.
 	Outside tools.OutsideFacts
+	// Streamed is true after the first stream event of the turn that is not an error, also
+	// when the turn ends with an error.
+	Streamed bool
 
 	// usedMemory tells that the turn called memory with an action that is not search or
 	// read. usedSkills tells that the turn called skill_manage. Such a call resets the review
 	// count (Hermes).
 	usedMemory, usedSkills bool
+	// limitTurn tells that the turn continued work after a limit (Turn.Limit), so the reviews
+	// count no user turn for it.
+	limitTurn bool
+	// limitNote tells that the user row of a limit turn is LimitNote, which userTurns does not
+	// count. The limit turn of a goal has another text.
+	limitNote bool
 }
 
 // turnState holds the messages that the current turn saved.
@@ -421,6 +446,7 @@ func (a *Agent) RunTurn(ctx context.Context, t Turn) (res TurnResult, err error)
 		tools.MarkOutside(env, src, "")
 	}
 	tools.AddOutside(env, a.takeOutside(t.Session.Key))
+	tools.AddOutside(env, t.OutsideFacts)
 	a.turnTools(ctx, run)
 
 	// A restore note of /rollback goes into the saved user row, so the system prompt stays
@@ -439,10 +465,23 @@ func (a *Agent) RunTurn(ctx context.Context, t Turn) (res TurnResult, err error)
 		ts.history = t.review.history
 	}
 	// A message on a later day than the frozen prompt tells the model the date.
-	user := provider.Message{Role: provider.RoleUser, Content: NowPrefix(run.frozenAt, time.Now()) + content}
-	// The member flag keeps the words of a member out of the owner quote check.
-	if ts.userID, err = a.save(run.dbCtx, ts, user, sessions.MessageMeta{Outside: tools.Outside(env).Sources, Member: t.Member}); err != nil {
-		return res, err
+	now := time.Now()
+	prefix := NowPrefix(run.frozenAt, now)
+	var last sessions.StoredMessage
+	reuse := false
+	if t.ReuseNote && note == "" {
+		last, reuse = a.lastNote(run.dbCtx, t.Session.ID, content, prefix, now)
+	}
+	if reuse {
+		ts.userID = last.ID
+		ts.msgs = append(ts.msgs, last.Msg)
+		ts.ids = append(ts.ids, last.ID)
+	} else {
+		user := provider.Message{Role: provider.RoleUser, Content: prefix + content}
+		// The member flag keeps the words of a member out of the owner quote check.
+		if ts.userID, err = a.save(run.dbCtx, ts, user, sessions.MessageMeta{Outside: tools.Outside(env).Sources, Member: t.Member}); err != nil {
+			return res, err
+		}
 	}
 	if note != "" {
 		a.clearRollbackNote(run.dbCtx, t.Session.ID)
@@ -506,6 +545,8 @@ func (a *Agent) endTurn(ctx context.Context, run *turnRun, errp *error) {
 	if run.env != nil {
 		step("reviews")
 		counted := *run.res
+		counted.limitTurn = run.t.Limit
+		counted.limitNote = run.t.Limit && run.t.UserText == LimitNote
 		if *errp != nil {
 			counted.Final = ""
 		}
@@ -643,10 +684,26 @@ func (a *Agent) save(ctx context.Context, ts *turnState, m provider.Message, met
 	return id, nil
 }
 
+// streamWatch tells what the stream of one model call did.
+type streamWatch struct {
+	// onGood runs one time, before the relay sends the first event that is not an error. It can
+	// be nil.
+	onGood func()
+	// good is true after the first event that is not an error. Read it after callModel returns.
+	good bool
+	// opened is true when the provider returned a stream, so the error of the call, if any,
+	// came in the stream. Read it after callModel returns.
+	opened bool
+}
+
 // callModel streams one request. It returns when the stream ends, when ctx ends, or when
 // the stream sends no event for the stream idle limit. The result keeps the partial text.
-// When live is true, the chain sends its wait and quota notices to sink.
-func (a *Agent) callModel(ctx context.Context, prov provider.Provider, req provider.Request, sink Sink, live bool) (provider.Result, error) {
+// When live is true, the chain sends its wait and quota notices to sink. w records the first
+// event that is not an error. A nil w watches nothing.
+//
+// When prov is a chain, an error in the stream goes to Chain.StreamFailed, which classes it
+// and records it. A cancel and the idle limit do not go there.
+func (a *Agent) callModel(ctx context.Context, prov provider.Provider, req provider.Request, sink Sink, live bool, w *streamWatch) (provider.Result, error) {
 	ctx = withNotices(ctx, live, sink)
 	idleLimit := a.streamIdleLimit()
 	cctx, cancel := context.WithCancel(ctx)
@@ -654,6 +711,9 @@ func (a *Agent) callModel(ctx context.Context, prov provider.Provider, req provi
 	ch, err := prov.Stream(cctx, req)
 	if err != nil {
 		return provider.Result{}, err
+	}
+	if w != nil {
+		w.opened = true
 	}
 	// The relay stops at the end of ctx even when the provider does not close ch.
 	relay := make(chan provider.Event)
@@ -669,6 +729,14 @@ func (a *Agent) callModel(ctx context.Context, prov provider.Provider, req provi
 					return
 				}
 				idle.Reset(idleLimit)
+				if w != nil && !w.good && ev.Type != provider.EventError {
+					w.good = true
+					if w.onGood != nil {
+						w.onGood()
+						// The time of onGood is not idle time of the stream.
+						idle.Reset(idleLimit)
+					}
+				}
 				select {
 				case relay <- ev:
 				case <-cctx.Done():
@@ -694,6 +762,8 @@ func (a *Agent) callModel(ctx context.Context, prov provider.Provider, req provi
 			name = res.Provider
 		}
 		err = fmt.Errorf("provider %s: the stream sent no data for %s", name, idleLimit)
+	case err != nil:
+		err = provider.StreamError(prov, res, err)
 	}
 	return res, err
 }
@@ -701,7 +771,7 @@ func (a *Agent) callModel(ctx context.Context, prov provider.Provider, req provi
 // callSummary makes the summary call, and one more call when the text is empty.
 func (a *Agent) callSummary(ctx context.Context, prov provider.Provider, req provider.Request, sink Sink, live bool) (out provider.Result, usage provider.Usage, err error) {
 	for attempt := 1; ; attempt++ {
-		out, err = a.callModel(ctx, prov, req, sink, live)
+		out, err = a.callModel(ctx, prov, req, sink, live, nil)
 		addUsage(&usage, out.Usage, attempt == 1)
 		if err != nil || strings.TrimSpace(out.Text) != "" || attempt == 2 {
 			return out, usage, err

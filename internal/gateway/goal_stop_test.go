@@ -28,7 +28,7 @@ func TestStopKeepReplyNamesThePausedGoal(t *testing.T) {
 	} {
 		cc, out := cmdCtx(t, "k")
 		cc.Hooks.StopKeep = func() (bool, int, bool) { return c.stopped, c.waiting, c.paused }
-		stopKeep(cc)
+		stopKeep(context.Background(), cc)
 		if got := strings.TrimSpace(out.String()); got != c.want {
 			t.Errorf("%+v: got %q", c, got)
 		}

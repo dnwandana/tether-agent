@@ -7,6 +7,8 @@ package goals
 import (
 	"strings"
 	"time"
+
+	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 // nowFunc gives the time of a pause. Tests replace it.
@@ -117,12 +119,33 @@ type State struct {
 	// ConsecutiveTurnFailures counts the failed or empty turns in a row. Hermes does not have
 	// this field.
 	ConsecutiveTurnFailures int `json:"consecutive_turn_failures"`
+	// LimitEntry is the provider entry whose limit the goal waits for, or "". Hermes does not
+	// have this field.
+	LimitEntry string `json:"limit_entry,omitempty"`
+	// LimitBusy reports that the entry is busy and its quota is not used up. Hermes does not
+	// have this field.
+	LimitBusy bool `json:"limit_busy,omitempty"`
+	// LimitReset is the time when the limit resets, or 0 when it is not known. Hermes does not
+	// have this field.
+	LimitReset float64 `json:"limit_reset,omitempty"`
+	// LimitSince is the start time of the limit wait, or 0. Hermes does not have this field.
+	LimitSince float64 `json:"limit_since,omitempty"`
+	// LimitTries counts the tries after the limit. Hermes does not have this field.
+	LimitTries int `json:"limit_tries,omitempty"`
+	// LimitOutside holds the outside facts of the turn that stopped, or nil. Hermes does not
+	// have this field.
+	LimitOutside *tools.OutsideFacts `json:"limit_outside,omitempty"`
+	// LimitUser is the ID of the owner whose turn stopped, or "" when not known. A shared topic
+	// stores no user in its session, so the owner check at the wake reads it here. Hermes does
+	// not have this field.
+	LimitUser string `json:"limit_user,omitempty"`
 }
 
 // SetStatus sets the status and adds 1 to Epoch. A pause keeps reason as PausedReason, and an
 // empty reason gives nil. Each other status clears PausedReason. A pause also sets PausedAt, and each other status
-// clears it.
+// clears it. Each status also clears the limit fields.
 func (st *State) SetStatus(status, reason string) {
+	st.ClearLimit()
 	st.Status = status
 	st.PausedReason = nil
 	st.PausedAt = 0
@@ -144,7 +167,9 @@ func (st *State) Resume() {
 	st.ConsecutiveTurnFailures = 0
 }
 
-// ClearWait removes the barrier: it sets the six wait fields to their zero values.
+// ClearWait removes the barrier: it sets the six wait fields to their zero values. It keeps
+// the limit fields, because it also runs at a wake, and the goal turn after the wake must know
+// that it follows a limit wait.
 func (st *State) ClearWait() {
 	st.WaitingOnPID = nil
 	st.WaitingOnSession = nil
@@ -152,4 +177,15 @@ func (st *State) ClearWait() {
 	st.WaitingOnDelegations = 0
 	st.WaitingReason = nil
 	st.WaitingSince = 0
+}
+
+// ClearLimit sets the seven limit fields to their zero values.
+func (st *State) ClearLimit() {
+	st.LimitEntry = ""
+	st.LimitBusy = false
+	st.LimitReset = 0
+	st.LimitSince = 0
+	st.LimitTries = 0
+	st.LimitOutside = nil
+	st.LimitUser = ""
 }
