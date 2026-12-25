@@ -199,3 +199,134 @@ func TestExecuteCodeSchemaNamesThePause(t *testing.T) {
 		t.Fatal(d)
 	}
 }
+
+// clockChecker is the check model of an auto chat in these tests. It waits, then gives the
+// answers in order. The last answer repeats. onWait runs at the end of each wait.
+type clockChecker struct {
+	wait   time.Duration
+	allows []bool
+	onWait func() time.Duration
+
+	mu   sync.Mutex
+	n    int
+	seen []time.Duration
+}
+
+func (c *clockChecker) Check(ctx context.Context, _ security.AutoInput) (bool, string, bool, string) {
+	c.mu.Lock()
+	i := c.n
+	c.n++
+	c.mu.Unlock()
+	select {
+	case <-time.After(c.wait):
+	case <-ctx.Done():
+		return false, "", false, "timeout"
+	}
+	if c.onWait != nil {
+		d := c.onWait()
+		c.mu.Lock()
+		c.seen = append(c.seen, d)
+		c.mu.Unlock()
+	}
+	if c.allows[min(i, len(c.allows)-1)] {
+		return true, "a usual step of the work", true, ""
+	}
+	return false, "the owner did not ask for this delete", true, ""
+}
+
+func (c *clockChecker) state() (int, []time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.n, append([]time.Duration(nil), c.seen...)
+}
+
+// autoClockEnv returns the Env of a chat turn in a scope with a stored auto row, and its gate
+// with the checker c.
+func autoClockEnv(t *testing.T, p security.Prompter, c security.AutoChecker) (*Env, *security.Gate) {
+	t.Helper()
+	const scope = "telegram:42:7"
+	env, g := clockEnv(t, p)
+	g.ChatMode, g.AutoCheck = "guarded", c
+	if err := g.SetMode(context.Background(), scope, security.ModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	env.ModeScope = scope
+	return env, g
+}
+
+func TestRPCPausedCountsTheCheckCall(t *testing.T) {
+	c := &clockChecker{wait: 300 * time.Millisecond, allows: []bool{true}}
+	p := &clockPrompter{answers: []security.Scope{security.ScopeDeny}}
+	env, _ := autoClockEnv(t, p, c)
+	s := &RPCServer{Reg: termReg(), Env: env, Visible: vis("terminal"), MaxCalls: 50}
+	c.onWait = s.Paused
+	sock := listenRPC(t, s)
+	// rm -rf is a check case in an auto chat: the check model decides, and no card goes out.
+	if resp := rpc(t, sock, termReq("rm -rf "+filepath.Join(t.TempDir(), "gone"))); !resp.OK {
+		t.Fatal(resp)
+	}
+	if calls, seen := c.state(); calls != 1 || len(seen) != 1 || seen[0] < 300*time.Millisecond {
+		t.Fatalf("%d check calls, Paused during the call = %v, want 300ms or more", calls, seen)
+	}
+	after := s.Paused()
+	if after < 300*time.Millisecond {
+		t.Fatalf("Paused after the call = %v", after)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if s.Paused() != after {
+		t.Fatal("Paused must not grow when no check call runs")
+	}
+	if asked, _ := p.state(); asked != 0 {
+		t.Fatalf("%d cards, want 0", asked)
+	}
+	if ran, failed := s.Counts(); ran != 1 || failed != 0 {
+		t.Fatalf("Counts = %d, %d", ran, failed)
+	}
+}
+
+func TestRPCCheckBlockIsTheErrorText(t *testing.T) {
+	// The first call gets a block. The second call gets an allow.
+	c := &clockChecker{allows: []bool{false, true}}
+	p := &clockPrompter{answers: []security.Scope{security.ScopeDeny}}
+	env, g := autoClockEnv(t, p, c)
+	s := &RPCServer{Reg: termReg(), Env: env, Visible: vis("terminal"), MaxCalls: 50}
+	conn, r := rpcConn(t, listenRPC(t, s))
+	dir := t.TempDir()
+	const blockText = "BLOCKED by auto mode: the owner did not ask for this delete. The owner did not see this command. " +
+		"Go on with the other steps of the task."
+	if resp := rpcSend(t, conn, r, termReq("rm -rf "+filepath.Join(dir, "a"))); resp.OK || !strings.Contains(resp.Error, blockText) {
+		t.Fatal(resp)
+	}
+	// A block of the check is not a denial of the owner: the next gated call of the script still
+	// gets its own decision.
+	if resp := rpcSend(t, conn, r, termReq("rm -rf "+filepath.Join(dir, "b"))); !resp.OK || strings.Contains(resp.Error, scriptDeniedText) {
+		t.Fatal("a block of the check must not refuse the later calls:", resp)
+	}
+	if calls, _ := c.state(); calls != 2 {
+		t.Fatalf("%d check calls, want 2", calls)
+	}
+	if asked, _ := p.state(); asked != 0 {
+		t.Fatalf("%d cards, want 0", asked)
+	}
+	rows, err := g.ListLog(context.Background(), "", true, 15)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var blocked, allowed int
+	for _, row := range rows {
+		switch {
+		case row.Source == "auto-block" && row.Decision == security.DecisionBlocked:
+			blocked++
+		case row.Source == "auto-check" && row.Decision == security.DecisionAllowed:
+			allowed++
+		case row.Source == "script-denied":
+			t.Fatalf("%+v", row)
+		}
+	}
+	if blocked != 1 || allowed != 1 {
+		t.Fatalf("rows %+v", rows)
+	}
+	if ran, failed := s.Counts(); ran != 2 || failed != 1 {
+		t.Fatalf("Counts = %d, %d", ran, failed)
+	}
+}

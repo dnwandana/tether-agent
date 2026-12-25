@@ -138,6 +138,11 @@ func TestBoundSecretWithheld(t *testing.T) {
 			func(p string) string {
 				return "twine got nothing\n[PYPI_TOKEN was not given: the program " + p + " " + notYet
 			}},
+		{"child in an auto chat", "twine upload dist/x",
+			func() (Gate, *[]PinRequest) { g, _, a := newPinGate(false, security.ErrChildCannotAsk); return g, a }, false, false,
+			func(string) string {
+				return "twine got nothing\n[PYPI_TOKEN was not given: a subagent cannot ask the owner to allow the program]"
+			}},
 		{"gate with no pinner", "twine upload dist/x",
 			func() (Gate, *[]PinRequest) { return allowAll{}, &[]PinRequest{} }, false, false,
 			func(p string) string {

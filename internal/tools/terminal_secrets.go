@@ -20,6 +20,7 @@ const (
 	reasonNoValue = "%s is bound but has no value. Ask the owner with request_secret"
 	reasonNotYet  = "the program %s is not allowed yet. Run the command once in a Telegram chat turn, so that the owner can allow it"
 	reasonDenied  = "the owner did not allow the program %s"
+	reasonChild   = "a subagent cannot ask the owner to allow the program"
 	// The texts of a handle that a command does not get.
 	reasonOutside  = "this run read outside content"
 	reasonHandleNo = "the owner did not allow it"
@@ -165,7 +166,7 @@ func (t *TerminalTool) giveHandles(ctx context.Context, env *Env, plan secretPla
 	}
 	if sources := Outside(env).Sources; len(sources) > 0 {
 		allow, err := GateOf(env).AskPin(ctx, env, PinRequest{Command: command, Handles: names, Sources: sources})
-		if errors.Is(err, security.ErrNoPrompter) {
+		if errors.Is(err, security.ErrNoPrompter) || errors.Is(err, security.ErrChildCannotAsk) {
 			return refuse(reasonOutside)
 		}
 		if err != nil || !allow {
@@ -210,6 +211,9 @@ func (t *TerminalTool) pinReason(ctx context.Context, env *Env, plan secretPlan,
 	allow, err := GateOf(env).AskPin(ctx, env, req)
 	if errors.Is(err, security.ErrNoPrompter) {
 		return fmt.Sprintf(reasonNotYet, first.Path)
+	}
+	if errors.Is(err, security.ErrChildCannotAsk) {
+		return reasonChild
 	}
 	if err != nil || !allow {
 		return fmt.Sprintf(reasonDenied, first.Path)
