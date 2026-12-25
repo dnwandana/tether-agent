@@ -630,6 +630,8 @@ func (t CronJobTool) jobLine(j cron.Job) string {
 	state := "enabled"
 	if !j.Enabled {
 		state = "paused"
+	} else if cron.StateOf(j) == cron.StateWaiting {
+		state = "waiting for a usage limit"
 	}
 	switch {
 	case j.FailStreak == 1:

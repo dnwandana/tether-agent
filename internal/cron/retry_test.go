@@ -297,3 +297,107 @@ func TestRetryAfterJoinedQuotaAnd503(t *testing.T) {
 		}
 	}
 }
+
+// quotaErr is a turn error after a used-up quota with the reset time at.
+func quotaErr(at time.Time) error {
+	return turnErr(&provider.ClassedError{Entry: "primary", Class: provider.ClassQuota, ResetAt: at,
+		Err: fmt.Errorf("provider primary: %w: %w: body", provider.ErrBeforeFirstByte, &provider.HTTPStatusError{Code: 429, Body: "body"})})
+}
+
+func TestRunReportsTheLimit(t *testing.T) {
+	reset := time.Date(2026, 12, 25, 18, 40, 0, 0, time.UTC)
+	f, j, l := retryRunner(t, quotaErr(reset))
+	o := f.r.Run(bg, j, false)
+	if o.Limit == nil || o.Limit.Entry != "primary" || !o.Limit.ResetAt.Equal(reset) || o.Limit.Busy ||
+		o.UsedTools || o.Status != "error" || len(l.texts) != 1 {
+		t.Fatalf("%+v %+v", o, o.Limit)
+	}
+	// A 429 with no quota signal starts a second time. Then it is a busy limit.
+	busy := turnErr(classed("primary", provider.ClassRetry, 429))
+	f, j, l = retryRunner(t, busy, busy)
+	if o := f.r.Run(bg, j, false); o.Limit == nil || !o.Limit.Busy || len(l.texts) != 2 {
+		t.Fatalf("%+v, %d starts", o.Limit, len(l.texts))
+	}
+	for name, e := range map[string]error{"none": nil, "401": statusErr(401), "other": errors.New("boom")} {
+		f, j, _ := retryRunner(t, e)
+		if o := f.r.Run(bg, j, false); o.Limit != nil {
+			t.Fatalf("%s: %+v", name, o.Limit)
+		}
+	}
+	// The time limit of the turn wins over the limit.
+	f, j, _ = retryRunner(t)
+	f.r.AgentTimeout = 50 * time.Millisecond
+	f.r.Turn = func(ctx context.Context, _ cron.CronTurn) (cron.TurnOutput, error) {
+		<-ctx.Done()
+		return cron.TurnOutput{}, quotaErr(reset)
+	}
+	if o := f.r.Run(bg, j, false); o.Limit != nil || o.ErrKey != "timeout" {
+		t.Fatalf("%+v", o)
+	}
+}
+
+// appendToolRow adds the result of one tool call to the session of a run.
+func appendToolRow(t *testing.T, f *fixture, sessionID string) {
+	t.Helper()
+	if _, err := f.store.Append(bg, sessionID, provider.Message{Role: provider.RoleTool, ToolCallID: "c1",
+		ToolName: "web_search", Content: "result"}, sessions.MessageMeta{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLimitUsedTools(t *testing.T) {
+	f, j, _ := retryRunner(t)
+	f.r.Turn = func(_ context.Context, ct cron.CronTurn) (cron.TurnOutput, error) {
+		appendToolRow(t, f, ct.Session.ID)
+		return cron.TurnOutput{}, quotaErr(time.Date(2026, 12, 25, 18, 40, 0, 0, time.UTC))
+	}
+	if o := f.r.Run(bg, j, false); o.Limit == nil || !o.UsedTools {
+		t.Fatalf("%+v", o)
+	}
+}
+
+// A run after a limit wait and Run now set Force. After tool calls of the run that hit the
+// limit, the text starts with the retry line.
+func TestForceAndRetryLine(t *testing.T) {
+	since := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name                           string
+		waits, used, manual, wantForce bool
+	}{
+		{name: "no wait"},
+		{name: "run now", manual: true, wantForce: true},
+		{name: "wait", waits: true, wantForce: true},
+		{name: "wait after tools", waits: true, used: true, wantForce: true},
+	} {
+		f, j, _ := retryRunner(t)
+		if c.waits {
+			j.LimitSince, j.LimitUsedTools = since, c.used
+		}
+		var turns []cron.CronTurn
+		f.r.Turn = func(_ context.Context, ct cron.CronTurn) (cron.TurnOutput, error) {
+			turns = append(turns, ct)
+			if c.used && len(turns) == 1 {
+				appendToolRow(t, f, ct.Session.ID)
+				return cron.TurnOutput{}, connErr()
+			}
+			return cron.TurnOutput{Final: "done"}, nil
+		}
+		f.r.Run(bg, j, c.manual)
+		want := 1
+		if c.used {
+			want = 2
+		}
+		if len(turns) != want {
+			t.Fatalf("%s: %d starts", c.name, len(turns))
+		}
+		for _, ct := range turns {
+			if ct.Force != c.wantForce {
+				t.Fatalf("%s: Force %v", c.name, ct.Force)
+			}
+			if c.used && (!strings.HasPrefix(ct.Text, retryLine+"\n\n") || strings.Count(ct.Text, retryLine) != 1) ||
+				!c.used && strings.Contains(ct.Text, retryLine) {
+				t.Fatalf("%s: %q", c.name, ct.Text)
+			}
+		}
+	}
+}

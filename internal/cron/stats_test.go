@@ -77,7 +77,62 @@ func TestPricedCosts(t *testing.T) {
 	}
 }
 
-// The count uses the cron sessions of the job, so the two starts of a retry count as two.
+// A run that waits for a usage limit is not a good run and not a failure.
+func TestWaitingRunsDoNotCount(t *testing.T) {
+	c := fixedNow(2026, 12, 25, 10, 0)
+	s := store(t, c)
+	at := c.t.Add(-2 * time.Hour)
+	addRun(t, s, "a", "ok", DeliverySent, "", at, new(1.0), nil, false)
+	addRun(t, s, "a", "waiting", DeliverySent, "", at.Add(time.Minute), new(0.01), nil, false)
+	addRun(t, s, "a", "error", DeliverySent, "", at.Add(2*time.Minute), new(3.0), nil, false)
+	for _, id := range []string{"a", ""} {
+		if ok, total, err := s.RunsOK(ctx, id, c.t.Add(-24*time.Hour)); err != nil || ok != 1 || total != 2 {
+			t.Fatal(id, ok, total, err)
+		}
+	}
+	if got, err := s.PricedCosts(ctx, "a", 10); err != nil || !reflect.DeepEqual(got, []float64{3, 1}) {
+		t.Fatal(got, err)
+	}
+}
+
+// CountedRuns leaves out the waiting runs before it applies the limit.
+func TestCountedRuns(t *testing.T) {
+	c := fixedNow(2026, 12, 25, 10, 0)
+	s := store(t, c)
+	at := c.t.Add(-2 * time.Hour)
+	addRun(t, s, "a", "ok", DeliverySent, "", at, nil, nil, false)
+	addRun(t, s, "a", "waiting", DeliverySent, "", at.Add(time.Minute), nil, nil, false)
+	addRun(t, s, "a", "error", DeliverySent, "", at.Add(2*time.Minute), nil, nil, false)
+	for n, want := range map[int][]string{1: {"error"}, 2: {"error", "ok"}} {
+		runs, err := s.CountedRuns(ctx, "a", n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, r := range runs {
+			got = append(got, r.Status)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("CountedRuns %d: got %q, want %q", n, got, want)
+		}
+	}
+}
+
+// addSession writes one cron session and one message with the role.
+func addSession(t *testing.T, s *Store, id, key, role string, at time.Time) {
+	t.Helper()
+	if _, err := s.DB.ExecContext(ctx, `INSERT INTO sessions(id, session_key, kind, started_at) VALUES(?,?,?,?)`,
+		id, key, "cron", at.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.ExecContext(ctx, `INSERT INTO messages(session_id, role, content, timestamp) VALUES(?,?,?,?)`,
+		id, role, "x", at.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The count uses the cron sessions of the job, so the two starts of a retry count as two. A
+// session with no answer, for example from a try of a waiting job, does not count.
 func TestModelRunsSince(t *testing.T) {
 	c := fixedNow(2026, 11, 19, 10, 0)
 	s := store(t, c)
@@ -91,11 +146,9 @@ func TestModelRunsSince(t *testing.T) {
 		{"cron:b", c.t.Add(-time.Hour)},
 		{"telegram:dm:1", c.t.Add(-time.Hour)},
 	} {
-		if _, err := s.DB.ExecContext(ctx, `INSERT INTO sessions(id, session_key, kind, started_at) VALUES(?,?,?,?)`,
-			string(rune('p'+i)), row.key, "cron", row.at.UnixMilli()); err != nil {
-			t.Fatal(err)
-		}
+		addSession(t, s, string(rune('p'+i)), row.key, "assistant", row.at)
 	}
+	addSession(t, s, "try", "cron:a", "user", c.t.Add(-time.Hour))
 	if n, err := s.ModelRunsSince(ctx, "a", c.t.Add(-24*time.Hour)); err != nil || n != 2 {
 		t.Fatal(n, err)
 	}

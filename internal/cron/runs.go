@@ -54,6 +54,22 @@ type RunRecord struct {
 // ErrRunNotFound is the error for a run id that is not in cron_runs for the job.
 var ErrRunNotFound = errors.New("cron: run not found. Use action='runs' with the job_id to see the run ids")
 
+// ErrNoWait is the error of MarkWaiting for a job that is disabled or has a new schedule.
+var ErrNoWait = errors.New("cron: the job cannot wait")
+
+// WaitMark is the plan of a wait for a usage limit.
+type WaitMark struct {
+	// Next is the time of the next try. Since is the start of the wait, or the later reset where
+	// the time with no known reset starts. Reset is the known reset time, or the zero time.
+	Next, Since, Reset time.Time
+	// Tries is the number of tries in a row.
+	Tries int
+	// UsedTools is true when the run used tools.
+	UsedTools bool
+	// Schedule is the schedule that the run had.
+	Schedule string
+}
+
 // Run is one row of cron_runs.
 type Run struct {
 	ID                             int64
@@ -91,8 +107,20 @@ func (s *Store) scanRun(r scanner) (Run, error) {
 
 // Runs returns limit runs of the job id after the newest offset runs, newest first.
 func (s *Store) Runs(ctx context.Context, jobID string, limit, offset int) ([]Run, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+runColumns+` FROM cron_runs WHERE job_id=?
+	return s.queryRuns(ctx, jobID, `SELECT `+runColumns+` FROM cron_runs WHERE job_id=?
 		ORDER BY id DESC LIMIT ? OFFSET ?`, jobID, limit, offset)
+}
+
+// CountedRuns returns the n newest runs of the job that are not a wait for a usage limit, newest
+// first. The "k/7 ok" counters use it.
+func (s *Store) CountedRuns(ctx context.Context, jobID string, n int) ([]Run, error) {
+	return s.queryRuns(ctx, jobID, `SELECT `+runColumns+` FROM cron_runs WHERE job_id=? AND status<>?
+		ORDER BY id DESC LIMIT ?`, jobID, StatusWaiting, n)
+}
+
+// queryRuns reads the runs that query selects. jobID names the job in the errors.
+func (s *Store) queryRuns(ctx context.Context, jobID, query string, args ...any) ([]Run, error) {
+	rows, err := s.DB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("cron: read runs of job %s: %w", jobID, err)
 	}
@@ -141,6 +169,8 @@ func (s *Store) Run(ctx context.Context, jobID string, id int64) (Run, error) {
 // With rec.PauseReason, MarkRun disables the job with that reason and changes no FailStreak and
 // no RepeatLeft. With rec.ScriptHash, it stores the hash when the row has none and the job
 // script is rec.RunScript.
+//
+// MarkRun ends a limit wait of the job, for each rec.
 func (s *Store) MarkRun(ctx context.Context, id string, rec RunRecord) error {
 	return s.markRun(ctx, id, rec, false)
 }
@@ -151,9 +181,57 @@ func (s *Store) MarkRun(ctx context.Context, id string, rec RunRecord) error {
 // same. A one-shot job, or a job on its last repeat, stays due now, so it runs again after
 // the restart. A stopped run that follows a stopped run counts as a run: the job is used up,
 // and the output gets a line that tells why. The fail streak does not change.
+//
+// MarkStopped ends a limit wait only when the job moves to its next run or is used up. A job
+// that stays due keeps the wait.
 func (s *Store) MarkStopped(ctx context.Context, id string, rec RunRecord) error {
 	rec.Status, rec.LastStatus, rec.Delivery, rec.Pause = StatusStopped, StatusStopped, DeliveryNone, false
 	return s.markRun(ctx, id, rec, true)
+}
+
+// MarkWaiting records a run that stopped at a usage limit. In one transaction, it reads the
+// job again and writes these fields:
+//
+//   - next_run: w.Next
+//   - last_run: rec.RanAt
+//   - last_status: waiting
+//   - limit_since: w.Since
+//   - limit_reset: w.Reset
+//   - limit_tries: w.Tries
+//   - limit_used_tools: true when it was true before or w.UsedTools is true
+//   - script_sha256: rec.ScriptHash, by the rule of MarkRun
+//
+// It changes no fail streak, repeat count, last error, or watch baseline. first is true for
+// the stop that starts the wait. Only then does MarkWaiting save rec.Output and add a
+// cron_runs row. It writes nothing and returns ErrNoWait when the job is disabled or its
+// schedule is not w.Schedule. For a deleted job, the error wraps ErrNotFound.
+func (s *Store) MarkWaiting(ctx context.Context, id string, rec RunRecord, w WaitMark) (first bool, err error) {
+	rec.Status, rec.LastStatus = StatusWaiting, StatusWaiting
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		j, err := s.get(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if !j.Enabled || j.Schedule != w.Schedule {
+			return ErrNoWait
+		}
+		if rec.ScriptHash != "" && j.ScriptSHA256 == "" && j.Script == rec.RunScript {
+			j.ScriptSHA256 = rec.ScriptHash
+		}
+		first = j.LimitSince.IsZero()
+		j.NextRun, j.LastRun, j.LastStatus = w.Next, rec.RanAt, StatusWaiting
+		j.LimitSince, j.LimitReset, j.LimitTries = w.Since, w.Reset, w.Tries
+		j.LimitUsedTools = j.LimitUsedTools || w.UsedTools
+		if !first {
+			return s.write(ctx, tx, j)
+		}
+		j.LastOutput = rec.Output
+		return s.record(ctx, tx, j, rec)
+	})
+	if err != nil {
+		return false, err
+	}
+	return first, nil
 }
 
 func (s *Store) markRun(ctx context.Context, id string, rec RunRecord, stopped bool) error {
@@ -165,6 +243,9 @@ func (s *Store) markRun(ctx context.Context, id string, rec RunRecord, stopped b
 			return err
 		}
 		prev := j.LastStatus
+		if !stopped {
+			clearLimit(&j)
+		}
 		if newBaseline(j, rec) {
 			j.WatchHash, j.WatchOutput = rec.WatchHash, rec.WatchOutput
 		}
@@ -223,6 +304,7 @@ func (s *Store) markRun(ctx context.Context, id string, rec RunRecord, stopped b
 		if stopped {
 			if !next.IsZero() && j.RepeatLeft != 1 {
 				// A recurring job with repeats left moves to its next run. The stop does not count.
+				clearLimit(&j)
 				return s.record(ctx, tx, j, rec)
 			}
 			if prev != StatusStopped {
@@ -232,6 +314,7 @@ func (s *Store) markRun(ctx context.Context, id string, rec RunRecord, stopped b
 			}
 			// A second stop in a row counts as the run, so a job that restarts the gateway
 			// cannot run with no end.
+			clearLimit(&j)
 		}
 		// A watch job counts only the delivered model runs (a one-time watch is a wait). A stopped
 		// run here is the second stop in a row, which counts for each job.
@@ -367,9 +450,10 @@ type FlaggedRun struct {
 }
 
 // RunsOK counts the runs that started at or after since. The ok value counts only the runs
-// with status ok. An empty jobID counts the runs of all jobs.
+// with status ok. An empty jobID counts the runs of all jobs. A run with the status waiting
+// does not count.
 func (s *Store) RunsOK(ctx context.Context, jobID string, since time.Time) (ok, total int, err error) {
-	q := `SELECT COUNT(*), COALESCE(SUM(status='ok'),0) FROM cron_runs WHERE started_at>=?`
+	q := `SELECT COUNT(*), COALESCE(SUM(status='ok'),0) FROM cron_runs WHERE started_at>=? AND status!='waiting'`
 	args := []any{since.UnixMilli()}
 	if jobID != "" {
 		q += ` AND job_id=?`
@@ -394,10 +478,11 @@ func (s *Store) LastDelivered(ctx context.Context, jobID string) (Run, bool, err
 	return r, true, nil
 }
 
-// PricedCosts returns the costs of the n newest runs that have a price, newest first.
+// PricedCosts returns the costs of the n newest runs that have a price, newest first. A run
+// with the status waiting does not count, because a stopped run makes the median too low.
 func (s *Store) PricedCosts(ctx context.Context, jobID string, n int) ([]float64, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT cost_usd FROM cron_runs
-		WHERE job_id=? AND cost_usd IS NOT NULL ORDER BY id DESC LIMIT ?`, jobID, n)
+		WHERE job_id=? AND cost_usd IS NOT NULL AND status!='waiting' ORDER BY id DESC LIMIT ?`, jobID, n)
 	if err != nil {
 		return nil, fmt.Errorf("cron: read priced costs of job %s: %w", jobID, err)
 	}

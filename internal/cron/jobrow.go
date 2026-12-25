@@ -114,7 +114,8 @@ func rowArgs(j Job) ([]any, error) {
 		j.Workdir, j.RepeatLeft, boolInt(j.Enabled), string(origin), j.CreatedBySession,
 		msOrNil(j.LastRun), msOrNil(j.NextRun), j.LastStatus, j.LastOutput, j.FailStreak, boolInt(j.DraftOnly),
 		j.LastError, j.LastErrorKey, j.PauseReason, boolInt(j.Watch), strOrNil(j.WatchHash), strOrNil(j.WatchOutput),
-		boolInt(j.Continuity), j.Effort, j.ScriptSHA256, j.Origin.UserID, boolInt(j.Origin.Kept)}, nil
+		boolInt(j.Continuity), j.Effort, j.ScriptSHA256, j.Origin.UserID, boolInt(j.Origin.Kept),
+		msOrZero(j.LimitSince), j.LimitTries, boolInt(j.LimitUsedTools), msOrZero(j.LimitReset)}, nil
 }
 
 type scanner interface{ Scan(dest ...any) error }
@@ -129,16 +130,19 @@ func (s *Store) scan(r scanner) (Job, error) {
 		watchHash, watchOutput          sql.NullString
 		originKept                      int
 		userID                          string
+		limitSince, limitReset          int64
+		limitUsedTools                  int
 	)
 	if err := r.Scan(&j.ID, &j.Name, &j.Schedule, &j.Prompt, &j.Script, &noAgent, &j.Deliver, &skills, &model,
 		&toolsets, &j.Workdir, &j.RepeatLeft, &enabled, &origin, &j.CreatedBySession, &lastRun, &nextRun,
 		&j.LastStatus, &j.LastOutput, &j.FailStreak, &draftOnly,
 		&j.LastError, &j.LastErrorKey, &j.PauseReason, &watch, &watchHash, &watchOutput, &continuity, &j.Effort,
-		&j.ScriptSHA256, &userID, &originKept); err != nil {
+		&j.ScriptSHA256, &userID, &originKept, &limitSince, &j.LimitTries, &limitUsedTools, &limitReset); err != nil {
 		return Job{}, err
 	}
 	j.NoAgent, j.Enabled, j.DraftOnly = noAgent != 0, enabled != 0, draftOnly != 0
 	j.Watch, j.Continuity = watch != 0, continuity != 0
+	j.LimitUsedTools = limitUsedTools != 0
 	j.WatchHash, j.WatchOutput = watchHash.String, watchOutput.String
 	if err := unmarshalNull(skills, &j.Skills); err != nil {
 		return Job{}, fmt.Errorf("skills: %w", err)
@@ -171,6 +175,12 @@ func (s *Store) scan(r scanner) (Job, error) {
 	if nextRun.Valid {
 		j.NextRun = time.UnixMilli(nextRun.Int64).In(s.loc())
 	}
+	if limitReset != 0 {
+		j.LimitReset = time.UnixMilli(limitReset).In(s.loc())
+	}
+	if limitSince != 0 {
+		j.LimitSince = time.UnixMilli(limitSince).In(s.loc())
+	}
 	return j, nil
 }
 
@@ -202,6 +212,14 @@ func boolInt(b bool) int {
 func msOrNil(t time.Time) any {
 	if t.IsZero() {
 		return nil
+	}
+	return t.UnixMilli()
+}
+
+// msOrZero returns 0 for the zero time, because its column does not accept NULL.
+func msOrZero(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
 	}
 	return t.UnixMilli()
 }

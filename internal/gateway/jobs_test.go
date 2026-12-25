@@ -79,10 +79,42 @@ func TestJobIcon(t *testing.T) {
 		{cron.Job{Enabled: true, RepeatLeft: -1, Watch: true, LastStatus: "ok"}, "👁"},
 		{cron.Job{Enabled: true, RepeatLeft: -1, LastStatus: "ok"}, "✅"},
 		{cron.Job{Enabled: true, RepeatLeft: -1}, "⏳"},
+		{cron.Job{Enabled: true, RepeatLeft: -1, FailStreak: 1, LastStatus: "waiting"}, "⏳"},
 	} {
 		if got := jobIcon(c.j); got != c.want {
 			t.Errorf("%+v: got %s, want %s", c.j, got, c.want)
 		}
+	}
+}
+
+// A waiting job shows the time of its next start. A waiting run does not count.
+func TestJobsWaiting(t *testing.T) {
+	s := jobsStore(t)
+	registerTestCommand(t, JobsCommand(s, nil))
+	j := addJobsJob(t, s, cron.Job{Name: "digest", Enabled: true})
+	at := time.Date(2026, 11, 19, 18, 41, 0, 0, time.UTC)
+	jobsSQL(t, s, `UPDATE cron_jobs SET last_status='waiting', limit_since=1, next_run=? WHERE id=?`, at.UnixMilli(), j.ID)
+	addJobsRun(t, s, j.ID, "error", "sent", 9*time.Hour, nil)
+	for i := range 6 {
+		addJobsRun(t, s, j.ID, "ok", "sent", time.Duration(8-i)*time.Hour, 0.1)
+	}
+	addJobsRun(t, s, j.ID, "waiting", "sent", time.Hour, nil)
+	c, sent := interactiveCtx(t)
+	run(t, c, "/jobs")
+	want := "⏰ **Cron jobs**\n⏳ digest · " + j.Schedule + " · waits for a usage limit until Nov 19 18:41 · 6/7 ok · $0.10"
+	if r := lastSent(t, sent); r.Text != want {
+		t.Fatalf("got:\n%s", r.Text)
+	}
+	run(t, c, "/jobs "+j.ID)
+	r := lastSent(t, sent)
+	for _, part := range []string{" · waits for a usage limit until Nov 19 18:41\n", "\nLast 7: ✗✓✓✓✓✓✓\n", "\n6 of 7 runs OK this week"} {
+		if !strings.Contains(r.Text, part) {
+			t.Errorf("no %q in:\n%s", part, r.Text)
+		}
+	}
+	run(t, c, "/jobs runs "+j.ID)
+	if r := lastSent(t, sent); !strings.Contains(r.Text, " · waiting · sent · ") {
+		t.Fatalf("got:\n%s", r.Text)
 	}
 }
 
@@ -237,6 +269,8 @@ func TestJobsDetailWatchLimit(t *testing.T) {
 		}
 		jobsSQL(t, s, `INSERT INTO sessions (id, session_key, started_at) VALUES (?, ?, ?)`,
 			fmt.Sprintf("s%02d", i), "cron:"+j.ID, jobsNow.Add(-time.Hour).UnixMilli())
+		jobsSQL(t, s, `INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, 'assistant', 'a', ?)`,
+			fmt.Sprintf("s%02d", i), jobsNow.Add(-time.Hour).UnixMilli())
 	}
 	run(t, c, "/jobs "+j.ID)
 	if r := lastSent(t, sent); !strings.HasSuffix(r.Text, "\nwatch limit reached") ||

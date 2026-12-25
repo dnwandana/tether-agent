@@ -208,6 +208,23 @@ func TestBuildCutsLongDetail(t *testing.T) {
 	}
 }
 
+// A waiting job gives one line with its next run, also when it failed before the wait.
+func TestBuildWaitingJob(t *testing.T) {
+	d := testDeps(t)
+	id := addJob(t, d, "digest", jobState{enabled: true, streak: 2, lastErr: "x", lastRun: time.Hour})
+	next := now.Add(5 * time.Hour)
+	if _, err := d.DB.Exec(`UPDATE cron_jobs SET last_status='waiting', limit_since=?, next_run=? WHERE id=?`,
+		now.UnixMilli(), next.UnixMilli(), id); err != nil {
+		t.Fatal(err)
+	}
+	addRun(t, d, id, "waiting", time.Hour, nil, nil, 0)
+	st, err := Build(ctx, d, false, now)
+	want := []Line{{Kind: KindWaiting, Name: "digest", NextRun: next, JobID: id}}
+	if err != nil || !reflect.DeepEqual(st.Lines, want) || st.RunsOK != 0 || st.RunsTotal != 0 {
+		t.Fatalf("%+v %v", st, err)
+	}
+}
+
 // A job that paused for its script or for its user gives a paused line with the reason text.
 // A reason that this binary does not know gives no line.
 func TestBuildPauseReasonLines(t *testing.T) {

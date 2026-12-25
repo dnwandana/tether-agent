@@ -798,7 +798,12 @@ func TestWatchCapSkips(t *testing.T) {
 	f := newFixture(t, say("manual"))
 	writeScript(t, f.r, "w.sh", "echo v2")
 	for range cron.WatchModelRunsPerDay {
-		if _, err := f.store.Create(bg, sessions.Session{Key: "cron:j1", Kind: "cron", Source: "cron"}); err != nil {
+		sess, err := f.store.Create(bg, sessions.Session{Key: "cron:j1", Kind: "cron", Source: "cron"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.store.Append(bg, sess.ID, provider.Message{Role: provider.RoleAssistant, Content: "a"},
+			sessions.MessageMeta{}); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -20,17 +20,23 @@ const briefGroupText = "Send /brief in a private chat."
 const briefHelp = "Show what needs you: failing jobs, held sends, paused goals, and costly runs"
 
 // FormatBrief returns the status text of st as common Markdown, and empty true when no line
-// needs the owner. Each name and each detail goes through EscapeMarkdown. The caller redacts
-// the text before a send.
+// needs the owner. A waiting line shows, but it does not need the owner. Each name and each
+// detail goes through EscapeMarkdown. The caller redacts the text before a send.
 func FormatBrief(st brief.Status) (text string, empty bool) {
 	var parts []string
-	switch n := len(st.Lines); n {
+	need := 0
+	for _, l := range st.Lines {
+		if l.Kind != brief.KindWaiting {
+			need++
+		}
+	}
+	switch need {
 	case 0:
 		parts = append(parts, "Nothing needs you.")
 	case 1:
 		parts = append(parts, "1 thing needs you")
 	default:
-		parts = append(parts, fmt.Sprintf("%d things need you", n))
+		parts = append(parts, fmt.Sprintf("%d things need you", need))
 	}
 	for i, l := range st.Lines {
 		if i == briefMaxLines {
@@ -51,7 +57,7 @@ func FormatBrief(st brief.Status) (text string, empty bool) {
 		plus = "+"
 	}
 	parts = append(parts, fmt.Sprintf("Spend in 24 h: $%.2f%s (all chats)", st.Spend, plus))
-	return strings.Join(parts, "\n"), len(st.Lines) == 0
+	return strings.Join(parts, "\n"), need == 0
 }
 
 // briefLine returns the text of one status line.
@@ -77,6 +83,8 @@ func briefLine(l brief.Line) string {
 		return fmt.Sprintf("⏸ goal \"%s\" paused %s%s", name, briefAge(l.Age), detail)
 	case brief.KindCost:
 		return fmt.Sprintf("💸 %s cost $%.2f, %.1f× the usual", name, l.CostUSD, l.Ratio)
+	case brief.KindWaiting:
+		return fmt.Sprintf("⏳ %s waits for a usage limit until %s", name, l.NextRun.Format("Jan 2 15:04"))
 	}
 	return name
 }

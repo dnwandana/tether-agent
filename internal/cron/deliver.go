@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/security"
 )
 
@@ -71,7 +72,7 @@ type HeldCardInfo struct {
 type RunOutcome struct {
 	Text      string
 	Send      bool
-	Status    RunStatus // StatusOK | StatusError (Runner); StatusStopped (scheduler)
+	Status    RunStatus // StatusOK | StatusError (Runner); StatusStopped | StatusWaiting (scheduler)
 	SessionID string
 	// Silent is true when the agent answered with a silence marker. Send is then false.
 	Silent bool
@@ -112,6 +113,11 @@ type RunOutcome struct {
 	// ScriptPath is the resolved path of a changed script. It is set only when the file is a
 	// regular file of at most 1 MB.
 	ScriptPath string
+	// Limit is the usage limit that stopped the run. Nil means that no limit stopped it.
+	Limit *provider.Limit
+	// UsedTools is true when a session of the run used a tool, or when that read failed. It is
+	// set only with Limit.
+	UsedTools bool
 }
 
 // Deliverer sends the outcome of a job run. internal/app sets the function fields, so cron
@@ -325,7 +331,7 @@ func (d *Deliverer) deliverDraftOnly(ctx context.Context, j Job, o RunOutcome, t
 	if !local && d.IsPrivate(ctx, t) {
 		return "", false, nil
 	}
-	if o.Status == StatusError || o.Pause {
+	if o.Status == StatusError || o.Status == StatusWaiting || o.Pause {
 		// An alert goes to the private chat of the owner, never to a group.
 		if local && !o.Pause {
 			return DeliveryLocal, true, nil

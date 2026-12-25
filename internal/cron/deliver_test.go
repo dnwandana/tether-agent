@@ -254,6 +254,8 @@ func TestDraftOnlyAlertsGoToOwner(t *testing.T) {
 		"group alert":        {Job{ID: "j1", Name: "n", Deliver: "telegram:-100", DraftOnly: true}, alert},
 		"cli origin to home": {Job{ID: "j2", Name: "n", Origin: Origin{Source: "cli"}, DraftOnly: true}, alert},
 		"local pause":        {Job{ID: "j3", Name: "n", Deliver: "local", DraftOnly: true}, pause},
+		"group waiting": {Job{ID: "j6", Name: "n", Deliver: "telegram:-100", DraftOnly: true},
+			RunOutcome{Text: "⏸ Cron job **n** waits", Send: true, Status: StatusWaiting}},
 	} {
 		d, calls := draftDeliverer("5")
 		got, err := d.Deliver(ctx, tc.job, tc.o)

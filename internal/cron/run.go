@@ -63,6 +63,9 @@ type CronTurn struct {
 	DraftOnly bool
 	// Outside holds the outside sources from before the turn.
 	Outside []string
+	// Force is true when the chain must also try the entries in a skip: a run after a limit
+	// wait, and Run now.
+	Force bool
 }
 
 // TurnOutput is the result of the agent turn of a cron run. Final is the answer text, also
@@ -112,6 +115,10 @@ type Runner struct {
 	Sleep func(ctx context.Context, d time.Duration) error
 	// Cost returns the cost of the sessions of a run. Nil leaves RunOutcome.CostUSD nil.
 	Cost func(ctx context.Context, sessionIDs []string) (*float64, error)
+	// LimitText returns the text that replaces the raw error of a run that failed because of a
+	// limit or an account with no credit. ok is false for each other error. The app sets it,
+	// because cron does not import agent. Nil keeps the raw error.
+	LimitText func(err error) (text string, ok bool)
 }
 
 const (
@@ -230,7 +237,13 @@ func (r *Runner) Run(ctx context.Context, j Job, manual bool) RunOutcome {
 	o, err := r.runAgentJob(ctx, j, manual)
 	if err != nil {
 		r.log().Error("cron job failed", "job", j.ID, "name", j.Name, "err", err)
-		o.Text, o.Send, o.Status = fmt.Sprintf("⚠ Cron job %s failed: %v", j.Name, err), true, StatusError
+		cause := err.Error()
+		if r.LimitText != nil {
+			if text, ok := r.LimitText(err); ok {
+				cause = text
+			}
+		}
+		o.Text, o.Send, o.Status = fmt.Sprintf("⚠ Cron job %s failed: %s", j.Name, cause), true, StatusError
 		o.ErrKey = errKey(err, o.Text)
 	}
 	if r.Cost != nil && len(o.SessionIDs) > 0 {
@@ -342,6 +355,11 @@ func (r *Runner) runAgentJob(ctx context.Context, j Job, manual bool) (RunOutcom
 	if err != nil {
 		return o, err
 	}
+	// The run that hit the limit used tools, so warn the model like the retry does.
+	if j.LimitUsedTools {
+		text = retryLine + "\n\n" + text
+	}
+	force := manual || !j.LimitSince.IsZero()
 	tctx := ctx
 	if r.AgentTimeout > 0 {
 		var cancel context.CancelFunc
@@ -360,6 +378,7 @@ func (r *Runner) runAgentJob(ctx context.Context, j Job, manual bool) (RunOutcom
 			JobName:     j.Name,
 			JobPurpose:  j.Prompt,
 			DraftOnly:   j.DraftOnly,
+			Force:       force,
 		})
 	}
 	out, err := turn(sess, text)
@@ -396,6 +415,9 @@ func (r *Runner) runAgentJob(ctx context.Context, j Job, manual bool) (RunOutcom
 			o.Send, o.Status, o.ErrKey = true, StatusError, "timeout"
 			return o, nil
 		}
+		if l, ok := provider.LimitOf(err); ok {
+			o.Limit, o.UsedTools = &l, r.usedTools(context.WithoutCancel(ctx), o.SessionIDs)
+		}
 		return o, err
 	}
 	if strings.TrimSpace(final) == "" {
@@ -421,7 +443,7 @@ func (r *Runner) runAgentJob(ctx context.Context, j Job, manual bool) (RunOutcom
 //   - The error class is Retry or Timeout (provider.Retryable).
 //   - Enough time is left.
 //
-// Thus a used-up quota gets no second start.
+// Thus a used-up quota gets no second start. The scheduler runs the job again after the reset.
 func (r *Runner) canRetry(ctx, tctx context.Context, err error) bool {
 	if ctx.Err() != nil || errors.Is(context.Cause(tctx), errAgentTimeout) || !provider.Retryable(err) {
 		return false
@@ -445,18 +467,28 @@ func (r *Runner) prepareRetry(tctx context.Context, j Job, firstID, text string)
 			return "", false
 		}
 	}
-	msgs, err := r.Store.Messages(tctx, firstID)
-	if err != nil {
-		r.log().Warn("cron retry: read the first session failed", "job", j.ID, "session", firstID, "err", err)
-		// The tool calls of the first start are not known, so warn the model as if it used tools.
-		return retryLine + "\n\n" + text, true
-	}
-	for _, m := range msgs {
-		if m.Msg.Role == provider.RoleTool {
-			return retryLine + "\n\n" + text, true
-		}
+	if !strings.HasPrefix(text, retryLine) && r.usedTools(tctx, []string{firstID}) {
+		text = retryLine + "\n\n" + text
 	}
 	return text, true
+}
+
+// usedTools reports whether one of the sessions has a tool row. It also returns true when the
+// read of a session fails, because the tool calls of that session are not known.
+func (r *Runner) usedTools(ctx context.Context, sessionIDs []string) bool {
+	for _, id := range sessionIDs {
+		msgs, err := r.Store.Messages(ctx, id)
+		if err != nil {
+			r.log().Warn("cron: read the session of a run failed", "session", id, "err", err)
+			return true
+		}
+		for _, m := range msgs {
+			if m.Msg.Role == provider.RoleTool {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // buildText returns the user message of an agent job: the skills in order, the continuity

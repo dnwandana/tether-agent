@@ -45,9 +45,11 @@ const (
 	KindHeld
 	KindGoal
 	KindCost
+	KindWaiting
 )
 
-// Line is one thing that needs the owner.
+// Line is one line of a status. Each line is a thing that needs the owner, except a
+// KindWaiting line.
 type Line struct {
 	Kind Kind
 	// Name is the job name, the job of a held send, or the goal text. It is not escaped.
@@ -62,6 +64,9 @@ type Line struct {
 	Age time.Duration
 	// CostUSD and Ratio are the cost of a flagged run and the cost divided by the stored median.
 	CostUSD, Ratio float64
+	// NextRun is the next start of a job that waits for a usage limit. It is the zero time for
+	// the other lines.
+	NextRun time.Time
 	// JobID is the id of the job of a job line, a held line, or a cost line. It is "" for a
 	// goal line.
 	JobID string
@@ -178,6 +183,11 @@ func Build(ctx context.Context, d Deps, historyOff bool, now time.Time) (Status,
 		}
 		st.Lines = append(st.Lines, Line{Kind: KindCost, Name: r.JobName, CostUSD: r.CostUSD,
 			Ratio: r.CostUSD / r.CostMedian, Age: now.Sub(r.At), JobID: r.JobID})
+	}
+	for _, j := range sorted {
+		if cron.StateOf(j) == cron.StateWaiting {
+			st.Lines = append(st.Lines, Line{Kind: KindWaiting, Name: j.Name, NextRun: j.NextRun, JobID: j.ID})
+		}
 	}
 
 	if historyOff {

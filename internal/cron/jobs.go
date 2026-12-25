@@ -111,6 +111,14 @@ type Job struct {
 	Continuity bool
 	// Effort is the reasoning effort of the runs. "" uses the config.
 	Effort string
+	// LimitSince is the start of the wait for a usage limit. The zero time means no wait.
+	// LimitTries is the number of tries in a row, and LimitUsedTools is true when a run of the
+	// wait used tools.
+	LimitSince     time.Time
+	LimitTries     int
+	LimitUsedTools bool
+	// LimitReset is the reset time that the wait knows. The zero time means not known.
+	LimitReset time.Time
 }
 
 // JobPatch holds the fields that Update changes. A nil field stays the same.
@@ -188,7 +196,8 @@ func NewStore(d StoreDeps) (*Store, error) {
 var jobColumnList = []string{"id", "name", "schedule", "prompt", "script", "no_agent", "deliver", "skills",
 	"model", "toolsets", "workdir", "repeat_left", "enabled", "origin", "created_by_session", "last_run",
 	"next_run", "last_status", "last_output", "fail_streak", "draft_only", "last_error", "last_error_key",
-	"pause_reason", "watch", "watch_hash", "watch_output", "continuity", "effort", "script_sha256", "origin_user_id", "origin_kept"}
+	"pause_reason", "watch", "watch_hash", "watch_output", "continuity", "effort", "script_sha256", "origin_user_id", "origin_kept",
+	"limit_since", "limit_tries", "limit_used_tools", "limit_reset"}
 
 var (
 	jobColumns   = strings.Join(jobColumnList, ", ")
@@ -241,6 +250,7 @@ func (s *Store) Create(ctx context.Context, j Job) (Job, error) {
 	j.LastRun, j.LastStatus, j.LastOutput = time.Time{}, StatusNone, ""
 	j.FailStreak = 0
 	j.LastError, j.LastErrorKey, j.PauseReason, j.WatchHash, j.WatchOutput = "", "", "", "", ""
+	clearLimit(&j)
 	for range 5 {
 		j.ID, err = newID()
 		if err != nil {
@@ -308,6 +318,9 @@ func draftKeyOf(j Job) draftKey {
 
 // Update applies patch to the job id and validates the result. A new schedule gives a new
 // NextRun. A one-shot time in the past is refused.
+//
+// A pause, a resume, a new schedule, and a new model end a limit wait. A new name, a new
+// target, and a new NextRun keep it.
 //
 // IsPrivate can query state.db, and state.db has one connection. Thus Update validates the
 // patched job before the transaction starts. In the transaction, it validates again without
@@ -389,6 +402,24 @@ func (s *Store) patched(old Job, patch JobPatch, now time.Time) (Job, error) {
 		if patch.RepeatLeft == nil && (oerr != nil || oldSched.OneShot() != sched.OneShot()) {
 			j.RepeatLeft = defaultRepeat(sched)
 		}
+		clearLimit(&j)
+	}
+	// A new model can have no limit, so the job does not wait for the old reset.
+	pinOf := func(m *ModelPin) ModelPin {
+		if m == nil {
+			return ModelPin{}
+		}
+		return *m
+	}
+	if !j.LimitSince.IsZero() && pinOf(j.Model) != pinOf(old.Model) {
+		if err := s.endWait(&j, now); err != nil {
+			return Job{}, err
+		}
+	}
+	if !j.Enabled {
+		if err := s.pauseWait(&j, now); err != nil {
+			return Job{}, err
+		}
 	}
 	if j.Enabled && !old.Enabled && ownerResumeOnly(old.PauseReason) {
 		return Job{}, errResumeOnly(old.ID)
@@ -428,6 +459,40 @@ func (s *Store) patched(old Job, patch JobPatch, now time.Time) (Job, error) {
 	return j, nil
 }
 
+// endWait removes the limit wait of the job j and moves the job to its next slot after now. A
+// one-shot job with no slot left becomes due now.
+func (s *Store) endWait(j *Job, now time.Time) error {
+	sched, err := parse(j.Schedule, s.loc())
+	if err != nil {
+		return err
+	}
+	clearLimit(j)
+	j.NextRun = sched.Next(now)
+	if j.NextRun.IsZero() {
+		j.NextRun = now
+	}
+	return nil
+}
+
+// pauseWait removes the limit wait of the job j, which pauses. A recurring job moves to its
+// next slot after now, so a resume does not keep the old reset time. A one-shot job keeps its
+// next run, because a one-shot job with a past time cannot resume.
+func (s *Store) pauseWait(j *Job, now time.Time) error {
+	waited := !j.LimitSince.IsZero()
+	clearLimit(j)
+	if !waited {
+		return nil
+	}
+	sched, err := parse(j.Schedule, s.loc())
+	if err != nil {
+		return err
+	}
+	if next := sched.Next(now); !sched.OneShot() && !next.IsZero() {
+		j.NextRun = next
+	}
+	return nil
+}
+
 // Get returns the job id, or an error that wraps ErrNotFound.
 func (s *Store) Get(ctx context.Context, id string) (Job, error) {
 	return s.get(ctx, s.DB, id)
@@ -439,7 +504,8 @@ func (s *Store) List(ctx context.Context) ([]Job, error) {
 }
 
 // SetEnabled pauses or resumes the job id. A resume moves a next run that is in the past to
-// the first run after now. A one-shot job whose time is in the past cannot resume.
+// the first run after now. A one-shot job whose time is in the past cannot resume. A pause and
+// a resume end a limit wait.
 func (s *Store) SetEnabled(ctx context.Context, id string, on bool) error {
 	now := s.now()
 	return s.inTx(ctx, func(tx *sql.Tx) error {
@@ -459,6 +525,11 @@ func (s *Store) SetEnabled(ctx context.Context, id string, on bool) error {
 			j.PauseReason = ""
 		}
 		j.Enabled = on
+		if !on {
+			if err := s.pauseWait(&j, now); err != nil {
+				return err
+			}
+		}
 		return s.write(ctx, tx, j)
 	})
 }
@@ -571,6 +642,7 @@ func (s *Store) prepareResume(j *Job, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	clearLimit(j)
 	// A resume gives the full one rerun after a stop again.
 	if j.LastStatus == StatusStopped {
 		j.LastStatus = StatusNone

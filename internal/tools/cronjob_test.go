@@ -149,6 +149,29 @@ func TestJobLineShowsFailStreak(t *testing.T) {
 	}
 }
 
+// A job that waits for a usage limit shows that state in place of "enabled".
+func TestJobLineWaiting(t *testing.T) {
+	tool := cronTool(t)
+	env := tgEnv("cli:user", "primary")
+	runToolEnv(t, tool, `{"action":"create","name":"digest","schedule":"every 1h","prompt":"p"}`, env)
+	id := onlyJob(t, tool).ID
+	for _, c := range []struct {
+		streak int
+		want   string
+	}{
+		{0, "waiting for a usage limit"},
+		{2, "waiting for a usage limit (2 failures in a row)"},
+	} {
+		if _, err := tool.Store.DB.ExecContext(context.Background(),
+			`UPDATE cron_jobs SET last_status='waiting', fail_streak=? WHERE id=?`, c.streak, id); err != nil {
+			t.Fatal(err)
+		}
+		if line := tool.jobLine(onlyJob(t, tool)); !strings.Contains(line, " · digest · "+c.want+" · agent · ") {
+			t.Errorf("streak %d: %s", c.streak, line)
+		}
+	}
+}
+
 func TestPauseResumeRemove(t *testing.T) {
 	tool := cronTool(t)
 	env := tgEnv("cli:user", "primary")

@@ -13,7 +13,7 @@ func TestJobSQLFromColumns(t *testing.T) {
 	if got := strings.Count(jobInsertSQL, "?"); got != n+1 { // the columns and created_at
 		t.Fatalf("INSERT has %d placeholders, want %d", got, n+1)
 	}
-	if !strings.HasSuffix(jobUpdateSQL, "origin_kept=? WHERE id=?") || strings.Contains(jobUpdateSQL, " id=?,") {
+	if !strings.HasSuffix(jobUpdateSQL, "limit_reset=? WHERE id=?") || strings.Contains(jobUpdateSQL, " id=?,") {
 		t.Fatal(jobUpdateSQL)
 	}
 	if got := strings.Count(jobUpdateSQL, "=?"); got != n { // the columns without id, and the WHERE
@@ -23,6 +23,25 @@ func TestJobSQLFromColumns(t *testing.T) {
 	args, err := rowArgs(j)
 	if err != nil || len(args) != n {
 		t.Fatal(len(args), err)
+	}
+}
+
+// The limit columns go through the insert, the full-row write, and the scan. Create clears them.
+func TestLimitColumnsRoundTrip(t *testing.T) {
+	c := fixedNow(2026, 12, 25, 9, 0)
+	s := store(t, c)
+	id := mustCreate(t, s, Job{Name: "a", Schedule: "30m", Prompt: "x", Enabled: true,
+		LimitSince: c.t, LimitTries: 4, LimitUsedTools: true, LastStatus: StatusWaiting})
+	j := mustGet(t, s, id)
+	if !j.LimitSince.IsZero() || j.LimitTries != 0 || j.LimitUsedTools || j.LastStatus != StatusNone {
+		t.Fatalf("a new job has no wait: %+v", j)
+	}
+	setCols(t, s, id, "limit_since=?, limit_tries=2, limit_used_tools=1, limit_reset=?", c.t.UnixMilli(), c.t.Add(time.Hour).UnixMilli())
+	// A write of another field keeps the four columns.
+	name := "b"
+	j, err := s.Update(ctx, id, JobPatch{Name: &name})
+	if err != nil || j.Name != "b" || !j.LimitSince.Equal(c.t) || j.LimitTries != 2 || !j.LimitUsedTools || !j.LimitReset.Equal(c.t.Add(time.Hour)) {
+		t.Fatalf("%+v %v", j, err)
 	}
 }
 

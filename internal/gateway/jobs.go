@@ -76,7 +76,7 @@ func findJob(jobs []cron.Job, arg string) (j cron.Job, n int) {
 
 // jobGlyph maps each job state of cron.StateOf to its icon.
 var jobGlyph = map[cron.JobState]string{cron.StateDone: "✔", cron.StatePaused: "⏸", cron.StateFailing: "⚠",
-	cron.StateWatch: "👁", cron.StateOK: "✅", cron.StatePending: "⏳"}
+	cron.StateWatch: "👁", cron.StateOK: "✅", cron.StatePending: "⏳", cron.StateWaiting: "⏳"}
 
 // jobIcon returns the state icon of the job j.
 func jobIcon(j cron.Job) string {
@@ -87,6 +87,9 @@ func jobIcon(j cron.Job) string {
 func jobsNext(j cron.Job) string {
 	if !j.Enabled || j.NextRun.IsZero() {
 		return "no next run"
+	}
+	if cron.StateOf(j) == cron.StateWaiting {
+		return "waits for a usage limit until " + j.NextRun.Format("Jan 2 15:04")
 	}
 	return "next " + j.NextRun.Format("Jan 2 15:04")
 }
@@ -122,7 +125,7 @@ func jobsList(ctx context.Context, c *CommandCtx, store *cron.Store, note string
 			line += " · " + nx
 		}
 		if store.RunHistory > 0 {
-			runs, err := store.Runs(ctx, j.ID, jobsLastRuns, 0)
+			runs, err := store.CountedRuns(ctx, j.ID, jobsLastRuns)
 			if err != nil {
 				return err
 			}
@@ -225,12 +228,12 @@ func jobsDetail(ctx context.Context, c *CommandCtx, store *cron.Store, j cron.Jo
 		if err != nil {
 			return err
 		}
+		last, err := store.CountedRuns(ctx, j.ID, jobsLastRuns)
+		if err != nil {
+			return err
+		}
 		marks := "none"
-		if len(runs) > 0 {
-			last := runs
-			if len(last) > jobsLastRuns {
-				last = last[:jobsLastRuns]
-			}
+		if len(last) > 0 {
 			var m strings.Builder
 			for _, r := range slices.Backward(last) {
 				if r.Status == "ok" {

@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/dnwandana/tether-agent/internal/limitwait"
 )
 
 // The scheduler defaults, and the rules for a missed run.
@@ -84,6 +86,12 @@ type Scheduler struct {
 	// OwnerAlert tells the owner that the job j paused with reason. The app sets it. Nil sends
 	// no alert. scriptPath is the changed script file, or empty when there is no file.
 	OwnerAlert func(ctx context.Context, j Job, reason, text, scriptPath string)
+	// LimitWaitMax is the longest time that a job waits for the reset of a usage limit. 0 is
+	// off: a run that stops at a limit is a failed run.
+	LimitWaitMax time.Duration
+	// EscapeName escapes a job name for the Markdown of a wait text. The app sets it, because
+	// cron does not import gateway. Nil keeps the name.
+	EscapeName func(string) string
 
 	initOnce sync.Once
 	sem      chan struct{}
@@ -464,11 +472,23 @@ func (s *Scheduler) runJob(ctx context.Context, j Job) {
 		// A run that skips the model makes no delivery and keeps the fail streak. The store keeps
 		// the status of the run before, except after a stop, so the event sends the same status.
 		status = j.LastStatus
-		if status == StatusStopped {
+		switch status {
+		case StatusStopped:
 			status = o.Status
+		case StatusWaiting:
+			// The skip ends the wait.
+			status = StatusNone
 		}
 		s.noteMark(j.ID, s.Store.MarkRun(wctx, j.ID, skippedRecord(o, j, ranAt, finishedAt, manual)))
 		return
+	}
+	// A wait changes no fail streak and sends no failure alert.
+	if o.Limit != nil {
+		st, done := s.wait(ctx, j, &o, ranAt, finishedAt, manual)
+		if done {
+			status = st
+			return
+		}
 	}
 	// The pause is decided before the delivery, so the alert can tell the owner.
 	n := j.FailStreak + 1
@@ -522,6 +542,78 @@ func (s *Scheduler) runJob(ctx context.Context, j Job) {
 		s.log().Warn("cron job paused after failed runs in a row", "job", j.ID, "name", j.Name, "failures", n)
 	}
 	s.noteMark(j.ID, s.Store.MarkRun(wctx, j.ID, rec))
+}
+
+// wait puts the job j in a wait for the usage limit that stopped the run o. done is true when
+// the run needs no other record, and status is then the status of the run. When done is false,
+// the run is a failed run, and o.Text is its alert.
+//
+// The wait is in the job row before the text goes out, so a job that cannot wait never
+// promises a run. Only the stop that starts the wait sends a text.
+func (s *Scheduler) wait(ctx context.Context, j Job, o *RunOutcome, ranAt, finishedAt time.Time, manual bool) (status RunStatus, done bool) {
+	l := *o.Limit
+	since, tries := j.LimitSince, j.LimitTries+1
+	if since.IsZero() {
+		since, tries = finishedAt, 0
+	}
+	// When a known reset passed and l names none, the time with no known reset starts at that
+	// reset. Else a long wait would end at its first try.
+	if l.ResetAt.IsZero() && j.LimitReset.After(since) && !j.LimitReset.After(finishedAt) {
+		since = j.LimitReset
+	}
+	next, ok := limitwait.Plan(limitwait.Input{ResetAt: l.ResetAt, Since: since, Now: finishedAt,
+		Busy: l.Busy, Tries: tries, Max: s.LimitWaitMax})
+	info := limitwait.Info{Entry: l.Entry, Busy: l.Busy, FreeModel: l.FreeModel, ResetAt: l.ResetAt,
+		Next: next, End: limitwait.End(since, s.LimitWaitMax), Now: finishedAt}
+	if !ok {
+		if s.LimitWaitMax > 0 {
+			o.Text = fmt.Sprintf("⚠ Cron job %s failed: %s", j.Name, limitwait.EndText(info))
+		}
+		return StatusNone, false
+	}
+	name := j.Name
+	if s.EscapeName != nil {
+		name = s.EscapeName(name)
+	}
+	text := limitwait.CronText(name, info)
+	rec := o.record(j, ranAt, finishedAt)
+	rec.Output, rec.Delivery, rec.Manual = text, DeliveryNone, manual
+	// The writes use a context without cancel, so a shutdown still records the wait.
+	wctx := context.WithoutCancel(ctx)
+	first, err := s.Store.MarkWaiting(wctx, j.ID, rec,
+		WaitMark{Next: next, Since: since, Reset: l.ResetAt, Tries: tries, UsedTools: o.UsedTools, Schedule: j.Schedule})
+	if errors.Is(err, ErrNoWait) {
+		return StatusNone, false
+	}
+	s.noteMark(j.ID, err)
+	if err != nil {
+		return StatusError, true
+	}
+	msg := "cron: the job waits for a usage limit"
+	if !first {
+		msg = "cron: the job still waits for a usage limit"
+	}
+	s.log().Info(msg, "job", j.ID, "name", j.Name, "entry", l.Entry, "next", next)
+	if first && s.Deliver != nil {
+		s.deliverWait(ctx, j, RunOutcome{Text: text, Send: true, Status: StatusWaiting, SessionID: o.SessionID,
+			Manual: manual, NoSound: s.Quiet != nil && s.Quiet(finishedAt)})
+	}
+	return StatusWaiting, true
+}
+
+// deliverWait sends the wait text of the job j and writes the delivery value into the run row
+// of the wait. A failed send does not change the wait.
+func (s *Scheduler) deliverWait(ctx context.Context, j Job, o RunOutcome) {
+	// Deliver logs its own error, and the delivery value tells that the send failed.
+	delivery, _ := s.Deliver.Deliver(ctx, j, o)
+	wctx := context.WithoutCancel(ctx)
+	rows, err := s.Store.Runs(wctx, j.ID, 1, 0)
+	if err == nil && len(rows) > 0 {
+		err = s.Store.UpdateRunDelivery(wctx, rows[0].ID, delivery)
+	}
+	if err != nil {
+		s.log().Warn("cron: cannot save the delivery of the wait text", "job", j.ID, "err", err)
+	}
 }
 
 // pauseRun records the run o that paused the job j with o.PauseReason, and then tells the owner.
@@ -696,7 +788,8 @@ func (s *Scheduler) ActiveRuns() int {
 // applyMissed applies the missed-run rule to the jobs that came due while the process was
 // down. With "skip", a recurring job that is later than its grace window moves to its
 // next run after now. With "catchup", each due job runs once. A one-shot job always runs
-// once, late, because it has no next run (Hermes).
+// once, late, because it has no next run (Hermes). A waiting job that is at most
+// limitwait.MaxLate late is not skipped. A skip ends the wait of a job.
 func (s *Scheduler) applyMissed(ctx context.Context) {
 	now := s.now()
 	due, err := s.Store.Due(ctx, now)
@@ -715,10 +808,22 @@ func (s *Scheduler) applyMissed(ctx context.Context) {
 			s.log().Info("cron: missed run catches up", "job", j.ID, "name", j.Name, "late", late.Round(time.Second))
 			continue
 		}
+		if j.LastStatus == StatusWaiting && late <= limitwait.MaxLate {
+			continue
+		}
 		if late <= s.grace(sched, now) {
 			continue
 		}
 		next := sched.Next(now)
+		if !j.LimitSince.IsZero() {
+			if err := s.Store.dropWait(ctx, j.ID, now); err != nil {
+				s.log().Error("cron: cannot skip the missed run", "job", j.ID, "err", err)
+				continue
+			}
+			s.log().Info("cron: the wait for a usage limit ended, because the run is too late",
+				"job", j.ID, "name", j.Name, "next", next)
+			continue
+		}
 		if _, err := s.Store.Update(ctx, j.ID, JobPatch{NextRun: &next}); err != nil {
 			s.log().Error("cron: cannot skip the missed run", "job", j.ID, "err", err)
 			continue

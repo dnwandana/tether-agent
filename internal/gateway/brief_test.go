@@ -84,6 +84,21 @@ func TestFormatBriefEmpty(t *testing.T) {
 	}
 }
 
+// A waiting line needs nothing from the owner, so it alone keeps the status empty.
+func TestFormatBriefWaiting(t *testing.T) {
+	wait := brief.Line{Kind: brief.KindWaiting, Name: "rss_check", NextRun: time.Date(2026, 12, 25, 18, 41, 0, 0, time.UTC)}
+	const line = "⏳ rss\\_check waits for a usage limit until Dec 25 18:41"
+	const tail = "\nJobs: 0 of 0 runs OK in 24 h\nSpend in 24 h: $0.00 (all chats)"
+	got, empty := FormatBrief(brief.Status{Lines: []brief.Line{wait}})
+	if want := "Nothing needs you.\n" + line + tail; got != want || !empty {
+		t.Fatalf("empty=%v got:\n%s", empty, got)
+	}
+	got, empty = FormatBrief(brief.Status{Lines: []brief.Line{{Kind: brief.KindBadSchedule, Name: "old"}, wait}})
+	if want := "1 thing needs you\n⏸ old has a bad schedule\n" + line + tail; got != want || empty {
+		t.Fatalf("empty=%v got:\n%s", empty, got)
+	}
+}
+
 // /brief replies with the text of fn, also when nothing needs the owner. An error is a reply.
 func TestBriefCommand(t *testing.T) {
 	text, empty, fnErr := "1 thing needs you\n⏸ old has a bad schedule", false, error(nil)
