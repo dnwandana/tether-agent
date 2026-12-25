@@ -73,10 +73,11 @@ type cardReply struct {
 }
 
 var (
-	_ security.Prompter = (*Cards)(nil)
-	_ tools.Asker       = (*Cards)(nil)
-	_ tools.SecretAsker = (*Cards)(nil)
-	_ SignInNotifier    = (*Cards)(nil)
+	_ security.Prompter     = (*Cards)(nil)
+	_ security.BlockNoticer = (*Cards)(nil)
+	_ tools.Asker           = (*Cards)(nil)
+	_ tools.SecretAsker     = (*Cards)(nil)
+	_ SignInNotifier        = (*Cards)(nil)
 )
 
 // NewCards returns cards that publish to h. saveSecret stores the value of a secret card. now
@@ -235,6 +236,19 @@ func markdownHeader(emoji, title, detail string) string {
 		s += " · " + detail
 	}
 	return s
+}
+
+// NoticeBlock shows one block of auto mode as a silent line of the chat. It opens no card.
+func (c *Cards) NoticeBlock(_ context.Context, n security.AutoBlock) {
+	c.mu.Lock()
+	redact := c.redact
+	c.mu.Unlock()
+	if redact != nil {
+		n.Reason = redact(n.Reason)
+		n.Preview = redact(n.Preview)
+	}
+	text := gateway.BlockNoticeText(n)
+	c.h.publishWith(Event{Name: "notice", Data: Notice{Text: text, At: c.now()}}, func() { c.h.AddNotice(text) })
 }
 
 // PromptApproval shows an approval card or a pin card and waits for the answer.

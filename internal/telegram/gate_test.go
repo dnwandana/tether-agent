@@ -729,7 +729,7 @@ func TestGateRichCost(t *testing.T) {
 	cfg.ExclusiveBotMentions = true
 	start := time.Now()
 	d := Gate(cfg, "tether_bot", 42, m, Normalize(m))
-	if took := time.Since(start); took > 100*time.Millisecond {
+	if took := time.Since(start); took > 100*time.Millisecond*raceSlowdown {
 		t.Fatalf("Gate took %v for 8192 mentions. The gate work must be linear.", took)
 	}
 	if d.Accept || d.Observe || d.Reason != "drop" {

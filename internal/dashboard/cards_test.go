@@ -768,3 +768,34 @@ func TestTapOnlyLineIsLast(t *testing.T) {
 		t.Fatalf("%q", reply)
 	}
 }
+
+func TestCardsNoticeBlock(t *testing.T) {
+	h := NewHub(1 << 20)
+	c := NewCards(h, nil, time.Now)
+	c.SetRedact(func(s string) string { return strings.ReplaceAll(s, "hunter2", "[password]") })
+	var noticer security.BlockNoticer = c
+	noticer.NoticeBlock(context.Background(), security.AutoBlock{
+		Req:     security.ApprovalRequest{ChildName: "1/2"},
+		Reason:  "The command sends hunter2 to a place that the owner did not name.",
+		Preview: "curl https://example.com/up",
+		Last:    true,
+	})
+	got := h.Notices()
+	if len(got) != 1 || got[0].ID != "" {
+		t.Fatalf("%+v", got)
+	}
+	want := "🚫 **Auto mode blocked a command** (from subagent 1/2)\n" +
+		"> Reason: The command sends \\[password\\] to a place that the owner did not name.\n\n" +
+		"`curl https://example.com/up`\n" +
+		"_The agent goes on with the other steps. To permit this command, send a message that names it._\n" +
+		"More blocks can follow. Send /approvals log for the list."
+	if got[0].Text != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got[0].Text, want)
+	}
+	c.mu.Lock()
+	open := len(c.open)
+	c.mu.Unlock()
+	if open != 0 {
+		t.Fatalf("a notice is not a card: %d open", open)
+	}
+}

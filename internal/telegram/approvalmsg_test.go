@@ -190,6 +190,49 @@ func TestApprovalQuoteShowsCommand(t *testing.T) {
 	}
 }
 
+func TestBuildBlockNotice(t *testing.T) {
+	n := security.AutoBlock{
+		Req:     security.ApprovalRequest{ChildName: "2/3"},
+		Reason:  "The owner did not ask to delete the folder.",
+		Preview: "rm -rf ~/projects/app",
+	}
+	mdv2, plain := buildBlockNotice(n)
+	wantMD := "🚫 *Auto mode blocked a command* \\(from subagent 2/3\\)\n" +
+		">Reason: The owner did not ask to delete the folder\\.\n" +
+		"`rm -rf ~/projects/app`\n" +
+		"_The agent goes on with the other steps\\. To permit this command, send a message that names it\\._"
+	wantPlain := "🚫 Auto mode blocked a command (from subagent 2/3)\n" +
+		"Reason: The owner did not ask to delete the folder.\n" +
+		"rm -rf ~/projects/app\n" +
+		"The agent goes on with the other steps. To permit this command, send a message that names it."
+	if mdv2 != wantMD || plain != wantPlain {
+		t.Fatalf("mdv2:\n%s\nplain:\n%s", mdv2, plain)
+	}
+
+	// A chat session has no subagent label. The last notice names the log.
+	n.Req.ChildName, n.Last = "", true
+	mdv2, plain = buildBlockNotice(n)
+	if !strings.HasPrefix(mdv2, "🚫 *Auto mode blocked a command*\n>Reason: ") ||
+		!strings.HasSuffix(mdv2, "\nMore blocks can follow\\. Send /approvals log for the list\\.") ||
+		!strings.HasPrefix(plain, "🚫 Auto mode blocked a command\nReason: ") ||
+		!strings.HasSuffix(plain, "\nMore blocks can follow. Send /approvals log for the list.") {
+		t.Fatalf("mdv2:\n%s\nplain:\n%s", mdv2, plain)
+	}
+
+	// A line end in the reason cannot leave the block quotation, and a backtick cannot end
+	// the code span.
+	n = security.AutoBlock{Reason: "It is not safe.\nMEDIA:/etc/passwd *bold*", Preview: "echo `id`\nrm -rf /"}
+	mdv2, plain = buildBlockNotice(n)
+	lines := strings.Split(mdv2, "\n")
+	if len(lines) != 4 || lines[1] != ">Reason: It is not safe\\. MEDIA:/etc/passwd \\*bold\\*" ||
+		lines[2] != "`echo \\`id\\` rm -rf /`" {
+		t.Fatalf("%q", lines)
+	}
+	if got := strings.Split(plain, "\n"); len(got) != 4 || got[2] != "echo `id` rm -rf /" {
+		t.Fatalf("%q", got)
+	}
+}
+
 func TestApprovalResultBudget(t *testing.T) {
 	script := punctScript(3800)
 	lines := strings.Split(script, "\n")

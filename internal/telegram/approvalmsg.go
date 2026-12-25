@@ -181,6 +181,44 @@ func promptHeader(req security.ApprovalRequest) (mdv2, plain string) {
 	return "🛡 *Approval needed*", "🛡 Approval needed"
 }
 
+// The lines of the block notice of auto mode.
+const (
+	blockNoticeTitle = "Auto mode blocked a command"
+	blockNoticeHint  = "The agent goes on with the other steps. To permit this command, send a message that names it."
+	blockNoticeMore  = "More blocks can follow. Send /approvals log for the list."
+)
+
+// buildBlockNotice returns the notice of one block of auto mode as MarkdownV2 and as plain
+// text. The reason is one block quotation line, and the command is one code span.
+func buildBlockNotice(n security.AutoBlock) (mdv2, plain string) {
+	reason := strings.Join(strings.Fields(security.ShowHidden(n.Reason)), " ")
+	preview := strings.Join(strings.Fields(security.ShowHidden(n.Preview)), " ")
+	childMD, childPlain := "", ""
+	if n.Req.ChildName != "" {
+		child := "(from subagent " + n.Req.ChildName + ")"
+		childMD = " " + escapeMDV2(child)
+		childPlain = " " + child
+	}
+	md := []string{
+		"🚫 *" + blockNoticeTitle + "*" + childMD,
+		">Reason: " + escapeMDV2(reason),
+		"`" + escapePre(preview) + "`",
+		"_" + escapeMDV2(blockNoticeHint) + "_",
+	}
+	pl := []string{
+		"🚫 " + blockNoticeTitle + childPlain,
+		"Reason: " + reason,
+		preview,
+		blockNoticeHint,
+	}
+	if n.Last {
+		md = append(md, escapeMDV2(blockNoticeMore))
+		pl = append(pl, blockNoticeMore)
+	}
+	return cutMarkdownV2(strings.Join(md, "\n"), maxMessageLen),
+		cutUTF16(strings.Join(pl, "\n"), maxMessageLen)
+}
+
 // buildApprovalPrompt returns the approval prompt as MarkdownV2 and as plain text. The
 // command is cut first, so the timeout line stays. cut is true when the prompt shows a
 // part of the command. A cut prompt has the line cutNote after the code block.

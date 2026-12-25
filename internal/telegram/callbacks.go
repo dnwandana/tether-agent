@@ -117,9 +117,10 @@ type ChatUI struct {
 }
 
 var (
-	_ security.Prompter = (*ChatUI)(nil)
-	_ tools.Asker       = (*ChatUI)(nil)
-	_ tools.SecretAsker = (*ChatUI)(nil)
+	_ security.Prompter     = (*ChatUI)(nil)
+	_ security.BlockNoticer = (*ChatUI)(nil)
+	_ tools.Asker           = (*ChatUI)(nil)
+	_ tools.SecretAsker     = (*ChatUI)(nil)
 )
 
 // For returns the prompt UI of a chat, a topic, and the user of the turn. The user is ""
@@ -131,6 +132,11 @@ func (it *Interactions) For(chatID int64, threadID, userID string) *ChatUI {
 // PromptApproval asks in the chat of the UI.
 func (c *ChatUI) PromptApproval(ctx context.Context, req security.ApprovalRequest) (security.Scope, error) {
 	return c.it.promptApproval(ctx, c.ChatID, c.ThreadID, c.UserID, req)
+}
+
+// NoticeBlock shows one block of auto mode in the chat of the UI.
+func (c *ChatUI) NoticeBlock(ctx context.Context, n security.AutoBlock) {
+	c.it.noticeBlock(ctx, c.ChatID, c.ThreadID, n)
 }
 
 // Ask asks in the chat of the UI.
@@ -217,6 +223,31 @@ func (it *Interactions) sendFullText(ctx context.Context, chatID int64, threadID
 		return fmt.Errorf("telegram approval: %w", err)
 	}
 	return nil
+}
+
+// noticeBlock sends the block notice to the chat and the topic of the approval cards. The
+// message has no sound, no buttons, and no link preview. It is not a prompt. A failed send
+// only logs.
+func (it *Interactions) noticeBlock(ctx context.Context, chatID int64, threadID string, n security.AutoBlock) {
+	if it.Mask != nil {
+		n.Reason = it.Mask(n.Req.SessionID, chatID, n.Reason)
+		n.Preview = it.Mask(n.Req.SessionID, chatID, n.Preview)
+		// The cut of the preview or the reason can split a card number, and then the scan
+		// does not find the rest of it. The full command tells if there is such a number.
+		full := strings.Join(strings.Fields(n.Req.Command), " ")
+		if it.Mask(n.Req.SessionID, chatID, full) != full {
+			n.Reason, n.Preview = security.MaskCutDigits(n.Reason), security.MaskCutDigits(n.Preview)
+		}
+	}
+	mdv2, plain := buildBlockNotice(n)
+	params := SendMessageParams{ChatID: chatID, Text: mdv2, ParseMode: "MarkdownV2",
+		LinkPreviewOptions: noPreview, DisableNotification: true}
+	if id, ok := ThreadParam(threadID, false); ok {
+		params.MessageThreadID = id
+	}
+	if _, _, err := sendMDV2(ctx, func() *Client { return it.C }, params, plain, "block_notice", it.logger()); err != nil {
+		it.logger().Warn("telegram: cannot send the block notice", "chat", chatID, "err", err.Error())
+	}
 }
 
 // ask shows the question with one button for each choice. A multi-select question toggles
