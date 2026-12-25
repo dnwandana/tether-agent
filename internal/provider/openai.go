@@ -286,7 +286,7 @@ func (p *openAI) buildRequest(req Request) (*oaRequest, error) {
 		}
 		out.Tools = append(out.Tools, oaTool{Type: "function", Function: oaToolFuncDef{Name: t.Name, Description: t.Description, Parameters: params}})
 	}
-	p.setEffort(out, req.Effort)
+	p.setEffort(out, effortLevel(p.effortStyle, req))
 	if req.CacheKey != "" && !p.noCache {
 		if p.has("prompt_cache_key") {
 			out.PromptCacheKey = req.CacheKey

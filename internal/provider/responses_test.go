@@ -310,3 +310,13 @@ func TestResponsesNoCacheDropsKeys(t *testing.T) {
 	// The OpenCode session header stays, because OpenCode Go refuses a call without it.
 	eq(t, hdr.Get("x-opencode-session"), "sess-1")
 }
+
+func TestResponsesMaxEffort(t *testing.T) {
+	for _, style := range []string{"", "responses", "xai"} { // an empty style is "responses"
+		e := endpoint{name: "p", format: "responses", model: "m", effortStyle: style}
+		raw, _ := rsBody(t, e, Request{MaxEffort: "low"})
+		if !strings.Contains(string(raw), `"reasoning":{"effort":"low"}`) {
+			t.Errorf("style %q: %s", style, raw)
+		}
+	}
+}

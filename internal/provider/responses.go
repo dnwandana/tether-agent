@@ -154,7 +154,7 @@ func (p *responses) buildRequest(req Request) (*rsRequest, error) {
 	if style == "" {
 		style = "responses"
 	}
-	if f := mapEffort(style, req.Effort); f.ResponsesEffort != "" {
+	if f := mapEffort(style, effortLevel(style, req)); f.ResponsesEffort != "" {
 		out.Reasoning = &rsReasoning{Effort: f.ResponsesEffort}
 	}
 	return out, nil

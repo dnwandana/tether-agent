@@ -353,27 +353,32 @@ func retryAfterSkip(err error, now time.Time) time.Time {
 // effort with an HTTP 400, or an entry with AnyEffortReject gets any HTTP 400 or 422, call sends the call one more time with no
 // effort. Only a retry that works records the rejection, because the 400
 // can have another cause. That retry marks no failure.
+// A level above req.MaxEffort becomes MaxEffort. When the entry rejects effort, call clears
+// both fields. A call with a MaxEffort records no rejection, because the record has no level,
+// and the chat would lose its own effort.
 func (c *Chain) call(ctx context.Context, i int, model string, req Request) (<-chan Event, error) {
 	e := c.entries[i]
 	req.Model = c.requestModel(i, req)
 	if req.Effort == "" {
 		req.Effort = e.Effort
 	}
+	req.Effort = capEffort(req.Effort, req.MaxEffort)
 	if c.health.RejectsEffort(e.Name, model) {
-		req.Effort = ""
+		req.Effort, req.MaxEffort = "", ""
 	}
 	if !e.Vision {
 		req.Messages = withoutImages(req.Messages)
 	}
 	ch, err := e.P.Stream(ctx, req)
-	if err == nil || req.Effort == "" || ctx.Err() != nil ||
+	if err == nil || (req.Effort == "" && req.MaxEffort == "") || ctx.Err() != nil ||
 		!(RejectsEffort(err) || (e.AnyEffortReject && isStatus(err, 400, 422))) {
 		return ch, err
 	}
 	level := req.Effort
-	req.Effort = ""
+	capped := req.MaxEffort != ""
+	req.Effort, req.MaxEffort = "", ""
 	ch, err2 := e.P.Stream(ctx, req)
-	if err2 != nil {
+	if err2 != nil || capped {
 		return ch, err2
 	}
 	c.log.Warn(fmt.Sprintf("provider %s: model %s rejects the effort %q. The provider default applies", e.Name, model, level),

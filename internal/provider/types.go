@@ -138,6 +138,10 @@ type Request struct {
 	// Effort is the reasoning effort level. The empty value sends no
 	// effort field.
 	Effort string
+	// MaxEffort is the highest effort level of the call, in the order of
+	// config.EffortLevels. The chain lowers a level above it. The adapter uses it for an
+	// empty level, but not for the styles minimax and qwen. The empty value means no cap.
+	MaxEffort string
 	// StartAt is the name of the chain entry that the call starts at. The
 	// empty value starts at the first entry.
 	StartAt string

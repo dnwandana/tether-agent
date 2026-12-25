@@ -268,3 +268,26 @@ func TestRoutedErrorNamesRoute(t *testing.T) {
 		}
 	}
 }
+
+func TestRoutedMaxEffort(t *testing.T) {
+	f, hc := newRouteFake(t)
+	entry := routeEntry("opencode-go", routeGoURL, "glm-5.3")
+	for _, c := range []struct{ model, want string }{
+		{"glm-5.3", `"reasoning_effort":"low"`},
+		{"claude-haiku-5-5", `"output_config":{"effort":"low"}`},
+		{"gpt-5.5", `"reasoning":{"effort":"low"}`},
+		{"minimax-m3", ""}, // the style minimax gets no level
+	} {
+		_, _ = routeSend(t, hc, entry, Request{Model: c.model, MaxEffort: "low"})
+		raw := f.last(t).raw
+		if c.want == "" {
+			if strings.Contains(raw, `"output_config"`) || strings.Contains(raw, `"thinking"`) {
+				t.Errorf("%s: %s", c.model, raw)
+			}
+			continue
+		}
+		if !strings.Contains(raw, c.want) {
+			t.Errorf("%s: %s", c.model, raw)
+		}
+	}
+}

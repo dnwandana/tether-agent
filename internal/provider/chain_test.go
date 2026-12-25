@@ -458,3 +458,88 @@ func TestEffortResendRouted(t *testing.T) {
 	}
 	eq(t, strings.Join(n.efforts, ","), "medium")
 }
+
+// capProv records the effort and the cap of each call as "<effort>/<cap>". While fail is not
+// nil, it answers a call that has an effort or a cap with fail.
+type capProv struct {
+	fail *HTTPStatusError
+	got  []string
+}
+
+func (p *capProv) Name() string  { return "primary" }
+func (p *capProv) Model() string { return "primary-model" }
+func (p *capProv) Stream(_ context.Context, req Request) (<-chan Event, error) {
+	p.got = append(p.got, req.Effort+"/"+req.MaxEffort)
+	if p.fail != nil && req.Effort+req.MaxEffort != "" {
+		return nil, fmt.Errorf("provider primary: %w", p.fail)
+	}
+	return (&stub{name: "primary"}).Stream(ctx, req)
+}
+
+func TestChainMaxEffort(t *testing.T) {
+	for _, c := range []struct{ entry, effort, limit, want string }{
+		{"", "", "low", "/low"}, // the adapter selects the level
+		{"", "max", "low", "low/low"},
+		{"", "medium", "low", "low/low"},
+		{"", "low", "low", "low/low"},
+		{"", "minimal", "low", "minimal/low"},
+		{"", "none", "low", "none/low"},
+		{"high", "", "low", "low/low"}, // the level of the entry
+		{"none", "", "low", "none/low"},
+		{"", "turbo", "low", "turbo/low"}, // an unknown level stays
+		{"high", "", "", "high/"},         // no cap
+		{"", "max", "", "max/"},
+	} {
+		p := &capProv{}
+		ch := NewChain([]ChainEntry{{Name: "primary", P: p, Effort: c.entry}}, NewHealth(nil), slog.New(slog.DiscardHandler))
+		mustCollect(t, ch, Request{Effort: c.effort, MaxEffort: c.limit})
+		if got := strings.Join(p.got, ","); got != c.want {
+			t.Errorf("entry %q, effort %q, cap %q: %s, want %s", c.entry, c.effort, c.limit, got, c.want)
+		}
+	}
+}
+
+func TestChainMaxEffortRejected(t *testing.T) {
+	named := &HTTPStatusError{Code: 400, Body: "unknown parameter: reasoning_effort"}
+	other := &HTTPStatusError{Code: 422, Body: "invalid request"} // no effort word
+	for _, c := range []struct {
+		effort    string
+		anyReject bool
+		fail      *HTTPStatusError
+		want      string
+	}{
+		{"", false, named, "/low,/"},
+		{"high", false, named, "low/low,/"},
+		{"", true, other, "/low,/"},
+	} {
+		var logBuf bytes.Buffer
+		h := NewHealth(nil)
+		p := &capProv{fail: c.fail}
+		ch := NewChain([]ChainEntry{{Name: "primary", P: p, AnyEffortReject: c.anyReject}}, h, slog.New(slog.NewTextHandler(&logBuf, nil)))
+		mustCollect(t, ch, Request{Effort: c.effort, MaxEffort: "low"})
+		eq(t, strings.Join(p.got, ","), c.want)
+		if h.RejectsEffort("primary", "primary-model") || strings.Contains(logBuf.String(), "rejects the effort") {
+			t.Fatalf("a rejected cap must not turn off the effort of the chat: %s", logBuf.String())
+		}
+		// The next call of the chat keeps its own effort.
+		p.fail = nil
+		mustCollect(t, ch, Request{Effort: "high"})
+		eq(t, p.got[len(p.got)-1], "high/")
+	}
+
+	// With no effort word and no routes, the error goes back with no second call.
+	p := &capProv{fail: other}
+	if _, err := NewChain([]ChainEntry{{Name: "primary", P: p}}, NewHealth(nil), nil).Stream(ctx, Request{MaxEffort: "low"}); err == nil {
+		t.Fatal("want the 422")
+	}
+	eq(t, strings.Join(p.got, ","), "/low")
+}
+
+func TestChainMaxEffortKnownReject(t *testing.T) {
+	h := NewHealth(nil)
+	h.rejectEffort("primary", "primary-model")
+	p := &capProv{}
+	ch := NewChain([]ChainEntry{{Name: "primary", P: p, Effort: "high"}}, h, slog.New(slog.DiscardHandler))
+	mustCollect(t, ch, Request{MaxEffort: "low"})
+	eq(t, strings.Join(p.got, ","), "/")
+}

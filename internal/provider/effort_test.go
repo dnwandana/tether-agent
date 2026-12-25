@@ -115,3 +115,25 @@ func TestPresetRouteStyles(t *testing.T) {
 		}
 	}
 }
+
+func TestEffortLevel(t *testing.T) {
+	styles := []string{"responses", "xai", "openrouter", "anthropic", "anthropic-std", "glm", "glm-think", "ollama", "chat", "", "minimax", "qwen"}
+	for _, style := range styles {
+		// A level turns the thinking on for these two styles, so an empty level stays empty.
+		fill := "low"
+		if style == "minimax" || style == "qwen" {
+			fill = ""
+		}
+		for _, c := range []struct{ effort, limit, want string }{
+			{"", "low", fill},
+			{"none", "low", "none"},
+			{"low", "low", "low"},
+			{"high", "", "high"},
+			{"", "", ""},
+		} {
+			if got := effortLevel(style, Request{Effort: c.effort, MaxEffort: c.limit}); got != c.want {
+				t.Errorf("%s, effort %q, cap %q: %q, want %q", style, c.effort, c.limit, got, c.want)
+			}
+		}
+	}
+}

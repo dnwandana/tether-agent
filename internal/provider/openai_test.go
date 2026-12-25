@@ -521,3 +521,33 @@ func TestChatCacheWrite1h(t *testing.T) {
 	// The clamp of the writes also limits the 1-hour part.
 	eq(t, chatParseUsage(t, true, `{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":80,"cache_write_tokens":50}}`).CacheWrite1hTokens, 20)
 }
+
+func TestChatMaxEffort(t *testing.T) {
+	cases := []struct {
+		style, level string
+		want         map[string]any // keys that must be present, with their JSON values
+		absent       []string
+	}{
+		{"glm", "", map[string]any{"reasoning_effort": "low"}, []string{"thinking"}},
+		{"glm-think", "", map[string]any{"reasoning_effort": "low"}, []string{"thinking"}},
+		{"chat", "", map[string]any{"reasoning_effort": "low"}, nil},
+		{"openrouter", "", map[string]any{"reasoning": map[string]any{"effort": "low"}}, []string{"reasoning_effort"}},
+		{"qwen", "", nil, []string{"enable_thinking", "reasoning_effort"}},
+		{"qwen", "low", map[string]any{"enable_thinking": true, "reasoning_effort": "low"}, nil},
+		{"glm", "none", map[string]any{"thinking": map[string]any{"type": "disabled"}}, []string{"reasoning_effort"}},
+	}
+	for _, c := range cases {
+		e := endpoint{name: "p", format: "openai", model: "m", effortStyle: c.style}
+		body, _ := chatBody(t, e, Request{Effort: c.level, MaxEffort: "low"})
+		for k, v := range c.want {
+			if !reflect.DeepEqual(body[k], v) {
+				t.Errorf("%s %q: %s = %v, want %v", c.style, c.level, k, body[k], v)
+			}
+		}
+		for _, k := range c.absent {
+			if _, ok := body[k]; ok {
+				t.Errorf("%s %q: %s is present", c.style, c.level, k)
+			}
+		}
+	}
+}

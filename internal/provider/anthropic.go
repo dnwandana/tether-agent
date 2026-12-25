@@ -342,7 +342,7 @@ func (p *anthropic) buildRequest(req Request) (*anRequest, error) {
 			c[len(c)-1].CacheControl = mark
 		}
 	}
-	f := mapEffort(p.effortStyle, req.Effort)
+	f := mapEffort(p.effortStyle, effortLevel(p.effortStyle, req))
 	if f.OutputEffort != "" {
 		out.OutputConfig = &anOutputConfig{Effort: f.OutputEffort}
 	}
@@ -556,8 +556,10 @@ func (p *anthropic) parse(e *emitter, resp *http.Response, start time.Time, mode
 		finish = "tool_calls"
 	case "end_turn", "stop_sequence", "":
 		finish = "stop"
-	case "max_tokens":
+	case "max_tokens", "model_context_window_exceeded":
 		finish = "length"
+	case "refusal":
+		finish = "content_filter"
 	}
 	if len(idx) > 0 && finish == "stop" {
 		finish = "tool_calls"

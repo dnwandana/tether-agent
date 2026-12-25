@@ -2,6 +2,12 @@
 
 package provider
 
+import (
+	"slices"
+
+	"github.com/dnwandana/tether-agent/internal/config"
+)
+
 // effortFields are the wire fields for one effort level on one provider.
 // The zero value sends no effort field.
 type effortFields struct {
@@ -104,4 +110,24 @@ func mapEffort(style, level string) effortFields {
 		// "chat", "ollama", and an unknown style send the level as is.
 		return effortFields{ReasoningEffort: level}
 	}
+}
+
+// effortLevel returns the effort level of req on a provider with the effort style style: the
+// level of the request, else its cap. For the styles minimax and qwen, an empty level stays
+// empty, because a level turns the thinking on there.
+func effortLevel(style string, req Request) string {
+	if req.Effort != "" || style == "minimax" || style == "qwen" {
+		return req.Effort
+	}
+	return req.MaxEffort
+}
+
+// capEffort returns limit when level is above limit in the order of config.EffortLevels, else
+// level. A level or a limit that is not in the list changes nothing.
+func capEffort(level, limit string) string {
+	i, j := slices.Index(config.EffortLevels, level), slices.Index(config.EffortLevels, limit)
+	if i < 0 || j < 0 || i <= j {
+		return level
+	}
+	return limit
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -583,6 +584,52 @@ func TestAnthropicCacheWriteUsage(t *testing.T) {
 		}
 		if u.PromptTokens() != c.input+c.read+c.write {
 			t.Errorf("%s: PromptTokens %d", c.name, u.PromptTokens())
+		}
+	}
+}
+
+func TestAnthropicMaxEffort(t *testing.T) {
+	for _, c := range []struct {
+		style, level string
+		want         any // the value of output_config, or nil for no field
+	}{
+		{"anthropic", "", map[string]any{"effort": "low"}},
+		{"anthropic-std", "", map[string]any{"effort": "low"}},
+		{"minimax", "", nil},
+		{"minimax", "none", map[string]any{"effort": "low"}},
+	} {
+		var body map[string]any
+		srv := anthropicCapture(t, &body)
+		e := endpoint{name: "a", format: "anthropic", baseURL: srv.URL, model: "m", hc: srv.Client(), effortStyle: c.style}
+		if _, err := newAnthropic(e).Stream(ctx, Request{Effort: c.level, MaxEffort: "low"}); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(body["output_config"], c.want) {
+			t.Errorf("%s %q: output_config = %v, want %v", c.style, c.level, body["output_config"], c.want)
+		}
+		if body["thinking"] != nil {
+			t.Errorf("%s %q: thinking = %v", c.style, c.level, body["thinking"])
+		}
+	}
+}
+
+// The compaction check reads the finish reason, so each stop that cuts or blocks a text needs the
+// name that the other adapters use.
+func TestAnthropicFinishReason(t *testing.T) {
+	for stop, want := range map[string]string{
+		"end_turn":                      "stop",
+		"max_tokens":                    "length",
+		"model_context_window_exceeded": "length",
+		"refusal":                       "content_filter",
+		"pause_turn":                    "pause_turn",
+	} {
+		srv := inlineServer(t, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1}}}\n\n"+
+			"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n"+
+			"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\""+stop+"\"},\"usage\":{\"output_tokens\":3}}\n\n"+
+			"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+		p := NewAnthropic("a", srv.URL, "k", "claude-x", nil)
+		if r := mustCollect(t, p, Request{Messages: []Message{{Role: RoleUser, Content: "hi"}}}); r.FinishReason != want {
+			t.Errorf("stop reason %q gives %q, want %q", stop, r.FinishReason, want)
 		}
 	}
 }
