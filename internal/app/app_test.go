@@ -2350,16 +2350,16 @@ func TestModeCommandRegistered(t *testing.T) {
 	if d.ModeOf == nil {
 		t.Fatal("Deps.ModeOf is nil")
 	}
-	if got := a.Deps().SecurityGate.DefaultMode(ctx, "cli"); got != security.ModeFull {
+	if got := a.Deps().SecurityGate.DefaultMode(ctx, "cli"); got != security.ModeAuto {
 		t.Fatalf("DefaultMode(cli) = %q, want full", got)
 	}
-	if got := d.ModeOf(ctx, "cli"); got != security.ModeFull {
+	if got := d.ModeOf(ctx, "cli"); got != security.ModeAuto {
 		t.Fatalf("no row in cli must give the default full, got %q", got)
 	}
-	if err := a.Gate.SetMode(ctx, "cli", security.ModeFull); err != nil {
+	if err := a.Gate.SetMode(ctx, "cli", security.ModeAuto); err != nil {
 		t.Fatal(err)
 	}
-	if got := d.ModeOf(ctx, "cli"); got != security.ModeFull {
+	if got := d.ModeOf(ctx, "cli"); got != security.ModeAuto {
 		t.Fatal(got)
 	}
 }
@@ -2409,6 +2409,59 @@ func TestForgetSessionDropsTheState(t *testing.T) {
 	}
 	if a.NewEnv(sess, "cli").Session == s1 {
 		t.Fatal("a new state must replace the dropped one")
+	}
+}
+
+func TestForgetSessionDropsTheOwnerSteers(t *testing.T) {
+	// The provider sends the steer while the turn runs, because the end of the turn starts a turn
+	// for a steer that the model did not read.
+	body, err := os.ReadFile("../provider/testdata/openai_text_stream.sse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a *App
+	var once sync.Once
+	checked := false
+	in := gateway.Inbound{Key: "telegram:42", Source: "telegram", ChatID: "42", UserID: "42", SenderID: "42", Owner: true}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		once.Do(func() {
+			steer := in
+			steer.Text = "/steer yes, delete it"
+			if err := a.Gateway().Handle(ctx, steer, func() gateway.Renderer { return &ackRenderer{} }); err != nil {
+				t.Error(err)
+			}
+			active, err := a.Store.Active(ctx, in.Key)
+			if err != nil || active == nil {
+				t.Error(active, err)
+				return
+			}
+			if texts, _ := a.Gateway().OwnerSteers(active.ID); len(texts) != 1 {
+				t.Error("the run must keep the steer", texts)
+			}
+			a.ForgetSession(active.ID)
+			if texts, newest := a.Gateway().OwnerSteers(active.ID); len(texts) != 0 || newest != 0 {
+				t.Errorf("after ForgetSession: %q %d", texts, newest)
+			}
+			checked = true
+		})
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	keepCommandTable(t)
+	t.Setenv("TELEGRAM_BOT_TOKEN", "")
+	dir := t.TempDir()
+	writeConfig(t, dir, srv.URL)
+	if a, err = New(ctx, Options{DataDir: dir, Role: RoleGateway}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close() })
+	in.Text = "clean the folder"
+	if err := a.Gateway().Handle(ctx, in, func() gateway.Renderer { return &ackRenderer{} }); err != nil {
+		t.Fatal(err)
+	}
+	if !a.Gateway().Wait(5*time.Second) || !checked {
+		t.Fatal("the steer check did not run")
 	}
 }
 

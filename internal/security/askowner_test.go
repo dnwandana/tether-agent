@@ -104,6 +104,74 @@ func TestAskParity(t *testing.T) {
 	}
 }
 
+// childText returns the block text of a child for the rule description desc.
+func childText(desc string) string {
+	return "BLOCKED: a subagent cannot ask the owner (" + desc + "). Do not try this step again. " +
+		"Put the step and its reason in your final report. The parent agent can run it."
+}
+
+func TestAskOwnerChildInAutoChat(t *testing.T) {
+	child := func(scope string) ApprovalRequest {
+		r := askReq()
+		r.Kind, r.Scope, r.SessionID, r.RootSessionID = "subagent", scope, "c1", "s"
+		return r
+	}
+	for _, c := range []struct {
+		name     string
+		mode     string // approvals.mode
+		chatMode string // the stored mode of the scope
+		req      func(r ApprovalRequest) ApprovalRequest
+		wantCard bool
+	}{
+		{name: "child in an auto chat", mode: "manual", chatMode: ModeAuto},
+		{name: "child in a guarded chat", mode: "manual", chatMode: ModeGuarded, wantCard: true},
+		{name: "approvals.mode off", mode: "off", chatMode: ModeAuto, wantCard: true},
+		{name: "member child", mode: "manual", chatMode: ModeAuto, wantCard: true,
+			req: func(r ApprovalRequest) ApprovalRequest { r.Member = true; return r }},
+		{name: "chat session", mode: "manual", chatMode: ModeAuto, wantCard: true,
+			req: func(r ApprovalRequest) ApprovalRequest { r.Kind = "chat"; return r }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newGate(t, c.mode, "deny")
+			g.ChatMode = "guarded"
+			if err := g.SetMode(ctx, autoScope, c.chatMode); err != nil {
+				t.Fatal(err)
+			}
+			req := child(autoScope)
+			if c.req != nil {
+				req = c.req(req)
+			}
+			p := &countingPrompter{answer: ScopeOnce}
+			out := g.askOwner(ctx, req, p, askPolicy{maxScope: ScopeOnce})
+			if c.wantCard {
+				if out.reason != askAllowed || p.n != 1 {
+					t.Fatalf("outcome = %+v, prompts = %d", out, p.n)
+				}
+				return
+			}
+			if out.reason != askChild || out.scope != ScopeDeny || p.n != 0 {
+				t.Fatalf("outcome = %+v, prompts = %d", out, p.n)
+			}
+			rows, err := g.ListLog(ctx, autoScope, false, 1)
+			if err != nil || len(rows) != 1 || rows[0].Decision != DecisionBlocked || rows[0].Source != "child" {
+				t.Fatal(err, rows)
+			}
+		})
+	}
+	// The default auto of a single-owner scope counts too: the mode is read at that moment.
+	g := newGate(t, "manual", "deny")
+	g.ChatMode = "auto"
+	p := &countingPrompter{answer: ScopeOnce}
+	if out := g.askOwner(ctx, child("cli"), p, askPolicy{maxScope: ScopeOnce}); out.reason != askChild || p.n != 0 {
+		t.Fatalf("outcome = %+v, prompts = %d", out, p.n)
+	}
+	// A pre-check still decides first.
+	out := g.askOwner(ctx, child("cli"), p, askPolicy{maxScope: ScopeSession, preCheck: func() (Scope, bool) { return ScopeSession, true }})
+	if out.reason != askPreCheck || p.n != 0 {
+		t.Fatalf("outcome = %+v", out)
+	}
+}
+
 func TestAskOwnerTable(t *testing.T) {
 	findings := []Finding{{}}
 	for _, c := range []struct {
@@ -166,6 +234,53 @@ func TestAskOwnerTable(t *testing.T) {
 			t.Fatalf("outcome = %+v, prompts = %d", out, p.n)
 		}
 	})
+}
+
+func TestChildMCPAndPinCards(t *testing.T) {
+	g := newGate(t, "manual", "deny")
+	g.ChatMode = "guarded"
+	if err := g.SetMode(ctx, autoScope, ModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	p := &countingPrompter{answer: ScopeOnce}
+	row := func() LogRow {
+		t.Helper()
+		rows, err := g.ListLog(ctx, autoScope, false, 1)
+		if err != nil || len(rows) != 1 {
+			t.Fatal(err, rows)
+		}
+		return rows[0]
+	}
+	// The MCP send card.
+	send := ApprovalRequest{SessionID: "c1", RootSessionID: "s", Kind: "subagent", Scope: autoScope,
+		Tool: "mcp:gh.create_issue", PatternID: "mcp_write", Description: "an MCP write call"}
+	redacted, err := g.mcpAsk(ctx, send, mcpCall("gh", "create_issue", "write"), p, nil)
+	if reason := blockedReason(t, err); reason != childText("an MCP write call") || redacted != nil || p.n != 0 {
+		t.Fatal(reason, p.n)
+	}
+	if r := row(); r.Decision != DecisionBlocked || r.Source != "child" {
+		t.Fatalf("%+v", r)
+	}
+	// The pin card.
+	pin := pinReq()
+	pin.Kind, pin.Scope, pin.SessionID, pin.RootSessionID = "subagent", autoScope, "c1", "s"
+	ok, err := g.AskPin(ctx, pin, p)
+	if ok || !errors.Is(err, ErrChildCannotAsk) || p.n != 0 {
+		t.Fatal(ok, err, p.n)
+	}
+	if r := row(); r.Decision != DecisionBlocked || r.Source != "child" || r.Tool != "exec_secret_pin" {
+		t.Fatalf("%+v", r)
+	}
+	// A child in a guarded chat still gets the two cards.
+	if err := g.SetMode(ctx, autoScope, ModeGuarded); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.mcpAsk(ctx, send, mcpCall("gh", "create_issue", "write"), p, nil); err != nil || p.n != 1 {
+		t.Fatal(err, p.n)
+	}
+	if ok, err := g.AskPin(ctx, pin, p); !ok || err != nil || p.n != 2 {
+		t.Fatal(ok, err, p.n)
+	}
 }
 
 // adapterCase is one prompter setup of the adapter parity tests.

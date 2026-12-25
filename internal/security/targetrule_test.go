@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -410,6 +411,8 @@ func BenchmarkTargetHits(b *testing.B) {
 		{"words", "cp /tmp/a " + filepath.Join(data, ".env")},
 		{"inline", "cd " + data + ` && python3 -c "open('notes.txt','w')"`},
 		{"nowords", "pwd"},
+		{"globword", "find . -not -path '*/node_modules/*'"},
+		{"copyout", "cp " + filepath.Join(data, "skills", "a", "x.py") + " /tmp"},
 	} {
 		p := ReadCommand(c.cmd)
 		b.Run(c.name, func(b *testing.B) {
@@ -417,6 +420,80 @@ func BenchmarkTargetHits(b *testing.B) {
 				targetHits(p, o, currentPolicy())
 			}
 		})
+	}
+}
+
+// The four commands of the input session get no protected hit.
+func TestInputSessionCommands(t *testing.T) {
+	t.Setenv("HOME", "/home/u")
+	t.Cleanup(ResetPolicy)
+	UpdatePolicy(func(p *Policy) { p.ProtectedPaths = ProtectedPaths("/home/u/.tether", "/home/u") })
+	known := TargetOpts{Workdir: "/home/u"}
+	for i, c := range []struct {
+		cmd string
+		o   TargetOpts
+	}{
+		{`find /home/u/projects/app/apps/api -name "*.ts" -not -path "*/node_modules/*" | sort; echo ---; ls /home/u/projects/app`, TargetOpts{}},
+		{`cd /home/u/projects/app && find . -type f -not -path '*/node_modules/*' -not -path '*/.git/*' -not -path '*/dist/*' | sort`, known},
+		{`cd ~/projects/app && for d in apps/api apps/app nginx scripts qa; do echo -n "$d: "; find $d -type f \( -name '*.ts' -o -name '*.vue' \) -not -path '*/node_modules/*' | xargs wc -l 2>/dev/null | tail -1; done && find apps/api/src -type f | sort`, known},
+		{`cp ~/.tether/skills/audit/scripts/report.py ~/reports/app/run-1/ && head -40 ~/reports/app/run-1/report.py`, known},
+	} {
+		for _, p := range MatchAllDangerousIn(c.cmd, ReadCommand(c.cmd), c.o) {
+			if IsProtectedPatternID(p.ID) {
+				t.Errorf("command %d matched %s", i+1, p.ID)
+			}
+		}
+	}
+}
+
+// A glob word with two or more elements is a hit only when each element fits the path of
+// the entry.
+func TestUnresolvedGlobElements(t *testing.T) {
+	_, data, work := targetSetup(t)
+	db, env := filepath.Join(data, "state.db"), filepath.Join(data, ".env")
+	for _, c := range []struct {
+		cmd  string
+		o    TargetOpts
+		want string
+	}{
+		{"cat '*/node_modules/*'", TargetOpts{}, ""},
+		{"cat '*/.git/*'", TargetOpts{}, ""},
+		{"cat '*/dist/*'", TargetOpts{}, ""},
+		{"cat '**/node_modules/*'", TargetOpts{}, ""},
+		{"find . -type f -not -path '*/node_modules/*' -not -path '*/.git/*' -not -path '*/dist/*'", TargetOpts{}, ""},
+		{"find . -type f -not -path '*/node_modules/*'", TargetOpts{Workdir: work}, ""},
+		{"cat */*", TargetOpts{}, useRuleID(db)},
+		{"cat $P/*", TargetOpts{}, useRuleID(db)},
+		{"cat */.tether/*", TargetOpts{}, useRuleID(db)},
+		{"cat ~/.t*/*", TargetOpts{}, useRuleID(db)},
+		{"cat */st*.db", TargetOpts{}, useRuleID(db)},
+		{"cat **/*", TargetOpts{}, useRuleID(db)},
+		{"rm ./state.db", TargetOpts{}, useRuleID(db)},
+		{"rm ../.tether/.env", TargetOpts{}, writeRuleID(env)},
+		{"rm link/state.db", TargetOpts{}, useRuleID(db)},
+	} {
+		hits := targetOf(c.cmd, c.o)
+		if c.want == "" {
+			if len(hits) != 0 {
+				t.Errorf("%q matched %v", c.cmd, ruleIDs(hits))
+			}
+			continue
+		}
+		if len(hits) != 1 || hits[0].ID != c.want {
+			t.Errorf("%q: got %v, want %s", c.cmd, ruleIDs(hits), c.want)
+		}
+	}
+}
+
+// A word with more elements than the entry path is a hit when all compared elements match.
+func TestUnresolvedGlobLongWord(t *testing.T) {
+	t.Cleanup(ResetPolicy)
+	UpdatePolicy(func(p *Policy) { p.ProtectedPaths = []string{"/d/state.db", "/d/config.yaml"} })
+	if hits := targetOf("cat a/b/*/d/*", TargetOpts{}); len(hits) != 1 || hits[0].ID != useRuleID("/d/state.db") {
+		t.Errorf("a long word: got %v", ruleIDs(hits))
+	}
+	if hits := targetOf("cat a/x/*", TargetOpts{}); len(hits) != 0 {
+		t.Errorf("a/x/* matched %v", ruleIDs(hits))
 	}
 }
 
@@ -429,6 +506,121 @@ func TestTargetRuleNoWords(t *testing.T) {
 		// The resolve of the entries makes more than 1000 allocations.
 		if allocs := testing.AllocsPerRun(10, func() { hits = targetHits(p, TargetOpts{Workdir: work}, st) }); len(hits) != 0 || allocs > 10 {
 			t.Errorf("%q: %d hits, %v allocations", cmd, len(hits), allocs)
+		}
+	}
+}
+
+// A folder part that the rule cannot compare is a hit.
+func TestUnresolvedGlobFailsClosed(t *testing.T) {
+	t.Setenv("HOME", "/home/u")
+	t.Cleanup(ResetPolicy)
+	UpdatePolicy(func(p *Policy) { p.ProtectedPaths = ProtectedPaths("/home/u/.tether", "/home/u") })
+	db, cfg := useRuleID("/home/u/.tether/state.db"), writeRuleID("/home/u/.tether/config.yaml")
+	known := TargetOpts{Workdir: "/srv/work"}
+	for _, c := range []struct{ cmd, want string }{
+		{"rm $(echo ~/.tether)/*.db", db},
+		{"rm `echo ~/.tether`/*.db", db},
+		{`rm "${D%/}"/*.db`, db},
+		{"rm ${D:-~/.tether}/*.db", db},
+		{"cat ~/.t*/./*.db", db},
+		{"cat ~/.t*/skills/../*.db", db},
+		{"cat ~/.t*//*.db", db},
+		{"cat ~/.t*/.//./*.db", db},
+		{"cat ~u/.t*/x/*.db", db},
+		{"cat ~/[.]tether/*.db", db},
+		{"cat /*/*/@(.tether)/*.db", db},
+		{"cd ~/.tether && sed -i s/a/b/ ~+/conf*.yaml", cfg},
+		{"cd ~/.tether && cd /tmp && sed -i s/a/b/ ~-/conf*.yaml", cfg},
+		{`find ~ -path '*home*/conf*.yaml' -exec sed -i s/a/b/ {} \;`, cfg},
+		{`find ~ -wholename '*home*conf*' -exec sed -i s/a/b/ {} \;`, cfg},
+		{`find / -ipath '*HOME*/CONF*.yaml' -exec sed -i s/a/b/ {} \;`, cfg},
+		{`cd ~ && find . -path './.t*conf*' -exec sed -i s/a/b/ {} \;`, cfg},
+		{`find $D -path '*/.t*conf*' -exec sed -i s/a/b/ {} \;`, cfg},
+	} {
+		if ids := ruleIDs(targetOf(c.cmd, known)); !slices.Contains(ids, c.want) {
+			t.Errorf("%q: got %v, want %s", c.cmd, ids, c.want)
+		}
+	}
+	for _, cmd := range []string{
+		"find . -not -path '*/node_modules/*'",
+		"find . -path '*/node_modules/*' -prune -o -type f -print",
+		"find . -path './node_modules/*' -exec rm {} +",
+		"find $D -path '*/node_modules/*' -exec rm {} +",
+		"find ~ -not -path '*/.*' -type f",
+		"find ./node_modules -path '*/node_modules/*' -exec rm {} +",
+		"find . -path '*.yaml' -exec sed -i s/a/b/ {} +",
+		"cat ~/projects/*/src/*",
+		"cat ~/projects/*/./src/*",
+		"cat 'app/[slug]/*'",
+	} {
+		if ids := ruleIDs(targetOf(cmd, known)); len(ids) != 0 {
+			t.Errorf("%q matched %v", cmd, ids)
+		}
+	}
+}
+
+// A folder glob that names a symlink to the data dir is a hit.
+func TestUnresolvedGlobSymlink(t *testing.T) {
+	home, data, _ := targetSetup(t)
+	work := filepath.Join(home, "work")
+	for _, d := range []string{data, filepath.Join(work, "plain", "sub"), filepath.Join(work, "big")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, to := range map[string]string{filepath.Join(work, "link"): data, filepath.Join(work, "up"): home} {
+		if err := os.Symlink(to, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o, db := TargetOpts{Workdir: work}, useRuleID(filepath.Join(data, "state.db"))
+	for _, cmd := range []string{"rm li*/*.db", "rm " + work + "/l*/*.db", "rm ~/work/l*k/*.db", "rm ~/w*/link/*.db"} {
+		if ids := ruleIDs(targetOf(cmd, o)); !slices.Contains(ids, db) {
+			t.Errorf("%q: got %v", cmd, ids)
+		}
+	}
+	for _, cmd := range []string{"rm pl*/*.db", "rm ~/work/p*/sub/*.db", "rm ~/none/*/x/*.db"} {
+		if ids := ruleIDs(targetOf(cmd, o)); len(ids) != 0 {
+			t.Errorf("%q matched %v", cmd, ids)
+		}
+	}
+	// A folder with more names than the limit is a hit.
+	for i := range maxGlobReads + 1 {
+		if err := os.WriteFile(filepath.Join(work, "big", strconv.Itoa(i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ids := ruleIDs(targetOf("rm big/*/x/*.db", o)); !slices.Contains(ids, db) {
+		t.Errorf("a large folder: got %v", ids)
+	}
+}
+
+// A path in the skills folder that is a link to a folder with a core entry is a core hit.
+func TestTargetRuleSoftLinkToCore(t *testing.T) {
+	_, data, work := targetSetup(t)
+	skills, scripts := filepath.Join(data, "skills"), filepath.Join(data, "scripts")
+	for _, d := range []string{skills, scripts} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(scripts, filepath.Join(skills, "l")); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{
+		"cp x.sh " + skills + "/l/x.sh", "echo x > " + skills + "/l/x.sh", "rm " + skills + "/l/*", "cp x.sh " + skills + "/l",
+	} {
+		core := false
+		for _, p := range targetOf(cmd, TargetOpts{Workdir: work}) {
+			core = core || p.Core
+		}
+		if !core {
+			t.Errorf("%q: no core hit", cmd)
+		}
+	}
+	for _, p := range targetOf("cp x.sh "+skills+"/a/x.sh", TargetOpts{Workdir: work}) {
+		if p.Core {
+			t.Errorf("a plain skill file is core: %s", p.ID)
 		}
 	}
 }

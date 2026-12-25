@@ -161,14 +161,16 @@ func (g SendGuard) Check(ctx context.Context, in GuardInput) (bool, string) {
 	return guardVerdict(res.Text)
 }
 
-// guardVerdict reads the first word and the reason of the answer.
-func guardVerdict(answer string) (allow bool, reason string) {
+// verdict reads the first word and the reason of a model answer. yes and no are the two
+// verdict words, in lower case. ok is false when the first word is not one of them. The
+// reason is not cut.
+func verdict(answer, yes, no string) (isYes bool, reason string, ok bool) {
 	answer = strings.TrimSpace(answer)
 	first, rest, _ := strings.Cut(answer, "\n")
 	word, line, _ := strings.Cut(strings.TrimSpace(first), " ")
 	word = strings.ToLower(strings.Trim(word, "*`'\"_:.-"))
-	if word != "allow" && word != "hold" {
-		return false, "the guard did not answer allow or hold"
+	if word != yes && word != no {
+		return false, "", false
 	}
 	reason = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), ":-—. *"))
 	if reason == "" {
@@ -178,9 +180,18 @@ func guardVerdict(answer string) (allow bool, reason string) {
 			}
 		}
 	}
+	return word == yes, reason, true
+}
+
+// guardVerdict reads the first word and the reason of the answer.
+func guardVerdict(answer string) (allow bool, reason string) {
+	allow, reason, ok := verdict(answer, "allow", "hold")
+	if !ok {
+		return false, "the guard did not answer allow or hold"
+	}
 	reason = guardCut(reason, guardReasonMaxRunes)
-	if word == "hold" && reason == "" {
+	if !allow && reason == "" {
 		reason = "the guard gave no reason"
 	}
-	return word == "allow", reason
+	return allow, reason
 }

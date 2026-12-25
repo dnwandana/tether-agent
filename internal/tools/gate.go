@@ -247,8 +247,8 @@ func (g GateApprover) ResetSession(sessionID string) {
 	}
 }
 
-// applyEnv sets the session fields and the user id of req from env. child true also sets
-// ChildName. A nil env changes nothing.
+// applyEnv sets the session fields, the user id, the root session, and the child goal of
+// req from env. child true also sets ChildName. A nil env changes nothing.
 func applyEnv(req *security.ApprovalRequest, env *Env, child bool) {
 	if env == nil {
 		return
@@ -257,6 +257,7 @@ func applyEnv(req *security.ApprovalRequest, env *Env, child bool) {
 	req.Member = env.Member
 	req.UserID = env.UserID
 	req.Scope, req.LogScope = env.ModeScope, env.LogScope
+	req.RootSessionID, req.ChildGoal = env.RunRootSession(), env.ChildGoal
 	if child {
 		req.ChildName = childName(env)
 	}

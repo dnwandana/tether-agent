@@ -25,7 +25,7 @@ var freeTextColumns = map[string][]string{
 	"delegation_batches": {"tasks", "results"},
 	"turn_markers":       {"queued"},
 	"goals":              {"state"},
-	"approval_log":       {"preview"},
+	"approval_log":       {"preview", "reason"},
 	"approval_grants":    {"preview"},
 	"held_sends":         {"text", "reason", "target_title"},
 	"dashboard_sessions": {"label", "user_agent"},

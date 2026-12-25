@@ -505,9 +505,9 @@ func TestRerunKeepsValuesAndWritesBak(t *testing.T) {
 }
 
 func TestWizardModesParagraphFirstSetup(t *testing.T) {
-	const para = "Approvals: the CLI, the dashboard, and your private chat run in /mode full. " +
-		"A dangerous command runs there with no question. Groups stay guarded. " +
-		"To ask each time, set approvals.chat_mode: guarded in config.yaml."
+	const para = "Approvals: the CLI, the dashboard, and your private chat run in /mode auto. " +
+		"A command runs there with no question, and a check model blocks a dangerous command that you did not ask for. " +
+		"Groups stay guarded. To ask each time, set approvals.chat_mode: guarded in config.yaml."
 	prov := newFakeProvider(t)
 	first := func() *bufio.Reader {
 		return answers("12", "openai", prov.URL, "sk-test-123", "glm-4.7", "n", "n")
@@ -520,6 +520,11 @@ func TestWizardModesParagraphFirstSetup(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "\n"+para+"\n\nThe setup is complete.") {
 		t.Fatalf("first setup: %s", out.String())
+	}
+	// The wizard writes no approvals.chat_mode, so the file never holds the value auto.
+	raw, err := os.ReadFile(filepath.Join(dir, "config.yaml"))
+	if err != nil || strings.Contains(string(raw), "chat_mode") {
+		t.Fatalf("config.yaml: %v\n%s", err, raw)
 	}
 	// A rerun: providers.primary is set, so no paragraph.
 	w, out = wizard(t, dir, answers())
@@ -538,6 +543,23 @@ func TestWizardModesParagraphFirstSetup(t *testing.T) {
 	}
 	if strings.Contains(out.String(), para) {
 		t.Fatalf("guarded: %s", out.String())
+	}
+	// A first setup with the old spelling or the new spelling in the file prints the paragraph,
+	// and the wizard keeps the value of the file.
+	for _, mode := range []string{"full", "auto"} {
+		dir = t.TempDir()
+		writeConfig(t, dir, "approvals:\n  chat_mode: "+mode+"\n")
+		w, out = wizard(t, dir, first())
+		if err := w.Run(ctx); err != nil {
+			t.Fatal(err, out.String())
+		}
+		if !strings.Contains(out.String(), "\n"+para+"\n\nThe setup is complete.") {
+			t.Fatalf("chat_mode %s: %s", mode, out.String())
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, "config.yaml"))
+		if err != nil || !strings.Contains(string(raw), "chat_mode: "+mode) {
+			t.Fatalf("chat_mode %s: %v\n%s", mode, err, raw)
+		}
 	}
 }
 

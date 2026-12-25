@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -88,7 +89,8 @@ const (
 type CLIAsk struct {
 	// In is the input when no CLI is attached. Nil means that no user can answer.
 	In *bufio.Reader
-	// Out receives the questions. Nil discards them.
+	// Out receives the questions. Nil discards them. attach changes it under mu and pmu, so
+	// a reader holds one of the two.
 	Out io.Writer
 
 	mu sync.Mutex
@@ -97,6 +99,8 @@ type CLIAsk struct {
 	// pmu orders a change of prompting with a minute line of CLISink. The sink holds pmu
 	// while it checks prompting and writes, so no minute line prints after a question opens.
 	pmu sync.Mutex
+	// sink is the sink of the running turn. It is nil between two turns. pmu guards it.
+	sink *CLISink
 	// read reads one line through the REPL. CLI.Run sets it.
 	read func(ctx context.Context, prompt string) (string, error)
 	// Save saves a secret value to .env. Nil refuses each AskSecret.
@@ -109,9 +113,10 @@ type CLIAsk struct {
 }
 
 var (
-	_ security.Prompter = (*CLIAsk)(nil)
-	_ tools.Asker       = (*CLIAsk)(nil)
-	_ tools.SecretAsker = (*CLIAsk)(nil)
+	_ security.Prompter     = (*CLIAsk)(nil)
+	_ security.BlockNoticer = (*CLIAsk)(nil)
+	_ tools.Asker           = (*CLIAsk)(nil)
+	_ tools.SecretAsker     = (*CLIAsk)(nil)
 )
 
 // PromptApproval shows the summary, the reason for the flag, and the dangerous command,
@@ -265,7 +270,9 @@ func ApprovalSubject(req security.ApprovalRequest) string {
 	if req.Class != "" {
 		s = "MCP " + req.Class + " (" + req.Server + " · " + req.ToolName + ")"
 	} else {
-		s, _, _ = req.FallbackParts()
+		// FallbackParts also reads each line of the command, which takes seconds for a script
+		// of 1 MB. The subject needs only the pattern.
+		s = cmp.Or(req.Description, "dangerous command")
 	}
 	if req.Via != "" {
 		s += " (inside " + req.Via + ")"
@@ -281,6 +288,56 @@ func ApprovalFlagged(req security.ApprovalRequest) string {
 		s += humanOnlySentence
 	}
 	return s
+}
+
+// BlockNoticeText returns the notice of one block of auto mode in common Markdown. The
+// reason is one block quotation line, and the command is one code text line.
+func BlockNoticeText(n security.AutoBlock) string {
+	head := "🚫 **Auto mode blocked a command**"
+	if n.Req.ChildName != "" {
+		head += " (from subagent " + n.Req.ChildName + ")"
+	}
+	lines := []string{
+		head,
+		"> Reason: " + EscapeMarkdown(oneLine(n.Reason)),
+		"", // The empty line ends the block quotation.
+		codeText(n.Preview),
+		"_The agent goes on with the other steps. To permit this command, send a message that names it._",
+	}
+	if n.Last {
+		lines = append(lines, "More blocks can follow. Send /approvals log for the list.")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// NoticeBlock prints one line for a block of auto mode. It does not wait for an open
+// question. During a turn, the line goes through the sink of the turn, so it does not start in
+// the middle of a streamed line.
+func (c *CLIAsk) NoticeBlock(_ context.Context, n security.AutoBlock) {
+	reason := strings.Join(strings.Fields(termSafe(n.Reason)), " ")
+	line := "Auto mode blocked a command: " + reason
+	// The sink takes pmu after its own lock, so do not hold pmu here during its write.
+	c.pmu.Lock()
+	sink := c.sink
+	c.pmu.Unlock()
+	if sink != nil {
+		sink.plainLine(line)
+		return
+	}
+	c.pmu.Lock()
+	defer c.pmu.Unlock()
+	fmt.Fprintln(c.out(), line)
+}
+
+// useSink sets the sink of the running turn. The returned function removes it.
+func (c *CLIAsk) useSink(s *CLISink) (release func()) {
+	set := func(s *CLISink) {
+		c.pmu.Lock()
+		c.sink = s
+		c.pmu.Unlock()
+	}
+	set(s)
+	return func() { set(nil) }
 }
 
 // cliHeader returns the first line of the CLI approval question.
@@ -387,13 +444,22 @@ func pickChoices(line string, choices []string, multi bool) ([]string, bool) {
 func (c *CLIAsk) attach(out io.Writer, read, readSecret func(ctx context.Context, prompt string) (string, error)) (detach func()) {
 	c.mu.Lock()
 	oldOut, oldRead, oldSecret := c.Out, c.read, c.readSecret
-	c.Out, c.read, c.readSecret = out, read, readSecret
+	c.setOut(out)
+	c.read, c.readSecret = read, readSecret
 	c.mu.Unlock()
 	return func() {
 		c.mu.Lock()
-		c.Out, c.read, c.readSecret = oldOut, oldRead, oldSecret
+		c.setOut(oldOut)
+		c.read, c.readSecret = oldRead, oldSecret
 		c.mu.Unlock()
 	}
+}
+
+// setOut sets Out under pmu, because NoticeBlock reads Out with no mu. The caller holds mu.
+func (c *CLIAsk) setOut(out io.Writer) {
+	c.pmu.Lock()
+	c.Out = out
+	c.pmu.Unlock()
 }
 
 // userError is an error whose text is a full sentence for the user.

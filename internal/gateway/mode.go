@@ -8,10 +8,10 @@ import (
 )
 
 const (
-	modeHelp        = "Set the approval mode of this chat or topic: /mode [read-only | guarded | full]"
+	modeHelp        = "Set the approval mode of this chat or topic: /mode [read-only | guarded | auto]"
 	modeUnavailable = "⚠️ /mode is not available here."
-	modeMenuTail    = "\n\nSend /mode read-only, /mode guarded, or /mode full."
-	modeSaveFailed  = "⚠️ Could not save the mode. This chat stays full. Set approvals.chat_mode: guarded in config.yaml and restart Tether Agent."
+	modeMenuTail    = "\n\nSend /mode read-only, /mode guarded, or /mode auto."
+	modeSaveFailed  = "⚠️ Could not save the mode. This chat stays auto. Set approvals.chat_mode: guarded in config.yaml and restart Tether Agent."
 )
 
 // ModeCommand returns the owner-only /mode command. It shows and sets the approval mode of
@@ -38,38 +38,38 @@ func ModeCommand(gate *security.Gate) Command {
 				}
 				sendModeMenu(ctx, c, gate, scope)
 			case len(f) == 1 && f[0] == security.ModeGuarded:
-				// In a default full chat, only this row turns the prompts on again. The owner
-				// must know when the write fails and the chat stays full. The reply names
+				// In a default auto chat, only this row turns the prompts on again. The owner
+				// must know when the write fails and the chat stays auto. The reply names
 				// approvals.chat_mode, which does not change a stored row.
 				mode, isDefault := gate.ModeInfo(ctx, scope)
 				if err := gate.SetMode(ctx, scope, security.ModeGuarded); err != nil {
-					if mode != security.ModeFull || !isDefault {
+					if mode != security.ModeAuto || !isDefault {
 						return err
 					}
 					c.send(Reply{Text: modeSaveFailed})
 					return nil
 				}
 				sendModeMenu(ctx, c, gate, scope)
-			case len(f) == 1 && f[0] == security.ModeFull:
+			case len(f) == 1 && security.NormalizeMode(f[0]) == security.ModeAuto:
 				am := approvalsModeOf(c)
 				switch {
 				case c.interactive():
 					c.send(Reply{Text: modeConfirmText(am), Edit: true, Buttons: [][]Button{
 						{{Text: "❌ Cancel", Data: "/mode"}},
-						{{Text: "⚡ Confirm full", Data: "/mode full confirm"}},
+						{{Text: "⚡ Confirm auto", Data: "/mode auto confirm"}},
 					}})
 				case c.Confirm == nil:
-					c.send(Reply{Text: modeConfirmText(am) + "\nSend /mode full confirm to confirm."})
+					c.send(Reply{Text: modeConfirmText(am) + "\nSend /mode auto confirm to confirm."})
 				case !c.Confirm(modeAskPrompt(am)):
 					sendModeMenu(ctx, c, gate, scope)
 				default:
-					if err := gate.SetMode(ctx, scope, security.ModeFull); err != nil {
+					if err := gate.SetMode(ctx, scope, security.ModeAuto); err != nil {
 						return err
 					}
 					sendModeMenu(ctx, c, gate, scope)
 				}
-			case len(f) == 2 && f[0] == security.ModeFull && f[1] == "confirm":
-				if err := gate.SetMode(ctx, scope, security.ModeFull); err != nil {
+			case len(f) == 2 && security.NormalizeMode(f[0]) == security.ModeAuto && f[1] == "confirm":
+				if err := gate.SetMode(ctx, scope, security.ModeAuto); err != nil {
 					return err
 				}
 				sendModeMenu(ctx, c, gate, scope)
@@ -84,7 +84,7 @@ func ModeCommand(gate *security.Gate) Command {
 // sendModeMenu sends the menu with the current mode of scope.
 func sendModeMenu(ctx context.Context, c *CommandCtx, gate *security.Gate, scope string) {
 	current, isDefault := gate.ModeInfo(ctx, scope)
-	if current != security.ModeReadOnly && current != security.ModeFull {
+	if current != security.ModeReadOnly && current != security.ModeAuto {
 		current = security.ModeGuarded
 	}
 	title := current
@@ -95,7 +95,7 @@ func sendModeMenu(ctx context.Context, c *CommandCtx, gate *security.Gate, scope
 	text := "🧭 **Mode of this topic: " + title + "**\n\n" +
 		"**read-only**: the agent reads, searches, and answers. It cannot write files, run commands, or change memory, skills, or cron jobs.\n" +
 		"**guarded**: " + guardedLine(approvalsMode) + "\n" +
-		"**full**: " + fullLine(approvalsMode)
+		"**auto**: " + autoLine(approvalsMode)
 	if isDefault {
 		if gate.SingleOwner(ctx, scope) {
 			text += "\n\nThe default comes from approvals.chat_mode."
@@ -110,9 +110,9 @@ func sendModeMenu(ctx context.Context, c *CommandCtx, gate *security.Gate, scope
 	row := []Button{
 		{Text: "👁 Read-only", Data: "/mode read-only"},
 		{Text: "🛡 Guarded", Data: "/mode guarded"},
-		{Text: "⚡ Full", Data: "/mode full"},
+		{Text: "⚡ Auto", Data: "/mode auto"},
 	}
-	for i, m := range []string{security.ModeReadOnly, security.ModeGuarded, security.ModeFull} {
+	for i, m := range []string{security.ModeReadOnly, security.ModeGuarded, security.ModeAuto} {
 		if m == current {
 			row[i].Text += " ✓"
 		}
@@ -140,27 +140,29 @@ func approvalsModeOf(c *CommandCtx) string {
 	return ""
 }
 
-// modeAskPrompt returns the y/N question of /mode full. With approvals.mode: off, the
-// sentence about the protected path is left out, because the gate asks for nothing.
+// modeAskPrompt returns the y/N question of /mode auto. With approvals.mode: off, the question
+// says that no check runs.
 func modeAskPrompt(approvalsMode string) string {
-	const head = "Full mode runs dangerous commands in this topic with no question. "
 	if approvalsMode == "off" {
-		return head + "Confirm?"
+		return "Auto mode runs dangerous commands in this topic with no question and no check, because approvals.mode is off. Confirm?"
 	}
-	return head + "A protected path that the gate can see still asks. Confirm?"
+	return "Auto mode runs commands in this topic with no question. " +
+		"A check model blocks a dangerous command that you did not ask for. " +
+		"The check can be wrong, and it sends your messages of this chat to the default model. Confirm?"
 }
 
-// modeConfirmText returns the confirm text of /mode full: modeAskPrompt with the Markdown
+// modeConfirmText returns the confirm text of /mode auto: modeAskPrompt with the Markdown
 // mark and the bold name.
 func modeConfirmText(approvalsMode string) string {
-	return "⚠️ " + strings.Replace(modeAskPrompt(approvalsMode), "Full mode", "**Full mode**", 1)
+	return "⚠️ " + strings.Replace(modeAskPrompt(approvalsMode), "Auto mode", "**Auto mode**", 1)
 }
 
-// fullLine returns the text of the full mode in the menu for an approvals.mode value.
-func fullLine(approvalsMode string) string {
+// autoLine returns the text of the auto mode in the menu for an approvals.mode value.
+func autoLine(approvalsMode string) string {
 	if approvalsMode == "off" {
-		return "no approval prompts in this topic. Hardline and human-only rules still apply."
+		return "no approval prompts and no check in this topic, because approvals.mode is off. Hardline and human-only rules still apply."
 	}
-	return "no approval prompts in this topic. A protected path, a command that the gate cannot read, " +
-		"and a request of a group member still ask. Hardline and human-only rules still apply."
+	return "commands run with no approval prompt. A check model reads a command that is hard to undo or that changes a skill or the memory, " +
+		"and blocks it when you did not ask for it. A change of the config, the database, the secrets, or a program start still asks. " +
+		"A request of a group member still asks. Hardline and human-only rules still apply."
 }

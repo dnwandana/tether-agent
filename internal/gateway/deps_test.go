@@ -189,7 +189,7 @@ func (c classTool) MCPClass() string { return c.class }
 
 func TestTurnReadOnlyHidesTools(t *testing.T) {
 	ctx := context.Background()
-	for _, mode := range []string{security.ModeReadOnly, security.ModeFull, ""} {
+	for _, mode := range []string{security.ModeReadOnly, security.ModeAuto, ""} {
 		fp := &fakeProv{}
 		d := testDeps(t, fp)
 		for _, tl := range []tools.Tool{plainTool{"terminal"}, plainTool{"write_file"},

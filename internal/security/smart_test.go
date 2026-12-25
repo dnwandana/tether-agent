@@ -407,6 +407,15 @@ func TestProtectedSkipsTheJudge(t *testing.T) {
 	if err := g.Check(ctx, ApprovalRequest{SessionID: "s", Command: "rm -rf build"}, p); err != nil || p.n != 1 || calls != 1 {
 		t.Fatal(err, p.n, calls)
 	}
+	// In an auto chat the same command gets the card, with no judge call and no check call.
+	checker := &fakeChecker{allow: true, reason: "ok"}
+	g.AutoCheck = checker
+	if err := g.SetMode(ctx, autoScope, ModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Check(ctx, ApprovalRequest{SessionID: "s", Command: "tee " + env, Scope: autoScope}, p); p.n != 2 || calls != 1 || checker.calls() != 0 {
+		t.Fatal("the auto card must ask with no judge and no check:", err, p.n, calls, checker.calls())
+	}
 }
 
 func TestProtectedScriptSkipsTheJudge(t *testing.T) {
@@ -418,6 +427,15 @@ func TestProtectedScriptSkipsTheJudge(t *testing.T) {
 	script := "import os\nos.system('cp x " + env + "')"
 	if err := g.CheckScript(ctx, ApprovalRequest{SessionID: "s", Command: script}, p); err != nil || p.n != 1 || calls != 0 {
 		t.Fatal("a script with a protected literal match must go to the user", err, p.n, calls)
+	}
+	// In an auto chat the same script gets the card, with no judge call and no check call.
+	checker := &fakeChecker{allow: true, reason: "ok"}
+	g.AutoCheck = checker
+	if err := g.SetMode(ctx, autoScope, ModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.CheckScript(ctx, ApprovalRequest{SessionID: "s", Scope: autoScope, Command: script}, p); err != nil || p.n != 2 || calls != 0 || checker.calls() != 0 {
+		t.Fatal("the auto card must ask with no judge and no check:", err, p.n, calls, checker.calls())
 	}
 }
 

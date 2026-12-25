@@ -160,7 +160,7 @@ func TestCheckMCPHumanOnly(t *testing.T) {
 		"Approve each time, and no owner can answer here." + blockTail
 	for _, mode := range []string{"manual", "smart", "off"} {
 		g := newGate(t, mode, "approve")
-		if err := g.SetMode(ctx, "cli", ModeFull); err != nil {
+		if err := g.SetMode(ctx, "cli", ModeAuto); err != nil {
 			t.Fatal(err)
 		}
 		p := mcpAnswer(ScopeSession)
@@ -203,14 +203,14 @@ func TestCheckMCPModes(t *testing.T) {
 		t.Fatal(p.reqs)
 	}
 	g = newGate(t, "manual", "deny")
-	if err := g.SetMode(ctx, "telegram:5:0", ModeFull); err != nil {
+	if err := g.SetMode(ctx, "telegram:5:0", ModeAuto); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := g.CheckMCP(ctx, ApprovalRequest{SessionID: "s", Scope: "telegram:5:0"}, mcpCall("gh", "create_issue", "write"), p); err != nil || len(p.reqs) != 0 {
 		t.Fatal(err, p.reqs)
 	}
-	if !hasRow(logRows(t, g), "mode-full", DecisionAllowed) {
-		t.Fatal("no mode-full row")
+	if !hasRow(logRows(t, g), "mode-auto", DecisionAllowed) {
+		t.Fatal("no mode-auto row")
 	}
 	// Another topic keeps the config mode.
 	if _, err := g.CheckMCP(ctx, ApprovalRequest{SessionID: "s", Scope: "telegram:5:7"}, mcpCall("gh", "create_issue", "write"), p); err == nil || len(p.reqs) != 1 {
@@ -412,11 +412,11 @@ func TestCheckMCPDraftOnlyModeOff(t *testing.T) {
 	}
 }
 
-// A topic mode of full is not approvals.mode off. The owner can answer in another chat, so the
+// A topic mode of auto is not approvals.mode off. The owner can answer in another chat, so the
 // draft tool still needs the Always row.
-func TestCheckMCPDraftOnlyTopicFull(t *testing.T) {
+func TestCheckMCPDraftOnlyTopicAuto(t *testing.T) {
 	g := newGate(t, "manual", "deny")
-	if err := g.SetMode(ctx, "telegram:5:0", ModeFull); err != nil {
+	if err := g.SetMode(ctx, "telegram:5:0", ModeAuto); err != nil {
 		t.Fatal(err)
 	}
 	req := ApprovalRequest{SessionID: "c", Kind: "cron", DraftOnly: true, Scope: "telegram:5:0"}

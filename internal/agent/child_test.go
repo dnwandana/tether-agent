@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/security"
@@ -309,6 +310,49 @@ func TestChildSystemPromptPort(t *testing.T) {
 	}
 }
 
+func TestChildGoalAndRootReachTheEnv(t *testing.T) {
+	// A goal of 2500 runes is cut to 2000 runes.
+	goal := strings.Repeat("é", 2500)
+	for _, c := range []struct {
+		name      string
+		parentEnv func(parentID string) *tools.Env
+		wantRoot  func(parentID string) string
+	}{
+		{"child of a chat session",
+			func(id string) *tools.Env { return &tools.Env{SessionID: id, Kind: "chat"} },
+			func(id string) string { return id }},
+		// A child of a child keeps the root of the first run.
+		{"child of a child",
+			func(string) *tools.Env { return &tools.Env{SessionID: "mid", Kind: "subagent", RootSessionID: "root0"} },
+			func(string) string { return "root0" }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rec := newNamed("rec", tools.SetFile)
+			a, parent := newAgent(t, scripted(toolCalls(tc("c1", "rec", `{}`)), text("ok")), rec)
+			r := a.RunChild(ctx, ChildSpec{Goal: goal, ParentSession: parent, ParentToolsets: all(), Name: "1/1",
+				ParentEnv: c.parentEnv(parent.ID)})
+			if r.Status != "ok" {
+				t.Fatalf("%+v", r)
+			}
+			seen := rec.seen
+			if n := utf8.RuneCountInString(seen.ChildGoal); n != 2000 || !strings.HasPrefix(goal, seen.ChildGoal) {
+				t.Fatalf("the goal has %d runes", n)
+			}
+			if seen.RunRootSession() != c.wantRoot(parent.ID) || seen.SessionID == parent.ID {
+				t.Fatalf("root %q, session %q", seen.RunRootSession(), seen.SessionID)
+			}
+		})
+	}
+}
+
+func TestChildSystemPromptBlockedStep(t *testing.T) {
+	p := ChildSystemPrompt("fix the build", "", "")
+	const sentence = "When a step is blocked, do not try it in another form. List each blocked step in your final report."
+	if strings.Count(p, sentence) != 1 || !strings.HasSuffix(p, "Be thorough but concise -- your response is returned to the parent agent as a summary.") {
+		t.Fatal(p)
+	}
+}
+
 func TestChildTakesParentEffort(t *testing.T) {
 	fp := scripted(text("child done"))
 	a, parent := newAgent(t, fp)
@@ -416,7 +460,7 @@ type classedTool struct {
 func (c classedTool) MCPClass() string { return c.class }
 
 func TestChildInReadOnlyScopeHidesDeniedTools(t *testing.T) {
-	for _, mode := range []string{security.ModeReadOnly, security.ModeFull, ""} {
+	for _, mode := range []string{security.ModeReadOnly, security.ModeAuto, ""} {
 		fp := scripted(text("ok"))
 		a, parent := newAgent(t, fp, echoTool{},
 			newNamed("terminal", tools.SetFile), newNamed("write_file", tools.SetFile), newNamed("read_file", tools.SetFile),

@@ -7,6 +7,7 @@ import (
 	"unicode"
 
 	"golang.org/x/text/unicode/norm"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // This file is a port of the command rules in Hermes tools/approval.py:
@@ -30,6 +31,12 @@ type Pattern struct {
 	// accept, when set, must accept one match of Re for the rule to match.
 	// It replaces a Python lookahead that RE2 cannot express.
 	accept func(s string, loc []int) bool
+	// parsed, when set, decides for a command that the reader read. Re then decides only for
+	// other text.
+	parsed func(p Parsed) bool
+	// Core is true for a protected hit that keeps the approval card in an auto chat.
+	// MatchAllDangerousIn sets it. It is false for each rule that is not a protected rule.
+	Core bool
 }
 
 // matches reports whether the rule matches the prepared command s.
@@ -50,7 +57,7 @@ func newPattern(id, desc, src string) Pattern {
 }
 
 // HardlinePatterns are always blocked. No mode, cron setting, or "Always"
-// answer allows them. This is Hermes HARDLINE_PATTERNS, plus the last two rules,
+// answer allows them. This is Hermes HARDLINE_PATTERNS, plus the last three rules,
 // which are only in Tether Agent.
 var HardlinePatterns = []Pattern{
 	newPattern("recursive_delete_root_filesystem", "recursive delete of root filesystem", `\brm\s+(-[^\s]*\s+)*(/|/\*|/ \*)(\s|$)`),
@@ -72,7 +79,15 @@ var HardlinePatterns = []Pattern{
 	// The agent must never sign in a device or end the device sessions of the dashboard. The
 	// CLI accepts flags before and after the command word, as for the skills rule.
 	newPattern("tether_dashboard_hardline", "tether dashboard (only the owner runs it, in a terminal)", `\btether(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s+dashboard\b`),
+	tetherChatPattern,
 }
+
+// tetherChatPattern blocks the owner chat. See startsOwnerChat.
+var tetherChatPattern = func() Pattern {
+	p := newPattern("tether_chat_hardline", "tether chat (only the owner runs it, in a terminal)", chatLoose)
+	p.parsed = func(cmd Parsed) bool { return startsOwnerChat(cmd, p.Re.MatchString) }
+	return p
+}()
 
 // TetherDangerousPatterns are dangerous rules that only Tether Agent has. They
 // are not in DangerousPatterns, so that list stays the Hermes list.
@@ -214,7 +229,8 @@ func MatchHardline(cmd string) (Pattern, bool) {
 }
 
 // MatchHardlineParsed returns the first hardline rule, in list order, that matches the raw
-// text or the rule line of a simple command of p.
+// text or the rule line of a simple command of p. A rule with its own test of the parsed
+// command uses that test when the reader read the command.
 func MatchHardlineParsed(raw string, p Parsed) (Pattern, bool) {
 	texts := make([]string, 0, len(p.Cmds)+1)
 	texts = append(texts, prepare(raw))
@@ -222,6 +238,12 @@ func MatchHardlineParsed(raw string, p Parsed) (Pattern, bool) {
 		texts = append(texts, prepare(c.RuleLine()))
 	}
 	for _, pat := range HardlinePatterns {
+		if pat.parsed != nil && p.Read {
+			if pat.parsed(p) {
+				return pat, true
+			}
+			continue
+		}
 		if slices.ContainsFunc(texts, pat.matches) {
 			return pat, true
 		}
@@ -273,12 +295,16 @@ func MatchAllDangerousParsed(raw string, p Parsed) []Pattern {
 // the order of MatchDangerous. A protected rule reads the raw text, its second form, and the
 // rule lines. Another rule reads the rule lines and the command view, and reads the raw
 // text only when the reader could not read the command. It also returns each hit of the
-// target rule, with the folder facts of o.
+// target rule, with the folder facts of o. A regex hit of a protected rule is dropped when
+// the target rule read a copy source of that entry as a read, the target rule has no hit for
+// that ID, and the text without the source words has no match. Each protected rule in the result has the core
+// mark of its hits. A protected rule that only its regex matches is core.
 func MatchAllDangerousIn(raw string, p Parsed, o TargetOpts) []Pattern {
 	s := prepare(raw)
 	st := currentPolicy()
 	targets := map[string]Pattern{}
-	for _, t := range targetHits(p, o, st) {
+	targetHits, reads := targetScan(p, o, st)
+	for _, t := range targetHits {
 		targets[t.ID] = t
 	}
 	extra, paths := st.protected, st.protectedLower
@@ -290,6 +316,20 @@ func MatchAllDangerousIn(raw string, p Parsed, o TargetOpts) []Pattern {
 	view := s
 	if p.Read && p.View != "" {
 		view = prepare(p.View)
+	}
+	// The forms of the command with no source word of a read, for the protected rules.
+	var rest []string
+	restDone := false
+	hitWithoutReads := func(pat Pattern) bool {
+		if !restDone {
+			restDone = true
+			t := prepare(withoutReads(raw, reads.parts))
+			rest = append(rest, t, secondForm(t, paths))
+			for _, c := range p.Cmds {
+				rest = append(rest, prepare(lineWithoutReads(c, reads.parts)))
+			}
+		}
+		return slices.ContainsFunc(rest, pat.matches)
 	}
 	hit := func(pat Pattern) bool {
 		if IsProtectedPatternID(pat.ID) {
@@ -307,7 +347,17 @@ func MatchAllDangerousIn(raw string, p Parsed, o TargetOpts) []Pattern {
 		if seen[p.ID] {
 			return
 		}
+		if reads.ids[p.ID] {
+			if _, ok := targets[p.ID]; !ok && !hitWithoutReads(p) {
+				return
+			}
+		}
 		if hit(p) {
+			if t, ok := targets[p.ID]; ok {
+				p.Core = t.Core
+			} else if IsProtectedPatternID(p.ID) {
+				p.Core = true
+			}
 			seen[p.ID] = true
 			out = append(out, p)
 		} else if t, ok := targets[p.ID]; ok {
@@ -330,6 +380,74 @@ func MatchAllDangerousIn(raw string, p Parsed, o TargetOpts) []Pattern {
 	return out
 }
 
+// readWord takes the place of a source word that is a read.
+const readWord = "x"
+
+// withoutReads returns raw with readWord in place of each source word of parts. It parses raw
+// again for the place of each word, and it changes only a command of raw with the same words
+// as the part. A text that another program runs is not a command of raw, so it stays.
+func withoutReads(raw string, parts []copyPart) string {
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(raw), "")
+	if err != nil {
+		return raw
+	}
+	r := &reader{src: raw, out: &Parsed{}}
+	var cuts []span
+	syntax.Walk(f, func(n syntax.Node) bool {
+		c, ok := n.(*syntax.CallExpr)
+		if !ok || len(c.Args) == 0 {
+			return true
+		}
+		argv, plain := make([]string, len(c.Args)), make([]bool, len(c.Args))
+		for i, w := range c.Args {
+			argv[i], plain[i] = r.word(w)
+		}
+		for _, part := range parts {
+			if !slices.Equal(argv, part.argv) {
+				continue
+			}
+			for i, w := range c.Args {
+				if plain[i] && slices.Contains(part.words, argv[i]) {
+					cuts = append(cuts, span{int(w.Pos().Offset()), int(w.End().Offset())})
+				}
+			}
+			break
+		}
+		return true
+	})
+	slices.SortFunc(cuts, func(a, b span) int { return a.start - b.start })
+	var b strings.Builder
+	pos := 0
+	for _, c := range cuts {
+		if c.start < pos || c.end > len(raw) {
+			continue
+		}
+		b.WriteString(raw[pos:c.start])
+		b.WriteString(readWord)
+		pos = c.end
+	}
+	b.WriteString(raw[pos:])
+	return b.String()
+}
+
+// lineWithoutReads returns the rule line of c with readWord in place of each source word of
+// parts.
+func lineWithoutReads(c SimpleCmd, parts []copyPart) string {
+	for _, part := range parts {
+		if !slices.Equal(c.Argv, part.argv) {
+			continue
+		}
+		c.Argv = slices.Clone(c.Argv)
+		for i, w := range c.Argv {
+			if slices.Contains(part.words, w) {
+				c.Argv[i] = readWord
+			}
+		}
+		break
+	}
+	return c.RuleLine()
+}
+
 func matchFirst(list []Pattern, s string) (Pattern, bool) {
 	for _, p := range list {
 		if p.matches(s) {
@@ -349,7 +467,9 @@ func prepare(cmd string) string {
 const launcherWords = `(?:(?:sudo(?:\s+-\S+)*|setsid(?:\s+-\S+)*|stdbuf(?:\s+-\S+)*|busybox|env(?:\s+-\S+|\s+[a-z_][a-z0-9_]*=\S*)*|nohup|command|exec|time|nice(?:\s+-n\s*-?\d+|\s+-\d+)?|timeout\s+\S+)\s+)*`
 
 // The regex below still decides for a command that the reader cannot read and for inline
-// code. The target rule (targetHits) tests each path word of a parsed command.
+// code. The target rule (targetHits) tests each path word of a parsed command. The target
+// rule also reads a cp or install source in the data dir as a read. MatchAllDangerousIn
+// drops a regex hit that only such a source word gives.
 //
 // protectedOps finds a shell write to the path that follows it: a ">" or
 // ">>" redirection, or tee, cp, mv, install, ln, rm, truncate, chmod, chown,

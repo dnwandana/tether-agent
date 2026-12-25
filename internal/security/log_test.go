@@ -76,9 +76,9 @@ func TestDecisionLogSources(t *testing.T) {
 			decision: DecisionDenied, source: "prompt-error", rule: "recursive_delete"},
 		{name: "no prompter", cmd: "rm -rf build/", decision: DecisionBlocked, source: "no-prompter", rule: "recursive_delete"},
 		{name: "mode off", mode: "off", cmd: "rm -rf build/", decision: DecisionAllowed, source: "mode-off", rule: "recursive_delete"},
-		{name: "mode full", cmd: "rm -rf build/",
-			prep:     func(g *Gate) { _ = g.SetMode(ctx, logScope, ModeFull) },
-			decision: DecisionAllowed, source: "mode-full", rule: "recursive_delete"},
+		{name: "mode auto", cmd: "python3 -c 'print(1)'",
+			prep:     func(g *Gate) { _ = g.SetMode(ctx, logScope, ModeAuto) },
+			decision: DecisionAllowed, source: "mode-auto", rule: "script_execution_via_e_c_flag"},
 		{name: "mode default", cmd: "ls",
 			prep: func(g *Gate) {
 				r := logReq("rm -rf build/")
@@ -86,6 +86,51 @@ func TestDecisionLogSources(t *testing.T) {
 				g.record(ctx, r, DecisionAllowed, sourceModeDefault, "")
 			},
 			decision: DecisionAllowed, source: "mode-default", rule: "recursive_delete"},
+		{name: "auto check", cmd: "ls",
+			prep: func(g *Gate) {
+				r := logReq("rm -rf build/")
+				r.PatternID = "recursive_delete"
+				g.recordReason(ctx, r, DecisionAllowed, sourceAutoCheck, "", "a usual step of the build")
+			},
+			decision: DecisionAllowed, source: "auto-check", rule: "recursive_delete"},
+		{name: "auto block", cmd: "ls",
+			prep: func(g *Gate) {
+				r := logReq("rm -rf build/")
+				r.PatternID = "recursive_delete"
+				g.recordReason(ctx, r, DecisionBlocked, sourceAutoBlock, "", "the owner did not ask for it")
+			},
+			decision: DecisionBlocked, source: "auto-block", rule: "recursive_delete"},
+		{name: "auto no answer", cmd: "ls",
+			prep: func(g *Gate) {
+				r := logReq("rm -rf build/")
+				r.PatternID = "recursive_delete"
+				g.recordReason(ctx, r, DecisionBlocked, sourceAutoNoAnswer, "", "the check gave no answer (timeout)")
+			},
+			decision: DecisionBlocked, source: "auto-noanswer", rule: "recursive_delete"},
+		{name: "auto check allow", cmd: "rm -rf build/",
+			prep: func(g *Gate) {
+				_ = g.SetMode(ctx, logScope, ModeAuto)
+			},
+			decision: DecisionAllowed, source: "auto-check", rule: "recursive_delete"},
+		{name: "auto check block", cmd: "rm -rf build/",
+			prep: func(g *Gate) {
+				_ = g.SetMode(ctx, logScope, ModeAuto)
+				g.AutoCheck = &fakeChecker{reason: "the owner did not ask for this delete"}
+			},
+			decision: DecisionBlocked, source: "auto-block", rule: "recursive_delete"},
+		{name: "auto check no answer", cmd: "rm -rf build/",
+			prep: func(g *Gate) {
+				_ = g.SetMode(ctx, logScope, ModeAuto)
+				g.AutoCheck = &fakeChecker{noAnswer: true, cause: "timeout"}
+			},
+			decision: DecisionBlocked, source: "auto-noanswer", rule: "recursive_delete"},
+		{name: "child", cmd: "ls",
+			prep: func(g *Gate) {
+				r := logReq("rm -rf build/")
+				r.PatternID = "recursive_delete"
+				g.recordReason(ctx, r, DecisionBlocked, sourceChild, "", "")
+			},
+			decision: DecisionBlocked, source: "child", rule: "recursive_delete"},
 		{name: "cron approve", cron: "approve", cmd: "rm -rf build/",
 			req:      func(r ApprovalRequest) ApprovalRequest { r.Kind = "cron"; return r },
 			decision: DecisionAllowed, source: "cron-mode", rule: "recursive_delete"},
@@ -140,6 +185,42 @@ func TestDecisionLogSources(t *testing.T) {
 				t.Fatalf("got %+v", r)
 			}
 		})
+	}
+}
+
+// recordReason stores the reason. record stores an empty reason. The two list functions read it.
+func TestDecisionLogReason(t *testing.T) {
+	if sourceAutoCheck != "auto-check" || sourceAutoBlock != "auto-block" ||
+		sourceAutoNoAnswer != "auto-noanswer" || sourceChild != "child" {
+		t.Fatal(sourceAutoCheck, sourceAutoBlock, sourceAutoNoAnswer, sourceChild)
+	}
+	g := newGate(t, "manual", "deny")
+	req := logReq("rm -rf build/")
+	req.PatternID = "recursive_delete"
+	const reason = "the owner did not ask for this delete"
+	g.recordReason(ctx, req, DecisionBlocked, sourceAutoBlock, "", reason)
+	g.record(ctx, req, DecisionAllowed, sourceOwner, "once")
+	rows := newestLog(t, g)
+	if len(rows) != 2 {
+		t.Fatalf("%d rows", len(rows))
+	}
+	if r := rows[0]; r.Source != "owner" || r.Answer != "once" || r.Reason != "" {
+		t.Fatalf("the row of record: %+v", r)
+	}
+	if r := rows[1]; r.Decision != DecisionBlocked || r.Source != "auto-block" || r.Rule != "recursive_delete" || r.Reason != reason {
+		t.Fatalf("the row of recordReason: %+v", r)
+	}
+	page, total, err := g.ListLogPage(ctx, LogFilter{Source: "auto-block"}, 0, 10)
+	if err != nil || total != 1 || len(page) != 1 || page[0].Reason != reason {
+		t.Fatalf("%+v %d %v", page, total, err)
+	}
+	// A pin request with two targets gets the reason on each of its two rows.
+	pin := ApprovalRequest{SessionID: "s1", Kind: "subagent", Scope: "cli", Tool: "terminal",
+		PinName: "API_KEY", PinPath: "/usr/bin/a", PinHash: "h1", PinPath2: "/usr/bin/b", PinHash2: "h2"}
+	g.recordReason(ctx, pin, DecisionBlocked, sourceChild, "", "a subagent cannot ask the owner")
+	pins, err := g.ListLog(ctx, "cli", false, 10)
+	if err != nil || len(pins) != 2 || pins[0].Reason != "a subagent cannot ask the owner" || pins[1].Reason != pins[0].Reason {
+		t.Fatalf("%+v %v", pins, err)
 	}
 }
 

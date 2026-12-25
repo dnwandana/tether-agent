@@ -135,7 +135,7 @@ func (j ProviderJudge) ask(ctx context.Context, prompt, sessionID string) (bool,
 func approves(answer string) bool {
 	first := true
 	for line := range strings.Lines(answer) {
-		v := verdict(line)
+		v := smartVerdict(line)
 		if v == "" && first {
 			if strings.TrimSpace(line) == "" {
 				continue
@@ -156,8 +156,8 @@ func approves(answer string) bool {
 	return !first
 }
 
-// verdict returns the verdict word at the start of line, or "".
-func verdict(line string) string {
+// smartVerdict returns the verdict word at the start of line, or "".
+func smartVerdict(line string) string {
 	s := strings.ToUpper(strings.Trim(strings.TrimSpace(line), "*`'\"_ "))
 	for _, w := range []string{"APPROVE", "ESCALATE", "DENY"} {
 		rest, ok := strings.CutPrefix(s, w)

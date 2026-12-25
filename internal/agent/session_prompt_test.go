@@ -510,7 +510,7 @@ func TestReadOnlyPromptHidesDeniedToolNotes(t *testing.T) {
 		t.Fatal("the read-only prompt keeps the note of an allowed tool:", pr)
 	}
 	full := guarded
-	full.Mode = security.ModeFull
+	full.Mode = security.ModeAuto
 	if pf, _ := a.Prompts.Get(ctx, sess, full, "telegram"); !strings.Contains(pf, noteCurl) {
 		t.Fatal("only read-only hides the notes:", pf)
 	}

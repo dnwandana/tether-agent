@@ -352,8 +352,9 @@ type DelegationConfig struct {
 // ApprovalsConfig sets the approval gate.
 type ApprovalsConfig struct {
 	Mode string `yaml:"mode"`
-	// ChatMode is the /mode of a single-owner chat with no stored mode: guarded or full. A
-	// Telegram group or forum topic with no stored mode is always guarded.
+	// ChatMode is the /mode of a single-owner chat with no stored mode: guarded or auto; full is
+	// the old spelling of auto. A Telegram group or forum topic with no stored mode is always
+	// guarded.
 	ChatMode string `yaml:"chat_mode"`
 	TimeoutS int    `yaml:"timeout_s"`
 	CronMode string `yaml:"cron_mode"`

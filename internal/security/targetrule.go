@@ -22,6 +22,9 @@ type TargetOpts struct {
 // maxTargetWords is the most words of one command that the target rule tests.
 const maxTargetWords = 512
 
+// maxGlobReads is the most disk reads for the folder globs of one command.
+const maxGlobReads = 4096
+
 // whyTooManyWords is the reason text of a command with more words.
 const whyTooManyWords = "the command has more than 512 words"
 
@@ -48,24 +51,49 @@ type targeter struct {
 	order   []string
 	hits    map[string]Pattern
 	exact   map[string]bool // the IDs that have a resolved hit
+	reads   copyReads
+	// pattern is true when the word is a pattern of find, which the shell does not expand.
+	pattern bool
+	// globReads is the count of the disk reads that are left for the folder globs.
+	globReads int
+}
+
+// copyReads holds the sources of the cp and install commands that the target rule read as a
+// read of an entry of the data dir.
+type copyReads struct {
+	ids   map[string]bool // the rule IDs of the entries
+	parts []copyPart
+}
+
+// copyPart is one cp or install command with the source words that are such a read.
+type copyPart struct {
+	argv  []string
+	words []string
 }
 
 // targetHits returns the rules of the protected paths that the words of p name.
 func targetHits(p Parsed, o TargetOpts, st *policyState) []Pattern {
+	hits, _ := targetScan(p, o, st)
+	return hits
+}
+
+// targetScan returns the rules of the protected paths that the words of p name, and the
+// sources of a cp or install command that are a read.
+func targetScan(p Parsed, o TargetOpts, st *policyState) (hits []Pattern, reads copyReads) {
 	if !p.Read || len(st.raw.ProtectedPaths) == 0 {
-		return nil
+		return nil, reads
 	}
 	// The resolve of the entries reads the disk, so a command with no word to test stops here.
 	// Inline code needs an argument or a redirect too.
 	if !slices.ContainsFunc(p.Cmds, func(c SimpleCmd) bool { return len(c.Argv) > 1 || len(c.Redirs) > 0 }) {
-		return nil
+		return nil, reads
 	}
 	entries := ResolveProtected(st.raw.ProtectedPaths)
 	if len(entries) == 0 {
-		return nil
+		return nil, reads
 	}
 	t := &targeter{st: st, p: p, entries: entries, byID: map[string]Pattern{},
-		hits: map[string]Pattern{}, exact: map[string]bool{}}
+		hits: map[string]Pattern{}, exact: map[string]bool{}, reads: copyReads{ids: map[string]bool{}}, globReads: maxGlobReads}
 	for _, pat := range st.protected {
 		t.byID[pat.ID] = pat
 	}
@@ -81,7 +109,7 @@ func targetHits(p Parsed, o TargetOpts, st *policyState) []Pattern {
 	for _, id := range t.order {
 		out = append(out, t.hits[id])
 	}
-	return out
+	return out, t.reads
 }
 
 // walk tests each part of the command with the list of its folders.
@@ -112,7 +140,7 @@ func (t *targeter) walk(o TargetOpts) {
 					return
 				}
 				t.words++
-				t.word(w, cur, writeAsks, nil)
+				t.word(w, cur, writeAsks, nil, false, false)
 			}
 			continue
 		}
@@ -159,13 +187,35 @@ func (t *targeter) part(c SimpleCmd, d dirList) {
 		return exemptFn() && t.scriptDir(e)
 	}
 	writes := scriptWrites(c)
+	srcs, copyOK := copySources(c, t.p)
+	var read []string
+	pathValues := findPathValues(c)
+	srcLeft := map[string]int{}
+	if copyOK {
+		for _, s := range srcs {
+			srcLeft[s]++
+		}
+	}
 	for _, w := range targetWords(SimpleCmd{Argv: c.Argv}) {
 		if t.words >= maxTargetWords {
 			return
 		}
 		t.words++
-		t.word(w, d, t.asks(c, w), scriptEntry)
+		copySrc := false
+		if srcLeft[w] > 0 {
+			srcLeft[w]--
+			copySrc = true
+		}
+		_, t.pattern = pathValues[w]
+		if t.word(w, d, t.asks(c, w), scriptEntry, copySrc, printProgram(c, t.p)) {
+			read = append(read, w)
+		}
 	}
+	t.pattern = false
+	if len(read) > 0 {
+		t.reads.parts = append(t.reads.parts, copyPart{argv: c.Argv, words: read})
+	}
+	t.findPaths(c, pathValues, d)
 	t.redirects(c, d)
 	// A file that the script of sed or awk writes is inside the script word.
 	for _, w := range writes {
@@ -173,7 +223,7 @@ func (t *targeter) part(c SimpleCmd, d dirList) {
 			return
 		}
 		t.words++
-		t.word(w, d, writeAsks, nil)
+		t.word(w, d, writeAsks, nil, false, false)
 	}
 	for _, pat := range inlineHits(c, t.p, d, t.st) {
 		t.addInline(pat)
@@ -201,8 +251,8 @@ func (t *targeter) inlineUnresolved(c SimpleCmd) {
 			continue
 		}
 		seen[name] = true
-		t.unresolved(name, func(e ProtectedEntry) {
-			t.add(e, t.class(e), false)
+		t.unresolved(name, dirList{}, func(e ProtectedEntry) {
+			t.add(e, t.class(e), false, true)
 		})
 	}
 }
@@ -223,7 +273,7 @@ func (t *targeter) redirects(c SimpleCmd, d dirList) {
 		pair := []string{c.Redirs[i], c.Redirs[i+1]}
 		t.word(pair[1], d, func(class int) bool {
 			return class == classUse || RedirectWrites(pair)
-		}, nil)
+		}, nil, false, false)
 	}
 }
 
@@ -236,6 +286,23 @@ func (t *targeter) scriptDir(e ProtectedEntry) bool {
 	for _, n := range []string{skillsDir, scriptsDir} {
 		if f == foldPath(filepath.Join(t.st.dataDir, n)) {
 			return true
+		}
+	}
+	return false
+}
+
+// softEntry is true when e is the skills folder of the data dir or a memory file of the
+// data dir. A wrong write there is visible and can be reversed.
+func (t *targeter) softEntry(e ProtectedEntry) bool {
+	for _, b := range e.Bases {
+		fb := foldPath(strings.TrimSuffix(b, "/"))
+		for _, r := range t.roots {
+			if fb == r+"/"+skillsDir || strings.HasPrefix(fb, r+"/"+skillsDir+"/") {
+				return true
+			}
+			if strings.HasPrefix(fb, r+"/"+memoryDir+"/") {
+				return true
+			}
 		}
 	}
 	return false
@@ -263,34 +330,62 @@ func (t *targeter) scriptExempt(c SimpleCmd, d dirList) bool {
 
 // word tests one word. asks says for a class whether the hit asks. scriptEntry, when it is
 // set, says that a data dir entry is the folder of the script that the command runs.
-func (t *targeter) word(w string, d dirList, asks func(class int) bool, scriptEntry func(ProtectedEntry) bool) {
+// copySrc is true when the word is a source of a cp or install command. printArg is true
+// when the word is an argument word of a print program. read is true when a copy source named
+// an entry as a read.
+func (t *targeter) word(w string, d dirList, asks func(class int) bool, scriptEntry func(ProtectedEntry) bool, copySrc, printArg bool) (read bool) {
 	paths, ok := targetPaths(w, d, t.st.home)
 	add := func(e ProtectedEntry, parent bool) {
 		class := t.class(e)
+		core := true
 		if parent {
 			class = classData
+		} else if class == classUse {
+			core = !printArg
+		} else {
+			core = !t.softEntry(e)
 		}
 		if !parent && class == classData && scriptEntry != nil && scriptEntry(e) {
 			return
 		}
+		if copySrc && ok && !parent && class == classData && !IsCredentialFile(e.Path) {
+			t.reads.ids["protected_path_write_"+protectedSlug(e.Path)] = true
+			read = true
+			return
+		}
 		if asks(class) {
-			t.add(e, class, true)
+			t.add(e, class, true, core)
 		}
 	}
 	for _, p := range paths {
 		t.pathHits(p, add)
 	}
 	if !ok {
-		t.unresolved(w, func(e ProtectedEntry) {
+		t.unresolved(w, d, func(e ProtectedEntry) {
 			class := t.class(e)
 			if class == classData && scriptEntry != nil && scriptEntry(e) {
 				return
 			}
 			if asks(class) {
-				t.add(e, class, false)
+				t.add(e, class, false, true)
 			}
 		})
 	}
+	return read
+}
+
+// covering calls add for the first entry that covers p. When that entry is not a core entry,
+// it also calls add for each other entry, because a symlink in the skills folder can name a
+// core entry. It returns false when no entry covers p.
+func (t *targeter) covering(p string, add func(ProtectedEntry, bool)) bool {
+	all := matchAllProtected(p, t.entries)
+	for i, e := range all {
+		if i > 0 && !t.softEntry(all[0]) {
+			break
+		}
+		add(e, false)
+	}
+	return len(all) > 0
 }
 
 // pathHits calls add for each protected entry that the resolved path names.
@@ -302,9 +397,7 @@ func (t *targeter) pathHits(p string, add func(ProtectedEntry, bool)) {
 		if folder == "" {
 			folder = "/"
 		}
-		if e, ok := MatchProtected(folder, t.entries); ok {
-			add(e, false)
-		}
+		t.covering(folder, add)
 		forms := t.forms(folder)
 		pat := strings.ToLower(last)
 		parents := map[string]bool{}
@@ -327,8 +420,7 @@ func (t *targeter) pathHits(p string, add func(ProtectedEntry, bool)) {
 		}
 		return
 	}
-	if e, ok := MatchProtected(p, t.entries); ok {
-		add(e, false)
+	if t.covering(p, add) {
 		return
 	}
 	// A parent of a protected path of the data dir.
@@ -417,14 +509,24 @@ func (t *targeter) class(e ProtectedEntry) int {
 }
 
 // unresolved calls add for each file entry of the data dir that a word with an unknown
-// folder can name.
-func (t *targeter) unresolved(w string, add func(ProtectedEntry)) {
+// folder can name. d holds the folders of the command for the folder globs of the word.
+func (t *targeter) unresolved(w string, d dirList, add func(ProtectedEntry)) {
 	if t.st.dataDir == "" {
 		return
 	}
 	fw := foldPath(w)
 	last := fw[strings.LastIndex(fw, "/")+1:]
 	glob := strings.ContainsAny(last, "*?[")
+	// The folder of a glob word. A word with no folder fits each entry.
+	full, _, _ := homeExpand(w, t.st.home)
+	folder, slash := "", strings.LastIndex(full, "/")
+	if slash >= 0 {
+		folder = full[:slash]
+	}
+	onDisk := folderFinder(folder, d, &t.globReads)
+	folderFits := func(e ProtectedEntry) bool {
+		return slash < 0 || globWordFits(foldPath(folder), e) || (!t.pattern && onDisk(e))
+	}
 	for _, e := range t.entries {
 		if e.Dir || t.class(e) == classHome {
 			continue
@@ -441,21 +543,29 @@ func (t *targeter) unresolved(w string, add func(ProtectedEntry)) {
 		switch {
 		case rel != "" && (fw == rel || strings.HasSuffix(fw, "/"+rel)),
 			last == name, strings.HasPrefix(last, name+"-"),
-			glob && globMatch(last, name):
+			glob && globMatch(last, name) && folderFits(e):
 			add(e)
 		}
 	}
 }
 
-// add records a hit. A resolved hit replaces an unresolved hit of the same ID.
-func (t *targeter) add(e ProtectedEntry, class int, resolved bool) {
+// add records a hit with its core mark. A resolved hit replaces an unresolved hit of the
+// same ID. A core hit sets the mark of the stored hit.
+func (t *targeter) add(e ProtectedEntry, class int, resolved, core bool) {
 	id := "protected_path_write_" + protectedSlug(e.Path)
 	if class == classUse {
 		id = "protected_path_use_" + protectedSlug(e.Path)
 	}
 	if t.exact[id] {
+		if core {
+			if pat, ok := t.hits[id]; ok && !pat.Core {
+				pat.Core = true
+				t.hits[id] = pat
+			}
+		}
 		return
 	}
+	priorCore := t.hits[id].Core
 	var pat Pattern
 	if resolved {
 		var ok bool
@@ -466,6 +576,7 @@ func (t *targeter) add(e ProtectedEntry, class int, resolved bool) {
 	} else {
 		pat = Pattern{ID: id, Description: unresolvedDescription(e.Path)}
 	}
+	pat.Core = core || priorCore
 	if _, seen := t.hits[id]; !seen {
 		t.order = append(t.order, id)
 	}
@@ -507,9 +618,14 @@ func inlineHits(c SimpleCmd, p Parsed, list dirList, st *policyState) []Pattern 
 	return out
 }
 
-// addInline records a hit of inline code as a resolved hit.
+// addInline records a hit of inline code as a resolved and core hit.
 func (t *targeter) addInline(pat Pattern) {
+	pat.Core = true
 	if t.exact[pat.ID] {
+		if p, ok := t.hits[pat.ID]; ok && !p.Core {
+			p.Core = true
+			t.hits[pat.ID] = p
+		}
 		return
 	}
 	t.exact[pat.ID] = true

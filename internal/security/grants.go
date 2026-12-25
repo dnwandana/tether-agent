@@ -86,11 +86,13 @@ func (g *Gate) sessionApproved(session, patternID string) bool {
 	return g.sessions[session][patternID]
 }
 
-// ResetSession removes the "This session" answers of sessionID.
+// ResetSession removes the "This session" answers of sessionID and the check state of the
+// root session sessionID.
 func (g *Gate) ResetSession(sessionID string) {
 	g.mu.Lock()
 	delete(g.sessions, sessionID)
 	g.mu.Unlock()
+	g.auto.drop(sessionID)
 }
 
 func (g *Gate) timeout() time.Duration {
@@ -138,6 +140,22 @@ func (g *Gate) firstUngranted(ctx context.Context, session string, pats []Patter
 		}
 	}
 	return Pattern{}, false
+}
+
+// autoGranted reports whether an earlier answer covers a check case of an auto chat: each
+// protected rule and each check rule of pats has a grant. firstUngranted cannot do this test,
+// because it stops at the first general rule.
+func (g *Gate) autoGranted(ctx context.Context, session string, pats []Pattern, via string, b *alwaysBind) bool {
+	checks := autoCasePats(pats)
+	if len(checks) == 0 {
+		return false
+	}
+	for _, pat := range checks {
+		if !g.granted(ctx, session, pat.ID, via, b) {
+			return false
+		}
+	}
+	return true
 }
 
 // granted reports whether an earlier answer allows the rule. A state.db rule

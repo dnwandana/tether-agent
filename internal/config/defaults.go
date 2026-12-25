@@ -112,7 +112,7 @@ func Default() Config {
 		},
 		Approvals: ApprovalsConfig{
 			Mode:                "smart",
-			ChatMode:            "full",
+			ChatMode:            "auto",
 			TimeoutS:            600,
 			CronMode:            "deny",
 			SmartTimeoutS:       30,

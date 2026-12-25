@@ -8,6 +8,10 @@ import (
 // ErrNoPrompter tells that no user can answer a pin question in this run.
 var ErrNoPrompter = errors.New("no prompter")
 
+// ErrChildCannotAsk tells that a subagent in an auto chat asked a pin question. Such a
+// request gets no card.
+var ErrChildCannotAsk = errors.New("a subagent cannot ask the owner")
+
 // The tools and the rules of the pin rows and the handle rows of approval_log.
 const (
 	toolSecretPin    = "exec_secret_pin"
@@ -37,6 +41,8 @@ func (g *Gate) AskPin(ctx context.Context, req ApprovalRequest, p Prompter) (boo
 	switch out.reason {
 	case askNoPrompter:
 		return false, ErrNoPrompter
+	case askChild:
+		return false, ErrChildCannotAsk
 	case askScriptDenied, askStopped:
 		return false, out.err
 	case askAllowed:

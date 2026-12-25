@@ -145,3 +145,39 @@ func TestGuardRecordsUsage(t *testing.T) {
 		t.Fatalf("%+v", calls)
 	}
 }
+
+// verdict reads the first word against the two words of its caller. It does not cut the reason.
+func TestVerdictWords(t *testing.T) {
+	long := strings.Repeat("x", 400)
+	for _, c := range []struct {
+		answer, yes, no string
+		isYes           bool
+		reason          string
+		ok              bool
+	}{
+		{"allow: fits the purpose", "allow", "hold", true, "fits the purpose", true},
+		{"HOLD - not sure", "allow", "hold", false, "not sure", true},
+		{"hold", "allow", "hold", false, "", true},
+		{"block: x", "allow", "hold", false, "", false},
+		{"ALLOW: ok", "allow", "block", true, "ok", true},
+		{"`BLOCK`\n\nsecond line", "allow", "block", false, "second line", true},
+		{"hold: x", "allow", "block", false, "", false},
+		{"", "allow", "block", false, "", false},
+		{"BLOCK: " + long, "allow", "block", false, long, true},
+	} {
+		isYes, reason, ok := verdict(c.answer, c.yes, c.no)
+		if isYes != c.isYes || reason != c.reason || ok != c.ok {
+			t.Errorf("verdict(%.20q, %q, %q) = %v, %.20q, %v", c.answer, c.yes, c.no, isYes, reason, ok)
+		}
+	}
+	// guardVerdict keeps its texts and its cut.
+	if allow, reason := guardVerdict("maybe"); allow || reason != "the guard did not answer allow or hold" {
+		t.Fatal(allow, reason)
+	}
+	if allow, reason := guardVerdict("hold"); allow || reason != "the guard gave no reason" {
+		t.Fatal(allow, reason)
+	}
+	if _, reason := guardVerdict("hold: " + long); len(reason) != 300 {
+		t.Fatal(len(reason))
+	}
+}

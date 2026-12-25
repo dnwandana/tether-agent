@@ -71,3 +71,23 @@ func TestApplyEnvUserID(t *testing.T) {
 		t.Fatalf("UserID after a nil env = %q", req.UserID)
 	}
 }
+
+func TestApplyEnvRootSessionAndGoal(t *testing.T) {
+	// A top-level run: the root is the session of the run, and there is no goal.
+	var top security.ApprovalRequest
+	applyEnv(&top, &Env{SessionID: "s"}, false)
+	if top.RootSessionID != "s" || top.ChildGoal != "" {
+		t.Fatalf("%+v", top)
+	}
+	// A child run: the root is the session of the top-level run.
+	var child security.ApprovalRequest
+	applyEnv(&child, &Env{SessionID: "c1", Kind: "subagent", RootSessionID: "s", ChildGoal: "audit the api"}, true)
+	if child.SessionID != "c1" || child.RootSessionID != "s" || child.ChildGoal != "audit the api" {
+		t.Fatalf("%+v", child)
+	}
+	// A nil env changes nothing.
+	applyEnv(&child, nil, true)
+	if child.RootSessionID != "s" || child.ChildGoal != "audit the api" {
+		t.Fatalf("%+v", child)
+	}
+}

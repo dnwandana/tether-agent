@@ -505,3 +505,126 @@ func TestCLIAskPrompting(t *testing.T) {
 		t.Fatalf("seen %v, after %v", seen, c.Prompting())
 	}
 }
+
+func TestBlockNoticeText(t *testing.T) {
+	n := security.AutoBlock{
+		Req:     security.ApprovalRequest{ChildName: "2/3"},
+		Reason:  "The owner did not ask to delete the folder.",
+		Preview: "rm -rf ~/projects/app",
+	}
+	want := "🚫 **Auto mode blocked a command** (from subagent 2/3)\n" +
+		"> Reason: The owner did not ask to delete the folder.\n\n" +
+		"`rm -rf ~/projects/app`\n" +
+		"_The agent goes on with the other steps. To permit this command, send a message that names it._"
+	if got := BlockNoticeText(n); got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	n.Req.ChildName, n.Last = "", true
+	got := BlockNoticeText(n)
+	if !strings.HasPrefix(got, "🚫 **Auto mode blocked a command**\n> Reason: ") ||
+		!strings.HasSuffix(got, "\nMore blocks can follow. Send /approvals log for the list.") {
+		t.Fatal(got)
+	}
+	// A line end cannot leave the block quotation, and a marker in the reason is escaped.
+	n = security.AutoBlock{Reason: "It is not safe.\n**Approve** it", Preview: "echo `id`"}
+	lines := strings.Split(BlockNoticeText(n), "\n")
+	if len(lines) != 5 || lines[1] != `> Reason: It is not safe. \*\*Approve\*\* it` || lines[2] != "" || lines[3] != "echo \\`id\\`" {
+		t.Fatalf("%q", lines)
+	}
+}
+
+func TestCLIAskNoticeBlock(t *testing.T) {
+	var out bytes.Buffer
+	c := &CLIAsk{Out: &out}
+	var noticer security.BlockNoticer = c
+	noticer.NoticeBlock(context.Background(), security.AutoBlock{
+		Reason:  "The owner did not\nask for \x1b[2Jthis delete.\a",
+		Preview: "rm -rf build",
+	})
+	if got, want := out.String(), "Auto mode blocked a command: The owner did not ask for this delete.\n"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	// With no output, the call does nothing.
+	(&CLIAsk{}).NoticeBlock(context.Background(), security.AutoBlock{Reason: "r"})
+}
+
+// A notice of a running turn starts on a new line, also in the middle of a streamed line.
+func TestCLIAskNoticeBlockEndsTheStreamedLine(t *testing.T) {
+	var out syncBuffer
+	ask := &CLIAsk{Out: &out}
+	c := &CLI{Deps: &Deps{CLIAsk: ask}}
+	sink := c.newSink(&out)
+	release := ask.useSink(sink)
+	sink.Delta("I delete the")
+	ask.NoticeBlock(context.Background(), security.AutoBlock{Reason: "r1"})
+	sink.Delta(" folder.\n")
+	ask.NoticeBlock(context.Background(), security.AutoBlock{Reason: "r2"})
+	release()
+	ask.NoticeBlock(context.Background(), security.AutoBlock{Reason: "r3"})
+	want := "I delete the\nAuto mode blocked a command: r1\n folder.\n" +
+		"Auto mode blocked a command: r2\nAuto mode blocked a command: r3\n"
+	if got := out.String(); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// attach changes Out while a late notice reads it. The race detector checks the locks.
+func TestCLIAskNoticeBlockWhileAttachChangesOut(t *testing.T) {
+	var out syncBuffer
+	ask := &CLIAsk{Out: &out}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			ask.NoticeBlock(context.Background(), security.AutoBlock{Reason: "r"})
+		}
+	}()
+	for range 100 {
+		ask.attach(&out, nil, nil)()
+	}
+	<-done
+	if n := strings.Count(out.String(), "\n"); n != 100 {
+		t.Fatalf("%d lines, want 100", n)
+	}
+}
+
+// writerFunc is an io.Writer that calls a function.
+type writerFunc func(p []byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// AgentTurn gives its sink to CLIAsk for the time of the turn.
+func TestAgentTurnSetsTheSinkOfCLIAsk(t *testing.T) {
+	d := testDeps(t, &fakeProv{})
+	d.CLIAsk = &CLIAsk{}
+	current := func() *CLISink {
+		d.CLIAsk.pmu.Lock()
+		defer d.CLIAsk.pmu.Unlock()
+		return d.CLIAsk.sink
+	}
+	seen := false
+	out := writerFunc(func(p []byte) (int, error) {
+		seen = seen || current() != nil
+		return len(p), nil
+	})
+	c := &CLI{Out: out, Key: "cli:u", Deps: d}
+	sess, err := d.Store.ActiveOrCreate(context.Background(), c.Key, sessions.Session{Source: "cli", Kind: "chat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.AgentTurn(context.Background(), sess, "hi", out); err != nil {
+		t.Fatal(err)
+	}
+	if !seen || current() != nil {
+		t.Fatalf("sink set during the turn: %v, sink after the turn: %v", seen, current())
+	}
+}
+
+// BenchmarkApprovalSubject checks that the subject does not read the lines of a long script.
+func BenchmarkApprovalSubject(b *testing.B) {
+	req := security.ApprovalRequest{Tool: "execute_code", Command: strings.Repeat("b\n", 1<<15), Description: "d"}
+	b.ReportAllocs()
+	for b.Loop() {
+		ApprovalSubject(req)
+	}
+}

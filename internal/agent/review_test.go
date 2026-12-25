@@ -1156,7 +1156,7 @@ func TestReadOnlyTurnStartsNoReview(t *testing.T) {
 }
 
 func TestReadOnlyTurnMarksTheCompactionHook(t *testing.T) {
-	for _, mode := range []string{security.ModeReadOnly, security.ModeFull, ""} {
+	for _, mode := range []string{security.ModeReadOnly, security.ModeAuto, ""} {
 		fp := scripted(text(okSum), text("ok"))
 		a, sess := compactingAgent(t, fp)
 		var got []bool
@@ -1180,12 +1180,12 @@ func TestFullReviewKeepsTheStoredMode(t *testing.T) {
 		return "MODE " + k.Mode, time.Time{}
 	})
 	full := keyFor(sess, 0)
-	full.Mode = security.ModeFull
+	full.Mode = security.ModeAuto
 	a.Prompts.Get(ctx, sess, full, sess.Source)
 	seedHistory(t, a, sess.ID, 12) // 6 user turns, and no turn ran in this process
 	a.ReviewBeforeNew(ctx, sess)
 	waitUntil(t, func() bool { return len(reviews()) == 1 })
-	if r := reviews()[0]; r.System != "MODE full" || builds != 1 {
+	if r := reviews()[0]; r.System != "MODE auto" || builds != 1 {
 		t.Fatalf("the review must use the stored mode in its key: %q %d", r.System, builds)
 	}
 

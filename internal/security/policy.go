@@ -240,20 +240,39 @@ func compileMentions(paths []string, st *policyState) []mentionRule {
 
 // mentionHits returns the mention rule of each protected path that text names. dirs holds
 // the folders for the relative form. A nil dirs uses the folder of an execute_code script.
-// The result has one rule for each ID, in policy order.
+// The result has one rule for each ID, in policy order. A hit is core, except a hit of the
+// skills folder or of a memory file of the data dir in a text that names no parent folder.
 func mentionHits(text string, dirs []string, st *policyState) []Pattern {
 	if len(st.mentions) == 0 || text == "" {
 		return nil
 	}
 	s := prepare(text)
+	parent := parentMention.MatchString(s)
 	var out []Pattern
 	for _, m := range st.mentions {
 		if !m.matches(s, dirs) || slices.ContainsFunc(out, func(p Pattern) bool { return p.ID == m.result.ID }) {
 			continue
 		}
-		out = append(out, m.result)
+		pat := m.result
+		pat.Core = parent || !mentionSoft(m)
+		out = append(out, pat)
 	}
 	return out
+}
+
+// parentMention finds a parent folder in a prepared text: "..", ".parent", or os.pardir. With
+// it, a script can go from the skills folder to each other entry of the data dir. The text
+// "..." is not a parent folder.
+var parentMention = regexp.MustCompile(`(?:^|[^.])\.\.(?:[^.]|$)|\.parent|\bpardir\b`)
+
+// mentionSoft is true when the entry of m is the skills folder or a memory file of the data
+// dir.
+func mentionSoft(m mentionRule) bool {
+	if m.rel == "" {
+		return false
+	}
+	rel := filepath.ToSlash(m.rel)
+	return rel == skillsDir || strings.HasPrefix(rel, skillsDir+"/") || strings.HasPrefix(rel, memoryDir+"/")
 }
 
 // matches reports whether the prepared text s names the entry of m. A caller with folders

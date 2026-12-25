@@ -46,7 +46,7 @@ func openGateDB(t *testing.T) *db.DB {
 // newGate returns a gate with its own state.db.
 func newGate(t *testing.T, mode, cronMode string) *Gate {
 	t.Helper()
-	return &Gate{Mode: mode, CronMode: cronMode, Timeout: 5 * time.Second, DB: openGateDB(t)}
+	return &Gate{Mode: mode, CronMode: cronMode, Timeout: 5 * time.Second, DB: openGateDB(t), AutoCheck: &fakeChecker{allow: true, reason: "ok"}}
 }
 
 // alwaysApprove answers every question with "once".
@@ -508,7 +508,7 @@ func TestNewGateCopiesModeFields(t *testing.T) {
 func TestDefaultTimeoutIs600s(t *testing.T) {
 	g := NewGate(config.Default().Approvals, nil)
 	if g.Timeout != 600*time.Second || g.Mode != "smart" || g.CronMode != "deny" ||
-		g.ChatMode != "full" || len(g.SmartMembers) != 0 {
+		g.ChatMode != "auto" || len(g.SmartMembers) != 0 {
 		t.Fatalf("%+v", g)
 	}
 	if (&Gate{}).timeout() != 600*time.Second {
@@ -755,6 +755,21 @@ func TestStateDBCommandAsksEachTime(t *testing.T) {
 		if n := alwaysRows(t, g); n != 0 {
 			t.Fatal(answer, "rows", n)
 		}
+		// In an auto chat the same command gets the card, with no judge call and no check call.
+		if err := g.SetMode(ctx, autoScope, ModeAuto); err != nil {
+			t.Fatal(err)
+		}
+		checker := &fakeChecker{allow: true, reason: "ok"}
+		g.AutoCheck = checker
+		var judged int
+		g.Judge = fixedJudge{risky: false, n: &judged}
+		before := p.n
+		req := ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "terminal", Scope: autoScope,
+			Command: `sqlite3 ~/.tether/state.db "select 1"`, Workdir: t.TempDir()}
+		if err := g.Check(ctx, req, p); p.n != before+1 || judged != 0 || checker.calls() != 0 ||
+			!strings.HasPrefix(p.last.PatternID, "protected_path_use_") {
+			t.Fatal(answer, "the auto card must ask with no judge and no check:", err, p.n, judged, checker.calls())
+		}
 	}
 }
 
@@ -765,6 +780,16 @@ func TestStateDBSkipsTheJudge(t *testing.T) {
 	p := &countingPrompter{answer: ScopeOnce}
 	if err := g.Check(ctx, ApprovalRequest{SessionID: "s", Command: `sqlite3 ~/.tether/state.db "select 1"`}, p); err != nil || p.n != 1 || calls != 0 {
 		t.Fatal(err, p.n, calls)
+	}
+	// In an auto chat the same command gets the card, with no judge call and no check call.
+	checker := &fakeChecker{allow: true, reason: "ok"}
+	g.AutoCheck = checker
+	if err := g.SetMode(ctx, autoScope, ModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Check(ctx, ApprovalRequest{SessionID: "s", Scope: autoScope, Command: `sqlite3 ~/.tether/state.db "select 1"`}, p); p.n != 2 || calls != 0 || checker.calls() != 0 ||
+		!strings.HasPrefix(p.last.PatternID, "protected_path_use_") {
+		t.Fatal("the auto card must ask with no judge and no check:", err, p.n, calls, checker.calls())
 	}
 }
 

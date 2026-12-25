@@ -63,9 +63,9 @@ type PinView struct {
 }
 
 type SecurityView struct {
-	Mode           string          `json:"mode"`         // the mode of the dashboard scope: read-only, guarded, or full
+	Mode           string          `json:"mode"`         // the mode of the dashboard scope: read-only, guarded, or auto
 	ModeDefault    bool            `json:"mode_default"` // true when no command set Mode
-	ChatMode       string          `json:"chat_mode"`    // approvals.chat_mode: guarded or full
+	ChatMode       string          `json:"chat_mode"`    // approvals.chat_mode: guarded or auto
 	Modes          []ScopeModeView `json:"modes"`
 	Grants         []GrantView     `json:"grants"`
 	RemoveAll      string          `json:"remove_all"`
@@ -97,6 +97,8 @@ type LogEntry struct {
 	Source          string `json:"source"`
 	Answer          string `json:"answer"`
 	Preview         string `json:"preview"`
+	// Reason is the reason of a check of an auto chat. It is "" for each other row.
+	Reason string `json:"reason"`
 }
 
 type LogPage struct {
@@ -193,7 +195,7 @@ func (a *SecurityAPI) view(w http.ResponseWriter, r *http.Request) {
 	v := SecurityView{
 		Mode:        mode,
 		ModeDefault: isDefault,
-		ChatMode:    a.gate.ChatMode,
+		ChatMode:    security.NormalizeMode(a.gate.ChatMode),
 		Modes:       []ScopeModeView{},
 		Grants:      []GrantView{},
 		Secrets:     []SecretView{},
@@ -348,7 +350,7 @@ func (a *SecurityAPI) log(w http.ResponseWriter, r *http.Request) {
 			RuleDescription: desc,
 			At:              row.At, SessionID: row.SessionID, Scope: row.Scope, ScopeLabel: a.scopeLabel(row.Scope), Kind: row.Kind, Tool: row.Tool, Server: row.Server,
 			ToolName: row.ToolName, Rule: row.Rule, Class: row.Class, Decision: row.Decision,
-			Source: row.Source, Answer: row.Answer, Preview: row.Preview,
+			Source: row.Source, Answer: row.Answer, Preview: row.Preview, Reason: row.Reason,
 		})
 	}
 	respondJSON(w, http.StatusOK, page)

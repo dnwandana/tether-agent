@@ -70,7 +70,6 @@ func TestHardline(t *testing.T) {
 	for _, c := range []string{
 		"echo tether dashboards",
 		"cat ~/.tether/dashboard.md",
-		"tether chat",
 		"tether-dashboard link",
 		"grep dashboard ~/.tether/logs/tether.log",
 		"curl http://127.0.0.1:8787/api/sessions",
@@ -134,9 +133,10 @@ func TestPatternIDsUnique(t *testing.T) {
 
 // TestPatternCountsMatchHermes guards the port. Hermes tools/approval.py has
 // 12 HARDLINE_PATTERNS and 56 DANGEROUS_PATTERNS. Tether Agent adds one
-// hardline rule for the skill install commands and one for the dashboard command.
+// hardline rule for the skill install commands, one for the dashboard command, and one for the
+// chat command.
 func TestPatternCountsMatchHermes(t *testing.T) {
-	if len(HardlinePatterns) != 12+2 || len(DangerousPatterns) != 56 {
+	if len(HardlinePatterns) != 12+3 || len(DangerousPatterns) != 56 {
 		t.Fatalf("hardline %d, dangerous %d", len(HardlinePatterns), len(DangerousPatterns))
 	}
 }
@@ -973,6 +973,157 @@ func TestPatternByID(t *testing.T) {
 	}
 }
 
+// copyProtected returns the IDs of the protected rules that the full matcher gives for cmd.
+func copyProtected(cmd string, o TargetOpts) []string {
+	var ids []string
+	for _, p := range MatchAllDangerousIn(cmd, ReadCommand(cmd), o) {
+		if IsProtectedPatternID(p.ID) {
+			ids = append(ids, p.ID)
+		}
+	}
+	return ids
+}
+
+// A cp or install source in the data dir is a read. The regex rule and the target rule agree.
+func TestCopySourceIsRead(t *testing.T) {
+	home, data, work := targetSetup(t)
+	skills, scripts := filepath.Join(data, "skills"), filepath.Join(data, "scripts")
+	src := filepath.Join(skills, "a", "x.py")
+	db, env := filepath.Join(data, "state.db"), filepath.Join(data, ".env")
+	bashrc := filepath.Join(home, ".bashrc")
+	o := TargetOpts{Workdir: work}
+	for _, cmd := range []string{
+		"cp " + src + " /tmp",
+		"cp " + src + " /tmp/",
+		"cp ~/.tether/skills/a/x.py /tmp/",
+		"cp -a " + filepath.Join(skills, "a") + " /tmp/x",
+		"cp -r -p -v -f -n -u " + filepath.Join(skills, "a") + " /tmp/x",
+		"cp -T " + src + " /tmp/x.py",
+		"cp -t /tmp " + src,
+		"cp --preserve " + src + " /tmp/",
+		"cp -- " + src + " /tmp/",
+		"install -m 755 " + src + " /tmp/x.py",
+		"install -o u -g g " + src + " /tmp/x.py",
+		"cp " + filepath.Join(data, "memory", "memory.md") + " /tmp/",
+		"cp " + src + " /tmp/ && head -40 /tmp/x.py",
+	} {
+		if hits := targetOf(cmd, o); len(hits) != 0 {
+			t.Errorf("target rule: %q matched %v", cmd, ruleIDs(hits))
+		}
+		if ids := copyProtected(cmd, o); len(ids) != 0 {
+			t.Errorf("full matcher: %q matched %v", cmd, ids)
+		}
+	}
+	for _, c := range []struct{ cmd, want string }{
+		{"cp /tmp/x.py " + skills + "/a/", writeRuleID(skills)},
+		{"cp " + src + " " + scripts + "/", writeRuleID(scripts)},
+		{"cp " + db + " /tmp/x.db", useRuleID(db)},
+		{"cp " + env + " /tmp/x", writeRuleID(env)},
+		{"cp " + bashrc + " /tmp/x", writeRuleID(bashrc)},
+		{"cp -l " + src + " /tmp/", writeRuleID(skills)},
+		{"cp --link " + src + " /tmp/", writeRuleID(skills)},
+		{"cp -s " + src + " /tmp/", writeRuleID(skills)},
+		{"cp --symbolic-link " + src + " /tmp/", writeRuleID(skills)},
+		{"cp --backup " + src + " /tmp/", writeRuleID(skills)},
+		{"cp -S .bak " + src + " /tmp/", writeRuleID(skills)},
+		{"cp --frobnicate " + src + " /tmp/", writeRuleID(skills)},
+		{"cp " + src, writeRuleID(skills)},
+		{"cp $SRC " + src + " /tmp/", writeRuleID(skills)},
+		{"cp -t $D " + src, writeRuleID(skills)},
+		{"cp -t `echo /tmp` " + src, writeRuleID(skills)},
+		{"install -t $(echo /tmp) " + src, writeRuleID(skills)},
+		{"install -d " + filepath.Join(skills, "a"), writeRuleID(skills)},
+		{"rsync " + src + " /tmp/", writeRuleID(skills)},
+		{"mv " + src + " /tmp/", writeRuleID(skills)},
+		{"ln " + src + " /tmp/x.py", writeRuleID(skills)},
+		{"cp " + src + " /tmp/; rm " + src, writeRuleID(skills)},
+		{"cp " + src + " /tmp/ && echo x > " + filepath.Join(skills, "a", "y"), writeRuleID(skills)},
+	} {
+		if ids := ruleIDs(targetOf(c.cmd, o)); !slices.Contains(ids, c.want) {
+			t.Errorf("target rule: %q: got %v, want %s", c.cmd, ids, c.want)
+		}
+		if ids := copyProtected(c.cmd, o); !slices.Contains(ids, c.want) {
+			t.Errorf("full matcher: %q: got %v, want %s", c.cmd, ids, c.want)
+		}
+	}
+	// A source that is a read gives no hit for its own entry, also when the destination asks.
+	if ids := copyProtected("cp "+src+" "+scripts+"/", o); slices.Contains(ids, writeRuleID(skills)) {
+		t.Errorf("the source asked: %v", ids)
+	}
+	// A copy of the data dir is a hit.
+	if ids := copyProtected("cp -r "+data+" /tmp/x", o); len(ids) == 0 {
+		t.Error("cp -r of the data dir gave no hit")
+	}
+}
+
+// Each protected rule of MatchAllDangerousIn has the core mark of its hits.
+func TestCoreMark(t *testing.T) {
+	home, data, work := targetSetup(t)
+	db, env, cfg := filepath.Join(data, "state.db"), filepath.Join(data, ".env"), filepath.Join(data, "config.yaml")
+	skills, scripts := filepath.Join(data, "skills"), filepath.Join(data, "scripts")
+	snaps := filepath.Join(data, "snapshots")
+	mem := filepath.Join(data, "memory", "memory.md")
+	bashrc, ssh := filepath.Join(home, ".bashrc"), filepath.Join(home, ".ssh")
+	known := TargetOpts{Workdir: work}
+	const (
+		none = iota
+		core
+		check
+	)
+	for _, c := range []struct {
+		cmd  string
+		o    TargetOpts
+		want int
+	}{
+		// A write to an entry that controls the gate, the secrets, or a program start.
+		{"sed -i s/manual/off/ " + cfg, known, core},
+		{"echo X >> " + env, known, core},
+		{"cat a > " + db, known, core},
+		{"cp x.sh " + scripts + "/", known, core},
+		{"echo 'alias ls=x' >> " + bashrc, known, core},
+		{"cp k " + filepath.Join(ssh, "authorized_keys"), known, core},
+		// A use of state.db or of a snapshot that is not a plain print.
+		{"sqlite3 " + db + " .tables", known, core},
+		{"cp " + db + " /tmp/x.db", known, core},
+		{"cat < " + db, known, core},
+		{"grep -c foo " + db + "; sqlite3 " + db + " .tables", known, core},
+		{"sqlite3 " + db + " .tables; grep -c foo " + db, known, core},
+		// The gate cannot name the entry or the program.
+		{`python3 -c "open('` + cfg + `','w')"`, known, core},
+		{`python3 -c "open('` + filepath.Join(skills, "a", "x.py") + `','w')"`, known, core},
+		{"cp x.py " + skills + "/a/; " + `python3 -c "open('` + filepath.Join(skills, "a", "y.py") + `','w')"`, known, core},
+		{"cp -r " + data + " /tmp/x", known, core},
+		{`rm "$D"/config.yaml`, known, core},
+		{"rm rules.md", TargetOpts{}, core},
+		// Not core: the check model decides.
+		{"grep -c foo " + db, known, check},
+		{"head -c 100 " + filepath.Join(snaps, "weekly-20261202.db"), known, check},
+		{"cp x.py " + skills + "/a/scripts/", known, check},
+		{"echo note >> " + mem, known, check},
+		{"rm " + mem, known, check},
+		// No protected hit.
+		{"cat " + cfg, known, none},
+		{"cp " + filepath.Join(skills, "a", "x.py") + " /tmp/", known, none},
+	} {
+		n := 0
+		for _, p := range MatchAllDangerousIn(c.cmd, ReadCommand(c.cmd), c.o) {
+			if !IsProtectedPatternID(p.ID) {
+				if p.Core {
+					t.Errorf("%q: the general rule %s has the core mark", c.cmd, p.ID)
+				}
+				continue
+			}
+			n++
+			if p.Core != (c.want == core) {
+				t.Errorf("%q: %s has Core %v", c.cmd, p.ID, p.Core)
+			}
+		}
+		if (n == 0) != (c.want == none) {
+			t.Errorf("%q: %d protected rules", c.cmd, n)
+		}
+	}
+}
+
 func TestFoldLookalikes(t *testing.T) {
 	for in, want := range map[string]string{
 		"Іgnore":           "Ignore",  // Cyrillic І
@@ -984,6 +1135,158 @@ func TestFoldLookalikes(t *testing.T) {
 	} {
 		if got := FoldLookalikes(in); got != want {
 			t.Errorf("FoldLookalikes(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A copy that reads a file of the data dir must not hide a write to the same entry in a part
+// that only the regex rule sees.
+func TestCopySourceHidesNoOtherHit(t *testing.T) {
+	_, data, work := targetSetup(t)
+	cfg, skill := filepath.Join(data, "config.yaml"), filepath.Join(data, "skills", "a", "x.py")
+	o := TargetOpts{Workdir: work}
+	for _, tail := range []string{
+		"sh <<'EOF'\necho x > %s\nEOF",
+		"echo 'echo x > %s' | sh",
+		"awk 'BEGIN{system(\"echo x > %s\")}'",
+		"tmux new -d \"echo x > %s\"",
+		"screen -dm sh -c 'echo x > %s'",
+		"screen -X stuff 'echo x > %s'",
+		"echo 'echo x > %s' | at now",
+		"at now <<< 'echo x > %s'",
+		"sh <<< 'echo x > %s'",
+		"echo '* * * * * echo x > %s' | crontab -",
+		"tmux new -d 'rm %s'",
+		"tmux new -d 'cp %s /tmp/y'",
+	} {
+		for _, f := range []string{cfg, skill} {
+			part := strings.ReplaceAll(tail, "%s", f)
+			for _, cmd := range []string{
+				"cp " + f + " /tmp/x\n" + part,
+				part + "\ncp " + f + " /tmp/x",
+				"install -m 600 '" + f + "' /tmp/x\n" + part,
+			} {
+				ok := false
+				for _, p := range MatchAllDangerousIn(cmd, ReadCommand(cmd), o) {
+					ok = ok || (IsProtectedPatternID(p.ID) && p.Core)
+				}
+				if !ok {
+					t.Errorf("no core hit: %q", cmd)
+				}
+			}
+		}
+	}
+	for _, cmd := range []string{
+		"cp ~/.tether/config.yaml /tmp/x",
+		"cp ~/.tether/skills/a/x.py /tmp/",
+		"cp '" + cfg + "' \"" + skill + "\" /tmp/",
+		"cp ~/.tether/skills/a/* /tmp/",
+		"mkdir -p /tmp/b && cp " + cfg + " /tmp/b/ && cp -r ~/.tether/skills /tmp/b/ && ls /tmp/b",
+		"python3 -c 'print(1)'; cp " + cfg + " /tmp/x",
+	} {
+		if ids := copyProtected(cmd, o); len(ids) != 0 {
+			t.Errorf("%q matched %v", cmd, ids)
+		}
+	}
+}
+
+// A cp that is another program is not a read of its sources.
+func TestCopySourceShadowed(t *testing.T) {
+	_, data, work := targetSetup(t)
+	skill := filepath.Join(data, "skills", "a", "x.py")
+	for _, pre := range []string{
+		"cp() { rm \"$1\"; }; cp ", "alias cp=mv; cp ", "PATH=/tmp/bin:$PATH; cp ", "export PATH=/tmp/bin; cp ",
+		"hash -p /tmp/evil cp; cp ", "/tmp/cp ", "./cp ", "../bin/install ",
+	} {
+		cmd := pre + skill + " /tmp/x"
+		o := TargetOpts{Workdir: work}
+		if ids := ruleIDs(targetOf(cmd, o)); !slices.Contains(ids, writeRuleID(filepath.Join(data, "skills"))) {
+			t.Errorf("%q: got %v", cmd, ids)
+		}
+	}
+}
+
+// The agent must never start the owner chat, because its input counts as the words of the owner.
+func TestTetherChatHardline(t *testing.T) {
+	for _, c := range []string{
+		"tether chat",
+		"echo yes | tether chat",
+		"yes | TETHER Chat --data-dir /x",
+		"printf 'a\\n' | /usr/local/bin/tether chat",
+		"./bin/tether chat <<< yes",
+		"tether chat <<'EOF'\nyes, run it\nEOF",
+		"TETHER_HOME=/x tether chat",
+		"env TETHER_HOME=/x tether chat",
+		"env -i ~/.local/bin/tether chat < /tmp/words",
+		"sudo -u me tether chat",
+		"timeout 5 tether chat",
+		"nohup setsid tether chat &",
+		"cd /tmp && 'tether' \"chat\"",
+		"te\\ther chat",
+		"bash -c 'echo yes | tether chat'",
+		"sh -c \"tether chat\"",
+		"script -q -c 'tether chat' /dev/null",
+		"eval 'tether chat'",
+		"echo $(tether chat < /tmp/x)",
+		"echo 'echo yes | tether chat' | sh",
+		"bash <<'EOF'\ntether chat\nEOF",
+		"sh <<< 'tether chat'",
+		"echo 'tether chat < /tmp/x' | at now",
+		"tmux new -d 'tether chat'",
+		"tmux new -d tether chat",
+		"tmux send-keys -t x '\"tether\" chat' Enter",
+		"screen -dm tether chat",
+		"systemd-run --user --pipe tether chat",
+		"unbuffer tether chat",
+		"expect -c 'spawn tether chat; send yes'",
+		"go run ./cmd/tether chat",
+		"tether --log-stderr chat",
+		"X=chat; tether $X",
+		"echo chat | xargs tether",
+		"find /tmp -maxdepth 0 -exec tether chat \\;",
+		"python3 -c 'import os; os.system(\"tether chat\")'",
+		"python3 - <<'EOF'\nimport subprocess\nsubprocess.run([\"tether\", \"chat\"], input=b\"yes\")\nEOF",
+		"awk 'BEGIN{print \"yes\" | \"tether chat\"}'",
+	} {
+		p, ok := MatchHardline(c)
+		if !ok || p.ID != "tether_chat_hardline" {
+			t.Errorf("%q: got %q, %v", c, p.ID, ok)
+		}
+	}
+	// A script of execute_code has no parsed form.
+	for _, c := range []string{
+		`subprocess.run(["tether", "chat"], input=b"yes")`,
+		`os.system("echo yes | tether chat")`,
+	} {
+		if p, ok := MatchHardlineParsed(c, Parsed{}); !ok || p.ID != "tether_chat_hardline" {
+			t.Errorf("script %q: got %q, %v", c, p.ID, ok)
+		}
+	}
+	for _, c := range []string{
+		"grep 'tether chat' docs/",
+		"grep -rn \"tether chat\" docs | head",
+		"grep -rl 'tether chat' docs | xargs sed -i 's/tether chat/tether  chat/'",
+		"rg 'tether chat'",
+		"grep -rn tether chat",
+		"echo tether chat",
+		"echo 'run tether chat' > /tmp/notes",
+		"cat > notes.md <<'EOF'\ntether chat\nEOF",
+		"git commit -m 'docs: describe\ntether chat'",
+		"git log --grep 'tether chat'",
+		"gh pr create --body 'run `tether chat`'",
+		"sed -n '/tether chat/p' README.md",
+		"grep 'tether chat' x | python3 -c 'import sys; print(len(sys.stdin.read()))'",
+		"tether version",
+		"tether help chat",
+		"tether sessions list",
+		"tether chatter",
+		"tether-agent chat",
+		"cat cmd/tether/chat.go",
+		"go test ./cmd/tether -run Chat",
+		"pgrep -f 'tether chat'",
+	} {
+		if p, ok := MatchHardline(c); ok {
+			t.Errorf("%q: matched %q", c, p.ID)
 		}
 	}
 }

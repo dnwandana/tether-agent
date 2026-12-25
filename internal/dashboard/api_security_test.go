@@ -58,7 +58,7 @@ func TestSecurityView(t *testing.T) {
 	d := securityDB(t)
 	gate := &security.Gate{DB: d, Mode: "smart", CronMode: "approve"}
 	for scope, mode := range map[string]string{
-		"dashboard":    security.ModeFull,
+		"dashboard":    security.ModeAuto,
 		"telegram:5:0": security.ModeReadOnly,
 		"telegram:7:0": security.ModeGuarded,
 	} {
@@ -107,7 +107,8 @@ func TestSecurityView(t *testing.T) {
 	if v.ProcessMode != "smart" || v.CronMode != "approve" {
 		t.Fatalf("process mode %q, cron mode %q", v.ProcessMode, v.CronMode)
 	}
-	if v.Mode != "full" || v.ModeDefault || len(v.Modes) != 3 || v.Modes[0].Scope != "dashboard" || v.Modes[1].Mode != "read-only" {
+	if v.Mode != "auto" || v.ModeDefault || len(v.Modes) != 3 || v.Modes[0].Scope != "dashboard" ||
+		v.Modes[0].Mode != "auto" || v.Modes[1].Mode != "read-only" {
 		t.Fatalf("modes: %q %v %+v", v.Mode, v.ModeDefault, v.Modes)
 	}
 	if v.ChatMode != "guarded" {
@@ -155,13 +156,29 @@ func TestSecurityView(t *testing.T) {
 		t.Fatalf("fixed: %+v", v.Fixed)
 	}
 
-	// A new state.db with ChatMode full: the dashboard scope has the default full, and the lists are [] and not null.
-	empty := securityMux(NewSecurityAPI(&security.Gate{DB: securityDB(t), ChatMode: "full"}, gateway.SecretsDeps{}, SecurityFixed{}, nil, securityNow))
+	// A new state.db with ChatMode auto: the dashboard scope has the default auto, and the lists are [] and not null.
+	empty := securityMux(NewSecurityAPI(&security.Gate{DB: securityDB(t), ChatMode: "auto"}, gateway.SecretsDeps{}, SecurityFixed{}, nil, securityNow))
 	body := securityDo(t, empty, http.MethodGet, "/api/security", "", "").Body.String()
-	for _, want := range []string{`"mode":"full"`, `"mode_default":true`, `"chat_mode":"full"`, `"modes":[]`, `"grants":[]`, `"remove_all":""`, `"secrets":[]`, `"log_scopes":[]`, `"log_scope_labels":{}`} {
+	for _, want := range []string{`"mode":"auto"`, `"mode_default":true`, `"chat_mode":"auto"`, `"modes":[]`, `"grants":[]`, `"remove_all":""`, `"secrets":[]`, `"log_scopes":[]`, `"log_scope_labels":{}`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body has no %s: %s", want, body)
 		}
+	}
+
+	// The old spelling never reaches the page: not from a gate value, and not from a stored row.
+	old := securityDB(t)
+	if _, err := old.ExecContext(ctx, "INSERT INTO chat_modes(scope, mode, set_at) VALUES ('dashboard', 'full', 1)"); err != nil {
+		t.Fatal(err)
+	}
+	oldMux := securityMux(NewSecurityAPI(&security.Gate{DB: old, ChatMode: "full"}, gateway.SecretsDeps{}, SecurityFixed{}, nil, securityNow))
+	body = securityDo(t, oldMux, http.MethodGet, "/api/security", "", "").Body.String()
+	for _, want := range []string{`"mode":"auto"`, `"mode_default":false`, `"chat_mode":"auto"`, `"scope":"dashboard","scope_label":"Dashboard","mode":"auto"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body has no %s: %s", want, body)
+		}
+	}
+	if strings.Contains(body, `"full"`) {
+		t.Errorf("the body holds the old spelling: %s", body)
 	}
 
 	// A new state.db with an empty ChatMode: the default is guarded.
@@ -171,6 +188,32 @@ func TestSecurityView(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("body has no %s: %s", want, body)
 		}
+	}
+}
+
+// TestSecurityLogReason: a log row gives its reason, and a row with no reason gives "".
+func TestSecurityLogReason(t *testing.T) {
+	ctx := context.Background()
+	d := securityDB(t)
+	for i, reason := range []string{"", "deletes data that the owner did not name"} {
+		if _, err := d.ExecContext(ctx, `INSERT INTO approval_log(at, scope, decision, source, preview, reason)
+			VALUES (?, 'dashboard', 'blocked', 'auto-block', ?, ?)`, int64(i+1), fmt.Sprintf("cmd %d", i+1), reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mux := securityMux(NewSecurityAPI(&security.Gate{DB: d}, gateway.SecretsDeps{}, SecurityFixed{}, nil, securityNow))
+	rec := securityDo(t, mux, http.MethodGet, "/api/security/log", "", "")
+	var p LogPage
+	if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+		t.Fatal(rec.Code, err)
+	}
+	// The newest row is first.
+	if len(p.Rows) != 2 || p.Rows[0].Reason != "deletes data that the owner did not name" || p.Rows[0].Source != "auto-block" || p.Rows[1].Reason != "" {
+		t.Fatalf("%+v", p.Rows)
+	}
+	if !strings.Contains(rec.Body.String(), `"reason":"deletes data that the owner did not name"`) ||
+		!strings.Contains(rec.Body.String(), `"reason":""`) {
+		t.Fatalf("the JSON name is reason: %s", rec.Body.String())
 	}
 }
 

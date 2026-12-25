@@ -486,7 +486,7 @@ func TestApprovalsLogRetentionDays(t *testing.T) {
 	}
 	eq(t, c.Approvals.LogRetentionDays, 0)
 	eq(t, c.Approvals.Mode, "smart") // the other approvals defaults stay
-	eq(t, c.Approvals.ChatMode, "full")
+	eq(t, c.Approvals.ChatMode, "auto")
 	_, err = Load(writeTemp(t, minimal+"approvals:\n  log_retention_days: -1\n"), mapEnv(nil))
 	if err == nil || !strings.Contains(err.Error(), "config: approvals.log_retention_days is -1, which is negative. "+
 		"Use 0 to keep all approval log rows, or a number of days") {
@@ -1224,14 +1224,21 @@ func TestLoadRefusesZeroDoctorLimits(t *testing.T) {
 }
 
 func TestConfigChatModeValues(t *testing.T) {
-	for _, v := range []string{"guarded", "full"} {
+	for v, want := range map[string]string{"guarded": "guarded", "auto": "auto", "full": "auto"} {
 		c, err := Load(writeTemp(t, minimal+"approvals:\n  chat_mode: "+v+"\n"), mapEnv(nil))
 		if err != nil {
 			t.Fatalf("%s must load: %v", v, err)
 		}
-		eq(t, c.Approvals.ChatMode, v)
+		eq(t, c.Approvals.ChatMode, want)
 	}
-	for _, v := range []string{"read-only", "off", `""`} {
+	// A file with no key gets the default.
+	c, err := Load(writeTemp(t, minimal), mapEnv(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, c.Approvals.ChatMode, "auto")
+	eq(t, Default().Approvals.ChatMode, "auto")
+	for _, v := range []string{"read-only", "off", `""`, "Full"} {
 		_, err := Load(writeTemp(t, minimal+"approvals:\n  chat_mode: "+v+"\n"), mapEnv(nil))
 		if err == nil || !strings.Contains(err.Error(), "approvals.chat_mode") ||
 			!strings.Contains(err.Error(), "not a known value") {

@@ -36,6 +36,10 @@ const (
 // titleMax is the maximum number of characters of the title of a forked session.
 const titleMax = 60
 
+// childGoalRunes is the maximum number of runes of the stored goal of a child run. The
+// check of an auto chat reads this goal.
+const childGoalRunes = 2000
+
 // ChildSpec describes one child run.
 type ChildSpec struct {
 	Goal, Context string
@@ -120,6 +124,7 @@ func (a *Agent) RunChild(ctx context.Context, spec ChildSpec) (res ChildResult) 
 		remove = append(slices.Clone(remove), a.Tools.ReadOnlyHidden()...)
 	}
 	env.ChildName = spec.Name
+	env.ChildGoal = capRunes(spec.Goal, childGoalRunes)
 	env.Depth = spec.Depth + 1
 
 	visible := map[string]bool{}
@@ -307,6 +312,7 @@ func ChildSystemPrompt(goal, context, secretNote string) string {
 		"Important workspace rule: Never assume a repository lives at /workspace/... or any other container-style path "+
 		"unless the task/context explicitly gives that path. If no exact local path is provided, discover it first "+
 		"before issuing git/workdir-specific commands.\n\n"+
+		"When a step is blocked, do not try it in another form. List each blocked step in your final report.\n\n"+
 		"Be thorough but concise -- your response is returned to the parent agent as a summary.")
 	return strings.Join(parts, "\n")
 }

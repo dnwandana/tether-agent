@@ -77,9 +77,9 @@ type Deps struct {
 	// ModeOf returns the /mode value of a scope. The app sets it to Gate.ModeOf. Nil gives
 	// guarded.
 	ModeOf func(ctx context.Context, scope string) string
-	// ModesNoticeOnce reports true one time for each install, and then sets the key of the
-	// notice of the approval modes, so that the gateway does not send the notice again. Nil
-	// gives false.
+	// ModesNoticeOnce reports true one time for each install that did not get the current
+	// notices of the approval modes. The gateway still sends its own notice when an owner chat
+	// exists on Telegram. Nil gives false.
 	ModesNoticeOnce func(ctx context.Context) bool
 	// Doctor runs the shared in-process doctor at most once a minute. It returns the checks,
 	// the time of the run, and cached true when the result is the one of an earlier run.

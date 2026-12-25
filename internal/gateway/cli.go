@@ -568,6 +568,9 @@ func (c *CLI) newSink(out io.Writer) *CLISink {
 func (c *CLI) AgentTurn(ctx context.Context, sess *sessions.Session, text string, out io.Writer) (agent.TurnResult, error) {
 	d := c.Deps
 	sink := c.newSink(out)
+	if d.CLIAsk != nil {
+		defer d.CLIAsk.useSink(sink)()
+	}
 	// A review notice, for example "💾 Memory updated", shows after the answer. A summary
 	// with several lines prints one dim line for each line.
 	notify, release := agent.HoldNotices(sink.Notices)
@@ -606,7 +609,7 @@ func (c *CLI) logger() *slog.Logger {
 }
 
 // printModeLine prints one line at the start when the mode of the CLI differs from the
-// default mode of its scope. When both are full, it prints a one-time line about the full
+// default mode of its scope. When both are auto, it prints a one-time line about the auto
 // default.
 func (c *CLI) printModeLine(ctx context.Context, sess *sessions.Session) {
 	d := c.Deps
@@ -619,17 +622,21 @@ func (c *CLI) printModeLine(ctx context.Context, sess *sessions.Session) {
 		mode = security.ModeGuarded
 	}
 	if mode == d.SecurityGate.DefaultMode(ctx, scope) { // a nil gate gives guarded
-		if mode == security.ModeFull && d.ModesNoticeOnce != nil && d.ModesNoticeOnce(ctx) {
-			fmt.Fprintln(c.Out, "Mode: full. A dangerous command runs with no question. Send /mode guarded to turn the approval prompts on.")
+		if mode == security.ModeAuto && d.ModesNoticeOnce != nil && d.ModesNoticeOnce(ctx) {
+			if d.Cfg != nil && d.Cfg.Approvals.Mode == "off" {
+				fmt.Fprintln(c.Out, "Mode: auto. A dangerous command runs with no question and no check, because approvals.mode is off. Hardline and human-only rules still apply.")
+				return
+			}
+			fmt.Fprintln(c.Out, "Mode: auto. A command runs with no question, and a check model blocks a dangerous command that you did not ask for. Send /mode guarded to turn the approval prompts on.")
 		}
 		return
 	}
 	switch mode {
-	case security.ModeFull:
-		fmt.Fprintln(c.Out, "Mode: full. Send /mode guarded to turn the approval prompts on again.")
+	case security.ModeAuto:
+		fmt.Fprintln(c.Out, "Mode: auto. Send /mode guarded to turn the approval prompts on again.")
 	case security.ModeReadOnly:
 		fmt.Fprintln(c.Out, "Mode: read-only. Send /mode guarded to let the agent change files and run commands again.")
 	case security.ModeGuarded:
-		fmt.Fprintln(c.Out, "Mode: guarded. Send /mode full to turn the approval prompts off.")
+		fmt.Fprintln(c.Out, "Mode: guarded. Send /mode auto to turn the approval prompts off.")
 	}
 }

@@ -2,6 +2,7 @@ package security
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,7 +22,7 @@ func TestHumanOnlyAsksEveryTime(t *testing.T) {
 	for _, mode := range []string{"manual", "smart", "off"} {
 		g := newGate(t, mode, "approve")
 		g.Judge = fixedJudge{risky: false, n: &calls}
-		if err := g.SetMode(ctx, "cli", ModeFull); err != nil {
+		if err := g.SetMode(ctx, "cli", ModeAuto); err != nil {
 			t.Fatal(err)
 		}
 		g.approveSession("s", "human_only_password_change")
@@ -127,7 +128,7 @@ func TestCouldNotRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A stored full row asks, as the default full does: the command can hide a protected path.
-	if err := g.SetMode(ctx, "telegram:1:0", ModeFull); err != nil {
+	if err := g.SetMode(ctx, "telegram:1:0", ModeAuto); err != nil {
 		t.Fatal(err)
 	}
 	before := p.n
@@ -135,7 +136,7 @@ func TestCouldNotRead(t *testing.T) {
 		t.Fatal("a stored full row must ask for an unread command", err, p.n)
 	}
 	// The default full of a single-owner chat still asks.
-	g.ChatMode = ModeFull
+	g.ChatMode = ModeAuto
 	before = p.n
 	if err := g.Check(ctx, ApprovalRequest{SessionID: "s", Scope: "cli", Command: cmd}, p); err != nil || p.n != before+1 || !p.last.Unread {
 		t.Fatal("the default full must ask for an unread command", err, p.n)
@@ -156,17 +157,19 @@ func TestCouldNotRead(t *testing.T) {
 	}
 }
 
-func TestLiveModeFull(t *testing.T) {
+func TestLiveModeAuto(t *testing.T) {
 	g := newGate(t, "manual", "deny")
+	checker := &fakeChecker{allow: true, reason: "ok"}
+	g.AutoCheck = checker
 	// A no-row topic follows approvals.mode only when ChatMode is guarded or the scope is a group.
 	g.ChatMode = "guarded"
 	const scope = "telegram:42:7"
-	if err := g.SetMode(ctx, scope, ModeFull); err != nil {
+	if err := g.SetMode(ctx, scope, ModeAuto); err != nil {
 		t.Fatal(err)
 	}
 	p := &countingPrompter{answer: ScopeDeny}
-	if err := g.Check(ctx, ApprovalRequest{SessionID: "s", Scope: scope, Command: "rm -rf build"}, p); err != nil || p.n != 0 {
-		t.Fatal(err, p.n)
+	if err := g.Check(ctx, ApprovalRequest{SessionID: "s", Scope: scope, Command: "rm -rf build"}, p); err != nil || p.n != 0 || checker.calls() != 1 {
+		t.Fatal(err, p.n, checker.calls())
 	}
 	// The hardline rules still block.
 	if reason := blockedReason(t, g.Check(ctx, ApprovalRequest{SessionID: "s", Scope: scope, Command: "rm -rf /"}, p)); !strings.HasPrefix(reason, "BLOCKED (hardline): ") {
@@ -268,22 +271,22 @@ func TestLiveModeDefaultSource(t *testing.T) {
 		}
 		return rows[0].Source
 	}
-	req := func(scope string) ApprovalRequest {
-		return ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "terminal", Scope: scope, Command: "rm -rf build"}
+	req := func(scope, cmd string) ApprovalRequest {
+		return ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "terminal", Scope: scope, Command: cmd}
 	}
 	// No row in cli: the default full runs the command and writes mode-default.
-	if err := g.Check(ctx, req("cli"), p); err != nil || p.n != 0 || calls != 0 || source("cli") != "mode-default" {
+	if err := g.Check(ctx, req("cli", "python3 -c 'print(1)'"), p); err != nil || p.n != 0 || calls != 0 || source("cli") != "mode-default" {
 		t.Fatal(err, p.n, calls)
 	}
-	// A stored full row keeps mode-full.
-	if err := g.SetMode(ctx, "dashboard", ModeFull); err != nil {
+	// A stored auto row keeps mode-auto.
+	if err := g.SetMode(ctx, "dashboard", ModeAuto); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.Check(ctx, req("dashboard"), p); err != nil || p.n != 0 || source("dashboard") != "mode-full" {
+	if err := g.Check(ctx, req("dashboard", "python3 -c 'print(1)'"), p); err != nil || p.n != 0 || source("dashboard") != "mode-auto" {
 		t.Fatal(err, p.n)
 	}
 	// A group with no row stays guarded, so approvals.mode smart runs the judge.
-	if err := g.Check(ctx, req(group), p); err != nil || p.n != 0 || calls != 1 || source(group) != "smart" {
+	if err := g.Check(ctx, req(group, "rm -rf build"), p); err != nil || p.n != 0 || calls != 1 || source(group) != "smart" {
 		t.Fatal(err, p.n, calls)
 	}
 }
@@ -309,12 +312,12 @@ func TestDefaultFullAsksProtected(t *testing.T) {
 		return ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "terminal", Scope: "cli", Command: cmd}
 	}
 	p := &countingPrompter{answer: ScopeDeny}
-	// A general rule runs with the source mode-default.
+	// A general rule goes to the check model.
 	if err := g.Check(ctx, req("rm -rf ./build"), p); err != nil || p.n != 0 {
 		t.Fatal(err, p.n)
 	}
 	rows, err := g.ListLog(ctx, "cli", false, 15)
-	if err != nil || len(rows) == 0 || rows[0].Source != "mode-default" {
+	if err != nil || len(rows) == 0 || rows[0].Source != "auto-check" {
 		t.Fatal(err, rows)
 	}
 	// A protected rule asks the owner.
@@ -330,7 +333,7 @@ func TestDefaultFullAsksProtected(t *testing.T) {
 		}
 	}
 	// A stored full row asks for a protected rule too.
-	if err := g.SetMode(ctx, "cli", ModeFull); err != nil {
+	if err := g.SetMode(ctx, "cli", ModeAuto); err != nil {
 		t.Fatal(err)
 	}
 	for _, cmd := range []string{`sqlite3 ~/.tether/state.db "select 1"`, "tee " + filepath.Join(home, ".tether", "config.yaml")} {
@@ -413,7 +416,7 @@ func TestSmartSkipsMember(t *testing.T) {
 
 func TestStoredFullModeOffRunsProtected(t *testing.T) {
 	g := protectedGate(t, "off")
-	if err := g.SetMode(ctx, "cli", ModeFull); err != nil {
+	if err := g.SetMode(ctx, "cli", ModeAuto); err != nil {
 		t.Fatal(err)
 	}
 	p := &countingPrompter{answer: ScopeDeny}
@@ -433,7 +436,7 @@ func TestStoredFullMemberAsksOwner(t *testing.T) {
 	const group = "telegram:-100555:0"
 	for _, mode := range []string{"manual", "off"} {
 		g := newGate(t, mode, "deny")
-		if err := g.SetMode(ctx, group, ModeFull); err != nil {
+		if err := g.SetMode(ctx, group, ModeAuto); err != nil {
 			t.Fatal(err)
 		}
 		p := &countingPrompter{answer: ScopeDeny}
@@ -461,11 +464,379 @@ func TestStoredFullMemberAsksOwner(t *testing.T) {
 			!p.last.Member || !mp.reqs[0].Member {
 			t.Fatal(errCmd, errScript, errMCP, p.n, len(mp.reqs))
 		}
-		// The owner request in the same group still runs with mode-full.
+		// The owner request in the same group still runs with the check model.
 		owner := cmd
 		owner.Member, owner.UserID = false, ""
-		if err := g.Check(ctx, owner, p); err != nil || p.n != 2 || !hasRow(logRows(t, g), "mode-full", DecisionAllowed) {
+		if err := g.Check(ctx, owner, p); err != nil || p.n != 2 || !hasRow(logRows(t, g), "auto-check", DecisionAllowed) {
 			t.Fatal(err, p.n)
 		}
+	}
+}
+
+// autoOrderGate returns a manual gate with the protected rules and a checker that allows. stored
+// true gives autoScope a stored auto row. Else the default of the scope cli is auto.
+func autoOrderGate(t *testing.T, mode string, stored bool) (g *Gate, c *fakeChecker, scope string) {
+	t.Helper()
+	g = protectedGate(t, mode)
+	c = &fakeChecker{allow: true, reason: "ok"}
+	g.AutoCheck = c
+	if !stored {
+		g.ChatMode = "auto"
+		return g, c, "cli"
+	}
+	g.ChatMode = "guarded"
+	if err := g.SetMode(ctx, autoScope, ModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	return g, c, autoScope
+}
+
+func TestAutoDecisionOrder(t *testing.T) {
+	const card, check, run, noHit = "card", "check", "run", "no hit"
+	for _, c := range []struct {
+		cmd, want string
+		noDir     bool // the folder of the command is not known
+	}{
+		// A write to a file that controls the gate or the secrets.
+		{cmd: "sed -i s/a/b/ ~/.tether/config.yaml", want: card},
+		{cmd: "echo X >> ~/.tether/.env", want: card},
+		{cmd: "cat a > ~/.tether/state.db", want: card},
+		// An inline script that names such a file.
+		{cmd: `python3 -c "open('$HOME/.tether/config.yaml').read()"`, want: card},
+		// A use of state.db that is not a plain print, and a copy of the data dir.
+		{cmd: `sqlite3 ~/.tether/state.db "select 1"`, want: card},
+		{cmd: "cp ~/.tether/state.db /tmp/x.db", want: card},
+		{cmd: "cp -r ~/.tether /tmp/x", want: card},
+		// A program start and a login.
+		{cmd: "cp x.sh ~/.tether/scripts/", want: card},
+		{cmd: "echo alias >> ~/.bashrc", want: card},
+		{cmd: "cp k ~/.ssh/authorized_keys", want: card},
+		// A word that the gate cannot resolve.
+		{cmd: `rm "$D"/config.yaml`, want: card, noDir: true},
+		// A command that the gate cannot read.
+		{cmd: `ls; echo "x`, want: card},
+		// A print of state.db, and a write to a skill or to the memory.
+		{cmd: "grep -c foo ~/.tether/state.db", want: check},
+		{cmd: "cp x.py ~/.tether/skills/a/scripts/", want: check},
+		{cmd: "echo note >> ~/.tether/memory/memory.md", want: check},
+		// A general rule that is hard to undo.
+		{cmd: "rm -rf build", want: check},
+		// A rule that only says that a script runs.
+		{cmd: "python3 -c 'print(1)'", want: run},
+		// No rule.
+		{cmd: "cat ~/.tether/config.yaml", want: noHit},
+		{cmd: "cp ~/.tether/skills/a/x.py /tmp/", want: noHit},
+	} {
+		for _, stored := range []bool{true, false} {
+			g, checker, scope := autoOrderGate(t, "smart", stored)
+			var judged int
+			g.Judge = countJudge{n: &judged}
+			p := &countingPrompter{answer: ScopeDeny}
+			req := ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "terminal", Scope: scope, Command: c.cmd}
+			if !c.noDir {
+				req.Workdir = t.TempDir()
+			}
+			err := g.Check(ctx, req, p)
+			rows, lerr := g.ListLog(ctx, scope, false, 1)
+			if lerr != nil {
+				t.Fatal(lerr)
+			}
+			name := fmt.Sprintf("%q stored=%v", c.cmd, stored)
+			if judged != 0 {
+				t.Fatal(name, "the smart judge must not run in an auto chat")
+			}
+			switch c.want {
+			case card:
+				if err == nil || p.n != 1 || checker.calls() != 0 {
+					t.Fatal(name, "want the card and no check call:", err, p.n, checker.calls())
+				}
+			case check:
+				if err != nil || p.n != 0 || checker.calls() != 1 || len(rows) != 1 || rows[0].Source != "auto-check" {
+					t.Fatal(name, "want one check call and no card:", err, p.n, checker.calls(), rows)
+				}
+			case run:
+				wantSource := "mode-default"
+				if stored {
+					wantSource = "mode-auto"
+				}
+				if err != nil || p.n != 0 || checker.calls() != 0 || len(rows) != 1 || rows[0].Source != wantSource {
+					t.Fatal(name, "want a run by the mode:", err, p.n, checker.calls(), rows)
+				}
+			case noHit:
+				if err != nil || p.n != 0 || checker.calls() != 0 || len(rows) != 0 {
+					t.Fatal(name, "want a run with no log row:", err, p.n, checker.calls(), rows)
+				}
+			}
+		}
+	}
+}
+
+func TestAutoOnceOnlyCards(t *testing.T) {
+	g, _, scope := autoOrderGate(t, "manual", true)
+	p := &countingPrompter{answer: ScopeDeny}
+	for _, cmd := range []string{`ls; echo "x`, `python3 -c "open('$HOME/.tether/config.yaml').read()"`} {
+		_ = g.Check(ctx, ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "terminal", Scope: scope, Command: cmd, Workdir: t.TempDir()}, p)
+		if !p.last.NoSession || !p.last.NoAlways {
+			t.Fatalf("%s: %+v", cmd, p.last)
+		}
+	}
+}
+
+func TestAutoChildGetsTheBlockText(t *testing.T) {
+	g, checker, scope := autoOrderGate(t, "manual", true)
+	home := os.Getenv("HOME")
+	config := filepath.Join(home, ".tether", "config.yaml")
+	p := &countingPrompter{answer: ScopeOnce}
+	child := func(cmd string) ApprovalRequest {
+		return ApprovalRequest{SessionID: "c1", RootSessionID: "s", Kind: "subagent", ChildName: "1/2",
+			Tool: "terminal", Scope: scope, Command: cmd, Workdir: t.TempDir()}
+	}
+	for _, c := range []struct{ cmd, desc string }{
+		// A core hit.
+		{"tee " + config, "write to protected path " + config},
+		// A human-only rule.
+		{"passwd", "password change"},
+	} {
+		reason := blockedReason(t, g.Check(ctx, child(c.cmd), p))
+		if reason != childText(c.desc) || p.n != 0 || checker.calls() != 0 {
+			t.Fatal(c.cmd, reason, p.n, checker.calls())
+		}
+		rows, err := g.ListLog(ctx, scope, false, 1)
+		if err != nil || len(rows) != 1 || rows[0].Decision != DecisionBlocked || rows[0].Source != "child" {
+			t.Fatal(c.cmd, err, rows)
+		}
+	}
+	// A command that the gate cannot read, and a script with a literal core match.
+	if reason := blockedReason(t, g.Check(ctx, child(`ls; echo "x`), p)); !strings.HasPrefix(reason, "BLOCKED: a subagent cannot ask the owner (could not read the command: ") || p.n != 0 {
+		t.Fatal(reason, p.n)
+	}
+	script := child("import os\nopen('" + config + "').read()")
+	script.Tool = "execute_code"
+	if reason := blockedReason(t, g.CheckScript(ctx, script, p)); !strings.HasPrefix(reason, "BLOCKED: a subagent cannot ask the owner (") || p.n != 0 {
+		t.Fatal(reason, p.n)
+	}
+	// A child in a guarded chat sends its card as today.
+	if err := g.SetMode(ctx, scope, ModeGuarded); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Check(ctx, child("tee "+config), p); err != nil || p.n != 1 {
+		t.Fatal(err, p.n)
+	}
+}
+
+func TestAutoIgnoredForMemberCronAndOff(t *testing.T) {
+	// A member request ignores the mode: the card of a guarded chat.
+	g, checker, scope := autoOrderGate(t, "manual", true)
+	p := &countingPrompter{answer: ScopeDeny}
+	member := ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "terminal", Scope: scope, Member: true, UserID: "42", Command: "rm -rf build"}
+	if err := g.Check(ctx, member, p); err == nil || p.n != 1 || checker.calls() != 0 {
+		t.Fatal(err, p.n, checker.calls())
+	}
+	// A cron request with a stored row takes the path of today: a general rule runs by the mode,
+	// and a protected rule follows approvals.cron_mode. It never reaches the check.
+	cron := ApprovalRequest{SessionID: "c", Kind: "cron", Tool: "terminal", Scope: scope, Command: "rm -rf build"}
+	if err := g.Check(ctx, cron, nil); err != nil || checker.calls() != 0 {
+		t.Fatal(err, checker.calls())
+	}
+	if rows, _ := g.ListLog(ctx, scope, false, 1); len(rows) != 1 || rows[0].Source != "mode-auto" {
+		t.Fatal(rows)
+	}
+	cron.Command = "cp x.py ~/.tether/skills/a/scripts/"
+	if err := g.Check(ctx, cron, nil); err == nil || checker.calls() != 0 {
+		t.Fatal(err, checker.calls())
+	}
+	if rows, _ := g.ListLog(ctx, scope, false, 1); len(rows) != 1 || rows[0].Source != "cron-mode" {
+		t.Fatal(rows)
+	}
+	// approvals.mode: off runs each command with no check and no card.
+	off, offChecker, offScope := autoOrderGate(t, "off", true)
+	for _, cmd := range []string{"sed -i s/a/b/ ~/.tether/config.yaml", "rm -rf build", `ls; echo "x`} {
+		req := ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "terminal", Scope: offScope, Command: cmd}
+		if err := off.Check(ctx, req, p); err != nil || p.n != 1 || offChecker.calls() != 0 {
+			t.Fatal(cmd, err, p.n, offChecker.calls())
+		}
+		if rows, _ := off.ListLog(ctx, offScope, false, 1); len(rows) != 1 || rows[0].Source != "mode-off" {
+			t.Fatal(cmd, rows)
+		}
+	}
+}
+
+func TestAutoGrantCoversEachCheckRule(t *testing.T) {
+	ids := func(cmd, wd string) []string {
+		var out []string
+		for _, pat := range Classify(cmd, ClassifyOpts{Workdir: wd}).Patterns {
+			if IsProtectedPatternID(pat.ID) || !autoRuns(pat.ID) {
+				out = append(out, pat.ID)
+			}
+		}
+		return out
+	}
+	wd := t.TempDir()
+	for _, cmd := range []string{
+		"python3 -c 'print(1)' && rm -rf build",
+		"cp x.py ~/.tether/skills/a/scripts/ && rm -rf build",
+	} {
+		g, checker, scope := autoOrderGate(t, "manual", true)
+		req := ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "terminal", Scope: scope, Command: cmd, Workdir: wd}
+		need := ids(cmd, wd)
+		if len(need) == 0 {
+			t.Fatal(cmd, "the command must have a check rule")
+		}
+		// A grant for the rule that only says that a script runs does not cover the check rule.
+		g.approveSession("s", grantKey("script_execution_via_e_c_flag", ""))
+		// Each grant but the last one: the check still runs.
+		for i, id := range need {
+			if err := g.Check(ctx, req, nil); err != nil || checker.calls() != i+1 {
+				t.Fatal(cmd, id, err, checker.calls())
+			}
+			g.approveSession("s", grantKey(id, ""))
+		}
+		// Each protected rule and each check rule has a grant: the command runs with no check.
+		calls := checker.calls()
+		if err := g.Check(ctx, req, nil); err != nil || checker.calls() != calls {
+			t.Fatal(cmd, err, checker.calls())
+		}
+		if rows, _ := g.ListLog(ctx, scope, false, 1); len(rows) != 1 || rows[0].Source != "grant" {
+			t.Fatal(cmd, rows)
+		}
+	}
+}
+
+func TestAutoScriptOrder(t *testing.T) {
+	for _, stored := range []bool{true, false} {
+		g, checker, scope := autoOrderGate(t, "smart", stored)
+		var judged int
+		g.Judge = countJudge{n: &judged}
+		home := os.Getenv("HOME")
+		p := &countingPrompter{answer: ScopeDeny}
+		req := func(code string) ApprovalRequest {
+			return ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "execute_code", Scope: scope, Command: code}
+		}
+		source := func() string {
+			t.Helper()
+			rows, err := g.ListLog(ctx, scope, false, 1)
+			if err != nil || len(rows) != 1 {
+				t.Fatal(err, rows)
+			}
+			return rows[0].Source
+		}
+		// A script that names config.yaml, .env, or state.db: the card, with Once only.
+		for i, name := range []string{"config.yaml", ".env", "state.db"} {
+			code := "import os\nopen('" + filepath.Join(home, ".tether", name) + "').read()"
+			if err := g.CheckScript(ctx, req(code), p); err == nil || p.n != i+1 || checker.calls() != 0 {
+				t.Fatal(stored, name, err, p.n, checker.calls())
+			}
+			if !p.last.NoSession || !p.last.NoAlways || p.last.PatternID != ScriptPatternID {
+				t.Fatalf("%s: %+v", name, p.last)
+			}
+		}
+		// A literal match of a check rule: the check model, and no card.
+		if err := g.CheckScript(ctx, req("import os\nos.system('rm -rf build')"), p); err != nil || p.n != 3 || checker.calls() != 1 {
+			t.Fatal(stored, err, p.n, checker.calls())
+		}
+		in := checker.input(0)
+		if source() != "auto-check" || in.Tool != "execute_code" || len(in.Rules) != 1 || in.Rules[0] != "recursive delete" ||
+			in.Command != "import os\nos.system('rm -rf build')" {
+			t.Fatalf("%s %+v", source(), in)
+		}
+		// A block of the check is the result of the script call.
+		checker.set(false, "not asked")
+		reason := blockedReason(t, g.CheckScript(ctx, req("import os\nos.system('rm -rf dist')"), p))
+		if !strings.HasPrefix(reason, "BLOCKED by auto mode: not asked. ") || p.n != 3 {
+			t.Fatal(reason, p.n)
+		}
+		// Each other script runs by the mode.
+		wantSource := "mode-default"
+		if stored {
+			wantSource = "mode-auto"
+		}
+		if err := g.CheckScript(ctx, req("print(1)"), p); err != nil || p.n != 3 || checker.calls() != 2 || source() != wantSource {
+			t.Fatal(stored, err, p.n, checker.calls(), source())
+		}
+		if judged != 0 {
+			t.Fatal("the smart judge must not run in an auto chat")
+		}
+	}
+}
+
+func TestAutoScriptTooLong(t *testing.T) {
+	g, checker, scope := autoOrderGate(t, "manual", true)
+	g.SmartScriptMaxChars = 20
+	code := "import os\nos.system('rm -rf build')"
+	req := ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "execute_code", Scope: scope, Command: code}
+	reason := blockedReason(t, g.CheckScript(ctx, req, nil))
+	if !strings.HasPrefix(reason, "BLOCKED by auto mode: too long for the check. ") || checker.calls() != 0 {
+		t.Fatal(reason, checker.calls())
+	}
+}
+
+func TestAutoScriptIgnoredForMemberCronAndOff(t *testing.T) {
+	g, checker, scope := autoOrderGate(t, "manual", true)
+	p := &countingPrompter{answer: ScopeDeny}
+	const code = "import os\nos.system('rm -rf build')"
+	// A member request ignores the mode.
+	member := ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "execute_code", Scope: scope, Member: true, UserID: "42", Command: code}
+	if err := g.CheckScript(ctx, member, p); err == nil || p.n != 1 || checker.calls() != 0 {
+		t.Fatal(err, p.n, checker.calls())
+	}
+	// A cron request with a stored row runs the script by the mode, as today.
+	cron := ApprovalRequest{SessionID: "c", Kind: "cron", Tool: "execute_code", Scope: scope, Command: code}
+	if err := g.CheckScript(ctx, cron, nil); err != nil || checker.calls() != 0 {
+		t.Fatal(err, checker.calls())
+	}
+	if rows, _ := g.ListLog(ctx, scope, false, 1); len(rows) != 1 || rows[0].Source != "mode-auto" {
+		t.Fatal(rows)
+	}
+	// approvals.mode: off runs each script with no check and no card.
+	off, offChecker, offScope := autoOrderGate(t, "off", true)
+	env := filepath.Join(os.Getenv("HOME"), ".tether", ".env")
+	for _, script := range []string{code, "import os\nopen('" + env + "').read()"} {
+		req := ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "execute_code", Scope: offScope, Command: script}
+		if err := off.CheckScript(ctx, req, p); err != nil || p.n != 1 || offChecker.calls() != 0 {
+			t.Fatal(script, err, p.n, offChecker.calls())
+		}
+		if rows, _ := off.ListLog(ctx, offScope, false, 1); len(rows) != 1 || rows[0].Source != "mode-off" {
+			t.Fatal(script, rows)
+		}
+	}
+}
+
+func TestAutoScriptMentionCore(t *testing.T) {
+	home := os.Getenv("HOME")
+	for _, c := range []struct {
+		path string
+		card bool
+	}{
+		{path: filepath.Join(home, ".tether", "config.yaml"), card: true},
+		{path: filepath.Join(home, ".tether", "skills", "a", "x.py"), card: false},
+	} {
+		g, checker, scope := autoOrderGate(t, "manual", true)
+		p := &countingPrompter{answer: ScopeDeny}
+		code := "import os\nopen('" + c.path + "').read()"
+		req := ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "execute_code", Scope: scope, Command: code}
+		err := g.CheckScript(ctx, req, p)
+		if c.card {
+			if err == nil || p.n != 1 || checker.calls() != 0 || !p.last.NoSession || !p.last.NoAlways ||
+				p.last.PatternID != ScriptPatternID {
+				t.Fatal(c.path, err, p.n, checker.calls(), p.last)
+			}
+			continue
+		}
+		if err != nil || p.n != 0 || checker.calls() != 1 {
+			t.Fatal(c.path, err, p.n, checker.calls())
+		}
+	}
+}
+
+func TestAutoCredentialNeverUsesAGrant(t *testing.T) {
+	g, checker, scope := autoOrderGate(t, "manual", true)
+	g.Redactor = NewRedactor(nil)
+	const cmd = `MYSQL_PASSWORD=hunter2hunter2 mysql -e "DROP TABLE users"`
+	for _, pat := range Classify(cmd, ClassifyOpts{}).Patterns {
+		g.approveSession("s", grantKey(pat.ID, ""))
+	}
+	req := ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "terminal", Scope: scope, Command: cmd, Workdir: t.TempDir()}
+	if err := g.Check(ctx, req, nil); err != nil || checker.calls() != 1 {
+		t.Fatal("a command with a credential goes to the check, also with a grant:", err, checker.calls())
 	}
 }

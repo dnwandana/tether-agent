@@ -115,6 +115,9 @@ type Env struct {
 	// RootSessionID is the session of the top-level run of a child run. It is empty for a
 	// top-level run. Use RunRootSession to read it.
 	RootSessionID string
+	// ChildGoal is the goal of a subagent run, cut to 2000 characters. The model wrote it, so
+	// it gives no permission. It is empty for a top-level run. RunChild sets it.
+	ChildGoal string
 	// JobName and JobPurpose are the name and the raw prompt of the cron job of the run.
 	JobName, JobPurpose string
 	// DraftOnly is true for the run of a draft-only cron job and for each of its children.

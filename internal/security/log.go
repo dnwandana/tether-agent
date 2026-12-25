@@ -26,9 +26,10 @@ const (
 	sourceOwner    = "owner"
 	sourceGrant    = "grant"
 	sourceModeOff  = "mode-off"
-	sourceModeFull = "mode-full"
+	sourceModeAuto = "mode-auto"
+	sourceModeFull = "mode-full" // Old rows have this source.
 	// sourceModeDefault is the source of a command that ran because the chat has the default mode
-	// full and no stored row.
+	// auto and no stored row.
 	sourceModeDefault  = "mode-default"
 	sourceCronMode     = "cron-mode"
 	sourceSmart        = "smart"
@@ -44,6 +45,14 @@ const (
 	sourceDraftOnly    = "draft-only"
 	sourceOutboundScan = "outbound-scan"
 	sourceModelGuard   = "model-guard"
+	// sourceAutoCheck is the source of a command that the check allowed.
+	sourceAutoCheck = "auto-check"
+	// sourceAutoBlock is the source of a command that the check blocked.
+	sourceAutoBlock = "auto-block"
+	// sourceAutoNoAnswer is the source of a command that the check did not answer.
+	sourceAutoNoAnswer = "auto-noanswer"
+	// sourceChild is the source of a request of a subagent that cannot ask the owner.
+	sourceChild = "child"
 )
 
 const (
@@ -63,13 +72,19 @@ const (
 type LogRow struct {
 	At                                                          time.Time
 	SessionID, Scope, Kind, Tool, Server, ToolName, Rule, Class string
-	Decision, Source, Answer, ContentSHA256, Preview            string
+	Decision, Source, Answer, ContentSHA256, Preview, Reason    string
 }
 
 // record writes one decision row. It does nothing without a DB. An insert error only logs,
 // so a log failure never changes a decision. It ignores the cancel of ctx, so a stopped
 // request is also written. A pin request with a second target also gets a second row for it.
 func (g *Gate) record(ctx context.Context, req ApprovalRequest, decision, source, answer string) {
+	g.recordReason(ctx, req, decision, source, answer, "")
+}
+
+// recordReason writes one decision row with the reason of the decision. The caller gives a
+// reason that is clean, redacted, and cut. record has the other facts of this method.
+func (g *Gate) recordReason(ctx context.Context, req ApprovalRequest, decision, source, answer, reason string) {
 	if g.DB == nil {
 		return
 	}
@@ -88,9 +103,9 @@ func (g *Gate) record(ctx context.Context, req ApprovalRequest, decision, source
 	}
 	_, err := g.DB.ExecContext(context.WithoutCancel(ctx),
 		`INSERT INTO approval_log(at, session_id, scope, kind, tool, server, tool_name, rule, class,
-			decision, source, answer, content_sha256, preview, tool_call_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			decision, source, answer, content_sha256, preview, tool_call_id, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		time.Now().UnixMilli(), req.SessionID, scope, req.Kind, req.Tool, req.Server, req.ToolName,
-		req.PatternID, req.Class, decision, source, answer, sum, g.logPreview(req), req.ToolCallID)
+		req.PatternID, req.Class, decision, source, answer, sum, g.logPreview(req), req.ToolCallID, reason)
 	if err != nil {
 		g.logf(logInsertFailedText, "rule", req.PatternID, "err", err)
 	}
@@ -99,7 +114,7 @@ func (g *Gate) record(ctx context.Context, req ApprovalRequest, decision, source
 	if req.PinName != "" && req.PinPath2 != "" {
 		second := req
 		second.PinPath, second.PinHash, second.PinPath2, second.PinHash2 = req.PinPath2, req.PinHash2, "", ""
-		g.record(ctx, second, decision, source, answer)
+		g.recordReason(ctx, second, decision, source, answer, reason)
 	}
 }
 
@@ -131,6 +146,10 @@ func (g *Gate) logPreview(req ApprovalRequest) string {
 	}
 	return cutRunes(s, maxLogPreviewRunes)
 }
+
+// MaskCutDigits masks the digits before each cut of a text that was cut before its scan. A
+// channel uses it for a preview that goes to a chat with an outbound scan.
+func MaskCutDigits(s string) string { return maskCutDigits(s) }
 
 // maskCutDigits replaces each digit of a run of digits and single separators that ends at a
 // "…". The cut of a long value can split a card or a phone number, and then the scan does not
@@ -188,7 +207,7 @@ func (g *Gate) ListLog(ctx context.Context, scope string, all bool, limit int) (
 		return nil, nil
 	}
 	q := `SELECT at, session_id, scope, kind, tool, server, tool_name, rule, class, decision, source,
-		answer, content_sha256, preview FROM approval_log`
+		answer, content_sha256, preview, reason FROM approval_log`
 	args := []any{}
 	if !all {
 		q += " WHERE scope = ?"
@@ -211,7 +230,7 @@ func scanLogRows(rows *sql.Rows) ([]LogRow, error) {
 		var r LogRow
 		var at int64
 		if err := rows.Scan(&at, &r.SessionID, &r.Scope, &r.Kind, &r.Tool, &r.Server, &r.ToolName, &r.Rule,
-			&r.Class, &r.Decision, &r.Source, &r.Answer, &r.ContentSHA256, &r.Preview); err != nil {
+			&r.Class, &r.Decision, &r.Source, &r.Answer, &r.ContentSHA256, &r.Preview, &r.Reason); err != nil {
 			return nil, err
 		}
 		r.At = time.UnixMilli(at)
@@ -257,7 +276,7 @@ func (g *Gate) ListLogPage(ctx context.Context, f LogFilter, offset, limit int) 
 		return nil, 0, fmt.Errorf("approval log: count the rows: %w", err)
 	}
 	rows, err := g.DB.QueryContext(ctx, `SELECT at, session_id, scope, kind, tool, server, tool_name, rule, class, decision, source,
-		answer, content_sha256, preview FROM approval_log`+where+`
+		answer, content_sha256, preview, reason FROM approval_log`+where+`
 		ORDER BY at DESC, id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("approval log: read a page: %w", err)

@@ -138,6 +138,12 @@ type ApprovalRequest struct {
 	// when it is empty. The log row keeps it, so the turn trace can join a decision to its
 	// call. "" means that no tool call asked, for example for a goal gate command.
 	ToolCallID string
+	// RootSessionID is the session of the top-level run. "" means that SessionID is the root.
+	// The check of an auto chat keeps its state and reads the owner words by this id.
+	RootSessionID string
+	// ChildGoal is the goal that the model wrote for a subagent, cut to 2000 characters. ""
+	// for a chat session. The check of an auto chat gets it as data.
+	ChildGoal string
 }
 
 // toolCallIDKey is the context key of the tool call id.
@@ -201,11 +207,13 @@ const GatewaySelfBlocked = "BLOCKED (gateway): this command stops or restarts th
 // Gate is the approval gate for shell commands. Mode is "manual", "smart",
 // or "off". CronMode is "deny" or "approve". A zero Timeout uses
 // DefaultApprovalTimeout. A nil DB keeps "Always" answers for the session
-// only. A nil Judge makes smart mode ask the user. Log is optional.
+// only. A nil Judge makes smart mode ask the user. AutoCheck decides the check
+// cases of an auto chat and OwnerWords gives it the words of the owner. Log is
+// optional.
 type Gate struct {
 	Mode     string
 	CronMode string
-	// ChatMode is the /mode of a single-owner scope with no stored mode: "guarded" or "full".
+	// ChatMode is the /mode of a single-owner scope with no stored mode: "guarded" or "auto".
 	// "" counts as "guarded".
 	ChatMode string
 	// SmartMembers lists the user ids of the members whose requests can go to the smart judge.
@@ -233,12 +241,20 @@ type Gate struct {
 	// Guard asks a model about an MCP send of a cron run after outside content. A nil Guard
 	// skips the guard.
 	Guard SendGuarder
+	// AutoCheck decides a check case of an auto chat. A nil AutoCheck gives no answer, which
+	// counts as a block.
+	AutoCheck AutoChecker
+	// OwnerWords returns the words of the owner for a root session, oldest first, and the id of
+	// the newest owner message. The app sets it. Nil gives no words.
+	OwnerWords func(ctx context.Context, rootSessionID string) (words []string, newest int64, err error)
 
 	grantsOff atomic.Bool
 	offCause  string // under mu
 
 	mu       sync.Mutex
 	sessions map[string]map[string]bool
+	// auto holds the check state of each root session of an auto chat.
+	auto autoStates
 }
 
 // hasCredential reports whether the redactor masks a part of the command. A variable expansion
@@ -262,7 +278,7 @@ func NewGate(cfg config.ApprovalsConfig, d *db.DB) *Gate {
 	return &Gate{
 		Mode:         cfg.Mode,
 		CronMode:     cfg.CronMode,
-		ChatMode:     cfg.ChatMode,
+		ChatMode:     NormalizeMode(cfg.ChatMode),
 		SmartMembers: cfg.SmartMembers,
 		Timeout:      time.Duration(cfg.TimeoutS) * time.Second,
 		DB:           d,
@@ -294,30 +310,57 @@ func humanOnlyBlocked(req ApprovalRequest) error {
 		"and no owner can answer here.", req.Description)
 }
 
+// childBlocked returns the block text of a subagent whose request needs the owner. The text
+// tells the model to report the step, because the parent agent can run it with a card.
+func childBlocked(req ApprovalRequest) error {
+	return &BlockedError{Reason: fmt.Sprintf("BLOCKED: a subagent cannot ask the owner (%s). "+
+		"Do not try this step again. Put the step and its reason in your final report. "+
+		"The parent agent can run it.", req.Description)}
+}
+
 // anyProtected reports whether one pattern of pats is a protected-path rule.
 func anyProtected(pats []Pattern) bool {
 	return slices.ContainsFunc(pats, func(p Pattern) bool { return IsProtectedPatternID(p.ID) })
 }
 
-// fullSource reports whether src is the log source of a full mode: a stored full row or the
-// default full of a single-owner chat.
+// anyCore reports whether one pattern of pats is a core hit.
+func anyCore(pats []Pattern) bool {
+	return slices.ContainsFunc(pats, func(p Pattern) bool { return p.Core })
+}
+
+// autoCasePats returns the rules of pats that make a check case of an auto chat: each protected
+// rule, and each general rule that does more than run a script.
+func autoCasePats(pats []Pattern) []Pattern {
+	var out []Pattern
+	for _, pat := range pats {
+		if IsProtectedPatternID(pat.ID) || !autoRuns(pat.ID) {
+			out = append(out, pat)
+		}
+	}
+	return out
+}
+
+// fullSource reports whether src is the log source of an auto mode: a stored auto row or the
+// default auto of a single-owner chat. Old rows have the source mode-full.
 func fullSource(src string) bool {
-	return src == sourceModeFull || src == sourceModeDefault
+	return src == sourceModeAuto || src == sourceModeFull || src == sourceModeDefault
 }
 
 // liveMode returns the mode that applies now, and the log source for the mode "off". A stored
-// full row gives mode-full. The default full of a single-owner chat gives mode-default and never
-// applies to a cron request. A member request ignores each stored or default full and follows
-// approvals.mode. Each other case follows approvals.mode.
+// auto row gives mode-auto. The default auto of a single-owner chat gives mode-default and never
+// applies to a cron request. A member request ignores each stored or default auto and follows
+// approvals.mode. Each other case follows approvals.mode. An auto chat asks for a command that
+// the gate cannot read and for a core hit, sends a check case to the check model, and runs each
+// other match.
 func (g *Gate) liveMode(ctx context.Context, req ApprovalRequest) (mode, source string) {
 	if req.Member {
 		return g.Mode, sourceModeOff
 	}
 	m, isDefault := g.ModeInfo(ctx, req.Scope)
 	switch {
-	case m == ModeFull && !isDefault:
-		return "off", sourceModeFull
-	case m == ModeFull && !isCron(req):
+	case m == ModeAuto && !isDefault:
+		return "off", sourceModeAuto
+	case m == ModeAuto && !isCron(req):
 		return "off", sourceModeDefault
 	}
 	return g.Mode, sourceModeOff
@@ -327,7 +370,9 @@ func (g *Gate) liveMode(ctx context.Context, req ApprovalRequest) (mode, source 
 // *BlockedError with the text for the model. The order is the hardline
 // list, the sudo guard, the gateway self-kill rules, the human-only rules, the
 // "could not read" step, the live mode, the grants, cron, the smart judge, and the question to
-// the owner. No mode and no earlier answer can skip the floor or lower a human-only rule. A
+// the owner. An auto chat asks for a command that the gate cannot read and for a core hit, sends
+// a check case to the check model, and runs each other match. No mode and no earlier answer can
+// skip the floor or lower a human-only rule. A
 // human-only request and a request that the gate could not read ask each time, with no grant, no
 // saved answer, and no judge. A state.db rule asks each time too. Else the gate checks the grant
 // of each protected rule that matches and of the first general rule. Thus a
@@ -371,10 +416,30 @@ func (g *Gate) Check(ctx context.Context, req ApprovalRequest, p Prompter) error
 	}
 	// Hermes: approvals.mode=off runs every dangerous command, also in cron.
 	mode, offSource := g.liveMode(ctx, req)
-	if fullSource(offSource) && (anyProtected(pats) || !parsed.Read) {
-		// A full mode, stored or default, does not skip a protected rule, or a command that the
-		// gate could not read, because such a command can hide a protected path. Go on as in a
-		// guarded chat.
+	// auto is true for an owner request of an auto chat that is not a cron request.
+	auto := fullSource(offSource) && !isCron(req)
+	core := false
+	switch {
+	case auto && g.Mode == "off":
+		// approvals.mode: off is the choice of the owner for the full gate.
+		mode, offSource = "off", sourceModeOff
+	case auto && !parsed.Read:
+		// Such a command can hide a protected path. Go on as in a guarded chat.
+		mode, offSource = g.Mode, sourceModeOff
+	case auto && anyCore(pats):
+		// A core hit keeps the card. The grants apply, and no model decides.
+		mode, offSource, core = g.Mode, sourceModeOff, true
+		// A core hit of inline code asks with the answer Once only.
+		for _, c := range parsed.Cmds {
+			if _, ok := hasInlineCode(c); ok {
+				req.NoSession, req.NoAlways = true, true
+				break
+			}
+		}
+	case auto && len(autoCasePats(pats)) > 0:
+		return g.autoRoute(ctx, req, p, parsed, pats)
+	case !auto && fullSource(offSource) && (anyProtected(pats) || !parsed.Read):
+		// A cron request with a stored row: a protected rule follows approvals.cron_mode.
 		mode, offSource = g.Mode, sourceModeOff
 	}
 	if mode == "off" {
@@ -435,7 +500,7 @@ func (g *Gate) Check(ctx context.Context, req ApprovalRequest, p Prompter) error
 			"To allow dangerous commands in cron jobs, set approvals.cron_mode: approve in config.yaml.",
 			pat.Description)
 	}
-	if mode == "smart" && g.Judge != nil && !IsProtectedPatternID(pat.ID) && !req.Unread &&
+	if mode == "smart" && g.Judge != nil && !IsProtectedPatternID(pat.ID) && !core && !req.Unread &&
 		(!req.Member || g.smartMember(req.UserID)) {
 		risky, err := g.Judge.Judge(ctx, req.Command, pat.Description, req.SessionID)
 		if err != nil {
@@ -449,6 +514,22 @@ func (g *Gate) Check(ctx context.Context, req ApprovalRequest, p Prompter) error
 		}
 	}
 	return g.ask(ctx, req, p, bind)
+}
+
+// autoRoute handles a check case of an auto chat: a grant that covers each protected rule and
+// each check rule runs the command, and each other case goes to the check model.
+func (g *Gate) autoRoute(ctx context.Context, req ApprovalRequest, p Prompter, parsed Parsed, pats []Pattern) error {
+	checks := autoCasePats(pats)
+	req.PatternID, req.Description = checks[0].ID, checks[0].Description
+	var bind *alwaysBind
+	if b, ok := g.bindAlways(req, parsed); ok {
+		bind = &b
+	}
+	if !g.hasCredential(req.Command) && g.autoGranted(ctx, sessionOf(req), pats, req.Via, bind) {
+		g.record(ctx, req, DecisionAllowed, sourceGrant, "")
+		return nil
+	}
+	return g.autoCheck(ctx, req, p, checks)
 }
 
 // Floor runs the checks that no mode and no earlier answer can skip: the
@@ -536,6 +617,8 @@ func (g *Gate) ask(ctx context.Context, req ApprovalRequest, p Prompter, b *alwa
 		return blocked("BLOCKED: The mode of this topic changed to read-only while the approval waited.")
 	case askOwnerDeny:
 		return endBlock(req, "BLOCKED by user: %s. %s", req.Description, noConsent)
+	case askChild:
+		return childBlocked(req)
 	}
 	return nil
 }

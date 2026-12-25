@@ -45,7 +45,7 @@ func TestDefaultsMatchSpec(t *testing.T) {
 	eq(t, c.Delegation.MaxIterations, 50)
 	eq(t, c.Delegation.ChildTimeoutS, 600)
 	eq(t, c.Approvals.Mode, "smart")
-	eq(t, c.Approvals.ChatMode, "full")
+	eq(t, c.Approvals.ChatMode, "auto")
 	eq(t, len(c.Approvals.SmartMembers), 0)
 	if c.Approvals.SmartMembers == nil {
 		t.Fatal("smart_members must be an empty list, not nil")

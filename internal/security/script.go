@@ -12,8 +12,10 @@ import (
 // cron run, each script follows approvals.cron_mode. A script never reads or writes
 // approval_grants. A member request reads no earlier answer and saves none. A script is Python,
 // so the gate does not read it as a shell command. A script that names a protected path asks
-// each time, and the card names the path. A full mode asks for a script that names a protected
-// path, and a member request ignores a full mode.
+// each time, and the card names the path. In an auto chat, a script with a literal core match
+// asks each time with the answer Once only, a script with a literal match of a check rule or of
+// a protected rule that is not core goes to the check model, and each other script runs. A
+// member request ignores an auto chat.
 func (g *Gate) CheckScript(ctx context.Context, req ApprovalRequest, p Prompter) error {
 	if rule, _, err := g.floorRule(req, g.SudoPasswordSet, Parsed{}); err != nil {
 		req.PatternID = rule
@@ -34,9 +36,23 @@ func (g *Gate) CheckScript(ctx context.Context, req ApprovalRequest, p Prompter)
 		return g.humanOnlyAsk(ctx, req, p)
 	}
 	mode, offSource := g.liveMode(ctx, req)
-	if fullSource(offSource) && anyProtected(pats) {
-		// A full mode, stored or default, does not skip a protected rule. Go on as in a guarded
-		// chat.
+	// auto is true for an owner request of an auto chat that is not a cron request.
+	auto := fullSource(offSource) && !isCron(req)
+	checks := autoCasePats(pats)
+	core := false
+	switch {
+	case auto && g.Mode == "off":
+		// approvals.mode: off is the choice of the owner for the full gate.
+		mode, offSource = "off", sourceModeOff
+	case auto && anyCore(pats):
+		// A script with a literal core match keeps the card. Go on as in a guarded chat.
+		mode, offSource, core = g.Mode, sourceModeOff, true
+	case auto && len(checks) > 0:
+		req.NoSession = true
+		req.Description = scriptDescription + " (" + checks[0].Description + ")"
+		return g.autoCheck(ctx, req, p, checks)
+	case !auto && fullSource(offSource) && anyProtected(pats):
+		// A cron request with a stored row: a protected rule follows approvals.cron_mode.
 		mode, offSource = g.Mode, sourceModeOff
 	}
 	if mode == "off" {
@@ -75,7 +91,7 @@ func (g *Gate) CheckScript(ctx context.Context, req ApprovalRequest, p Prompter)
 	}
 	// A script with a protected literal match never goes to the judge, the same as a command.
 	protected := literal && IsProtectedPatternID(pat.ID)
-	if sj, ok := g.Judge.(ScriptJudge); ok && mode == "smart" && !protected &&
+	if sj, ok := g.Judge.(ScriptJudge); ok && mode == "smart" && !protected && !core &&
 		(!req.Member || g.smartMember(req.UserID)) && utf8.RuneCountInString(req.Command) <= g.scriptMax() {
 		risky, err := sj.JudgeScript(ctx, req.Command, req.Description, req.SessionID)
 		if err != nil {

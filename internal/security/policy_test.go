@@ -172,3 +172,27 @@ func TestHasFormMatchesRegexp(t *testing.T) {
 		}
 	}
 }
+
+// A script that names the skills folder or the memory folder and also a parent folder can
+// reach another entry of the data dir, so the mention is core.
+func TestMentionSoftNeedsNoParent(t *testing.T) {
+	t.Setenv("HOME", "/home/u")
+	t.Cleanup(ResetPolicy)
+	UpdatePolicy(func(p *Policy) { p.ProtectedPaths = ProtectedPaths("/home/u/.tether", "/home/u") })
+	for text, core := range map[string]bool{
+		"open('/home/u/.tether/skills/a/x.py').read()":                            false,
+		"open('/home/u/.tether/memory/memory.md').read()":                         false,
+		"print('...'); open('/home/u/.tether/skills/a/x.py')":                     false,
+		"open('/home/u/.tether/skills/../config.yaml', 'w')":                      true,
+		"open('../../skills/a/x.py', 'w')":                                        true,
+		"p = Path('/home/u/.tether/skills'); (p.parent / 'config.yaml')":          true,
+		"p = Path('/home/u/.tether/memory/memory.md').parents[1] / 'config.yaml'": true,
+		"os.path.join('/home/u/.tether/skills', os.pardir, 'config.yaml')":        true,
+	} {
+		hits := mentionHits(text, nil, currentPolicy())
+		got := slices.ContainsFunc(hits, func(p Pattern) bool { return p.Core })
+		if len(hits) == 0 || got != core {
+			t.Errorf("%q: %d hits, core %v, want %v", text, len(hits), got, core)
+		}
+	}
+}

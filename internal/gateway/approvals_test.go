@@ -633,10 +633,10 @@ func logGate(t *testing.T, rows ...security.LogRow) *security.Gate {
 	d := openTestDB(t)
 	for _, r := range rows {
 		if _, err := d.ExecContext(context.Background(), `INSERT INTO approval_log(at, session_id, scope, kind, tool,
-			server, tool_name, rule, class, decision, source, answer, content_sha256, preview)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			server, tool_name, rule, class, decision, source, answer, content_sha256, preview, reason)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			r.At.UnixMilli(), r.SessionID, r.Scope, r.Kind, r.Tool, r.Server, r.ToolName, r.Rule, r.Class, r.Decision, r.Source,
-			r.Answer, r.ContentSHA256, r.Preview); err != nil {
+			r.Answer, r.ContentSHA256, r.Preview, r.Reason); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -758,6 +758,48 @@ func TestApprovalsLogRedactedAnswer(t *testing.T) {
 		"10:00 ✅ owner · Send redacted · MCP send (gmail · send\\_email)"
 	if r := lastSent(t, sent); r.Text != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", r.Text, want)
+	}
+}
+
+// TestApprovalsLogReason: a row with a reason shows it on the first line, as one escaped line
+// of at most 120 runes. The sources of an auto chat show as the source text of the row.
+func TestApprovalsLogReason(t *testing.T) {
+	setNow(t, time.Date(2026, 11, 18, 14, 30, 0, 0, time.Local))
+	at := time.Date(2026, 11, 18, 10, 0, 0, 0, time.Local)
+	row := func(min int, decision, source, reason, preview string) security.LogRow {
+		return security.LogRow{At: at.Add(time.Duration(min) * time.Minute), Scope: "telegram:1:0", Kind: "chat",
+			Tool: "terminal", Rule: "recursive_delete", Decision: decision, Source: source, Reason: reason, Preview: preview}
+	}
+	registerTestCommand(t, ApprovalsCommand(logGate(t,
+		row(0, security.DecisionAllowed, "auto-check", "a usual step of the build", "rm -rf build/"),
+		row(1, security.DecisionBlocked, "auto-block", "deletes *data*\nthat the owner did not name", "rm -rf ~/data"),
+		row(2, security.DecisionBlocked, "auto-noanswer", "the check gave no answer (timeout)", "rm -rf x/"),
+		row(3, security.DecisionBlocked, "child", "", "rm -rf z/"),
+		row(4, security.DecisionAllowed, "mode-auto", "", "rm -rf out/"),
+		row(5, security.DecisionBlocked, "auto-block", strings.Repeat("é", 130), "rm -rf y/"),
+		row(6, security.DecisionBlocked, "auto-block", strings.Repeat("é", 120), "rm -rf w/"),
+	)))
+	c, sent := interactiveCtx(t)
+	c.Session = &sessions.Session{Source: "telegram", ChatID: "1"}
+	run(t, c, "/approvals log")
+	want := "📜 **Approval log** (this topic, last 7)\n" +
+		"10:06 ⛔ auto-block · recursive delete · " + strings.Repeat("é", 120) + "\n  `rm -rf w/`\n" +
+		"10:05 ⛔ auto-block · recursive delete · " + strings.Repeat("é", 119) + "…\n  `rm -rf y/`\n" +
+		"10:04 ✅ mode-auto · recursive delete\n  `rm -rf out/`\n" +
+		"10:03 ⛔ child · recursive delete\n  `rm -rf z/`\n" +
+		"10:02 ⛔ auto-noanswer · recursive delete · the check gave no answer (timeout)\n  `rm -rf x/`\n" +
+		"10:01 ⛔ auto-block · recursive delete · deletes \\*data\\* that the owner did not name\n  `rm -rf ~/data`\n" +
+		"10:00 ✅ auto-check · recursive delete · a usual step of the build\n  `rm -rf build/`"
+	if r := lastSent(t, sent); r.Text != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", r.Text, want)
+	}
+
+	// The view of all chats puts the reason after the scope.
+	cli, out := cmdCtxDB(t, "cli:t")
+	cli.Session = &sessions.Session{Source: "cli", Key: "cli:t"}
+	run(t, cli, "/approvals log all")
+	if line := "10:00 ✅ auto-check · recursive delete · telegram:1:0 · a usual step of the build\n"; !strings.Contains(out.String(), line) {
+		t.Fatalf("no %q in:\n%s", line, out)
 	}
 }
 

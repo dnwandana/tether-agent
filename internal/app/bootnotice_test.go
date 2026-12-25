@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -125,9 +126,25 @@ func TestBootNoticeMatrix(t *testing.T) {
 }
 
 const bootModesNotice = "🧭 **Approval modes**\n" +
-	"The CLI, the dashboard, and your private chat run in /mode full. A dangerous command runs there with no question. " +
-	"Unless approvals.mode is off, a protected path and a command that the gate cannot read still ask. Groups stay guarded.\n\n" +
+	"The CLI, the dashboard, and your private chat run in /mode auto. A command runs there with no question. " +
+	"A check model blocks a dangerous command that you did not ask for. " +
+	"A change of the config, the database, the secrets, or a program start still asks. Groups stay guarded.\n\n" +
 	"To ask each time, send /mode guarded. To change the default, set approvals.chat_mode: guarded in config.yaml, then restart."
+
+const bootAutoNotice = "🧭 **Full mode is now auto mode**\n" +
+	"A protected path no longer gives a card each time. A check model allows or blocks the command, " +
+	"and you get a message for each block. A change of the config, the database, the secrets, or a program start still asks. " +
+	"Send /mode to see the modes."
+
+// autoKeySet reports whether the key of the auto mode notice is set.
+func autoKeySet(t *testing.T, a *App) bool {
+	t.Helper()
+	_, ok, err := a.DB.KVGet(ctx, "notice_auto_mode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ok
+}
 
 // ownerRec records the owner sends of an App. err is the result of each send.
 type ownerRec struct {
@@ -189,27 +206,105 @@ func TestBootNoticeDefaultModes(t *testing.T) {
 		t.Fatalf("new install: %q %d", own.texts, rec.n)
 	}
 
-	// An install that has the key (it got the old text) gets no notice at this upgrade.
+	// An install that has the two keys gets no notice.
 	a, _ = bootApp(t, true)
 	own = recordOwner(a)
-	if err := a.DB.KVSet(ctx, "notice_default_modes", "1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.DB.KVSet(ctx, LastVersionKey, "0.33.0"); err != nil {
-		t.Fatal(err)
+	for _, k := range []string{"notice_default_modes", "notice_auto_mode"} {
+		if err := a.DB.KVSet(ctx, k, "1"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	a.BootNotice(ctx, "0.33.1")
 	if len(own.texts) != 0 {
-		t.Fatalf("key set: %q", own.texts)
+		t.Fatalf("keys set: %q", own.texts)
 	}
 
-	// With approvals.chat_mode: guarded, the text is false: no text, and the key is set.
+	// With approvals.chat_mode: guarded, the text is false: no text, and the two keys are set.
 	a, _ = bootApp(t, true)
 	a.Cfg.Approvals.ChatMode = "guarded"
 	own = recordOwner(a)
 	a.BootNotice(ctx, "0.6.4")
-	if len(own.texts) != 0 || !modesKeySet(t, a) {
+	if len(own.texts) != 0 || !modesKeySet(t, a) || !autoKeySet(t, a) {
 		t.Fatalf("guarded: %q", own.texts)
+	}
+}
+
+// TestBootNoticeAutoMode covers the notice of the change from full to auto.
+func TestBootNoticeAutoMode(t *testing.T) {
+	oldInstall := func(chatMode string) (*App, *ownerRec) {
+		t.Helper()
+		a, _ := bootApp(t, true)
+		a.Cfg.Approvals.ChatMode = chatMode
+		if err := a.DB.KVSet(ctx, "notice_default_modes", "1"); err != nil {
+			t.Fatal(err)
+		}
+		return a, recordOwner(a)
+	}
+
+	// A new install starts for the first time: one notice, with the auto text. The text
+	// "Full mode is now auto mode" never goes to it.
+	a, _ := bootApp(t, true)
+	a.Cfg.Approvals.ChatMode = "auto"
+	own := recordOwner(a)
+	a.BootNotice(ctx, "0.36.0")
+	if !slices.Equal(own.texts, []string{bootModesNotice}) || !modesKeySet(t, a) || !autoKeySet(t, a) {
+		t.Fatalf("new install: %q", own.texts)
+	}
+	a.BootNotice(ctx, "0.36.0")
+	if len(own.texts) != 1 {
+		t.Fatalf("new install, second start: %q", own.texts)
+	}
+
+	// An install that got the old notice gets the new notice one time. The old spelling of
+	// approvals.chat_mode counts as auto.
+	for _, chatMode := range []string{"auto", "full"} {
+		a, own = oldInstall(chatMode)
+		a.BootNotice(ctx, "0.36.0")
+		if !slices.Equal(own.texts, []string{bootAutoNotice}) || !autoKeySet(t, a) {
+			t.Fatalf("chat_mode %s: %q", chatMode, own.texts)
+		}
+		a.BootNotice(ctx, "0.36.0")
+		if len(own.texts) != 1 {
+			t.Fatalf("chat_mode %s, second start: %q", chatMode, own.texts)
+		}
+	}
+
+	// A guarded default with a stored row of the old spelling: the notice goes.
+	a, own = oldInstall("guarded")
+	if _, err := a.DB.ExecContext(ctx, "INSERT INTO chat_modes(scope, mode, set_at) VALUES ('telegram:1:0', 'full', 1)"); err != nil {
+		t.Fatal(err)
+	}
+	a.BootNotice(ctx, "0.36.0")
+	if !slices.Equal(own.texts, []string{bootAutoNotice}) || !autoKeySet(t, a) {
+		t.Fatalf("stored row: %q", own.texts)
+	}
+
+	// A guarded default with no auto row: no text, and the key is set.
+	a, own = oldInstall("guarded")
+	a.BootNotice(ctx, "0.36.0")
+	if len(own.texts) != 0 || !autoKeySet(t, a) {
+		t.Fatalf("guarded: %q", own.texts)
+	}
+
+	// A send error keeps the key unset, and the next start sends again.
+	a, own = oldInstall("auto")
+	own.err = errors.New("boom")
+	a.BootNotice(ctx, "0.36.0")
+	if len(own.texts) != 1 || autoKeySet(t, a) {
+		t.Fatalf("send error: %q", own.texts)
+	}
+	own.err = nil
+	a.BootNotice(ctx, "0.36.0")
+	if !slices.Equal(own.texts, []string{bootAutoNotice, bootAutoNotice}) || !autoKeySet(t, a) {
+		t.Fatalf("retry: %q", own.texts)
+	}
+
+	// No owner chat keeps the key unset.
+	a, own = oldInstall("auto")
+	own.err = telegram.ErrNoOwnerChat
+	a.BootNotice(ctx, "0.36.0")
+	if len(own.texts) != 1 || autoKeySet(t, a) {
+		t.Fatalf("no owner chat: %q", own.texts)
 	}
 }
 
@@ -533,7 +628,12 @@ func TestProbationEndsAtACleanStop(t *testing.T) {
 	}
 }
 
-func TestModesNoticeOnceSharesKey(t *testing.T) {
+func TestModesNoticeOnceSharesKeys(t *testing.T) {
+	keys := func(a *App) (def, auto bool) {
+		t.Helper()
+		return modesKeySet(t, a), autoKeySet(t, a)
+	}
+	// A new install: the first call is true and sets the two keys.
 	a := newApp(t)
 	d := a.Deps()
 	if d.ModesNoticeOnce == nil {
@@ -542,10 +642,98 @@ func TestModesNoticeOnceSharesKey(t *testing.T) {
 	if !d.ModesNoticeOnce(ctx) {
 		t.Fatal("the first call must be true")
 	}
+	if def, auto := keys(a); !def || !auto {
+		t.Fatal("the hook must set the two keys", def, auto)
+	}
 	if d.ModesNoticeOnce(ctx) {
 		t.Fatal("the second call must be false")
 	}
-	if _, ok, err := a.DB.KVGet(ctx, "notice_default_modes"); err != nil || !ok {
-		t.Fatal("the hook must set the key of the modes notice", ok, err)
+
+	// An install that got the old notice: the first call is true one time for the new key.
+	a = newApp(t)
+	if err := a.DB.KVSet(ctx, "notice_default_modes", "1"); err != nil {
+		t.Fatal(err)
+	}
+	d = a.Deps()
+	if !d.ModesNoticeOnce(ctx) {
+		t.Fatal("the first call after the upgrade must be true")
+	}
+	if _, auto := keys(a); !auto {
+		t.Fatal("the hook must set the key of the auto notice")
+	}
+	if d.ModesNoticeOnce(ctx) {
+		t.Fatal("the second call must be false")
+	}
+}
+
+// The CLI line does not stop the Telegram notice of an install that has an owner chat. Each of
+// the two goes out one time.
+func TestModesNoticeOnceKeepsTheOwnerNotice(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		old  bool // the install got the old default modes notice
+		pair bool // the owner is a paired user, not an allowed_users entry
+		want string
+	}{
+		{"an upgrade", true, false, bootAutoNotice},
+		{"an upgrade with a paired owner", true, true, bootAutoNotice},
+		{"a new install", false, false, bootModesNotice},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a, _ := bootApp(t, true)
+			a.Cfg.Telegram.AllowedUsers = []string{"100"}
+			if c.pair {
+				a.Cfg.Telegram.AllowedUsers = nil
+				pair := &telegram.Pairing{DB: a.DB}
+				code, _, err := pair.Request(ctx, "telegram", "100", "owner")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pair.Approve(ctx, "telegram", code); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.old {
+				if err := a.DB.KVSet(ctx, defaultModesKey, "1"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			own := recordOwner(a)
+			d := a.Deps()
+			if !d.ModesNoticeOnce(ctx) || d.ModesNoticeOnce(ctx) {
+				t.Fatal("the CLI line must show one time")
+			}
+			a.BootNotice(ctx, "0.36.0")
+			a.BootNotice(ctx, "0.36.0")
+			if !slices.Equal(own.texts, []string{c.want}) {
+				t.Fatalf("owner notices: %q", own.texts)
+			}
+			if d.ModesNoticeOnce(ctx) {
+				t.Fatal("the CLI line must not show again")
+			}
+		})
+	}
+}
+
+// TestBootNoticeModesWithApprovalsOff: with approvals.mode: off, no check runs, so the two
+// notices promise no check model and no message for a block.
+func TestBootNoticeModesWithApprovalsOff(t *testing.T) {
+	for _, oldInstall := range []bool{false, true} {
+		a, _ := bootApp(t, true)
+		a.Cfg.Approvals.ChatMode, a.Cfg.Approvals.Mode = "auto", "off"
+		title := "🧭 **Approval modes**\n"
+		if oldInstall {
+			title = "🧭 **Full mode is now auto mode**\n"
+			if err := a.DB.KVSet(ctx, "notice_default_modes", "1"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		own := recordOwner(a)
+		a.BootNotice(ctx, "0.36.0")
+		if len(own.texts) != 1 || !strings.HasPrefix(own.texts[0], title) ||
+			!strings.Contains(own.texts[0], "no question and no check, because approvals.mode is off") ||
+			strings.Contains(own.texts[0], "check model") || strings.Contains(own.texts[0], "still asks") {
+			t.Fatalf("old install %v: %q", oldInstall, own.texts)
+		}
 	}
 }

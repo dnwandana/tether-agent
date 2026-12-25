@@ -3,15 +3,121 @@ package security
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/db"
 )
 
 func TestModeConsts(t *testing.T) {
-	if ModeReadOnly != "read-only" || ModeGuarded != "guarded" || ModeFull != "full" {
-		t.Fatal(ModeReadOnly, ModeGuarded, ModeFull)
+	if ModeReadOnly != "read-only" || ModeGuarded != "guarded" || ModeAuto != "auto" {
+		t.Fatal(ModeReadOnly, ModeGuarded, ModeAuto)
+	}
+	// The old spelling is not a mode value. It is only an input that NormalizeMode maps.
+	if NormalizeMode("full") != ModeAuto || NormalizeMode(ModeAuto) != ModeAuto || NormalizeMode(ModeGuarded) != ModeGuarded {
+		t.Fatal(NormalizeMode("full"), NormalizeMode(ModeAuto), NormalizeMode(ModeGuarded))
+	}
+}
+
+func TestNormalizeMode(t *testing.T) {
+	for in, want := range map[string]string{
+		"full": "auto", "auto": "auto", "guarded": "guarded", "read-only": "read-only",
+		"": "", "bogus": "bogus", "FULL": "FULL",
+	} {
+		if got := NormalizeMode(in); got != want {
+			t.Errorf("NormalizeMode(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A stored full row reads as auto, and SetMode stores auto for each spelling.
+func TestModeAutoStorage(t *testing.T) {
+	g := ownerGate(t, "guarded", true, nil)
+	raw := func(scope string) string {
+		t.Helper()
+		var m string
+		if err := g.DB.QueryRowContext(ctx, "SELECT mode FROM chat_modes WHERE scope=?", scope).Scan(&m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	if _, err := g.DB.ExecContext(ctx, "INSERT INTO chat_modes(scope, mode, set_at) VALUES ('cli', 'full', 1)"); err != nil {
+		t.Fatal(err)
+	}
+	if mode, isDefault, err := g.modeState(ctx, "cli", true); mode != ModeAuto || isDefault || err != nil {
+		t.Fatalf("modeState: %q %v %v", mode, isDefault, err)
+	}
+	if m := g.ModeOf(ctx, "cli"); m != "auto" {
+		t.Fatal(m)
+	}
+	rows, err := g.ScopeModes(ctx)
+	if err != nil || len(rows) != 1 || rows[0].Scope != "cli" || rows[0].Mode != "auto" {
+		t.Fatalf("%+v %v", rows, err)
+	}
+	if raw("cli") != "full" {
+		t.Fatal("a read must not change the stored row")
+	}
+	for _, spelling := range []string{"full", "auto"} {
+		if err := g.SetMode(ctx, "dashboard", ModeGuarded); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.SetMode(ctx, "dashboard", spelling); err != nil {
+			t.Fatal(spelling, err)
+		}
+		if m := raw("dashboard"); m != "auto" {
+			t.Fatalf("SetMode(%q) stored %q", spelling, m)
+		}
+		if m, err := g.ModeCheck(ctx, "dashboard"); err != nil || m != ModeAuto {
+			t.Fatal(m, err)
+		}
+	}
+	if err := g.SetMode(ctx, "dashboard", "bogus"); err == nil || !strings.Contains(err.Error(), "use read-only, guarded, or auto") {
+		t.Fatal(err)
+	}
+}
+
+// The default mode is auto for each spelling of approvals.chat_mode.
+func TestDefaultModeBothSpellings(t *testing.T) {
+	for _, chat := range []string{"full", "auto"} {
+		if m := ownerGate(t, chat, true, nil).DefaultMode(ctx, "cli"); m != ModeAuto {
+			t.Errorf("ChatMode %q: DefaultMode = %q", chat, m)
+		}
+		if g := NewGate(config.ApprovalsConfig{ChatMode: chat}, nil); g.ChatMode != "auto" {
+			t.Errorf("NewGate(%q).ChatMode = %q", chat, g.ChatMode)
+		}
+	}
+	if g := NewGate(config.ApprovalsConfig{ChatMode: "guarded"}, nil); g.ChatMode != "guarded" {
+		t.Fatal(g.ChatMode)
+	}
+	if m := ownerGate(t, "guarded", true, nil).DefaultMode(ctx, "cli"); m != ModeGuarded {
+		t.Fatal(m)
+	}
+}
+
+// A stored row gives the source mode-auto. Each reader of the source knows the old name.
+func TestModeAutoSource(t *testing.T) {
+	if sourceModeAuto != "mode-auto" || sourceModeFull != "mode-full" || sourceModeDefault != "mode-default" {
+		t.Fatal(sourceModeAuto, sourceModeFull, sourceModeDefault)
+	}
+	for src, want := range map[string]bool{
+		"mode-auto": true, "mode-full": true, "mode-default": true, "mode-off": false, "owner": false, "": false,
+	} {
+		if fullSource(src) != want {
+			t.Errorf("fullSource(%q) = %v", src, !want)
+		}
+	}
+	g := newGate(t, "manual", "deny")
+	for _, spelling := range []string{"full", "auto"} {
+		if _, err := g.DB.ExecContext(ctx,
+			"INSERT INTO chat_modes(scope, mode, set_at) VALUES (?, ?, 1) ON CONFLICT(scope) DO UPDATE SET mode=excluded.mode",
+			logScope, spelling); err != nil {
+			t.Fatal(err)
+		}
+		if mode, src := g.liveMode(ctx, logReq("ls")); mode != "off" || src != "mode-auto" {
+			t.Errorf("stored %q: liveMode = %q, %q", spelling, mode, src)
+		}
 	}
 }
 
@@ -21,7 +127,7 @@ func TestModeStore(t *testing.T) {
 	if m := g.ModeOf(ctx, scope); m != "" {
 		t.Fatalf("no row: %q", m)
 	}
-	for _, mode := range []string{ModeReadOnly, ModeFull} {
+	for _, mode := range []string{ModeReadOnly, ModeAuto} {
 		if err := g.SetMode(ctx, scope, mode); err != nil {
 			t.Fatal(err)
 		}
@@ -39,12 +145,12 @@ func TestModeStore(t *testing.T) {
 		t.Fatal(m)
 	}
 	// Bad values change nothing.
-	for _, bad := range [][2]string{{scope, "bogus"}, {scope, ""}, {"", ModeFull}} {
+	for _, bad := range [][2]string{{scope, "bogus"}, {scope, ""}, {"", ModeAuto}} {
 		if err := g.SetMode(ctx, bad[0], bad[1]); err == nil {
 			t.Fatal("SetMode accepted", bad)
 		}
 	}
-	if m := g.ModeOf(ctx, scope); m != ModeFull {
+	if m := g.ModeOf(ctx, scope); m != ModeAuto {
 		t.Fatal(m)
 	}
 	// guarded stores a row.
@@ -65,7 +171,7 @@ func TestModeStore(t *testing.T) {
 	if m := (&Gate{}).ModeOf(ctx, "cli"); m != "" {
 		t.Fatal(m)
 	}
-	if err := (&Gate{}).SetMode(ctx, "cli", ModeFull); err == nil {
+	if err := (&Gate{}).SetMode(ctx, "cli", ModeAuto); err == nil {
 		t.Fatal("a gate with no state.db saved a mode")
 	}
 }
@@ -99,10 +205,10 @@ func TestModeSeenByOtherGate(t *testing.T) {
 		return &Gate{Mode: "manual", DB: d}
 	}
 	chat, gw := open(), open()
-	if err := chat.SetMode(ctx, "cli", ModeFull); err != nil {
+	if err := chat.SetMode(ctx, "cli", ModeAuto); err != nil {
 		t.Fatal(err)
 	}
-	if m := gw.ModeOf(ctx, "cli"); m != ModeFull {
+	if m := gw.ModeOf(ctx, "cli"); m != ModeAuto {
 		t.Fatalf("the other gate read %q", m)
 	}
 	if err := gw.SetMode(ctx, "cli", ModeGuarded); err != nil {
@@ -117,7 +223,7 @@ func TestModeSeenByOtherGate(t *testing.T) {
 func TestScopeModes(t *testing.T) {
 	g := &Gate{DB: openGateDB(t)}
 	before := time.Now().Add(-time.Second)
-	for scope, mode := range map[string]string{"telegram:5:0": ModeReadOnly, "dashboard": ModeFull, "cli": ModeGuarded} {
+	for scope, mode := range map[string]string{"telegram:5:0": ModeReadOnly, "dashboard": ModeAuto, "cli": ModeGuarded} {
 		if err := g.SetMode(ctx, scope, mode); err != nil {
 			t.Fatal(err)
 		}
@@ -130,7 +236,7 @@ func TestScopeModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(got) != 3 || got[0].Scope != "cli" || got[0].Mode != ModeGuarded ||
-		got[1].Scope != "dashboard" || got[1].Mode != ModeFull ||
+		got[1].Scope != "dashboard" || got[1].Mode != ModeAuto ||
 		got[2].Scope != "telegram:5:0" || got[2].Mode != ModeReadOnly {
 		t.Fatalf("%+v", got)
 	}
@@ -142,11 +248,58 @@ func TestScopeModes(t *testing.T) {
 	// The rows are closed: a second query on the one connection does not wait.
 	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if m, err := g.ModeCheck(qctx, "dashboard"); err != nil || m != ModeFull {
+	if m, err := g.ModeCheck(qctx, "dashboard"); err != nil || m != ModeAuto {
 		t.Fatal(m, err)
 	}
 	if rows, err := (&Gate{}).ScopeModes(ctx); err != nil || rows != nil {
 		t.Fatal(rows, err)
+	}
+}
+
+func TestHasAutoScope(t *testing.T) {
+	g := newGate(t, "manual", "deny")
+	has := func() bool {
+		t.Helper()
+		ok, err := g.HasAutoScope(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if has() {
+		t.Fatal("an empty table has no auto scope")
+	}
+	for scope, mode := range map[string]string{"telegram:1:0": ModeGuarded, "telegram:2:0": ModeReadOnly} {
+		if err := g.SetMode(ctx, scope, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if has() {
+		t.Fatal("guarded and read-only rows are not auto")
+	}
+	// A row with the old spelling reads as auto.
+	if _, err := g.DB.ExecContext(ctx, "INSERT INTO chat_modes(scope, mode, set_at) VALUES ('cli', 'full', 1)"); err != nil {
+		t.Fatal(err)
+	}
+	if !has() {
+		t.Fatal("a stored full row reads as auto")
+	}
+	if _, err := g.DB.ExecContext(ctx, "DELETE FROM chat_modes WHERE scope='cli'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.SetMode(ctx, "dashboard", ModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	if !has() {
+		t.Fatal("a stored auto row")
+	}
+	// A nil gate and a gate with no DB give false and no error.
+	var none *Gate
+	if ok, err := none.HasAutoScope(ctx); ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if ok, err := (&Gate{}).HasAutoScope(ctx); ok || err != nil {
+		t.Fatal(ok, err)
 	}
 }
 
@@ -155,8 +308,8 @@ func TestMoveModeScopes(t *testing.T) {
 	g := newGate(t, "manual", "deny")
 	for scope, mode := range map[string]string{
 		"telegram:-100:0":     ModeReadOnly,
-		"telegram:-100:7":     ModeFull,
-		"telegram:-1001234:0": ModeFull,
+		"telegram:-100:7":     ModeAuto,
+		"telegram:-1001234:0": ModeAuto,
 		"telegram:-200:7":     ModeReadOnly, // newer row of the new chat, same thread
 	} {
 		if err := g.SetMode(ctx, scope, mode); err != nil {
@@ -170,7 +323,7 @@ func TestMoveModeScopes(t *testing.T) {
 	for scope, want := range map[string]string{
 		"telegram:-200:0":     ModeReadOnly,
 		"telegram:-200:7":     ModeReadOnly,
-		"telegram:-1001234:0": ModeFull,
+		"telegram:-1001234:0": ModeAuto,
 		"telegram:-100:0":     "",
 		"telegram:-100:7":     "",
 	} {
@@ -240,7 +393,7 @@ func TestOwnerPrivateChatHook(t *testing.T) {
 	calls = 0
 	g = ownerGate(t, "full", false, &calls)
 	for _, scope := range []string{"cli", "dashboard"} {
-		if m := g.DefaultMode(ctx, scope); m != ModeFull {
+		if m := g.DefaultMode(ctx, scope); m != ModeAuto {
 			t.Fatalf("%s: got %q", scope, m)
 		}
 	}
@@ -273,7 +426,7 @@ func TestModeStateDefault(t *testing.T) {
 			t.Fatalf("%s: got %q, %v, %v; want %q, %v", scope, mode, isDefault, err, wantMode, wantDefault)
 		}
 	}
-	check("cli", ModeFull, true)
+	check("cli", ModeAuto, true)
 	check("telegram:-100555:0", "", true) // a group stays guarded
 	put := func(scope, mode string) {
 		t.Helper()
@@ -284,7 +437,7 @@ func TestModeStateDefault(t *testing.T) {
 	put("cli", "guarded")
 	check("cli", "", false)
 	put("cli", "full")
-	check("cli", ModeFull, false)
+	check("cli", ModeAuto, false)
 	put("cli", "read-only")
 	check("cli", ModeReadOnly, false)
 	put("cli", "bogus")
@@ -299,7 +452,7 @@ func TestModeStateDefault(t *testing.T) {
 	}
 	// The exported functions follow modeState.
 	put("cli", "full")
-	if m, d := g.ModeInfo(ctx, "cli"); m != ModeFull || d {
+	if m, d := g.ModeInfo(ctx, "cli"); m != ModeAuto || d {
 		t.Fatal(m, d)
 	}
 	if _, err := g.DB.ExecContext(ctx, "DELETE FROM chat_modes"); err != nil {
@@ -309,7 +462,7 @@ func TestModeStateDefault(t *testing.T) {
 	if m, err := g.ModeCheck(ctx, "cli"); err != nil || m != "" {
 		t.Fatal(m, err)
 	}
-	if m := g.ModeOf(ctx, "cli"); m != ModeFull {
+	if m := g.ModeOf(ctx, "cli"); m != ModeAuto {
 		t.Fatal(m)
 	}
 }
@@ -347,7 +500,7 @@ func TestModeStateEmptyScope(t *testing.T) {
 
 func TestSetModeGuardedStoresRow(t *testing.T) {
 	g := ownerGate(t, "full", true, nil)
-	if m, d := g.ModeInfo(ctx, "cli"); m != ModeFull || !d {
+	if m, d := g.ModeInfo(ctx, "cli"); m != ModeAuto || !d {
 		t.Fatalf("the default of cli is full: %q, %v", m, d)
 	}
 	if err := g.SetMode(ctx, "cli", ModeGuarded); err != nil {
@@ -381,7 +534,7 @@ func TestModeCheckSkipsOwnerHook(t *testing.T) {
 	if m, err := g.ModeCheck(ctx, "telegram:123:0"); err != nil || m != "" || calls != 0 {
 		t.Fatal(m, err, calls)
 	}
-	if m, isDefault := g.ModeInfo(ctx, "telegram:123:0"); m != ModeFull || !isDefault || calls != 1 {
+	if m, isDefault := g.ModeInfo(ctx, "telegram:123:0"); m != ModeAuto || !isDefault || calls != 1 {
 		t.Fatal(m, isDefault, calls)
 	}
 	if err := g.SetMode(ctx, "telegram:123:0", ModeReadOnly); err != nil {

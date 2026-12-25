@@ -536,16 +536,46 @@ func (a *App) tightenDBModes(dir string, report bool) {
 	}
 }
 
-// modesNoticeOnce reports true when the key of the modes notice is not set, and then sets
-// it. A read error gives false, so a broken state.db does not print the line at each start.
+// modesNoticeOnce reports true one time, when one of the keys of the modes notices is not set.
+// The CLI then shows its line. When an owner chat exists on Telegram, only the key of the CLI
+// line is set, so that the gateway still sends its notice. With no owner chat, the line is the
+// only notice, so the two keys of the gateway are set too. A read error counts as a set key, so
+// a broken state.db does not print the line at each start.
 func (a *App) modesNoticeOnce(ctx context.Context) bool {
-	if _, ok, err := a.DB.KVGet(ctx, defaultModesKey); err != nil || ok {
+	if _, shown, err := a.DB.KVGet(ctx, cliModesKey); err != nil || shown {
 		return false
 	}
-	if err := a.DB.KVSet(ctx, defaultModesKey, "1"); err != nil {
-		a.Log.Warn("modes notice: cannot set the key", "err", err.Error())
+	missing := false
+	for _, key := range []string{defaultModesKey, autoModeKey} {
+		_, ok, err := a.DB.KVGet(ctx, key)
+		if err == nil && !ok {
+			missing = true
+		}
+	}
+	if !missing {
+		return false
+	}
+	keys := []string{cliModesKey}
+	if !a.hasOwnerChat(ctx) {
+		keys = append(keys, defaultModesKey, autoModeKey)
+	}
+	for _, key := range keys {
+		if err := a.DB.KVSet(ctx, key, "1"); err != nil {
+			a.Log.Warn("modes notice: cannot set the key", "err", err.Error())
+		}
 	}
 	return true
+}
+
+// hasOwnerChat reports whether the gateway can send a notice to the owner on Telegram. It makes
+// a channel for the rule only, because the chat role has no Telegram channel.
+func (a *App) hasOwnerChat(ctx context.Context) bool {
+	if !a.Cfg.Telegram.Enabled {
+		return false
+	}
+	ch := &telegram.Channel{DB: a.DB, Cfg: a.Cfg.Telegram, Pair: &telegram.Pairing{DB: a.DB}, Log: a.Log}
+	_, ok := ch.HomeOwnerChat(ctx)
+	return ok
 }
 
 // Deps returns the parts that the channels and the slash commands use.
@@ -639,7 +669,7 @@ func (a *App) afterDelete(sessionID string) {
 }
 
 // ForgetSession frees the state that the process keeps for a session: the session state of
-// its tool context, the "This session" answers of the approval gate, the frozen
+// its tool context, the owner steers, the "This session" answers of the approval gate, the frozen
 // system prompt, and the review data. Call it when a session ends: after /new, /reset, /delete, and a cron run.
 func (a *App) ForgetSession(sessionID string) {
 	a.statesMu.Lock()
@@ -648,6 +678,9 @@ func (a *App) ForgetSession(sessionID string) {
 	if a.Handles != nil {
 		a.Handles.Forget(sessionID)
 	}
+	// The steers go before the gate state. Else a check between the two steps can keep the
+	// higher number of a steer in a new gate state.
+	a.Gateway().ForgetOwnerSteers(sessionID)
 	if a.Gate != nil {
 		a.Gate.ResetSession(sessionID)
 	}

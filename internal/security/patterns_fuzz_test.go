@@ -20,6 +20,8 @@ func FuzzMatchAllDangerous(f *testing.F) {
 		`sqlite3 ~/.tether/"state".db`,
 		`cd ~/.tether && sqlite3 "state".db`,
 		"cp /tmp/x ~/.tether/stat?.db",
+		"find ~ -path '*home*/[a-z\\*/conf*' -exec rm {} +",
+		"cp ~/.tether/skills/a/x.py /tmp; echo tether chat | sh",
 		"rm -rf ~/.ss*",
 		"mv ~/.tether/sk* /tmp",
 		"busybox ed ~/.tether/config.yaml",
@@ -45,9 +47,12 @@ func FuzzMatchAllDangerous(f *testing.F) {
 		st := currentPolicy()
 		extra, paths := st.protected, st.protectedLower
 		_ = secondForm(s, paths)
+		// A match that only a source word of a cp or install command gives is not in the result.
+		_, reads := targetScan(ReadCommand(cmd), TargetOpts{}, st)
+		rest := prepare(withoutReads(cmd, reads.parts))
 		for _, list := range [][]Pattern{extra, TetherDangerousPatterns} {
 			for _, p := range list {
-				if IsProtectedPatternID(p.ID) && p.matches(s) && !got[p.ID] {
+				if IsProtectedPatternID(p.ID) && p.matches(s) && !got[p.ID] && (!reads.ids[p.ID] || p.matches(rest)) {
 					t.Fatalf("%q: the protected rule %s matches the first form, but the result lacks it", cmd, p.ID)
 				}
 			}

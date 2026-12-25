@@ -20,6 +20,25 @@ var readPlain = map[string]bool{
 	"echo": true, "printf": true, "cd": true, "pushd": true, "jq": true,
 }
 
+// printPrograms holds the programs that only print a file or facts about a file. A use of
+// state.db by an argument word of such a program is not a core hit.
+var printPrograms = map[string]bool{
+	"cat": true, "head": true, "tail": true, "grep": true, "wc": true, "stat": true,
+	"ls": true, "file": true, "strings": true, "sha256sum": true, "du": true,
+}
+
+// printProgram is true when the program of c is a print program and the command does not
+// give the name another meaning.
+func printProgram(c SimpleCmd, p Parsed) bool {
+	return plainProgram(c, p) && printPrograms[progBase(c)]
+}
+
+// plainProgram is true when c has a program and the command does not give its name another
+// meaning with a function, an alias, or a change of the program lookup.
+func plainProgram(c SimpleCmd, p Parsed) bool {
+	return len(c.Argv) > 0 && !p.lookupChanged && !p.shadowed[progBase(c)] && !p.shadowed[c.Argv[0]]
+}
+
 // findWriteArgs holds the arguments that make find run a program or delete a file.
 var findWriteArgs = []string{"-delete", "-exec", "-execdir", "-ok", "-okdir"}
 
@@ -55,6 +74,95 @@ var writerAlways = map[string]bool{
 	"vim": true, "vi": true, "nvim": true, "view": true, "vimdiff": true,
 	"nano": true, "pico": true, "micro": true, "emacs": true, "emacsclient": true,
 	"patch": true, "touch": true, "unlink": true, "shred": true,
+}
+
+// copyPlainOpts holds the options of cp and install that make no link and no backup. With -t,
+// the next word is the destination and each operand is a source. No other option of the table
+// changes which operand is the destination.
+var copyPlainOpts = map[string]bool{
+	"-a": true, "-r": true, "-R": true, "-p": true, "-v": true, "-f": true, "-n": true,
+	"-u": true, "-T": true, "-t": true, "--preserve": true, "--": true,
+}
+
+// installValueOpts holds the options of install that take a mode, an owner, or a group as
+// their value.
+var installValueOpts = map[string]bool{
+	"-m": true, "--mode": true, "-o": true, "--owner": true, "-g": true, "--group": true,
+}
+
+// copyFolders holds the folder part of a cp or install program: none, or a system folder. A
+// program in another folder can be a different one.
+var copyFolders = []string{"", "/bin/", "/usr/bin/"}
+
+// copySources returns the source words of a cp or install command. ok is false when the
+// program is another one, when the command gives the name another meaning, when an option is
+// not on the tables, when an operand holds "$" or a backtick, or when the command has no
+// destination. Each operand is then a destination.
+func copySources(c SimpleCmd, p Parsed) (sources []string, ok bool) {
+	name := progBase(c)
+	if (name != "cp" && name != "install") || !plainProgram(c, p) || !slices.Contains(copyFolders, strings.TrimSuffix(c.Argv[0], name)) {
+		return nil, false
+	}
+	var operands []string
+	hasDest := false
+	endOpts := false
+	for i := 1; i < len(c.Argv); i++ {
+		a := c.Argv[i]
+		if !endOpts && a == "--" {
+			endOpts = true
+			continue
+		}
+		if !endOpts && len(a) > 1 && a[0] == '-' {
+			if a == "-t" {
+				if i+1 >= len(c.Argv) {
+					return nil, false
+				}
+				i++
+				if strings.ContainsAny(c.Argv[i], "$`") {
+					return nil, false
+				}
+				hasDest = true
+				continue
+			}
+			if name == "install" {
+				if installValueOpts[a] {
+					if i+1 >= len(c.Argv) {
+						return nil, false
+					}
+					i++
+					continue
+				}
+				attached := false
+				for _, opt := range []string{"--mode", "--owner", "--group"} {
+					if strings.HasPrefix(a, opt+"=") {
+						attached = true
+						break
+					}
+				}
+				if attached {
+					continue
+				}
+			}
+			if !copyPlainOpts[a] {
+				return nil, false
+			}
+			continue
+		}
+		if strings.ContainsAny(a, "$`") {
+			return nil, false
+		}
+		operands = append(operands, a)
+	}
+	if hasDest {
+		if len(operands) == 0 {
+			return nil, false
+		}
+		return operands, true
+	}
+	if len(operands) < 2 {
+		return nil, false
+	}
+	return operands[:len(operands)-1], true
 }
 
 // outputOpt names the options of a program that take the path of an output. A program that
@@ -147,13 +255,10 @@ func clusterHas(a string, ch byte) bool {
 // readProgram is true when the program of c is on the read list with its condition, and the
 // command does not give the name another meaning.
 func readProgram(c SimpleCmd, p Parsed) bool {
-	if len(c.Argv) == 0 || p.lookupChanged {
+	if !plainProgram(c, p) {
 		return false
 	}
 	name := progBase(c)
-	if p.shadowed[name] || p.shadowed[c.Argv[0]] {
-		return false
-	}
 	args := c.Argv[1:]
 	switch name {
 	case "awk", "gawk":

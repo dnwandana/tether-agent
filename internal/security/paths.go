@@ -194,6 +194,15 @@ func ResolveProtected(protected []string) []ProtectedEntry {
 // MatchProtected returns the first entry that covers path. It uses the cover rule, the case
 // rule, and the symlink rule of CheckWritable for path.
 func MatchProtected(path string, entries []ProtectedEntry) (ProtectedEntry, bool) {
+	if all := matchAllProtected(path, entries); len(all) > 0 {
+		return all[0], true
+	}
+	return ProtectedEntry{}, false
+}
+
+// matchAllProtected returns each entry that covers path, in list order, with the rules of
+// MatchProtected.
+func matchAllProtected(path string, entries []ProtectedEntry) []ProtectedEntry {
 	clean := absClean(path)
 	cands := []string{clean}
 	for _, real := range []string{RealPath(rawAbs(path)), RealPath(clean)} {
@@ -201,16 +210,15 @@ func MatchProtected(path string, entries []ProtectedEntry) (ProtectedEntry, bool
 			cands = append(cands, real)
 		}
 	}
+	var out []ProtectedEntry
 	for _, e := range entries {
-		for _, c := range cands {
-			for _, b := range e.Bases {
-				if covered(c, b, e.Dir) {
-					return e, true
-				}
-			}
+		if slices.ContainsFunc(cands, func(c string) bool {
+			return slices.ContainsFunc(e.Bases, func(b string) bool { return covered(c, b, e.Dir) })
+		}) {
+			out = append(out, e)
 		}
 	}
-	return ProtectedEntry{}, false
+	return out
 }
 
 // pathFold is the Unicode case fold of the path check. It is stateless and

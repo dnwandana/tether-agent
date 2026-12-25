@@ -400,6 +400,9 @@ const approvalsLogRows = 15
 // approvalsLogPreviewRunes is the longest preview of a log row, in runes.
 const approvalsLogPreviewRunes = 60
 
+// approvalsLogReasonRunes is the longest reason of a log row, in runes.
+const approvalsLogReasonRunes = 120
+
 // approvalsLog sends the last decisions of the gate for the scope of this chat, or for all
 // scopes with all.
 func approvalsLog(ctx context.Context, c *CommandCtx, gate *security.Gate, all bool) error {
@@ -438,7 +441,8 @@ func privateChat(c *CommandCtx) bool {
 	return !groupChat(c)
 }
 
-// logRowText returns the lines of one log row. all adds the scope.
+// logRowText returns the lines of one log row. all adds the scope, and a reason is the last
+// part of the first line.
 func logRowText(r security.LogRow, now time.Time, all bool) string {
 	icon := "❓"
 	switch r.Decision {
@@ -478,6 +482,13 @@ func logRowText(r security.LogRow, now time.Time, all bool) string {
 		} else {
 			parts = append(parts, EscapeMarkdown(oneLine(r.Scope)))
 		}
+	}
+	if r.Reason != "" {
+		p := oneLine(r.Reason)
+		if rs := []rune(p); len(rs) > approvalsLogReasonRunes {
+			p = string(rs[:approvalsLogReasonRunes-1]) + "…"
+		}
+		parts = append(parts, EscapeMarkdown(p))
 	}
 	text := logTime(r.At, now) + " " + icon + " " + strings.Join(parts, " · ")
 	if r.Preview != "" && r.Class == "" {

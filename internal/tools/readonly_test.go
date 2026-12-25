@@ -90,7 +90,7 @@ func TestDispatchRefusesInReadOnly(t *testing.T) {
 
 func TestDispatchOtherModesAndNoScope(t *testing.T) {
 	tool := fakeTool{name: "write_file", out: "ok"}
-	for _, mode := range []string{"", security.ModeGuarded, security.ModeFull} {
+	for _, mode := range []string{"", security.ModeGuarded, security.ModeAuto} {
 		if res := dispatch(t, tool, `{}`, readOnlyEnv(mode, nil)); res.IsError || res.Text != "ok" {
 			t.Errorf("mode %q: %+v", mode, res)
 		}

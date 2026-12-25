@@ -122,6 +122,8 @@ const (
 	askOwnerDeny
 	// askAllowed means that the owner let the request run.
 	askAllowed
+	// askChild means that a subagent in an auto chat asked. Such a request gets no card.
+	askChild
 )
 
 // askOutcome is the result of askOwner. scope is the applied scope. err is set for
@@ -168,6 +170,12 @@ func (g *Gate) askOwner(ctx context.Context, req ApprovalRequest, p Prompter, as
 		if scope, ok := ask.preCheck(); ok {
 			return askOutcome{scope: scope, reason: askPreCheck}
 		}
+	}
+	// A subagent in an auto chat never sends a card. Read the mode at this moment, because the
+	// owner can change it during the run of the child.
+	if childRequest(req) && !req.Member && g.Mode != "off" && g.ModeOf(ctx, req.Scope) == ModeAuto {
+		g.record(ctx, req, DecisionBlocked, sourceChild, "")
+		return askOutcome{scope: ScopeDeny, reason: askChild}
 	}
 	if text, ok := noPromptText(ctx); ok {
 		g.record(ctx, req, DecisionDenied, sourceScriptDenied, "")

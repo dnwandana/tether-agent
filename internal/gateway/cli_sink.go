@@ -32,7 +32,8 @@ type CLISink struct {
 	// calls it with mu held.
 	Prompting func() bool
 
-	// promptMu is CLIAsk.pmu. The timer holds it while it checks Prompting and writes. Nil
+	// promptMu is CLIAsk.pmu. The timer holds it while it checks Prompting and writes, and
+	// plainLine holds it while it writes. Nil
 	// takes no lock.
 	promptMu *sync.Mutex
 
@@ -130,6 +131,18 @@ func (s *CLISink) Finish() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.endLine()
+}
+
+// plainLine writes text as one line with no dim code. It takes promptMu, like the minute line.
+func (s *CLISink) plainLine(text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.promptMu != nil {
+		s.promptMu.Lock()
+		defer s.promptMu.Unlock()
+	}
+	s.endLine()
+	_, _ = io.WriteString(s.W, text+"\n")
 }
 
 func (s *CLISink) dimLine(text string) {

@@ -89,22 +89,22 @@ func (w *Wizard) hc() *http.Client {
 func (w *Wizard) say(format string, args ...any) { fmt.Fprintf(w.Out, format+"\n", args...) }
 
 // wizardModesText is the paragraph about the approval modes at the end of a first setup.
-const wizardModesText = "Approvals: the CLI, the dashboard, and your private chat run in /mode full. " +
-	"A dangerous command runs there with no question. Groups stay guarded. " +
-	"To ask each time, set approvals.chat_mode: guarded in config.yaml."
+const wizardModesText = "Approvals: the CLI, the dashboard, and your private chat run in /mode auto. " +
+	"A command runs there with no question, and a check model blocks a dangerous command that you did not ask for. " +
+	"Groups stay guarded. To ask each time, set approvals.chat_mode: guarded in config.yaml."
 
 // chatMode returns the effective approvals.chat_mode: the value of config.yaml, else the
-// default of the config.
+// default of the config. The old spelling "full" reads as "auto".
 func (w *Wizard) chatMode() string {
 	if m := w.cfg.get("approvals", "chat_mode"); m != "" {
-		return m
+		return security.NormalizeMode(m)
 	}
 	return config.Default().Approvals.ChatMode
 }
 
 // Run runs the setup steps: the provider, the fallback list, Telegram, the host
 // programs, and the systemd unit. It saves config.yaml and .env after each step that
-// changes them. A first setup with the full chat mode ends with the paragraph about the
+// changes them. A first setup with the auto chat mode ends with the paragraph about the
 // approval modes.
 func (w *Wizard) Run(ctx context.Context) error {
 	if err := os.MkdirAll(w.DataDir, 0o700); err != nil {
@@ -153,7 +153,7 @@ func (w *Wizard) Run(ctx context.Context) error {
 	if err := w.serviceStep(); err != nil {
 		return err
 	}
-	if first && w.chatMode() == security.ModeFull {
+	if first && w.chatMode() == security.ModeAuto {
 		w.say("\n" + wizardModesText)
 	}
 	w.say("\nThe setup is complete. Run tether doctor to check everything.")

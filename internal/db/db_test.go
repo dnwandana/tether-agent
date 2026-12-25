@@ -1027,3 +1027,39 @@ func TestMigrationCronBindingFrom019(t *testing.T) {
 		t.Fatal("want one pre-020 copy:", files, err)
 	}
 }
+
+// A database at schema version 20 gains the column reason of migration 021. An old row reads
+// it as no data, and the open copies the file first.
+func TestMigrationApprovalReasonFrom020(t *testing.T) {
+	ctx := context.Background()
+	p := oldDB(t, 20)
+	sdb, err := sql.Open("sqlite", p+dsnParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sdb.ExecContext(ctx, `INSERT INTO approval_log (at, decision, source) VALUES (1, 'allowed', 'mode-full')`); err != nil {
+		t.Fatal(err)
+	}
+	sdb.Close()
+	d, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	var reason string
+	if err := d.QueryRowContext(ctx, `SELECT reason FROM approval_log WHERE at = 1`).Scan(&reason); err != nil || reason != "" {
+		t.Fatalf("an old row must read the column as no data: %q %v", reason, err)
+	}
+	var notNull int
+	if err := d.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('approval_log')
+		WHERE name = 'reason' AND "notnull" = 1`).Scan(&notNull); err != nil || notNull != 1 {
+		t.Fatal("the column must be NOT NULL:", notNull, err)
+	}
+	if v, err := d.SchemaVersion(ctx); err != nil || v != LatestVersion() || LatestVersion() < 21 {
+		t.Fatal(v, LatestVersion(), err)
+	}
+	files, err := ListSnapshots(SnapshotsDir(filepath.Dir(p)))
+	if err != nil || len(files) != 1 || !strings.HasPrefix(files[0].Name, "pre-021-") {
+		t.Fatal("want one pre-021 copy:", files, err)
+	}
+}

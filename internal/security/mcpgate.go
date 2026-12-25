@@ -104,8 +104,8 @@ func mcpValueLine(v string, r *Redactor) string {
 //     off. A cron run blocks it.
 //  5. A send call of a cron run after outside content goes to the guard, when cron_mode
 //     approve would allow it. A hold blocks.
-//  6. The live mode: a topic mode of full, or approvals.mode off, runs the call. A member
-//     request ignores a topic mode of full.
+//  6. The live mode: a topic mode of auto, or approvals.mode off, runs the call. A member
+//     request ignores a topic mode of auto.
 //  7. A member request asks each time.
 //  8. A write call runs when a session answer or an Always row covers the tool and the config.
 //  9. A cron run runs the call only with approvals.cron_mode: approve.
@@ -262,6 +262,8 @@ func (g *Gate) mcpAsk(ctx context.Context, req ApprovalRequest, call MCPCall, p 
 	case askNoPrompter:
 		return nil, blocked("BLOCKED: MCP call flagged for approval (%s), and no user is present to approve it. "+
 			"Find an alternative approach that avoids this call.", req.Description)
+	case askChild:
+		return nil, childBlocked(req)
 	case askScriptDenied:
 		return nil, out.err
 	case askStopped:

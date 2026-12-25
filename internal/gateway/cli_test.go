@@ -732,7 +732,7 @@ func TestCLIOwnerHelpAndUsage(t *testing.T) {
 
 func TestCLIStartLineShowsMode(t *testing.T) {
 	for mode, want := range map[string]string{
-		security.ModeFull:     "Mode: full. Send /mode guarded to turn the approval prompts on again.\n",
+		security.ModeAuto:     "Mode: auto. Send /mode guarded to turn the approval prompts on again.\n",
 		security.ModeReadOnly: "Mode: read-only. Send /mode guarded to let the agent change files and run commands again.\n",
 	} {
 		d := testDeps(t, &fakeProv{})
@@ -759,9 +759,9 @@ func TestCLIStartLineShowsMode(t *testing.T) {
 
 func TestCLIStartLineDefault(t *testing.T) {
 	const (
-		fullLine     = "Mode: full. Send /mode guarded to turn the approval prompts on again.\n"
+		autoLine     = "Mode: auto. Send /mode guarded to turn the approval prompts on again.\n"
 		readOnlyLine = "Mode: read-only. Send /mode guarded to let the agent change files and run commands again.\n"
-		guardedLine  = "Mode: guarded. Send /mode full to turn the approval prompts off.\n"
+		guardedLine  = "Mode: guarded. Send /mode auto to turn the approval prompts off.\n"
 	)
 	cases := []struct {
 		name     string
@@ -770,12 +770,12 @@ func TestCLIStartLineDefault(t *testing.T) {
 		mode     string
 		want     string
 	}{
-		// With no row, ModeOf gives the default of the scope: full for the CLI.
-		{"full default, no row", security.ModeFull, false, security.ModeFull, ""},
-		{"full default, full row", security.ModeFull, false, security.ModeFull, ""},
-		{"full default, guarded row", security.ModeFull, false, security.ModeGuarded, guardedLine},
-		{"full default, read-only row", security.ModeFull, false, security.ModeReadOnly, readOnlyLine},
-		{"guarded default, full row", security.ModeGuarded, false, security.ModeFull, fullLine},
+		// With no row, ModeOf gives the default of the scope: auto for the CLI.
+		{"auto default, no row", security.ModeAuto, false, security.ModeAuto, ""},
+		{"auto default, auto row", security.ModeAuto, false, security.ModeAuto, ""},
+		{"auto default, guarded row", security.ModeAuto, false, security.ModeGuarded, guardedLine},
+		{"auto default, read-only row", security.ModeAuto, false, security.ModeReadOnly, readOnlyLine},
+		{"guarded default, auto row", security.ModeGuarded, false, security.ModeAuto, autoLine},
 		{"guarded default, no row", security.ModeGuarded, false, "", ""},
 		{"nil gate, no row", "", true, "", ""},
 	}
@@ -801,12 +801,12 @@ func TestCLIStartLineDefault(t *testing.T) {
 }
 
 func TestCLIModesLineOnce(t *testing.T) {
-	const line = "Mode: full. A dangerous command runs with no question. Send /mode guarded to turn the approval prompts on.\n"
+	const line = "Mode: auto. A command runs with no question, and a check model blocks a dangerous command that you did not ask for. Send /mode guarded to turn the approval prompts on.\n"
 	calls := 0
 	once := func(context.Context) bool { calls++; return calls == 1 }
 	d := testDeps(t, &fakeProv{})
-	d.SecurityGate = &security.Gate{ChatMode: security.ModeFull}
-	d.ModeOf = func(context.Context, string) string { return security.ModeFull }
+	d.SecurityGate = &security.Gate{ChatMode: security.ModeAuto}
+	d.ModeOf = func(context.Context, string) string { return security.ModeAuto }
 	d.ModesNoticeOnce = once
 	// The first start prints the line one time.
 	if out := runCLI(t, d, ""); strings.Count(out, line) != 1 {
@@ -816,12 +816,12 @@ func TestCLIModesLineOnce(t *testing.T) {
 	if out := runCLI(t, d, ""); strings.Contains(out, "Mode:") || calls != 2 {
 		t.Fatalf("second start: %q, %d calls", out, calls)
 	}
-	// A mode that is not the full default does not read the key.
+	// A mode that is not the auto default does not read the key.
 	d.SecurityGate = &security.Gate{ChatMode: security.ModeGuarded}
-	if out := runCLI(t, d, ""); !strings.Contains(out, "Mode: full. Send /mode guarded to turn the approval prompts on again.\n") || calls != 2 {
-		t.Fatalf("stored full in a guarded default: %q, %d calls", out, calls)
+	if out := runCLI(t, d, ""); !strings.Contains(out, "Mode: auto. Send /mode guarded to turn the approval prompts on again.\n") || calls != 2 {
+		t.Fatalf("stored auto in a guarded default: %q, %d calls", out, calls)
 	}
-	d.SecurityGate = &security.Gate{ChatMode: security.ModeFull}
+	d.SecurityGate = &security.Gate{ChatMode: security.ModeAuto}
 	d.ModeOf = func(context.Context, string) string { return security.ModeGuarded }
 	if out := runCLI(t, d, ""); strings.Contains(out, line) || calls != 2 {
 		t.Fatalf("guarded row: %q, %d calls", out, calls)
@@ -862,5 +862,18 @@ func TestCLICommandErrorIsClean(t *testing.T) {
 	out := runCLI(t, testDeps(t, &fakeProv{}), "/t-err\n")
 	if !strings.Contains(out, "error: bad text\n") || strings.ContainsAny(out, "\x1b\x07") {
 		t.Fatalf("got %q", out)
+	}
+}
+
+// With approvals.mode off, no check runs, so the line of the start does not promise one.
+func TestCLIModesLineWithApprovalsOff(t *testing.T) {
+	d := testDeps(t, &fakeProv{})
+	d.Cfg.Approvals.Mode = "off"
+	d.SecurityGate = &security.Gate{ChatMode: security.ModeAuto}
+	d.ModeOf = func(context.Context, string) string { return security.ModeAuto }
+	d.ModesNoticeOnce = func(context.Context) bool { return true }
+	want := "Mode: auto. A dangerous command runs with no question and no check, because approvals.mode is off. Hardline and human-only rules still apply.\n"
+	if out := runCLI(t, d, ""); !strings.Contains(out, want) || strings.Contains(out, "check model") {
+		t.Fatalf("%q", out)
 	}
 }

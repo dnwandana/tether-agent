@@ -429,6 +429,7 @@ export interface LogEntry {
   source: string;
   answer: string;
   preview: string;
+  reason: string;
 }
 
 export interface LogEvent {

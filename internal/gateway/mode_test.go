@@ -12,26 +12,27 @@ import (
 )
 
 const (
-	modeHelpWant     = "Set the approval mode of this chat or topic: /mode [read-only | guarded | full]"
+	modeHelpWant     = "Set the approval mode of this chat or topic: /mode [read-only | guarded | auto]"
 	guardedManual    = "the approval gate asks for dangerous commands (approvals.mode: manual)."
-	modeConfirmWant  = "⚠️ **Full mode** runs dangerous commands in this topic with no question. A protected path that the gate can see still asks. Confirm?"
-	modeAskWant      = "Full mode runs dangerous commands in this topic with no question. A protected path that the gate can see still asks. Confirm?"
-	modeCLILine      = "\n\nSend /mode read-only, /mode guarded, or /mode full.\n"
+	modeConfirmWant  = "⚠️ **Auto mode** runs commands in this topic with no question. A check model blocks a dangerous command that you did not ask for. The check can be wrong, and it sends your messages of this chat to the default model. Confirm?"
+	modeAskWant      = "Auto mode runs commands in this topic with no question. A check model blocks a dangerous command that you did not ask for. The check can be wrong, and it sends your messages of this chat to the default model. Confirm?"
+	modeCLILine      = "\n\nSend /mode read-only, /mode guarded, or /mode auto.\n"
 	guardedSmart     = "the smart judge checks dangerous commands first, then asks you (approvals.mode: smart)."
 	guardedOff       = "dangerous commands run with no question (approvals.mode: off). Hardline and human-only rules still apply."
 	defaultLineOwner = "The default comes from approvals.chat_mode."
 	defaultLineGroup = "A group or forum topic starts at guarded."
-	saveFailWant     = "⚠️ Could not save the mode. This chat stays full. Set approvals.chat_mode: guarded in config.yaml and restart Tether Agent."
+	saveFailWant     = "⚠️ Could not save the mode. This chat stays auto. Set approvals.chat_mode: guarded in config.yaml and restart Tether Agent."
 )
 
-// fullLineWant returns the line of full in the menu for the guarded line of an approvals.mode
-// value. With approvals.mode: off, the line names no exception.
-func fullLineWant(guarded string) string {
+// autoLineWant returns the line of auto in the menu for the guarded line of an approvals.mode
+// value. With approvals.mode: off, the line names no check.
+func autoLineWant(guarded string) string {
 	if guarded == guardedOff {
-		return "no approval prompts in this topic. Hardline and human-only rules still apply."
+		return "no approval prompts and no check in this topic, because approvals.mode is off. Hardline and human-only rules still apply."
 	}
-	return "no approval prompts in this topic. A protected path, a command that the gate cannot read, " +
-		"and a request of a group member still ask. Hardline and human-only rules still apply."
+	return "commands run with no approval prompt. A check model reads a command that is hard to undo or that changes a skill or the memory, " +
+		"and blocks it when you did not ask for it. A change of the config, the database, the secrets, or a program start still asks. " +
+		"A request of a group member still asks. Hardline and human-only rules still apply."
 }
 
 // modeText returns the /mode reply for the title, the guarded line, and the default line.
@@ -40,7 +41,7 @@ func modeText(title, guarded, defaultLine string) string {
 	text := "🧭 **Mode of this topic: " + title + "**\n\n" +
 		"**read-only**: the agent reads, searches, and answers. It cannot write files, run commands, or change memory, skills, or cron jobs.\n" +
 		"**guarded**: " + guarded + "\n" +
-		"**full**: " + fullLineWant(guarded)
+		"**auto**: " + autoLineWant(guarded)
 	if defaultLine != "" {
 		text += "\n\n" + defaultLine
 	}
@@ -52,9 +53,9 @@ func modeButtons(current string) [][]Button {
 	row := []Button{
 		{Text: "👁 Read-only", Data: "/mode read-only"},
 		{Text: "🛡 Guarded", Data: "/mode guarded"},
-		{Text: "⚡ Full", Data: "/mode full"},
+		{Text: "⚡ Auto", Data: "/mode auto"},
 	}
-	for i, m := range []string{"read-only", "guarded", "full"} {
+	for i, m := range []string{"read-only", "guarded", "auto"} {
 		if m == current {
 			row[i].Text += " ✓"
 		}
@@ -96,18 +97,18 @@ func TestModeCommandTelegram(t *testing.T) {
 	run(t, c, "/mode")
 	check(modeText("read-only", guardedSmart, ""), modeButtons("read-only"))
 
-	// Full needs a confirm tap. Cancel is alone on the top row.
-	run(t, c, "/mode full")
+	// Auto needs a confirm tap. Cancel is alone on the top row.
+	run(t, c, "/mode auto")
 	check(modeConfirmWant, [][]Button{
 		{{Text: "❌ Cancel", Data: "/mode"}},
-		{{Text: "⚡ Confirm full", Data: "/mode full confirm"}},
+		{{Text: "⚡ Confirm auto", Data: "/mode auto confirm"}},
 	})
 	if got := gate.ModeOf(ctx, scope); got != security.ModeReadOnly {
-		t.Fatal("/mode full must wait for the confirm tap:", got)
+		t.Fatal("/mode auto must wait for the confirm tap:", got)
 	}
-	run(t, c, "/mode full confirm")
-	check(modeText("full", guardedSmart, ""), modeButtons("full"))
-	if got := gate.ModeOf(ctx, scope); got != security.ModeFull {
+	run(t, c, "/mode auto confirm")
+	check(modeText("auto", guardedSmart, ""), modeButtons("auto"))
+	if got := gate.ModeOf(ctx, scope); got != security.ModeAuto {
 		t.Fatal(got)
 	}
 
@@ -140,27 +141,27 @@ func TestModeCommandCLI(t *testing.T) {
 
 	// With no Confirm, the reply gives the typed command.
 	out.Reset()
-	run(t, c, "/mode full")
-	if want := modeConfirmWant + "\nSend /mode full confirm to confirm.\n"; out.String() != want {
+	run(t, c, "/mode auto")
+	if want := modeConfirmWant + "\nSend /mode auto confirm to confirm.\n"; out.String() != want {
 		t.Fatalf("got:\n%s", out)
 	}
 	if got := gate.ModeOf(ctx, "cli"); got != "" {
 		t.Fatal(got)
 	}
 
-	// The y/N question: no keeps the mode, yes sets full.
+	// The y/N question: no keeps the mode, yes sets auto.
 	var asked []string
 	answer := false
 	c.Confirm = func(p string) bool { asked = append(asked, p); return answer }
 	out.Reset()
-	run(t, c, "/mode full")
+	run(t, c, "/mode auto")
 	if got := gate.ModeOf(ctx, "cli"); got != "" || out.String() != modeText("guarded (default)", guardedSmart, defaultLineOwner)+modeCLILine {
 		t.Fatalf("%q\n%s", got, out)
 	}
 	answer = true
 	out.Reset()
-	run(t, c, "/mode full")
-	if got := gate.ModeOf(ctx, "cli"); got != security.ModeFull || out.String() != modeText("full", guardedSmart, "")+modeCLILine {
+	run(t, c, "/mode auto")
+	if got := gate.ModeOf(ctx, "cli"); got != security.ModeAuto || out.String() != modeText("auto", guardedSmart, "")+modeCLILine {
 		t.Fatalf("%q\n%s", got, out)
 	}
 	const q = modeAskWant
@@ -186,10 +187,10 @@ func TestModeGuardedLineFollowsApprovalsMode(t *testing.T) {
 	}
 }
 
-func TestModeFullTextsFollowApprovalsMode(t *testing.T) {
+func TestModeAutoTextsFollowApprovalsMode(t *testing.T) {
 	const (
-		confirmOff = "⚠️ **Full mode** runs dangerous commands in this topic with no question. Confirm?"
-		askOff     = "Full mode runs dangerous commands in this topic with no question. Confirm?"
+		confirmOff = "⚠️ **Auto mode** runs dangerous commands in this topic with no question and no check, because approvals.mode is off. Confirm?"
+		askOff     = "Auto mode runs dangerous commands in this topic with no question and no check, because approvals.mode is off. Confirm?"
 	)
 	registerTestCommand(t, ModeCommand(&security.Gate{DB: openTestDB(t)}))
 	for mode, want := range map[string]struct{ confirm, ask, guarded string }{
@@ -200,7 +201,7 @@ func TestModeFullTextsFollowApprovalsMode(t *testing.T) {
 		c, sent := interactiveCtx(t)
 		c.Session = topicSession("s1")
 		c.Deps.Cfg.Approvals.Mode = mode
-		run(t, c, "/mode full")
+		run(t, c, "/mode auto")
 		if r := lastSent(t, sent); r.Text != want.confirm {
 			t.Fatalf("%s confirm:\n%s", mode, r.Text)
 		}
@@ -212,14 +213,14 @@ func TestModeFullTextsFollowApprovalsMode(t *testing.T) {
 		cli, out := cmdCtx(t, "cli:t")
 		cli.Session = &sessions.Session{ID: "s1", Key: "cli:t", Source: "cli"}
 		cli.Deps.Cfg.Approvals.Mode = mode
-		run(t, cli, "/mode full")
-		if got := out.String(); got != want.confirm+"\nSend /mode full confirm to confirm.\n" {
+		run(t, cli, "/mode auto")
+		if got := out.String(); got != want.confirm+"\nSend /mode auto confirm to confirm.\n" {
 			t.Fatalf("%s CLI confirm: %q", mode, got)
 		}
 		// The y/N question of the CLI.
 		var asked string
 		cli.Confirm = func(p string) bool { asked = p; return false }
-		run(t, cli, "/mode full")
+		run(t, cli, "/mode auto")
 		if asked != want.ask {
 			t.Fatalf("%s ask: %q", mode, asked)
 		}
@@ -254,7 +255,7 @@ func TestModeMenuDefaultMark(t *testing.T) {
 	newGate := func() *security.Gate {
 		return &security.Gate{
 			DB:               openTestDB(t),
-			ChatMode:         security.ModeFull,
+			ChatMode:         security.ModeAuto,
 			OwnerPrivateChat: func(context.Context, int64) bool { return true },
 		}
 	}
@@ -271,7 +272,7 @@ func TestModeMenuDefaultMark(t *testing.T) {
 
 	c.Session = &sessions.Session{ID: "p1", Key: "telegram:123:0", Source: "telegram", ChatID: "123", ThreadID: "0"}
 	run(t, c, "/mode")
-	check(modeText("full (default)", guardedSmart, defaultLineOwner), modeButtons("full"))
+	check(modeText("auto (default)", guardedSmart, defaultLineOwner), modeButtons("auto"))
 
 	c.Session = topicSession("g1")
 	run(t, c, "/mode")
@@ -287,35 +288,35 @@ func TestModeMenuDefaultMark(t *testing.T) {
 	cc, out := cmdCtx(t, "cli:t")
 	cc.Session = &sessions.Session{ID: "s1", Key: "cli:t", Source: "cli"}
 	run(t, cc, "/mode")
-	want := modeText("full (default)", guardedSmart, defaultLineOwner) + modeCLILine
+	want := modeText("auto (default)", guardedSmart, defaultLineOwner) + modeCLILine
 	if out.String() != want || !strings.HasSuffix(out.String(), modeMenuTail+"\n") {
 		t.Fatalf("got:\n%s", out)
 	}
 
-	// Full in a default full chat still asks, and the confirm stores a row.
+	// Auto in a default auto chat still asks, and the confirm stores a row.
 	registerTestCommand(t, ModeCommand(gate))
 	c.Session = &sessions.Session{ID: "p1", Key: "telegram:123:0", Source: "telegram", ChatID: "123", ThreadID: "0"}
-	run(t, c, "/mode full")
+	run(t, c, "/mode auto")
 	check(modeConfirmWant, [][]Button{
 		{{Text: "❌ Cancel", Data: "/mode"}},
-		{{Text: "⚡ Confirm full", Data: "/mode full confirm"}},
+		{{Text: "⚡ Confirm auto", Data: "/mode auto confirm"}},
 	})
-	run(t, c, "/mode full confirm")
-	if got, isDefault := gate.ModeInfo(ctx, "telegram:123:0"); got != security.ModeFull || isDefault {
+	run(t, c, "/mode auto confirm")
+	if got, isDefault := gate.ModeInfo(ctx, "telegram:123:0"); got != security.ModeAuto || isDefault {
 		t.Fatal(got, isDefault)
 	}
 }
 
-// TestModeGuardedSaveFails: a failed write of /mode guarded in a default full chat tells the
-// owner that the chat stays full. In a chat with a stored mode, the command returns the error.
+// TestModeGuardedSaveFails: a failed write of /mode guarded in a default auto chat tells the
+// owner that the chat stays auto. In a chat with a stored mode, the command returns the error.
 func TestModeGuardedSaveFails(t *testing.T) {
 	ctx := context.Background()
 	d := openTestDB(t)
-	gate := &security.Gate{DB: d, ChatMode: security.ModeFull}
+	gate := &security.Gate{DB: d, ChatMode: security.ModeAuto}
 	if err := gate.SetMode(ctx, "telegram:-100:0", security.ModeReadOnly); err != nil {
 		t.Fatal(err)
 	}
-	if err := gate.SetMode(ctx, "dashboard", security.ModeFull); err != nil {
+	if err := gate.SetMode(ctx, "dashboard", security.ModeAuto); err != nil {
 		t.Fatal(err)
 	}
 	// The reads work, and each write of chat_modes fails.
@@ -335,7 +336,7 @@ func TestModeGuardedSaveFails(t *testing.T) {
 	if out.String() != saveFailWant+"\n" {
 		t.Fatalf("got:\n%s", out)
 	}
-	if got, isDefault := gate.ModeInfo(ctx, "cli"); got != security.ModeFull || !isDefault {
+	if got, isDefault := gate.ModeInfo(ctx, "cli"); got != security.ModeAuto || !isDefault {
 		t.Fatal(got, isDefault)
 	}
 
@@ -344,17 +345,81 @@ func TestModeGuardedSaveFails(t *testing.T) {
 	if err := Commands()["mode"].Run(ctx, g, "guarded"); err == nil {
 		t.Fatal("a failed write in a read-only chat must return the error")
 	}
-	if strings.Contains(gout.String(), "stays full") {
+	if strings.Contains(gout.String(), "stays auto") {
 		t.Fatalf("got:\n%s", gout)
 	}
 
-	// A stored full row does not follow approvals.chat_mode, so the reply does not apply.
+	// A stored auto row does not follow approvals.chat_mode, so the reply does not apply.
 	f, fout := cmdCtx(t, "dashboard")
 	f.Session = &sessions.Session{ID: "s3", Key: "dashboard", Source: "dashboard"}
 	if err := Commands()["mode"].Run(ctx, f, "guarded"); err == nil {
-		t.Fatal("a failed write in a stored full chat must return the error")
+		t.Fatal("a failed write in a stored auto chat must return the error")
 	}
-	if strings.Contains(fout.String(), "stays full") {
+	if strings.Contains(fout.String(), "stays auto") {
 		t.Fatalf("got:\n%s", fout)
+	}
+}
+
+// TestModeOldSpelling: /mode full and /mode full confirm have the effect of the auto commands.
+// The replies name only auto.
+func TestModeOldSpelling(t *testing.T) {
+	ctx := context.Background()
+	const scope = "telegram:-100:7"
+	d := openTestDB(t)
+	gate := &security.Gate{DB: d}
+	registerTestCommand(t, ModeCommand(gate))
+	c, sent := interactiveCtx(t)
+	c.Session = topicSession("s1")
+
+	// The typed old spelling gives the confirm of auto. The new button sends auto.
+	confirm := [][]Button{
+		{{Text: "❌ Cancel", Data: "/mode"}},
+		{{Text: "⚡ Confirm auto", Data: "/mode auto confirm"}},
+	}
+	run(t, c, "/mode full")
+	if r := lastSent(t, sent); r.Text != modeConfirmWant || !reflect.DeepEqual(r.Buttons, confirm) || !r.Edit {
+		t.Fatalf("got:\n%s\n%+v", r.Text, r.Buttons)
+	}
+	if got := gate.ModeOf(ctx, scope); got != "" {
+		t.Fatal("/mode full must wait for the confirm:", got)
+	}
+
+	// The confirm button of an old message holds the old data.
+	run(t, c, "/mode full confirm")
+	if r := lastSent(t, sent); r.Text != modeText("auto", guardedSmart, "") || !reflect.DeepEqual(r.Buttons, modeButtons("auto")) {
+		t.Fatalf("got:\n%s\n%+v", r.Text, r.Buttons)
+	}
+	var stored string
+	if err := d.QueryRowContext(ctx, "SELECT mode FROM chat_modes WHERE scope=?", scope).Scan(&stored); err != nil || stored != "auto" {
+		t.Fatalf("stored %q, %v", stored, err)
+	}
+	if got := gate.ModeOf(ctx, scope); got != security.ModeAuto {
+		t.Fatal(got)
+	}
+
+	// A stored row with the old spelling shows as auto in the menu.
+	if _, err := d.ExecContext(ctx, "UPDATE chat_modes SET mode='full' WHERE scope=?", scope); err != nil {
+		t.Fatal(err)
+	}
+	run(t, c, "/mode")
+	if r := lastSent(t, sent); r.Text != modeText("auto", guardedSmart, "") || !reflect.DeepEqual(r.Buttons, modeButtons("auto")) {
+		t.Fatalf("got:\n%s\n%+v", r.Text, r.Buttons)
+	}
+
+	// Each button action fits the limit of Telegram.
+	for _, row := range append(confirm, modeButtons("auto")...) {
+		for _, b := range row {
+			if len(b.Data) > ActionMaxBytes {
+				t.Fatalf("action %q is %d bytes", b.Data, len(b.Data))
+			}
+		}
+	}
+
+	// The CLI shows no buttons. Its hint names the new command, also for the old spelling.
+	cli, out := cmdCtx(t, "cli:t")
+	cli.Session = &sessions.Session{ID: "s1", Key: "cli:t", Source: "cli"}
+	run(t, cli, "/mode full")
+	if got := out.String(); got != modeConfirmWant+"\nSend /mode auto confirm to confirm.\n" {
+		t.Fatalf("got:\n%s", got)
 	}
 }

@@ -93,6 +93,10 @@ func Load(path string, env func(string) (string, bool)) (*Config, error) {
 	if err := c.Validate(); err != nil {
 		errs = append(errs, err)
 	}
+	// The old spelling "full" means "auto". internal/security has the same rule in NormalizeMode.
+	if c.Approvals.ChatMode == "full" {
+		c.Approvals.ChatMode = "auto"
+	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
@@ -380,7 +384,7 @@ func (c *Config) Validate() error {
 	}
 	errs = append(errs,
 		oneOf("approvals.mode", c.Approvals.Mode, "manual", "smart", "off"),
-		oneOf("approvals.chat_mode", c.Approvals.ChatMode, "guarded", "full"),
+		oneOf("approvals.chat_mode", c.Approvals.ChatMode, "guarded", "auto", "full"),
 		oneOf("approvals.cron_mode", c.Approvals.CronMode, "deny", "approve"),
 		oneOf("cron.missed_runs", c.Cron.MissedRuns, "skip", "catchup"),
 		oneOf("telegram.streaming.transport", c.Telegram.Streaming.Transport, "auto", "edit", "draft"),
