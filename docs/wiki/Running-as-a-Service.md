@@ -69,12 +69,13 @@ The unit runs `<binary> gateway --data-dir <dir> --log-stderr`. `<binary>` is th
 |---|---|
 | `ExecReload=/bin/kill -USR1 $MAINPID` | `systemctl reload tether` restarts the gateway after the running turns. |
 | `Restart=on-failure`, `RestartSec=5` | systemd starts the gateway again 5 seconds after a crash. |
-| `StartLimitIntervalSec=120`, `StartLimitBurst=5` | In the `[Unit]` section. systemd stops after 5 starts in 120 seconds, and the unit is `failed`. |
+| `StartLimitIntervalSec=240`, `StartLimitBurst=10` | In the `[Unit]` section. systemd stops after 10 starts in 240 seconds, and the unit is `failed`. |
 | `ExecStartPre=-/bin/sh -c '<script>' tether-guard <binary> <data dir>` (3 lines) | The rollback guard. It counts the starts of a new version on probation, and at the 4th start it puts the previous binary back. In a system unit, only the second line uses the prefix `-+`, because the binary folder can belong to root. See [The rollback guard](#the-rollback-guard). |
 | `LimitCORE=0` | A crash writes no core dump, so a secret cannot go to the disk in a dump. |
 | `RestartForceExitStatus=75`, `SuccessExitStatus=75` | A `/restart` ends with exit code 75. systemd starts the gateway again and does not log a failure. |
 | `TimeoutStopSec=<n>` | The larger of 60 and `agent.restart_drain_timeout_s`, plus 30 seconds. The default is 210. |
 | `KillMode=mixed` | systemd sends `SIGTERM` only to the gateway, so the tool commands can finish during the drain. |
+| `OOMPolicy=continue` | When the server has no free memory, the kernel can stop one command. The gateway then continues. With the default of systemd, the whole service stops. |
 | `Environment=TZ=<zone>` | The time zone of the cron schedules. |
 
 `docs/tether.service` in the repository is an example of this unit.
@@ -143,6 +144,18 @@ forever." Run `tether setup` again and answer yes at `Write the systemd unit?`.
 A unit with the first form of the guard has one `tether-guard` line. `tether doctor` and the
 gateway log then show: "The unit has an old rollback guard. In a system unit, the old guard
 writes in the data folder as root." Write the unit again with the same steps.
+
+A unit can also have the old memory policy or the old start limit. `tether doctor`, `/doctor`,
+and the gateway log then show one or both of these sentences:
+
+- "The unit has no OOMPolicy=continue, so systemd stops the gateway when the kernel stops one
+  command for memory."
+- "The unit has StartLimitBurst=5, so some restarts before a bad update can stop the automatic
+  rollback."
+
+Write the unit again with the same steps, because `tether update` does not change the unit. The
+check reads only the unit file. When you set `OOMPolicy=continue` in a drop-in file, the first
+sentence stays until you write the unit again.
 
 ## Stop and restart
 
@@ -259,7 +272,7 @@ These rules apply:
 3. `tether update` and `tether update --check` skip a version on the list. They print
    "<version> was rolled back. Run tether update --tag <version> to install it."
 4. `tether update --tag <version>` installs a skipped version and removes it from the list.
-5. When the previous binary also fails, systemd stops after 5 starts in 120 seconds.
+5. When the previous binary also fails, systemd stops after 10 starts in 240 seconds.
 
 The guard has three `ExecStartPre` lines. Each line runs a fixed `sh` script before the
 gateway starts:
@@ -289,7 +302,7 @@ A network fault is not a failed start. When the gateway cannot reach Telegram at
 it tries again after 2 seconds, then after double the time, up to 60 seconds, with no end.
 It stops only when Telegram refuses the bot token.
 
-Each start counts toward the limit of 5 starts in 120 seconds: a crash, a `/restart`,
+Each start counts toward the limit of 10 starts in 240 seconds: a crash, a `/restart`,
 `systemctl reload tether`, and `systemctl restart tether`. After the limit, systemd does not
 start the gateway, and the unit is `failed`. To start it again, do these steps:
 

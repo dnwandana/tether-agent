@@ -92,7 +92,7 @@ To restart the gateway, send `/restart` in a chat, or run `systemctl --user relo
 | `media` | The backends of text to speech, speech to text, and image generation, their timeouts, the image size, and the limits of `view_image`. |
 | `pricing` | The price data sources and manual prices. |
 | `update` | The download timeout and the API timeout of `tether update`. |
-| `doctor` | The check timeouts and the free disk limit of `tether doctor`. |
+| `doctor` | The check timeouts of `tether doctor`, and the free disk limit of `tether doctor` and of the low disk notice. |
 | `log` | The log level and the log file rotation. |
 
 ## Providers

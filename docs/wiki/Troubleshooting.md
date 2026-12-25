@@ -96,7 +96,9 @@ The doctor runs the checks in this order:
     The lines of an agent stop at the first failure. The **acp allowlist** line gives a warning
     when `acp.workdir_allowlist` is empty. The **acp agents** line gives a warning when no agent
     is enabled.
-16. **disk**: a warning when less than 1 GiB is free (`doctor.min_free_bytes`).
+16. **disk**: a warning when less than 2 GB (2,000,000,000 bytes) is free
+    (`doctor.min_free_bytes`). The gateway also sends a message then. See
+    [The disk is almost full](#the-disk-is-almost-full).
 17. **release**: a warning when a newer release exists or when the check cannot go online.
 
 The doctor also shows these lines:
@@ -268,6 +270,10 @@ gateway in its `ExecStart=` line.
 - The unit has an old rollback guard. In a system unit, the old guard writes in the data
   folder as root. The current unit has three `tether-guard` `ExecStartPre` lines. Only the
   second line runs as root in a system unit.
+- The unit has no `OOMPolicy=continue`. When the server has no free memory and the kernel stops
+  one command, systemd stops the whole gateway.
+- The unit has a `StartLimitBurst` under 10. Some restarts before a bad update then use the
+  starts that the rollback guard needs.
 
 The doctor line names each problem, for example
 `The unit has no KillMode=mixed, so systemd stops the running tool commands at the start of the drain.`
@@ -275,6 +281,10 @@ or
 `The unit has no rollback guard (ExecStartPre and StartLimitBurst), so a release that cannot start restarts forever.`
 or
 `The unit has an old rollback guard. In a system unit, the old guard writes in the data folder as root.`
+or
+`The unit has no OOMPolicy=continue, so systemd stops the gateway when the kernel stops one command for memory.`
+or
+`The unit has StartLimitBurst=5, so some restarts before a bad update can stop the automatic rollback.`
 
 To fix each problem, write the unit again with `tether setup`.
 
@@ -340,6 +350,71 @@ you do not need to send `/new`.
 **Fix:** send `/new`. If it comes again in a new session, use fewer toolsets, or set a larger
 `context.compact_at_tokens`, or check the context window of the model
 (`providers.<name>.context_window`, see [Providers](Providers)).
+
+### `Context compaction failed`
+
+After 3 failures in a row (`context.compact_max_failures`), and again after 6, 9, and so on, you
+see this message:
+
+`⚠️ Context compaction failed 3 times in a row. Cause: <cause>. The chat keeps all its messages. The next automatic try is in 15 minutes or later. Send /compact to try now.`
+
+**Cause:** the summary call failed, or the agent refused the summary. A refused summary never
+replaces messages. The message names the cause:
+
+| Cause | What to do |
+|---|---|
+| `the summary reached the output limit` | The model used all its output tokens. Set a larger `context.summary_max_tokens` or `context.summary_target_ratio`, or use another model. |
+| `the provider blocked the summary` | The content filter of the provider stopped the answer. Use another model. |
+| `the model sent an empty summary` | Send `/compact`. If the cause comes again, use another model. |
+| `the summary has no headings` | The model did not write the summary in parts with headings. Use another model. |
+| `the summary call took too long` | Set a larger `context.summary_timeout_s`, or use a faster model. |
+| `the summary could not be saved` | The agent could not write `state.db`. Check the free disk space. |
+| `HTTP <status>`, `no connection`, or `error` | The call to the provider failed. The log has the full error. |
+
+After a failure, the next automatic try waits 1 minute, then 5 minutes, and then 15 minutes after
+each later failure. When the context is over 85% of the context window, the wait is at most 1
+minute.
+
+**Fix:**
+
+1. Send `/compact`. It ignores the wait. If it fails, the reply shows the cause.
+2. If it fails again, select another model with `/model`, and send `/compact` again.
+3. If no model can write the summary, send `/new`. The old chat stays in `/sessions`.
+
+When the context window is full, the provider refuses each call of the chat. Select a model with
+a larger context window with `/model`, and then send `/compact`. Or send `/new`.
+
+### `The disk is almost full`
+
+The gateway sends this message to your private chat:
+
+```text
+⚠️ **The disk is almost full**
+1.8 GB of 33.0 GB is free.
+
+The largest folders and files:
+• `~/projects`: 2.5 GB
+• `~/tools`: 2.1 GB
+
+With a full disk, I cannot save the chat. Ask me to free some space.
+```
+
+**Cause:** the free space of the data folder is under `doctor.min_free_bytes` (default
+2,000,000,000 bytes). With a full disk, SQLite cannot write `state.db`.
+
+**Fix:** ask the agent to free some space, or delete files that you do not need. The message
+comes again after 7 days while the disk stays low. When the free space was 1 GiB or more above
+the limit, the next low disk gives a message at once. To get the message at a different amount of
+free space, set `doctor.min_free_bytes` in `config.yaml` and restart the gateway.
+
+The list has at most 5 folders and files, and each one is over 100 MB. It covers your home folder
+and the data folder. It counts only the files on the file system of the data folder. In these cases
+the list is not full, or the message has no list:
+
+- The scan stopped after 20 seconds. A list then has a line which says that a size can be too low
+  and that a folder can be missing.
+- No folder or file is over 100 MB.
+- The gateway runs on macOS. It does not scan the folders there.
 
 ### The agent does not use a new memory entry
 
@@ -691,6 +766,10 @@ steps:
    `provider primary: model <model> rejects the effort "high". The provider default applies`.
 2. It sends no reasoning effort to that entry and model for the rest of the gateway run.
 3. The reply to `/effort` shows `⚠️ <model> rejects the effort "high". The provider default applies.`
+
+A compaction summary is an exception. When the model rejects the level of the summary, only the
+summary goes out again with no level. The agent does not do the three steps, and the chat keeps its
+own level.
 
 **Fix:** no fix is necessary, because the provider default applies. To remove the warning,
 send `/effort default`, or remove `providers.<name>.effort`. A restart of the gateway clears

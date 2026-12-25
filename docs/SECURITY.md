@@ -2356,6 +2356,41 @@ The `required_environment_variables` of a skill do not pass a key. `tether skill
 
 The guard scans skill folders only. It does not scan `scripts/`.
 
+## Low disk notice
+
+The limit is `doctor.min_free_bytes` (default 2000000000 bytes, about 2 GB). When the free space
+of the data folder is under the limit, the gateway sends one message to the private chat of the
+owner:
+
+```text
+⚠️ **The disk is almost full**
+<free> GB of <total> GB is free.
+
+The largest folders and files:
+• `~/<name>`: <size> GB
+
+With a full disk, I cannot save the chat. Ask me to free some space.
+```
+
+- The message sends names of your home folder to Telegram: the folders and the files that are
+  directly in it. It goes only to the private chat of the owner, never to a group.
+- The list has at most 5 folders and files, and each one is over 100 MB. When the data folder is
+  not in the home folder, the gateway measures it too, and the list can show its full path.
+- For each name, the gateway replaces control and format characters with a space, runs the
+  redactor, and cuts the name at 60 characters. The name shows as code, so Telegram makes no
+  link from it.
+- The scan reads sizes only, not the content of a file. It does not follow a symlink in
+  your home folder. It counts only what is on the file system of the data folder. It stops after
+  20 seconds. A message with a list then has a line that a size can be too low and that a folder
+  can be missing.
+- On macOS, the gateway scans no folder, and the message has no list.
+- While the disk stays low, the message comes again after 7 days. When the free space was 1 GiB
+  or more above the limit, the next low disk gives a message at once.
+- When the send fails, the gateway tries again 30 minutes later. When the owner has no private
+  chat, the gateway writes a log line and counts the notice as sent.
+- The log gets no name from the list. The log line about a missing owner chat has the free and
+  the total size. `tether chat` alone sends no notice.
+
 ## Cron scripts
 
 A run of a cron script job has no model call and no approval. The approval is at the binding of
@@ -2566,6 +2601,10 @@ with the permissions of that user.
 - `tether doctor` warns when the installed unit runs the gateway as root: a system unit with
   no `User=` line or with `User=root`, or a user unit under `/root`. The next step is
   `run tether setup --system with sudo from your user account`.
+- Access to the socket of Docker, or to the root socket of Podman, is equal to root on the host.
+  A user in the `docker` group has this access. One command can then start a privileged
+  container, or mount the root folder of the host. The approval gate has no rule for such a
+  command. On a machine with important data, keep the service user out of the `docker` group.
 - Keep the approval mode at `manual` or `smart` on a machine with important data. Set
   `approvals.chat_mode: guarded`, or send `/mode guarded`, on such a machine.
 - At start, Tether Agent sets mode 0700 on a data folder with group or other permissions. It
@@ -2987,10 +3026,19 @@ of a project before `write_file`, `patch`, or a destructive `terminal` command c
 - A unit with the first form of the guard ran one line as root that wrote in the data dir.
   `tether doctor` and the gateway log warn about it: "The unit has an old rollback guard."
   Run `tether setup` again to write the new unit.
-- `StartLimitIntervalSec=120` and `StartLimitBurst=5` stop a restart loop. Each start counts:
+- `StartLimitIntervalSec=240` and `StartLimitBurst=10` stop a restart loop. Each start counts:
   a crash, a `/restart`, `systemctl reload`, and a manual restart. After the limit, run
   `systemctl --user reset-failed tether` (`sudo systemctl reset-failed tether` for a system
   unit), and then start the unit again.
+- `OOMPolicy=continue` keeps the gateway up when the kernel stops one command for memory. On
+  Linux, these processes also get the memory-stop score 1000 (`oom_score_adj`), so the kernel
+  stops them before the gateway: `terminal` commands, `execute_code` scripts, cron scripts,
+  coding agents, stdio MCP servers, and media commands. The Chrome of the browser tools does
+  not get the score.
+- The memory-stop score is a help against accidents, not a security limit. A program can lower
+  its own score again. A container and a system service are not children of the gateway, so they
+  do not get the score. When such a program uses all memory, the kernel can stop the gateway
+  first. systemd then starts the gateway again.
 - `LimitCORE=0` stops core dumps, so a crash cannot write a bound secret to the disk.
 - The gateway accepts the versions in `<data>/update/rolled-back.json` only when each is a
   version string.

@@ -186,7 +186,8 @@ about 4 times less than `deepseek-v4-pro`. `deepseek-v4-pro` cannot read images.
 **MiniMax.** MiniMax retires MiniMax-M2.5 and MiniMax-M2.7 on 2026-11-18. MiniMax-M3 does not
 think by default. It thinks only when the entry has an `effort` level other than `none`, or
 when you send `/effort` with such a level. Then the agent
-sends `thinking: {"type":"adaptive"}`. `MiniMax-M3.1-Flash` always thinks.
+sends `thinking: {"type":"adaptive"}`. `MiniMax-M3.1-Flash` always thinks. A compaction summary
+sends no level when the entry has no `effort`, so MiniMax-M3 does not think for it.
 
 **Alibaba.** `qwen3.8-max` keeps its thinking between turns. The agent sends the earlier
 reasoning back in `reasoning_content`, as Alibaba requires. Qwen3.8 accepts the levels `low`,
@@ -637,6 +638,12 @@ The agent selects the level of each call in this order:
 2. The `effort` of the entry that gets the call.
 3. No level. The request has no effort field, so the provider uses its default.
 
+The compaction summary does not use the `/effort` level. It uses the `effort` of the entry, but
+at most `low`: `medium` and each higher level become `low`, and `none` and `minimal` stay. With
+no level, the summary sends `low`. These models are an exception, because `low` turns their
+thinking on: the `minimax` and `alibaba` presets, `minimax-m3` on OpenCode Go, and `qwen3.8-max`
+on OpenCode Zen. With no level, they get no effort field.
+
 ```yaml
 providers:
   primary:
@@ -703,6 +710,9 @@ call works, these things occur:
 - The agent logs a warning.
 - The later calls to that entry and model send no level, until a restart.
 - `/effort` shows that the model rejects the level, and that the provider default applies.
+
+When the model rejects the level of a compaction summary, only the summary goes out again with no
+level. The chat keeps its own level.
 
 On an `opencode-zen` or `opencode-go` entry on the preset URL, each HTTP 400 or 422 of a call
 with a level gets the resend, also with no effort word in the body. Many OpenCode models accept

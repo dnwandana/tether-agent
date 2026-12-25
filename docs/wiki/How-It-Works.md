@@ -341,9 +341,13 @@ level. A child run and a forked session copy the level of the parent.
 Other calls do not use the `/effort` level. These calls use the `effort` key of the entry that
 gets the call, else no value:
 
-- the compaction summary
 - the judge of the `smart` approval mode
 - `view_image`
+
+The compaction summary also uses the `effort` key of the entry, but at most `low`. A lower level
+stays as it is. With no value, the call sends `low`. A model with the MiniMax or the Qwen effort
+style is an exception: with no value, it gets no effort field, because `low` turns the
+thinking on there.
 
 The goal judge and `/goal draft` always send the effort `low`.
 
@@ -688,6 +692,19 @@ because their messages repeat the chat. It finds the cron and subagent sessions.
 searches all sessions. A Telegram chat searches only its own sessions, their forks, and the
 runs of its own cron jobs.
 
+SQLite refuses the syntax of some queries, for example `editor-write` or `2026-12-15`. Tether
+Agent then searches one more time with the words of the query as plain text. The operators `AND`,
+`OR`, and `NOT` and a `*` at the end of a word still work. The error stays for a query
+with no word. It also stays for these queries, because the changed query could give a wrong
+result:
+
+- a query with `NEAR(` or `NEAR (`
+- a query with the column filter `content:`
+- a query with a `-` before a word
+- a query with operators and parentheses
+- a query that starts with `NOT`, or that has two different operators in a row, for example
+  `OR NOT`. `AND NOT` works.
+
 ## Background reviews
 
 After some turns, a background review looks at the conversation and saves what is useful:
@@ -780,15 +797,30 @@ smaller.
   earlier summary goes into the new summary, so early facts are not lost. An open task list of
   `todo_list` goes at the end of the summary.
 - **Time:** the summary call runs inside the turn, before the next model call. Each compaction
-  makes the turn wait about 2 to 3 minutes for the summary. A smaller
-  `context.summary_max_tokens` (default 12000) makes the wait shorter.
+  makes the turn wait about 2 to 3 minutes for the summary.
+- **Check:** a summary replaces messages only when it has 3 or more heading lines. A heading line
+  starts with 1 to 6 `#` characters and a space, or the full line is bold. The agent refuses a
+  summary that reached the output limit, that the provider blocked, or that is empty. After a
+  refusal, the chat keeps all its messages.
 - **Storage:** the stored messages never change. A row in the `compactions` table replaces a
   range of messages with the summary in the view that goes to the model.
 - **Notice:** after each automatic compaction, you see
   `🗜 Context compacted. <N> messages → 1 summary. Context: ~<before> → ~<after> tokens.`
   `context.compact_notice: false` stops this notice. The warnings below still go out. A cron
   job sends no compaction notice.
-- **Failures:** after 3 failures in a row (`context.compact_max_failures`), you see a warning.
+- **Failures:** a refused summary, an error or a timeout of the summary call, and an error of the
+  save count as a failure. The chat keeps all its messages. The next automatic try comes 1 minute
+  after the first failure, 5 minutes after the second failure, and 15 minutes after each later
+  failure. When the context is over 85% of the context window, the wait is at most 1 minute.
+  `/compact` runs also in a wait. After 3 failures in a row (`context.compact_max_failures`), and
+  again after 6, 9, and so on, you see a warning with the cause. A good summary or a restart
+  clears the count and the wait. See [Troubleshooting](Troubleshooting#context-compaction-failed).
+- **Last good summary:** an older release could save a bad summary. The agent then uses the last
+  good summary of the chat and the messages after it. With no good summary, it uses all messages.
+  The log has one warning for such a chat. When these messages do not fit in the context window,
+  the newest summary stays in use, and the log has no warning. A fallback model with a smaller
+  context window can cause this. A compaction at that time builds on the bad summary, and the model
+  then does not see the older messages again. The stored messages do not change.
 - **No loop:** compaction cannot make the system prompt and the tool schemas smaller. When two
   compactions in a row (`context.compact_max_ineffective`) leave the request over the compaction
   trigger, automatic compaction stops, and you see a warning. It starts again when the request is

@@ -882,6 +882,17 @@ same list. `tether doctor` has a check that scans each local skill. It has 121 t
 `tether skills install` always scans the skill in strict mode. The agent can never install a skill
 itself. Refer to [Skills](Skills#the-skill-guard).
 
+## The low disk notice
+
+When less than 2 GB is free (`doctor.min_free_bytes`), the gateway sends one message to your
+private chat. The message has the names and the sizes of the largest folders and files in your
+home folder, at most 5 entries over 100 MB. The data folder can also be in the list when it is
+not in your home folder. Thus Telegram gets these names.
+
+The gateway masks the secrets in a name, and it never sends the message to a group. On macOS,
+the message has no list. While the disk stays low, the message comes again after 7 days. Refer to
+[Troubleshooting](Troubleshooting#the-disk-is-almost-full).
+
 ## Known limits
 
 - **No sandbox.** Commands run on the host, as the Tether Agent user.
