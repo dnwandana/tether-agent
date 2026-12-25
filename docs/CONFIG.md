@@ -124,7 +124,7 @@ not load. The error tells what to set in its place.
 | `providers.<name>.vision` | `false` | When `true`, images go inline to this model. When `false`, the `view_image` tool uses `agent.vision_provider`. |
 | `providers.<name>.context_window` | `0` | The context window in tokens. `0` takes the value from the price data. When the price data has no value, the agent uses `provider.default_context_window` (128000). |
 | `providers.<name>.price_key` | `""` | The LiteLLM price key, for example `zai/glm-5.3`. Set it when the automatic key match fails. |
-| `providers.<name>.effort` | `""` | The reasoning effort of this entry: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. `""` sends no effort field, so the provider uses its default. The `/effort` command of a session wins. Each level goes to the nearest level that the provider accepts. The effort style of a preset applies only on the preset URL. Else the entry uses the standard style of its `format`. When the entry rejects the effort with an HTTP 400 that names `effort`, `reasoning`, or `thinking`, the chain sends the call again with no effort. When that call works, the entry gets no effort until a restart. |
+| `providers.<name>.effort` | `""` | The reasoning effort of this entry: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. `""` sends no effort field, so the provider uses its default. The `/effort` command of a session wins. The compaction summary does not use the level of `/effort`. It uses this key, but at most `low`. With `""`, the summary sends `low`, but a model with the MiniMax or the Qwen effort style gets no effort field. Each level goes to the nearest level that the provider accepts. The effort style of a preset applies only on the preset URL. Else the entry uses the standard style of its `format`. When the entry rejects the effort with an HTTP 400 that names `effort`, `reasoning`, or `thinking`, the chain sends the call again with no effort. When that call works, the entry gets no effort until a restart. A rejected level of a compaction summary changes only that summary. |
 
 ### The fallback chain
 
@@ -174,8 +174,8 @@ These keys apply to all entries of `providers`.
 | `context.spill_retention_days` | `7` | The program deletes spill files that are older than this number of days. A value of 0 or less uses the default. |
 | `context.summary_timeout_s` | `300` | The time limit of one compaction summary call, in seconds. The minimum is 1. The maximum is 2592000. |
 | `context.summary_min_tokens` | `2000` | The lowest token budget of a compaction summary. It must not be more than `context.summary_max_tokens`. The minimum is 100. |
-| `context.summary_max_tokens` | `12000` | The highest token budget of a compaction summary. The minimum is 100. |
-| `context.compact_max_failures` | `3` | After this number of failed compactions in a row, the program tells the user. The minimum is 1. |
+| `context.summary_max_tokens` | `12000` | The highest token budget of a compaction summary. The output limit of the call is 130% of the budget, plus up to 12000 tokens for the thinking of the model. When the provider answers with HTTP 400 or 422, the program sends the call one more time with no tokens for the thinking. The minimum is 100. |
+| `context.compact_max_failures` | `3` | After this number of failed compactions in a row, the program tells the user. It tells the user again at each multiple of this number. After a failure, the next automatic try waits 1 minute, then 5 minutes, and then 15 minutes after each later failure. When the context is over 85% of the context window, the wait is at most 1 minute. `/compact` ignores the wait. The minimum is 1. |
 | `context.compact_max_ineffective` | `2` | After this number of compactions in a row that leave the context over the compaction trigger, the automatic compaction stops until the context is under the trigger again, and the program tells the user. When `context.compact_at_tokens` was the lower trigger, automatic compaction then waits for `context.compact_threshold` of the context window. The minimum is 1. |
 | `context.compact_notice` | `true` | After each automatic compaction, the program sends a notice with the number of replaced messages and the context size before and after. `false` stops this notice. The failure notice and the stop warning still go out. |
 
@@ -638,7 +638,7 @@ An override applies to a provider when `<name>` is its `price_key` or its `model
 |---|---|---|
 | `doctor.check_timeout_s` | `10` | The time limit of each `tether doctor` check that waits for the network or for a process, in seconds. The minimum is 1. The maximum is 2592000. |
 | `doctor.acp_check_timeout_s` | `30` | The time limit of the `tether doctor` check of one coding agent, in seconds. The minimum is 1. The maximum is 2592000. |
-| `doctor.min_free_bytes` | `1073741824` | `tether doctor` warns when the free disk space is below this number of bytes. The minimum is 1. |
+| `doctor.min_free_bytes` | `2000000000` | `tether doctor` warns when the free disk space is below this number of bytes. The gateway also sends the low disk notice to the private chat of the owner below this number. The minimum is 1. |
 
 ## log
 

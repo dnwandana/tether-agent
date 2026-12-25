@@ -9,12 +9,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/browser"
 	"github.com/dnwandana/tether-agent/internal/checkpoint"
 	"github.com/dnwandana/tether-agent/internal/config"
+	"github.com/dnwandana/tether-agent/internal/fsutil"
 	"github.com/dnwandana/tether-agent/internal/hostos"
 	"github.com/dnwandana/tether-agent/internal/memory"
 	"github.com/dnwandana/tether-agent/internal/tools"
@@ -103,7 +103,10 @@ func (d *Doctor) checkDisk(minFree uint64) Check {
 	}
 	free := d.freeBytes
 	if free == nil {
-		free = statfsFree
+		free = func(dir string) (uint64, error) {
+			n, _, err := fsutil.DiskSpace(dir)
+			return n, err
+		}
 	}
 	n, err := free(dir)
 	if err != nil {
@@ -255,13 +258,4 @@ func probeModes(dir string) bool {
 		return true
 	}
 	return info.Mode().Perm() == 0o600
-}
-
-// statfsFree returns the free bytes of the file system of dir for a normal user.
-func statfsFree(dir string) (uint64, error) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(dir, &st); err != nil {
-		return 0, err
-	}
-	return uint64(st.Bavail) * uint64(st.Bsize), nil
 }

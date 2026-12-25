@@ -250,7 +250,7 @@ func TestNewKeyDefaults(t *testing.T) {
 	eq(t, c.Gateway.MediaTrustRecentFiles, true)
 	eq(t, c.Gateway.MediaTrustRecentS, 600)
 	eq(t, c.Update, UpdateConfig{DownloadTimeoutS: 900, APITimeoutS: 30})
-	eq(t, c.Doctor, DoctorConfig{CheckTimeoutS: 10, ACPCheckTimeoutS: 30, MinFreeBytes: 1073741824})
+	eq(t, c.Doctor, DoctorConfig{CheckTimeoutS: 10, ACPCheckTimeoutS: 30, MinFreeBytes: 2000000000})
 }
 
 // TestOldConfigKeepsDefaults loads a file that sets only keys that existed before the new keys.

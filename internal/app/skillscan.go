@@ -31,32 +31,7 @@ func (a *App) skillScanTick(_ context.Context, th *throttle) {
 	if !a.Cfg.Skills.Guard {
 		return
 	}
-	a.skillScanMu.Lock()
-	defer a.skillScanMu.Unlock()
-	if a.skillScanStopped || !th.start(a.now()) {
-		return
-	}
-	// The throttle runs one scan at a time, so the context of the last scan is free now.
-	if a.skillScanCancel != nil {
-		a.skillScanCancel()
-	}
-	var scanCtx context.Context
-	scanCtx, a.skillScanCancel = context.WithCancel(context.Background())
-	a.skillScans.Go(func() {
-		defer th.done()
-		a.scanSkills(scanCtx)
-	})
-}
-
-// stopSkillScans stops new scans, ends the context of a running scan, and waits for it.
-func (a *App) stopSkillScans() {
-	a.skillScanMu.Lock()
-	a.skillScanStopped = true
-	if a.skillScanCancel != nil {
-		a.skillScanCancel()
-	}
-	a.skillScanMu.Unlock()
-	a.skillScans.Wait()
+	a.skillScan.start(th, a.now(), a.scanSkills)
 }
 
 // scanSkills sends one message to the owner for all dangerous skills that are new. A skill is

@@ -126,10 +126,10 @@ func TestSkillScanTickAfterStop(t *testing.T) {
 	var sendErr error
 	a, sent, _ := scanApp(t, &sendErr)
 	writeAppSkill(t, a.DataDir, "bad", "bad", appDangerBody)
-	a.stopSkillScans()
+	a.skillScan.stop()
 	th := &throttle{every: skillScanEvery}
 	a.skillScanTick(ctx, th)
-	a.skillScans.Wait()
+	a.skillScan.wait()
 	if !th.last.IsZero() || len(*sent) != 0 {
 		t.Fatal("a tick after the stop must not scan")
 	}

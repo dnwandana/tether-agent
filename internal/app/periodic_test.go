@@ -62,7 +62,54 @@ func TestTickTaskOrder(t *testing.T) {
 	for _, k := range a.newTickTasks() {
 		names = append(names, k.name)
 	}
-	if want := []string{"snapshot", "learn", "curator", "skillscan", "ckprune", "held"}; !slices.Equal(names, want) {
+	if want := []string{"snapshot", "learn", "curator", "skillscan", "ckprune", "held", "disk"}; !slices.Equal(names, want) {
 		t.Fatal(names)
 	}
+}
+
+func TestBackgroundRunsOneTask(t *testing.T) {
+	t0 := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	th := &throttle{every: time.Hour}
+	var b background
+	var first context.Context
+	if !b.start(th, t0, func(ctx context.Context) { first = ctx }) {
+		t.Fatal("the first start runs")
+	}
+	b.wait()
+	if first.Err() != nil {
+		t.Fatal("the context stays open until the next run or stop")
+	}
+	if b.start(th, t0.Add(30*time.Minute), func(context.Context) { t.Error("fn ran") }) {
+		t.Fatal("no start before one period")
+	}
+	ran := false
+	if !b.start(th, t0.Add(time.Hour), func(context.Context) { ran = true }) {
+		t.Fatal("a start after one period runs, because the end of fn calls done")
+	}
+	b.wait()
+	if !ran || first.Err() == nil {
+		t.Fatalf("ran %v; a new run cancels the context of the last run: %v", ran, first.Err())
+	}
+}
+
+func TestBackgroundStop(t *testing.T) {
+	th := &throttle{every: time.Hour}
+	var b background
+	entered := make(chan struct{})
+	ended := false
+	b.start(th, time.Now(), func(ctx context.Context) {
+		close(entered)
+		<-ctx.Done()
+		ended = true
+	})
+	<-entered
+	b.stop()
+	if !ended {
+		t.Fatal("stop must cancel the context and wait for the run")
+	}
+	late := &throttle{every: time.Hour}
+	if b.start(late, time.Now(), func(context.Context) { t.Error("fn ran") }) || !late.last.IsZero() {
+		t.Fatal("a start after stop returns false and does not use the throttle")
+	}
+	b.stop() // A second stop does nothing.
 }

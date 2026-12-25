@@ -298,6 +298,7 @@ type tickTask struct {
 // failed claim of the held sends cannot skip it.
 func (a *App) newTickTasks() []tickTask {
 	skillScan := &throttle{every: skillScanEvery}
+	disk := &throttle{every: diskNoticeEvery}
 	return []tickTask{
 		{"snapshot", func(ctx context.Context) {
 			a.startWeeklySnapshot(ctx, time.Now(), func() bool { return len(a.Gateway().BusyKeys()) > 0 })
@@ -307,6 +308,7 @@ func (a *App) newTickTasks() []tickTask {
 		{"skillscan", func(ctx context.Context) { a.skillScanTick(ctx, skillScan) }},
 		{"ckprune", a.pruneCheckpoints},
 		{"held", a.sweepHeldSends},
+		{"disk", func(context.Context) { a.disk.job.start(disk, a.now(), a.checkDiskSpace) }},
 	}
 }
 

@@ -1320,12 +1320,12 @@ func TestDoctorMinFreeBytesFromConfig(t *testing.T) {
 	d := &Doctor{DataDir: dir, ConfigPath: filepath.Join(dir, "config.yaml"), HC: prov.Client(), LookPath: allPrograms,
 		Getenv: func(string) string { return "" }, UnitPaths: []string{filepath.Join(dir, "no-unit.service")},
 		freeBytes: func(string) (uint64, error) { return 200 << 20, nil }}
-	// 200 MB is above the limit of 100 MB, and below the default of 1 GiB.
+	// 200 MB is above the limit of 100 MB, and below the default of 2 GB.
 	if c := find(t, d.Run(ctx), "disk"); c.Status != StatusOK {
 		t.Fatal(c)
 	}
-	if c := d.checkDisk(1 << 30); c.Status != StatusWarn {
-		t.Fatal("the default limit of 1 GiB must warn:", c)
+	if c := d.checkDisk(2000000000); c.Status != StatusWarn {
+		t.Fatal("the default limit of 2 GB must warn:", c)
 	}
 }
 

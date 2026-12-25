@@ -149,7 +149,8 @@ type ContextConfig struct {
 	// SummaryMinTokens and SummaryMaxTokens bound the token budget of a compaction summary.
 	SummaryMinTokens int `yaml:"summary_min_tokens"`
 	SummaryMaxTokens int `yaml:"summary_max_tokens"`
-	// CompactMaxFailures is the number of failed compactions in a row before the user is told.
+	// CompactMaxFailures is the number of failed compactions in a row before the user is told. The
+	// user is told again at each multiple of it.
 	CompactMaxFailures int `yaml:"compact_max_failures"`
 	// CompactMaxIneffective is the number of compactions in a row that leave the context over the compaction trigger.
 	CompactMaxIneffective int `yaml:"compact_max_ineffective"`
@@ -715,11 +716,14 @@ type UpdateConfig struct {
 	APITimeoutS      int `yaml:"api_timeout_s"`
 }
 
-// DoctorConfig sets the limits of the tether doctor checks.
+// DoctorConfig sets the limits of the tether doctor checks. The low disk notice of the gateway
+// uses MinFreeBytes too.
 type DoctorConfig struct {
 	CheckTimeoutS    int `yaml:"check_timeout_s"`
 	ACPCheckTimeoutS int `yaml:"acp_check_timeout_s"`
-	MinFreeBytes     int `yaml:"min_free_bytes"`
+	// MinFreeBytes is the free disk space, in bytes, under which the doctor warns and the
+	// gateway sends the low disk notice to the owner.
+	MinFreeBytes int `yaml:"min_free_bytes"`
 }
 
 // LogConfig sets the rotating log file.

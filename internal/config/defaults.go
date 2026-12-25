@@ -230,7 +230,7 @@ func Default() Config {
 			Overrides:    map[string]PriceOverride{},
 		},
 		Update: UpdateConfig{DownloadTimeoutS: 900, APITimeoutS: 30},
-		Doctor: DoctorConfig{CheckTimeoutS: 10, ACPCheckTimeoutS: 30, MinFreeBytes: 1073741824},
+		Doctor: DoctorConfig{CheckTimeoutS: 10, ACPCheckTimeoutS: 30, MinFreeBytes: 2000000000},
 		Log: LogConfig{
 			Level:     "info",
 			MaxSizeMB: 10,
