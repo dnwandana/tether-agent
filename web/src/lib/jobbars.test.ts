@@ -50,6 +50,7 @@ describe("lastSeven", () => {
       watch: { icon: EyeIcon, tone: "info", word: "watch" },
       ok: { icon: CircleCheckIcon, tone: "ok", word: "ok" },
       pending: { icon: HourglassIcon, tone: "muted", word: "pending" },
+      waiting: { icon: HourglassIcon, tone: "info", word: "waiting" },
     })
   })
 

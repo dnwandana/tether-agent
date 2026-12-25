@@ -86,6 +86,7 @@ const cells = (row: HTMLElement) => within(row).getAllByRole("cell")
 const tone = (el: Element | null) => el?.querySelector("[data-tone]")?.getAttribute("data-tone")
 
 const local = (hr: number, m: number, s = 0) => new Date(2026, 10, 20, hr, m, s).toISOString()
+const day = (d: number, hr: number, m: number) => new Date(2026, 10, d, hr, m).toISOString()
 const zero = "0001-01-01T00:00:00Z"
 const entry = (o: object) => ({
   name: "",
@@ -173,7 +174,7 @@ describe("ModelsPage", () => {
     expect(api).toHaveBeenCalledWith("GET", "/api/models")
     const rows = bodyRows(entries())
     expect(rows.map((r) => cells(r)[7].textContent?.trim())).toEqual([
-      "skipped for 42 s · HTTP 503 at 14:02",
+      "skipped until 14:03 · HTTP 503 at 14:02",
       "answers now",
       "not usable: no key",
     ])
@@ -185,7 +186,7 @@ describe("ModelsPage", () => {
     vi.advanceTimersByTime(1000)
     await flushPromises()
     expect(cells(bodyRows(entries())[0])[7].textContent?.trim()).toBe(
-      "skipped for 41 s · HTTP 503 at 14:02",
+      "skipped until 14:03 · HTTP 503 at 14:02",
     )
     unmount()
   })
@@ -329,6 +330,37 @@ describe("ModelsPage", () => {
     const c = cells(bodyRows(entries())[0])[7]
     expect(c.textContent?.trim()).toBe("last failed 13:58 · HTTP 500")
     expect(tone(c)).toBe("warn")
+    unmount()
+  })
+
+  it("shows the date of a skip that ends on another day", async () => {
+    vi.mocked(api).mockResolvedValue({
+      ...view,
+      entries: [
+        entry({
+          name: "primary",
+          status: "skipped",
+          cause: "quota",
+          failed_at: day(19, 9, 5),
+          skip_until: day(23, 14, 3),
+        }),
+        entry({ name: "backup", status: "failed", cause: "HTTP 503", failed_at: day(19, 9, 5) }),
+      ],
+    })
+    const { unmount } = await mk()
+    expect(bodyRows(entries()).map((r) => cells(r)[7].textContent?.trim())).toEqual([
+      "skipped until Nov 23 14:03 · quota at Nov 19 09:05",
+      "last failed Nov 19 09:05 · HTTP 503",
+    ])
+    unmount()
+  })
+
+  it("loads the entries again when the skip ends", async () => {
+    const { unmount } = await mk()
+    vi.mocked(api).mockClear()
+    vi.advanceTimersByTime(43_000)
+    await flushPromises()
+    expect(api).toHaveBeenCalledWith("GET", "/api/models")
     unmount()
   })
 

@@ -510,6 +510,18 @@ describe("JobDetailPage", () => {
     expect(screen.getByRole("button", { name: "Pause" })).toBeTruthy()
   })
 
+  it("shows a waiting job with a neutral chip and a waiting run with no failure color", async () => {
+    withDetail(
+      { job: { ...detail.job, state: "waiting", last_status: "waiting", fail_streak: 0 } },
+      [{ ...run(1), status: "waiting" }],
+    )
+    await mk("/jobs/j2", { DetailLayout: LayoutSpy })
+    expect(seenLayout.props!.chip).toEqual({ text: "waiting", tone: "neutral" })
+    const badge = screen.getAllByText("waiting").find((e) => e.dataset.slot === "badge")!
+    expect(badge.classList).toContain("bg-secondary")
+    expect(badge.classList).not.toContain("bg-destructive")
+  })
+
   it("shows draft only in the facts on the Runs tab", async () => {
     withDetail({ job: { ...detail.job, draft_only: true } })
     await mk("/jobs/j2", { DetailLayout: LayoutSpy })

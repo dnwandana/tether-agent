@@ -252,6 +252,13 @@ func TestRendererPlanGoalNotice(t *testing.T) {
 	}
 }
 
+// endErr is an error with an end kind of the gateway. Its text must not go out.
+type endErr struct{ paused, silent bool }
+
+func (endErr) Error() string     { return "provider primary: HTTP 429 secret body" }
+func (e endErr) PausedEnd() bool { return e.paused }
+func (e endErr) SilentEnd() bool { return e.silent }
+
 func TestRendererDoneTexts(t *testing.T) {
 	for _, c := range []struct {
 		name       string
@@ -263,6 +270,9 @@ func TestRendererDoneTexts(t *testing.T) {
 		{"fixed text", "⚠️ This turn used all 90 tool rounds.", nil, "⚠️ This turn used all 90 tool rounds.", ""},
 		{"error", "", errors.New("the model call failed: key " + testSecret), "", "the model call failed: key «API_KEY»"},
 		{"stopped", "", context.Canceled, "", "The turn stopped."},
+		{"paused with text", "Half of the work is done.", endErr{paused: true}, "Half of the work is done.", ""},
+		{"paused with no text", "", endErr{paused: true}, "", ""},
+		{"silent", "x", endErr{silent: true}, "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r, _, ev, _ := rendererFixture(t)

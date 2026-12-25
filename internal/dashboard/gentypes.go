@@ -27,9 +27,9 @@ func registerEnum(t reflect.Type, values ...string) {
 // cron cannot import dashboard, so the dashboard registers the cron types.
 func init() {
 	registerEnum(reflect.TypeFor[cron.JobState](), string(cron.StateDone), string(cron.StateFailing), string(cron.StateOK),
-		string(cron.StatePaused), string(cron.StatePending), string(cron.StateWatch))
+		string(cron.StatePaused), string(cron.StatePending), string(cron.StateWaiting), string(cron.StateWatch))
 	registerEnum(reflect.TypeFor[cron.RunStatus](), string(cron.StatusNone), string(cron.StatusDeliveryFailed),
-		string(cron.StatusError), string(cron.StatusOK), string(cron.StatusStopped))
+		string(cron.StatusError), string(cron.StatusOK), string(cron.StatusStopped), string(cron.StatusWaiting))
 }
 
 // GenerateTypes returns web/src/api/types.gen.ts for the types that registerAPI collected.

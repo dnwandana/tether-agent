@@ -9,6 +9,7 @@ import PageHeader from "../components/PageHeader.vue"
 import StateBlock from "../components/StateBlock.vue"
 import type { Column } from "../lib/table"
 import { useLiveData } from "../lib/live"
+import { shortTime } from "../lib/time"
 import { status } from "../stores/status"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -39,6 +40,11 @@ function hhmm(s: string): string {
     : d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })
 }
 
+// Gives the local time, with the date when it is not the day of at.
+function clock(s: string, at: number): string {
+  return new Date(s).toDateString() === new Date(at).toDateString() ? hhmm(s) : shortTime(s)
+}
+
 // Gives the time in ms of a date text, or 0 when it is not a real time.
 function realTime(s: string): number {
   const t = new Date(s).getTime()
@@ -54,11 +60,11 @@ function entryStatus(e: ModelEntry, at: number): { text: string; tone: Tone } {
   if (e.status === "unusable") return { text: `not usable: ${e.cause}`, tone: "bad" }
   const end = skipEnd(e)
   if (end > at) {
-    const sec = Math.ceil((end - at) / 1000)
-    return { text: `skipped for ${sec} s · ${e.cause} at ${hhmm(e.failed_at)}`, tone: "warn" }
+    const text = `skipped until ${clock(e.skip_until, at)} · ${e.cause} at ${clock(e.failed_at, at)}`
+    return { text, tone: "warn" }
   }
   if (e.status === "failed") {
-    return { text: `last failed ${hhmm(e.failed_at)} · ${e.cause}`, tone: "warn" }
+    return { text: `last failed ${clock(e.failed_at, at)} · ${e.cause}`, tone: "warn" }
   }
   return { text: "answers now", tone: "ok" }
 }

@@ -361,7 +361,8 @@ func (h *ackHandle) Close(text string) <-chan struct{} {
 	return ch
 }
 
-// Done ends the turn. It runs once.
+// Done ends the turn. It runs once. A paused end gives the partial text and no error. A
+// silent end gives no text and no error.
 func (r *renderer) Done(final string, err error) {
 	r.mu.Lock()
 	if r.done {
@@ -370,7 +371,7 @@ func (r *renderer) Done(final string, err error) {
 	}
 	r.done = true
 	r.sendLocked(true)
-	if !r.streamed && final != "" {
+	if !r.streamed && final != "" && !gateway.SilentEnd(err) {
 		text := final
 		if r.d.Rewrite != nil {
 			text, _ = r.d.Rewrite(final)
@@ -403,6 +404,7 @@ func (r *renderer) Done(final string, err error) {
 	case err == nil:
 	case errors.Is(err, context.Canceled):
 		done.Error = textStopped
+	case gateway.PausedEnd(err) || gateway.SilentEnd(err):
 	default:
 		done.Error = r.d.Redact(err.Error())
 	}

@@ -2,6 +2,7 @@
 import { ref, type Component } from "vue"
 import {
   CircleDollarSignIcon,
+  HourglassIcon,
   PauseIcon,
   ShieldIcon,
   TargetIcon,
@@ -65,6 +66,7 @@ const kindIcon: Record<string, { icon: Component; tone: GlyphTone }> = {
   held: { icon: ShieldIcon, tone: "info" },
   goal: { icon: TargetIcon, tone: "muted" },
   cost: { icon: CircleDollarSignIcon, tone: "warn" },
+  waiting: { icon: HourglassIcon, tone: "info" },
 }
 
 // Returns the icon, the tone, and the word of the state of a job row.
@@ -211,7 +213,9 @@ async function saved(): Promise<void> {
             <span v-if="l.cost_usd > 0" class="text-xs text-muted-foreground">{{
               usd(l.cost_usd)
             }}</span>
-            <span class="text-xs text-muted-foreground">{{ age(l.age_seconds) }}</span>
+            <span class="text-xs text-muted-foreground">{{
+              l.kind === "waiting" ? `until ${timeOrDash(l.next_run)}` : age(l.age_seconds)
+            }}</span>
           </component>
         </CardContent>
         <CardFooter class="flex flex-wrap gap-2 text-sm text-muted-foreground">
@@ -249,12 +253,15 @@ async function saved(): Promise<void> {
               :is="stateOf(row).icon"
               :class="cn('size-4 shrink-0', GLYPH_TONE_CLASS[stateOf(row).tone])"
             />
-            <span class="sr-only">{{ stateOf(row).word }}</span>
+            <span v-if="row.state !== 'waiting'" class="sr-only">{{ stateOf(row).word }}</span>
             <router-link
               class="min-w-0 truncate font-medium"
               :title="row.name"
               :to="{ name: 'job', params: { id: row.id } }"
               >{{ row.name }}</router-link
+            >
+            <Badge v-if="row.state === 'waiting'" variant="outline" class="shrink-0 text-info"
+              >waiting</Badge
             >
             <Badge v-if="row.watch" variant="outline" class="shrink-0 text-info">watch</Badge>
           </div>

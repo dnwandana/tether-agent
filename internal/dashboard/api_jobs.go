@@ -124,17 +124,18 @@ type HeldView struct {
 }
 
 // BriefLineView is one line of the brief. Kind is failing, paused_job, bad_schedule,
-// held, goal, or cost.
+// held, goal, cost, or waiting. NextRun is set only for the kind waiting.
 type BriefLineView struct {
-	Kind       string  `json:"kind"`
-	Name       string  `json:"name"`
-	Detail     string  `json:"detail"`
-	Count      int     `json:"count"`
-	AgeSeconds int64   `json:"age_seconds"`
-	CostUSD    float64 `json:"cost_usd"`
-	Ratio      float64 `json:"ratio"`
-	JobID      string  `json:"job_id"`
-	SessionID  string  `json:"session_id"`
+	Kind       string    `json:"kind"`
+	Name       string    `json:"name"`
+	Detail     string    `json:"detail"`
+	Count      int       `json:"count"`
+	AgeSeconds int64     `json:"age_seconds"`
+	CostUSD    float64   `json:"cost_usd"`
+	Ratio      float64   `json:"ratio"`
+	JobID      string    `json:"job_id"`
+	SessionID  string    `json:"session_id"`
+	NextRun    time.Time `json:"next_run"`
 }
 
 type BriefView struct {
@@ -192,7 +193,7 @@ func (a *JobsAPI) Register(mux *http.ServeMux) {
 func jobsIcon(j cron.Job) string { return jobsGlyph[cron.StateOf(j)] }
 
 var jobsGlyph = map[cron.JobState]string{cron.StateDone: "✔", cron.StatePaused: "⏸", cron.StateFailing: "⚠",
-	cron.StateWatch: "👁", cron.StateOK: "✅", cron.StatePending: "⏳"}
+	cron.StateWatch: "👁", cron.StateOK: "✅", cron.StatePending: "⏳", cron.StateWaiting: "⏳"}
 
 func (a *JobsAPI) historyOff() bool { return a.d.Jobs.RunHistory == 0 }
 
@@ -206,7 +207,7 @@ func (a *JobsAPI) jobsRow(ctx context.Context, j cron.Job, costs map[string]cron
 	if row.HistoryOff {
 		return row, nil
 	}
-	runs, err := a.d.Jobs.Runs(ctx, j.ID, jobsLastRuns, 0)
+	runs, err := a.d.Jobs.CountedRuns(ctx, j.ID, jobsLastRuns)
 	if err != nil {
 		return row, err
 	}
@@ -242,6 +243,8 @@ func jobsKind(k brief.Kind) string {
 		return "held"
 	case brief.KindGoal:
 		return "goal"
+	case brief.KindWaiting:
+		return "waiting"
 	}
 	return "cost"
 }
@@ -261,7 +264,7 @@ func (a *JobsAPI) brief(w http.ResponseWriter, r *http.Request) {
 	for _, l := range st.Lines {
 		v.Lines = append(v.Lines, BriefLineView{Kind: jobsKind(l.Kind), Name: a.d.Redact(l.Name), Detail: a.d.Redact(l.Detail),
 			Count: l.Count, AgeSeconds: int64(l.Age.Seconds()), CostUSD: l.CostUSD, Ratio: l.Ratio,
-			JobID: l.JobID, SessionID: l.SessionID})
+			JobID: l.JobID, SessionID: l.SessionID, NextRun: l.NextRun})
 	}
 	respondJSON(w, http.StatusOK, v)
 }
@@ -321,7 +324,7 @@ func (a *JobsAPI) detail(w http.ResponseWriter, r *http.Request) {
 		LastError: a.d.Redact(j.LastError), WatchOutput: a.d.Redact(j.WatchOutput), Last7: []RunRow{}, FailLimit: a.d.Jobs.FailStreakLimit,
 		PromptMasked: a.d.Redact(j.Prompt) != j.Prompt, DeliverLabel: a.deliverLabel(j.Deliver)}
 	if !row.HistoryOff {
-		runs, err := a.d.Jobs.Runs(ctx, id, jobsLastRuns, 0)
+		runs, err := a.d.Jobs.CountedRuns(ctx, id, jobsLastRuns)
 		if err != nil {
 			fail(w, a.d.Log, a.d.Redact, err)
 			return

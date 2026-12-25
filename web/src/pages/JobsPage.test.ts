@@ -428,6 +428,46 @@ describe("JobsPage", () => {
     )
   })
 
+  it("shows a waiting job with its badge, its next run, and its brief line", async () => {
+    const at = "2026-11-21T18:41:00Z"
+    data["/api/jobs"] = [
+      job({
+        id: "j9",
+        name: "digest",
+        icon: "⏳",
+        state: "waiting",
+        last_status: "waiting",
+        next_run: at,
+      }),
+    ]
+    const brief = data["/api/brief"] as { lines: object[] }
+    brief.lines = [
+      {
+        kind: "waiting",
+        name: "digest",
+        detail: "",
+        count: 0,
+        age_seconds: 0,
+        cost_usd: 0,
+        ratio: 0,
+        job_id: "j9",
+        session_id: "",
+        next_run: at,
+      },
+    ]
+    await mk()
+    const row = rowOf("digest")
+    expect(row.querySelector("svg.lucide-hourglass")!.getAttribute("class")).toContain("text-info")
+    expect(within(row).getAllByText("waiting")).toHaveLength(1)
+    expect(within(row).getByText("waiting").className).not.toContain("sr-only")
+    expect(within(row).getByText(shortTime(at))).toBeTruthy()
+    const line = screen.getByRole("link", { name: /until/ })
+    expect(line.getAttribute("href")).toBe("/jobs/j9")
+    expect(line.querySelector("svg.lucide-hourglass")).not.toBeNull()
+    expect(line.textContent).toContain(`until ${shortTime(at)}`)
+    expect(line.textContent).not.toContain("0 s")
+  })
+
   it("keeps the job icon, the name, and the watch chip in one row with a gap", async () => {
     data["/api/jobs"] = [job({ id: "j9", name: "daily-digest", watch: true })]
     await mk()

@@ -34,6 +34,7 @@ export const stateIcon: Record<JobState, { icon: Component; tone: GlyphTone; wor
   watch: { icon: EyeIcon, tone: "info", word: "watch" },
   ok: { icon: CircleCheckIcon, tone: "ok", word: "ok" },
   pending: { icon: HourglassIcon, tone: "muted", word: "pending" },
+  waiting: { icon: HourglassIcon, tone: "info", word: "waiting" },
 }
 
 // Returns the 7-day cost of a job. A dash means that no cost is known. A "+" means that some

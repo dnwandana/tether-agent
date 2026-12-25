@@ -18,6 +18,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/db"
 	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/goals"
+	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 	"github.com/dnwandana/tether-agent/internal/tools"
 )
@@ -220,6 +221,41 @@ func TestJobsBrief(t *testing.T) {
 	}
 }
 
+// A waiting job has its own state and brief line. A waiting run is not in the last7 lists.
+func TestJobsWaitingView(t *testing.T) {
+	f := newJobsFixture(t, false)
+	ctx := context.Background()
+	j, err := f.jobs.Create(ctx, cron.Job{Name: "digest", Schedule: "every 1h", Prompt: "p", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := time.Now().Add(time.Hour).Truncate(time.Millisecond)
+	if _, err := f.d.ExecContext(ctx, `UPDATE cron_jobs SET last_status='waiting', limit_since=1, next_run=? WHERE id=?`,
+		next.UnixMilli(), j.ID); err != nil {
+		t.Fatal(err)
+	}
+	for i, status := range []string{"ok", "waiting"} {
+		start := time.Now().Add(time.Duration(i-2) * time.Hour)
+		if _, err := f.d.ExecContext(ctx, `INSERT INTO cron_runs (job_id, started_at, finished_at, status, delivery)
+			VALUES (?, ?, ?, ?, 'sent')`, j.ID, start.UnixMilli(), start.Add(time.Second).UnixMilli(), status); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := jobsDecode[[]JobRow](t, f.do(t, "GET", "/api/jobs", ""), 200)
+	if len(rows) != 1 || rows[0].State != cron.StateWaiting || rows[0].Icon != "⏳" || rows[0].LastStatus != "waiting" ||
+		rows[0].OK != 1 || !reflect.DeepEqual(rows[0].Last7, []cron.RunStatus{cron.StatusOK}) {
+		t.Fatalf("%+v", rows)
+	}
+	det := jobsDecode[JobDetail](t, f.do(t, "GET", "/api/jobs/"+j.ID, ""), 200)
+	if len(det.Last7) != 1 || det.RunsTotal != 2 {
+		t.Fatalf("%+v", det)
+	}
+	b := jobsDecode[BriefView](t, f.do(t, "GET", "/api/brief", ""), 200)
+	if len(b.Lines) != 1 || b.Lines[0].Kind != "waiting" || b.Lines[0].JobID != j.ID || !b.Lines[0].NextRun.Equal(next) {
+		t.Fatalf("%+v", b)
+	}
+}
+
 func TestJobsHeldPostAndDrop(t *testing.T) {
 	for _, telegramOn := range []bool{false, true} {
 		f := newJobsFixture(t, telegramOn)
@@ -380,7 +416,12 @@ func TestJobsDetailFlagsAndLabel(t *testing.T) {
 	}
 	ss := sessions.New(f.d)
 	for range cron.WatchModelRunsPerDay {
-		if _, err := ss.Create(ctx, sessions.Session{Key: "cron:" + j.ID, Source: "cron"}); err != nil {
+		sess, err := ss.Create(ctx, sessions.Session{Key: "cron:" + j.ID, Source: "cron"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ss.Append(ctx, sess.ID, provider.Message{Role: provider.RoleAssistant, Content: "a"},
+			sessions.MessageMeta{}); err != nil {
 			t.Fatal(err)
 		}
 	}

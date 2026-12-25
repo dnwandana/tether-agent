@@ -80,6 +80,7 @@ export interface BriefLineView {
   ratio: number;
   job_id: string;
   session_id: string;
+  next_run: string;
 }
 
 export interface BriefView {
@@ -411,7 +412,7 @@ export interface JobRow {
   last7: RunStatus[];
 }
 
-export type JobState = "done" | "failing" | "ok" | "paused" | "pending" | "watch";
+export type JobState = "done" | "failing" | "ok" | "paused" | "pending" | "waiting" | "watch";
 
 export interface LogEntry {
   at: string;
@@ -644,7 +645,7 @@ export interface RunRow {
   cost_flag: boolean;
 }
 
-export type RunStatus = "" | "delivery_failed" | "error" | "ok" | "stopped";
+export type RunStatus = "" | "delivery_failed" | "error" | "ok" | "stopped" | "waiting";
 
 export interface RuntimeACP {
   session_id: string;

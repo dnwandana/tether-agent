@@ -359,9 +359,12 @@ function closeForm(): void {
             <template #cell-finished="{ row }">{{ timeOrDash(row.finished_at) }}</template>
             <template #cell-duration="{ row }">{{ seconds(row.duration_ms) }}</template>
             <template #cell-status="{ row }">
-              <Badge :variant="row.status === 'ok' ? 'secondary' : 'destructive'">{{
-                row.status
-              }}</Badge>
+              <Badge
+                :variant="
+                  row.status === 'ok' || row.status === 'waiting' ? 'secondary' : 'destructive'
+                "
+                >{{ row.status }}</Badge
+              >
             </template>
             <template #cell-delivery_err="{ row }">
               <span

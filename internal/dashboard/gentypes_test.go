@@ -153,11 +153,11 @@ func TestDashboardTypesCurrent(t *testing.T) {
 
 func TestCronEnums(t *testing.T) {
 	if got, want := enumValues[reflect.TypeFor[cron.JobState]()],
-		[]string{"done", "failing", "ok", "paused", "pending", "watch"}; !reflect.DeepEqual(got, want) {
+		[]string{"done", "failing", "ok", "paused", "pending", "waiting", "watch"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("JobState: registered %q, want %q", got, want)
 	}
 	if got, want := enumValues[reflect.TypeFor[cron.RunStatus]()],
-		[]string{"", "delivery_failed", "error", "ok", "stopped"}; !reflect.DeepEqual(got, want) {
+		[]string{"", "delivery_failed", "error", "ok", "stopped", "waiting"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("RunStatus: registered %q, want %q", got, want)
 	}
 	for _, c := range []struct {
@@ -170,6 +170,7 @@ func TestCronEnums(t *testing.T) {
 		{cron.Job{Enabled: true, RepeatLeft: -1, Watch: true}, cron.StateWatch},
 		{cron.Job{Enabled: true, RepeatLeft: -1, LastStatus: "ok"}, cron.StateOK},
 		{cron.Job{Enabled: true, RepeatLeft: -1}, cron.StatePending},
+		{cron.Job{Enabled: true, RepeatLeft: -1, LastStatus: "waiting"}, cron.StateWaiting},
 	} {
 		if got := cron.StateOf(c.j); got != c.want {
 			t.Errorf("%+v: got %q, want %q", c.j, got, c.want)
@@ -177,12 +178,13 @@ func TestCronEnums(t *testing.T) {
 	}
 	text := GenerateTypes()
 	for _, line := range []string{
-		`export type JobState = "done" | "failing" | "ok" | "paused" | "pending" | "watch";`,
-		`export type RunStatus = "" | "delivery_failed" | "error" | "ok" | "stopped";`,
+		`export type JobState = "done" | "failing" | "ok" | "paused" | "pending" | "waiting" | "watch";`,
+		`export type RunStatus = "" | "delivery_failed" | "error" | "ok" | "stopped" | "waiting";`,
 		"  state: JobState;",
 		"  last_status: RunStatus;",
 		"  last7: RunStatus[];",
 		"  status: RunStatus;",
+		"  next_run: string;",
 	} {
 		if !strings.Contains(text, line) {
 			t.Errorf("types.gen.ts has no line %q", line)
