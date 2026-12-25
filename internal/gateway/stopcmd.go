@@ -178,6 +178,9 @@ func (g *Gateway) steerCommand(ctx context.Context, in Inbound, newRenderer func
 	if rs := ks.running; rs.steerOpenLocked(g.stopping.Load()) {
 		if seq, ok := rs.Steer.PushSeq(text); ok {
 			addSteerSenderLocked(rs, seq, senderOf(in), in.Owner)
+			if in.Owner {
+				g.addOwnerSteerLocked(rs.SessionID, text)
+			}
 			// The /steer ack has no busy limit, so its slot has no mark.
 			slot := &ackSlot{kind: ackSteer, seq: seq}
 			rs.steerAcks = append(rs.steerAcks, slot)

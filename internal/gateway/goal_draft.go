@@ -95,7 +95,7 @@ func draftGoal(ctx context.Context, c *CommandCtx, sess *sessions.Session, objec
 			Text:      goals.KickPrompt(st.Goal, lastUserText(ctx, c.Deps.Store, sess.ID)),
 			Epoch:     st.Epoch,
 			LineKind:  goals.LineContinue,
-			Reason:    "the goal starts.",
+			Reason:    goalStartReason,
 			Used:      0,
 			Max:       st.MaxTurns,
 		})

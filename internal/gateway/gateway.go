@@ -199,6 +199,10 @@ type Gateway struct {
 	wakerOnce sync.Once
 	// onQueue is the queue hook. Gateway.mu guards it.
 	onQueue func(key string)
+	// ownerSteers holds, for each session id, the steer texts that an owner sent since the
+	// last user row or the last new goal of the owner. ownerSteerSeq counts the changes. mu guards both.
+	ownerSteers   map[string]*ownerSteerLog
+	ownerSteerSeq int64
 }
 
 // ackMark is the turn, the time, and the slot of the last busy ack of one kind in a session.
@@ -291,6 +295,8 @@ type pendingTurn struct {
 	goalEpoch int64
 	// goalLine is the first line of the status bubble of the turn, or "".
 	goalLine string
+	// goalStart is true for the first turn of a goal that the owner set.
+	goalStart bool
 }
 
 // isSender is true for a message of the sender.
@@ -765,6 +771,10 @@ func (g *Gateway) turn(ctx context.Context, p *pendingTurn) (end turnEnd) {
 	}
 	ks := g.key(p.in.Key)
 	ks.running = rs
+	// A new goal is a new instruction of the owner. A later goal turn and a batch result are not.
+	if p.in.Owner && (p.isSender() || p.goalStart) {
+		g.clearOwnerSteersLocked(sess.ID)
+	}
 	// From now on the key has a marker, so a restart can continue the turn.
 	ks.markerSession = sess.ID
 	op := g.markerUpsertOp(ks, p.in.Key)

@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 
@@ -29,6 +30,7 @@ func (g *Gateway) enqueueGoal(ctx context.Context, key string, c goals.Continuat
 	p := g.newGoalTurnLocked(g.key(key), c.Text)
 	g.mu.Unlock()
 	p.goalSession, p.goalEpoch, p.goalLine = c.SessionID, c.Epoch, c.StatusLine()
+	p.goalStart = isGoalStart(c)
 	return g.enqueueTurn(ctx, key, p)
 }
 
@@ -193,6 +195,9 @@ func (g *Gateway) admitLocked(ks *keyState, p *pendingTurn, limit int) admission
 		if rs.steerOpenLocked(g.stopping.Load()) && !memberRun {
 			if seq, ok := rs.Steer.PushSeq(p.in.Text); ok {
 				addSteerSenderLocked(rs, seq, senderOf(p.in), p.in.Owner)
+				if p.in.Owner {
+					g.addOwnerSteerLocked(rs.SessionID, p.in.Text)
+				}
 				turn := ks.currentTurn()
 				slot, send := g.reserveAckLocked(rs, key, ackSteer, seq)
 				return admission{outcome: admitSteered, slot: slot, after: func() {
@@ -315,4 +320,70 @@ func queueItem(p *pendingTurn) QueueItem {
 	}
 	it.Preview = text
 	return it
+}
+
+// ownerSteerBase is higher than each messages.id, so a steer number reads as a newer message.
+const ownerSteerBase = math.MaxInt64 / 2
+
+// ownerSteersMax is the number of steer texts that a session keeps.
+const ownerSteersMax = 10
+
+// ownerSteerLog holds the owner steers of one session and the number of its last change.
+type ownerSteerLog struct {
+	texts  []string
+	newest int64
+}
+
+// addOwnerSteerLocked keeps text as an owner steer of the session. The caller holds g.mu.
+func (g *Gateway) addOwnerSteerLocked(sessionID, text string) {
+	if sessionID == "" {
+		return
+	}
+	if g.ownerSteers == nil {
+		g.ownerSteers = map[string]*ownerSteerLog{}
+	}
+	entry := g.ownerSteers[sessionID]
+	if entry == nil {
+		entry = &ownerSteerLog{}
+		g.ownerSteers[sessionID] = entry
+	}
+	entry.texts = append(entry.texts, text)
+	if len(entry.texts) > ownerSteersMax {
+		entry.texts = slices.Clone(entry.texts[len(entry.texts)-ownerSteersMax:])
+	}
+	g.ownerSteerSeq++
+	entry.newest = ownerSteerBase + g.ownerSteerSeq
+}
+
+// clearOwnerSteersLocked removes the steer texts of the session, because the owner wrote a
+// new user row or set a new goal. A session with an entry gets a higher number. The caller holds g.mu.
+func (g *Gateway) clearOwnerSteersLocked(sessionID string) {
+	entry := g.ownerSteers[sessionID]
+	if entry == nil {
+		return
+	}
+	entry.texts = nil
+	g.ownerSteerSeq++
+	entry.newest = ownerSteerBase + g.ownerSteerSeq
+}
+
+// ForgetOwnerSteers removes the steer texts and the number of the session. Call it when the
+// session ends.
+func (g *Gateway) ForgetOwnerSteers(sessionID string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.ownerSteers, sessionID)
+}
+
+// OwnerSteers returns a copy of the steer texts that an owner sent to the session since the
+// last user row of the owner, oldest first. newest is 0 for a session with no entry. Else it
+// is higher than each messages.id, and it grows with each steer and each clear.
+func (g *Gateway) OwnerSteers(sessionID string) (texts []string, newest int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	entry := g.ownerSteers[sessionID]
+	if entry == nil {
+		return nil, 0
+	}
+	return slices.Clone(entry.texts), entry.newest
 }

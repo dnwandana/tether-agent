@@ -312,6 +312,15 @@ func goalShow(ctx context.Context, c *CommandCtx, sess *sessions.Session, _ goal
 	return Reply{Text: EscapeMarkdown(goals.ShowText(st, nowFunc()))}, nil
 }
 
+// goalStartReason is the reason text of the first turn of a new goal.
+const goalStartReason = "the goal starts."
+
+// isGoalStart reports whether c is the first turn of a goal that the owner set. The reason of a
+// later turn comes from the judge model, but such a turn has a used turn.
+func isGoalStart(c goals.Continuation) bool {
+	return c.LineKind == goals.LineContinue && c.Reason == goalStartReason && c.Used == 0
+}
+
 // goalSet replaces the goal of the session and starts the kick turn, like Hermes _set.
 func goalSet(ctx context.Context, c *CommandCtx, sess *sessions.Session, cmd goals.Command) (Reply, error) {
 	headline, contract := goals.ParseGoalText(cmd.Text)
@@ -354,7 +363,7 @@ func goalSet(ctx context.Context, c *CommandCtx, sess *sessions.Session, cmd goa
 			Text:      goals.KickPrompt(st.Goal, lastUserText(ctx, c.Deps.Store, sess.ID)),
 			Epoch:     st.Epoch,
 			LineKind:  goals.LineContinue,
-			Reason:    "the goal starts.",
+			Reason:    goalStartReason,
 			Used:      0,
 			Max:       st.MaxTurns,
 		})
