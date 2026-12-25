@@ -160,7 +160,8 @@ func (b *builder) providers(_ context.Context) (err error) {
 }
 
 // gate needs a.Prov (Judge.Prov copies it), a.recordUsage, b.dotenv, and a.DB. It sets a.Gate,
-// a.CLIAsk, and the commands /approvals, /mode, and /secrets.
+// a.CLIAsk, and the commands /approvals, /mode, and /secrets. AutoCheck uses a.Prov and
+// a.recordUsage. OwnerWords reads a.Learn and a.Gateway() at call time.
 func (b *builder) gate(ctx context.Context) error {
 	a := b.a
 	a.Gate = security.NewGate(a.Cfg.Approvals, a.DB)
@@ -171,6 +172,21 @@ func (b *builder) gate(ctx context.Context) error {
 		Record:  a.recordUsage,
 		Timeout: time.Duration(a.Cfg.Approvals.SmartTimeoutS) * time.Second,
 	}
+	// The check of an auto chat uses the default provider chain and the time limit of the
+	// judge. It makes no call at start.
+	a.Gate.AutoCheck = security.ProviderAutoChecker{
+		Prov:    a.Prov,
+		Record:  a.recordUsage,
+		Timeout: time.Duration(a.Cfg.Approvals.SmartTimeoutS) * time.Second,
+	}
+	// The function reads a.Learn and the gateway at call time, because the gate is built
+	// before them.
+	a.Gate.OwnerWords = joinOwnerWords(
+		func(ctx context.Context, root string) ([]string, int64, error) {
+			return a.Learn.Owners.Words(ctx, root)
+		},
+		func(sessionID string) ([]string, int64) { return a.Gateway().OwnerSteers(sessionID) },
+	)
 	// model_guard runs only for an unattended send after outside content.
 	a.Gate.Guard = a.sendGuard()
 	a.Gate.SmartScriptMaxChars = a.Cfg.Approvals.SmartScriptMaxChars
@@ -257,6 +273,10 @@ func (b *builder) gatewayParts(_ context.Context) error {
 	a.Batches = &agent.Batches{
 		DB:  a.DB,
 		Log: a.Log,
+		// The result file of a batch goes into the spill folder, which has one cleanup.
+		SpillDir:  filepath.Join(a.DataDir, "cache", "spill"),
+		SpillDays: a.Cfg.Context.SpillRetentionDays,
+		Redact:    a.Redactor.Redact,
 		Enqueue: func(ctx context.Context, key, text string, owner bool) error {
 			if err := a.Gateway().EnqueueAs(ctx, key, text, owner); err != nil {
 				return err

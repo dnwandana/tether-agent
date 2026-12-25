@@ -15,6 +15,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/memory"
 	"github.com/dnwandana/tether-agent/internal/skills"
 	"github.com/dnwandana/tether-agent/internal/telegram"
+	"github.com/dnwandana/tether-agent/internal/textutil"
 	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
@@ -38,7 +39,8 @@ type LearnParts struct {
 	curator throttle // the curator check runs at most once an hour
 }
 
-// newLearn builds the learning parts. It runs no query and reads no file.
+// newLearn builds the learning parts and gives the session store the owner test. It runs no
+// query and reads no file.
 func (a *App) newLearn(skillsDir string) *LearnParts {
 	cfg := a.Cfg
 	l := &LearnParts{
@@ -49,6 +51,7 @@ func (a *App) newLearn(skillsDir string) *LearnParts {
 		curator:  throttle{every: time.Hour},
 	}
 	l.Owners = learn.NewOwnerTexts(a.DB, a.isOwnerUser, agent.OwnerWords)
+	a.Store.OwnerSource = l.Owners.SentByOwner
 	l.Skills = learn.NewSkillManager(cfg.Skills, skillsDir, a.DB)
 	l.Skills.Copies = l.SkillLog
 	l.Curator = learn.NewCurator(cfg.Skills, skillsDir, l.SkillLog, a.now,
@@ -56,6 +59,43 @@ func (a *App) newLearn(skillsDir string) *LearnParts {
 			return cron.SkillUsers(ctx, a.Cron, names)
 		})
 	return l
+}
+
+// The limits of the owner words that the check of an auto chat reads.
+const (
+	ownerWordsMax     = 10
+	ownerWordMaxChars = 2000
+)
+
+// joinOwnerWords returns the owner words function of the gate. read gives the words of the
+// stored owner rows of a root session. steers gives the owner steers of the running turn of
+// that session, which have no stored row. steers can be nil. The steers come last. newest
+// is the higher of the two ids. An error of read comes back with no words.
+func joinOwnerWords(
+	read func(ctx context.Context, rootSessionID string) ([]string, int64, error),
+	steers func(sessionID string) ([]string, int64),
+) func(ctx context.Context, rootSessionID string) (words []string, newest int64, err error) {
+	return func(ctx context.Context, rootSessionID string) ([]string, int64, error) {
+		words, newest, err := read(ctx, rootSessionID)
+		if err != nil {
+			return nil, 0, err
+		}
+		if steers != nil {
+			texts, id := steers(rootSessionID)
+			words = append(words, texts...)
+			if id > newest {
+				newest = id
+			}
+		}
+		if len(words) > ownerWordsMax {
+			words = words[len(words)-ownerWordsMax:]
+		}
+		out := make([]string, len(words))
+		for i, w := range words {
+			out[i] = textutil.CutRunes(w, ownerWordMaxChars)
+		}
+		return out, newest, nil
+	}
 }
 
 // now returns the time of a.clock, or the wall time when a.clock is nil.
