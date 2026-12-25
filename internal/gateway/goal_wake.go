@@ -153,7 +153,13 @@ func (w *GoalWaker) ArmRetry(key, sessionID string, epoch int64, d time.Duration
 		old.Stop()
 	}
 	var t *time.Timer
-	t = time.AfterFunc(d, func() { w.retry(key, sessionID, epoch, t) })
+	t = time.AfterFunc(d, func() {
+		// A short timer can fire before the assignment of t. w.mu makes the callback wait.
+		w.mu.Lock()
+		self := t
+		w.mu.Unlock()
+		w.retry(key, sessionID, epoch, self)
+	})
 	w.retries[sessionID] = t
 }
 

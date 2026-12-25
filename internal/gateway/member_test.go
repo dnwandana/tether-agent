@@ -479,7 +479,8 @@ func nowMovedOwner(t *testing.T, steers, late []Inbound) bool {
 	}
 	wantNowReply(t, sendNow(t, g, "/now"), nowOneReply)
 	waitClosed(t, done, "/now must end the run")
-	waitFor(t, func() bool { return len(owners()) == 2 })
+	// owners reads the flags, so it must wait for the end of the turns.
+	waitFor(t, func() bool { return len(fp.lastUserTexts()) == 2 })
 	g.mustRun(t, "k").Cancel()
 	if !g.Wait(5 * time.Second) {
 		t.Fatal("wait")

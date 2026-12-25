@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1312,7 +1313,10 @@ func TestMemberRunsTaskCommands(t *testing.T) {
 		if err := g.Handle(context.Background(), in, func() Renderer { return r }); err != nil {
 			t.Fatal(err)
 		}
-		return r.acks
+		// A debounced text can add an ack after Handle returns.
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return slices.Clone(r.acks)
 	}
 	if got := send(member("k", "/todo")); len(got) != 1 || got[0] != todoNoList {
 		t.Fatalf("%q", got)
