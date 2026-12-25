@@ -182,12 +182,13 @@ func TestUnitTextGuardLines(t *testing.T) {
 	u := UnitText("/usr/local/bin/tether", "/home/user/.tether", 180)
 	for _, want := range []string{
 		"[Unit]\nDescription=tether gateway\nAfter=network-online.target\n" +
-			"# After 5 starts in 120 s, systemd stops the restarts and the unit is failed.\n" +
-			"StartLimitIntervalSec=120\nStartLimitBurst=5\n\n[Service]\nType=simple\n" +
+			"# After 10 starts in 240 s, systemd stops the restarts and the unit is failed.\n" +
+			"StartLimitIntervalSec=240\nStartLimitBurst=10\n\n[Service]\nType=simple\n" +
 			"# The rollback guard: after 3 failed starts of a new release, the next start puts the old binary back.\n" +
 			guardLinesFor("-", "/usr/local/bin/tether", "/home/user/.tether") +
 			"ExecStart=/usr/local/bin/tether gateway --data-dir /home/user/.tether --log-stderr\n",
-		"KillMode=mixed\n# No core dump, so a crash cannot write a secret to the disk.\nLimitCORE=0\nEnvironment=TZ=UTC\n",
+		"KillMode=mixed\n# The kernel can stop one command for memory. The gateway then continues.\nOOMPolicy=continue\n" +
+			"# No core dump, so a crash cannot write a secret to the disk.\nLimitCORE=0\nEnvironment=TZ=UTC\n",
 	} {
 		if !strings.Contains(u, want) {
 			t.Fatalf("no %q in\n%s", want, u)

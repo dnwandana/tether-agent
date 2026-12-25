@@ -13,9 +13,10 @@ import (
 const defaultStopTimeoutS = 90
 
 // UnitProblems returns one sentence for each part of the unit text that is too old for the
-// restart or the rollback guard. The order is the stop timeout, ExecReload, exit status 75,
-// KillMode, and the rollback guard. A unit with no guard and a unit with an old guard get
-// different sentences. The result is empty for a current unit. drainS is the
+// restart, the memory policy, or the rollback guard. The order is the stop timeout, ExecReload,
+// exit status 75, KillMode, OOMPolicy, the rollback guard, and the start limit. A unit with no
+// guard and a unit with an old guard get different sentences. Only a unit with the current guard
+// gets the sentence about the start limit. The result is empty for a current unit. drainS is the
 // drain time in seconds.
 func UnitProblems(text string, drainS int) []string {
 	svc := serviceKeys(text)
@@ -38,11 +39,19 @@ func UnitProblems(text string, drainS int) []string {
 	if svc["KillMode"] != "mixed" {
 		out = append(out, "The unit has no KillMode=mixed, so systemd stops the running tool commands at the start of the drain.")
 	}
+	if svc["OOMPolicy"] != "continue" {
+		out = append(out, "The unit has no OOMPolicy=continue, so systemd stops the gateway when the kernel stops one command for memory.")
+	}
 	switch guardOf(text) {
 	case guardNone:
 		out = append(out, "The unit has no rollback guard (ExecStartPre and StartLimitBurst), so a release that cannot start restarts forever.")
 	case guardOld:
 		out = append(out, "The unit has an old rollback guard. In a system unit, the old guard writes in the data folder as root.")
+	case guardCurrent:
+		// A 0 sets no limit. systemd ignores a value that is not a number.
+		if n, err := strconv.Atoi(sectionKeys(text, "Unit")["StartLimitBurst"]); err == nil && n >= 1 && n <= 9 {
+			out = append(out, fmt.Sprintf("The unit has StartLimitBurst=%d, so some restarts before a bad update can stop the automatic rollback.", n))
+		}
 	}
 	return out
 }

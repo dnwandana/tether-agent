@@ -3,9 +3,9 @@
 [Unit]
 Description=tether gateway
 After=network-online.target
-# After 5 starts in 120 s, systemd stops the restarts and the unit is failed.
-StartLimitIntervalSec=120
-StartLimitBurst=5
+# After 10 starts in 240 s, systemd stops the restarts and the unit is failed.
+StartLimitIntervalSec=240
+StartLimitBurst=10
 
 [Service]
 Type=simple
@@ -21,6 +21,8 @@ RestartForceExitStatus=75
 SuccessExitStatus=75
 TimeoutStopSec=210
 KillMode=mixed
+# The kernel can stop one command for memory. The gateway then continues.
+OOMPolicy=continue
 # No core dump, so a crash cannot write a secret to the disk.
 LimitCORE=0
 Environment=TZ=UTC

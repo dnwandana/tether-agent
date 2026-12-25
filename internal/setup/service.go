@@ -107,6 +107,7 @@ var realBinPath = func(p string) string {
 // journald keeps them. TZ comes from the host, because the cron schedules use
 // the local time. drainS is the drain time in seconds, and it sets the stop timeout.
 // The unit also holds the rollback guard: the start limit, the ExecStartPre lines, and LimitCORE=0.
+// OOMPolicy=continue keeps the gateway up when the kernel stops one command for memory.
 func UnitText(binPath, dataDir string, drainS int) string {
 	return unitText(binPath, dataDir, hostTZ(), "", drainS)
 }
@@ -119,9 +120,9 @@ func unitText(binPath, dataDir, tz, user string, drainS int) string {
 	b.WriteString("[Unit]\n")
 	b.WriteString("Description=tether gateway\n")
 	b.WriteString("After=network-online.target\n")
-	b.WriteString("# After 5 starts in 120 s, systemd stops the restarts and the unit is failed.\n")
-	b.WriteString("StartLimitIntervalSec=120\n")
-	b.WriteString("StartLimitBurst=5\n\n")
+	b.WriteString("# After 10 starts in 240 s, systemd stops the restarts and the unit is failed.\n")
+	b.WriteString("StartLimitIntervalSec=240\n")
+	b.WriteString("StartLimitBurst=10\n\n")
 	b.WriteString("[Service]\n")
 	b.WriteString("Type=simple\n")
 	if user != "" {
@@ -142,6 +143,8 @@ func unitText(binPath, dataDir, tz, user string, drainS int) string {
 	fmt.Fprintf(&b, "TimeoutStopSec=%d\n", StopTimeoutS(drainS))
 	// Mixed sends SIGTERM to the gateway only, so the tool commands live through the drain.
 	b.WriteString("KillMode=mixed\n")
+	b.WriteString("# The kernel can stop one command for memory. The gateway then continues.\n")
+	b.WriteString("OOMPolicy=continue\n")
 	b.WriteString("# No core dump, so a crash cannot write a secret to the disk.\n")
 	b.WriteString("LimitCORE=0\n")
 	fmt.Fprintf(&b, "Environment=TZ=%s\n\n", systemdArg(tz))
