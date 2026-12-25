@@ -43,7 +43,10 @@ type SearchFilter struct {
 }
 
 // SearchFiltered runs the search of Search with the filter f. The filter and the
-// offset run in SQL, so the paging counts only the filtered hits.
+// offset run in SQL, so the paging counts only the filtered hits. When SQLite
+// refuses the syntax of the query, the function searches one more time with the
+// plain words of the query (plainQuery). When that is not possible, it returns
+// the first error.
 func (s *Store) SearchFiltered(ctx context.Context, query string, f SearchFilter, sc Scope) ([]Hit, error) {
 	if strings.TrimSpace(query) == "" {
 		return nil, errors.New("sessions: search: the query is empty")
@@ -54,6 +57,23 @@ func (s *Store) SearchFiltered(ctx context.Context, query string, f SearchFilter
 	if f.Offset < 0 {
 		f.Offset = 0
 	}
+	hits, err := s.searchHits(ctx, query, f, sc)
+	if !errors.Is(err, ErrQuerySyntax) {
+		return hits, err
+	}
+	plain, ok := plainQuery(query)
+	if !ok {
+		return nil, err
+	}
+	again, againErr := s.searchHits(ctx, plain, f, sc)
+	if errors.Is(againErr, ErrQuerySyntax) {
+		return nil, err
+	}
+	return again, againErr
+}
+
+// searchHits runs one FTS5 query with the filter f in the sessions of sc.
+func (s *Store) searchHits(ctx context.Context, query string, f SearchFilter, sc Scope) ([]Hit, error) {
 	args := []any{query, KindGoalJudge, KindReview, KindAux, KindTidy}
 	var cond strings.Builder
 	if f.Source != "" {

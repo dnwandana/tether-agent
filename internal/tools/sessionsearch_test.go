@@ -83,7 +83,7 @@ func TestToolReadShapeCapped(t *testing.T) {
 func TestToolSearchErrors(t *testing.T) {
 	s, sess, _ := openSessions(t, 3)
 	tool := SessionSearchTool{Store: s}
-	if out := runToolErr(t, tool, `{"query":"\"open"}`); !strings.Contains(out, "FTS5 query syntax") {
+	if out := runToolErr(t, tool, `{"query":"***"}`); !strings.Contains(out, "FTS5 query syntax") {
 		t.Fatal(out)
 	}
 	if out := runToolErr(t, tool, `{}`); !strings.Contains(out, "query") {

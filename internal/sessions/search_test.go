@@ -133,7 +133,7 @@ func TestArchivedSessionsSearchable(t *testing.T) {
 func TestBadFTSQueryIsHelpfulError(t *testing.T) {
 	s := New(openTestDB(t))
 	seedSession(t, s, 3)
-	for _, q := range []string{`"unbalanced`, `a AND`, `foo:bar`, `(x`, `c++`} {
+	for _, q := range []string{`***`, `AND`, `NOT alpha`, `alpha OR NOT beta`} {
 		_, err := s.Search(context.Background(), q, 5, Scope{All: true})
 		if err == nil || !strings.Contains(err.Error(), "FTS5 query syntax") || !errors.Is(err, ErrQuerySyntax) {
 			t.Errorf("%s: %v", q, err)
@@ -270,5 +270,85 @@ func TestSearchSkipsTidySessions(t *testing.T) {
 	hits, err := s.Search(ctx, "rules tidy marker", 10, Scope{All: true})
 	if err != nil || len(hits) != 1 || hits[0].SessionID != chat.ID {
 		t.Fatalf("%+v %v", hits, err)
+	}
+}
+
+// SearchFiltered repairs a query that SQLite refuses. The words of a repaired query are plain.
+func TestSearchRepairsARefusedQuery(t *testing.T) {
+	ctx := context.Background()
+	s := New(openTestDB(t))
+	sess, err := s.Create(ctx, Session{Key: "cli:user", Source: "cli"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"the unbalanced tree", "a plan", "foo:bar is set", "x marks", "c++ code", "editor-write on 2026-12-15",
+		"日本語-検索 works", "alpha only", "alpha and beta"} {
+		if _, err := s.Append(ctx, sess.ID, provider.Message{Role: provider.RoleUser, Content: text}, MessageMeta{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ query, want string }{
+		{`"unbalanced`, "the [unbalanced] tree"},
+		{`a AND`, "[a] plan"},
+		{`foo:bar`, "[foo:bar] is set"},
+		{`(x`, "[x] marks"},
+		{`c++`, "[c]++ code"},
+		{`editor-write`, "[editor-write] on 2026-12-15"},
+		{`2026-12-15`, "editor-write on [2026-12-15]"},
+		{`alpha AND NOT beta`, "[alpha] only"},
+		{`日本語-検索`, "[日本語-検索] works"},
+	} {
+		hits, err := s.Search(ctx, tc.query, 5, Scope{All: true})
+		if err != nil || len(hits) != 1 || hits[0].Snippet != tc.want {
+			t.Errorf("%s: got %+v %v, want one hit %q", tc.query, hits, err, tc.want)
+		}
+	}
+	// A repaired query with no match gives no hit and no error.
+	if hits, err := s.Search(ctx, "no-such-word", 5, Scope{All: true}); err != nil || len(hits) != 0 {
+		t.Fatalf("%+v %v", hits, err)
+	}
+}
+
+// The second search uses the filter, the page, and the scope of the first one.
+func TestRepairedSearchKeepsTheFilter(t *testing.T) {
+	ctx := context.Background()
+	s := New(openTestDB(t))
+	for _, c := range []struct{ key, source, text string }{
+		{"telegram:dm:1", "telegram", "web-app one"},
+		{"telegram:dm:1", "telegram", "web-app two"},
+		{"telegram:dm:1", "telegram", "web-app three"},
+		{"cli:user", "cli", "web-app four"},
+	} {
+		sess, err := s.Create(ctx, Session{Key: c.key, Source: c.source})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Append(ctx, sess.ID, provider.Message{Role: provider.RoleUser, Content: c.text}, MessageMeta{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		f    SearchFilter
+		sc   Scope
+		want string
+	}{
+		{"source", SearchFilter{Source: "telegram"}, Scope{All: true}, "[web-app] three|[web-app] two|[web-app] one"},
+		{"limit and offset", SearchFilter{Limit: 2, Offset: 1}, Scope{All: true}, "[web-app] three|[web-app] two"},
+		{"scope", SearchFilter{}, Scope{Keys: []string{"cli:user"}}, "[web-app] four"},
+		{"empty scope", SearchFilter{}, Scope{}, ""},
+		{"offset after the last hit", SearchFilter{Offset: 4}, Scope{All: true}, ""},
+	} {
+		hits, err := s.SearchFiltered(ctx, "web-app", c.f, c.sc)
+		if err != nil {
+			t.Fatal(c.name, err)
+		}
+		var got []string
+		for _, h := range hits {
+			got = append(got, h.Snippet)
+		}
+		if strings.Join(got, "|") != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
 	}
 }
