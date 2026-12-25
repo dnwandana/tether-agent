@@ -318,6 +318,9 @@ func TestSessionsTrace(t *testing.T) {
 		{`INSERT INTO sessions (id, parent_id, kind, started_at) VALUES ('k1', ?, 'subagent', ?)`, []any{sess.ID, at(5)}},
 		{`INSERT INTO messages (session_id, role, cost_usd, timestamp) VALUES ('k1', 'assistant', 5.00, ?)`, []any{at(60)}},
 		{`INSERT INTO approval_log (at, session_id, decision, source, tool_call_id) VALUES (?, ?, 'allowed', 'mode-full', 'c2')`, []any{at(10), sess.ID}},
+		{`INSERT INTO approval_log (at, session_id, decision, source, tool_call_id) VALUES (?, 'k1', 'allowed', 'auto-check', '')`, []any{at(30)}},
+		{`INSERT INTO approval_log (at, session_id, decision, source, tool_call_id) VALUES (?, 'k1', 'allowed', 'auto-check', '')`, []any{at(31)}},
+		{`INSERT INTO approval_log (at, session_id, decision, source, tool_call_id) VALUES (?, 'k1', 'blocked', 'auto-block', '')`, []any{at(40)}},
 	} {
 		if _, err := d.ExecContext(ctx, q.sql, q.args...); err != nil {
 			t.Fatal(q.sql, err)
@@ -342,6 +345,8 @@ func TestSessionsTrace(t *testing.T) {
 		"terminal\t1\t1\t9s\n" +
 		"\n" +
 		"approval\tcount\n" +
+		"auto-check\t2\n" +
+		"auto-block\t1\n" +
 		"mode-full\t1\n" +
 		"\n" +
 		"at\tkind\tname\ttime\tcost\terror\n" +

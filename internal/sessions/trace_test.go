@@ -31,7 +31,8 @@ type traceRow struct {
 // Session s1 has three turns. Turn A starts at 0 s and has an observed user row at 20 s. Turn
 // B starts at 100 s, its first rows have compacted = 1, and a steer sits inside a tool row.
 // Turn C is a background delegation result at 200 s. The subagent k0 started in turn A, the
-// subagent k1 and the review r1 started in turn B, and the fork f1 does not count.
+// subagent k1 and the review r1 started in turn B, and the fork f1 does not count. The subagent
+// g1 is a child of k1, so its rows do not count.
 func traceFixture(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
@@ -48,7 +49,7 @@ func traceFixture(t *testing.T) *Store {
 	}{
 		{"s1", "", "chat", ts(0)}, {"s2", "", "chat", ts(0)}, {"s3", "", "chat", ts(0)}, {"empty", "", "chat", ts(0)},
 		{"k0", "s1", "subagent", ts(50)}, {"k1", "s1", "subagent", ts(105)}, {"r1", "s1", "review", ts(125)},
-		{"f1", "s1", "chat", ts(106)},
+		{"f1", "s1", "chat", ts(106)}, {"g1", "k1", "subagent", ts(108)},
 	} {
 		exec(`INSERT INTO sessions (id, parent_id, kind, started_at) VALUES (?, ?, ?, ?)`, s.id, s.parent, s.kind, s.started)
 	}
@@ -90,8 +91,15 @@ func traceFixture(t *testing.T) *Store {
 		{"s1", "c2", "mode-full", ts(110)},
 		{"s1", "c2", "mode-full", ts(110)},
 		{"s1", "c3", "owner", ts(111)},
-		{"s1", "", "cron-mode", ts(115)}, // no tool call: no count
-		{"s2", "c2", "owner", ts(110)},   // another session: no count
+		{"s1", "", "cron-mode", ts(115)},     // no tool call: no count
+		{"s2", "c2", "owner", ts(110)},       // another session: no count
+		{"k0", "", "auto-check", ts(60)},     // a child row in turn A
+		{"k1", "", "auto-check", ts(130)},    // a child row in turn B, with no tool call
+		{"k1", "x1", "auto-block", ts(160)},  // a child row in turn B
+		{"k0", "", "auto-noanswer", ts(150)}, // the child started in turn A, and the row is in turn B
+		{"k1", "", "auto-check", ts(210)},    // a child row in turn C, which has no tool call
+		{"g1", "", "child", ts(131)},         // a child of a child: no count
+		{"f1", "", "auto-check", ts(107)},    // a fork: no count
 	} {
 		exec(`INSERT INTO approval_log (at, session_id, decision, source, tool_call_id) VALUES (?, ?, 'allowed', ?, ?)`,
 			a.at, a.sess, a.source, a.callID)
@@ -128,7 +136,7 @@ func TestTraceTurnB(t *testing.T) {
 	if !reflect.DeepEqual(tr.Tools, wantTools) {
 		t.Fatalf("%+v", tr.Tools)
 	}
-	if !reflect.DeepEqual(tr.Approvals, map[string]int{"mode-full": 2, "owner": 1}) {
+	if !reflect.DeepEqual(tr.Approvals, map[string]int{"mode-full": 2, "owner": 1, "auto-check": 1, "auto-block": 1, "auto-noanswer": 1}) {
 		t.Fatalf("%+v", tr.Approvals)
 	}
 	wantCalls := []TraceCall{
@@ -150,7 +158,8 @@ func TestTraceBoundsAndBack(t *testing.T) {
 	for _, back := range []int{0, 1} {
 		tr, err := st.Trace(ctx, "s1", back, false)
 		if err != nil || tr.UserText != "[Background delegation 1 finished]\nresult" || tr.Model.Count != 1 ||
-			!near(tr.Cost, 0.20) || len(tr.Tools) != 0 || len(tr.Approvals) != 0 {
+			!near(tr.Cost, 0.20) || len(tr.Tools) != 0 ||
+			!reflect.DeepEqual(tr.Approvals, map[string]int{"auto-check": 1}) {
 			t.Fatalf("back %d: %+v %v", back, tr, err)
 		}
 	}
@@ -163,7 +172,7 @@ func TestTraceBoundsAndBack(t *testing.T) {
 	tr, err = st.Trace(ctx, "s1", 3, false)
 	if err != nil || tr.UserText != "first task" || !tr.End.Equal(time.UnixMilli(ts(20))) || tr.Model.Count != 2 ||
 		tr.Subagents.Count != 1 || !near(tr.Subagents.Cost, 9.00) || tr.Reviews.Count != 0 ||
-		!reflect.DeepEqual(tr.Approvals, map[string]int{"owner": 1}) {
+		!reflect.DeepEqual(tr.Approvals, map[string]int{"owner": 1, "auto-check": 1}) {
 		t.Fatalf("%+v %v", tr, err)
 	}
 	if _, err := st.Trace(ctx, "s1", 4, false); !errors.Is(err, ErrNoTurn) {

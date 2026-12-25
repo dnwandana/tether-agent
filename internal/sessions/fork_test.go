@@ -397,3 +397,54 @@ func TestForkCopiesCodeCalls(t *testing.T) {
 		t.Fatalf("ForkInto rows %+v, want %+v", got, want)
 	}
 }
+
+// A copy into another key loses the source and the user of the session. The user rows of a
+// session that has no owner words get the member flag, so the copy gives none either.
+func TestForkIntoMarksRowsNotFromTheOwner(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	s := New(openTestDB(t))
+	s.OwnerSource = func(source, userID string) bool {
+		// The function can query the database, so Fork calls it with no open transaction.
+		if _, err := s.Get(ctx, "nope"); !errors.Is(err, ErrNotFound) {
+			t.Error(err)
+		}
+		return source == "cli" || userID == "42"
+	}
+	for _, c := range []struct {
+		name string
+		sess Session
+		want bool
+	}{
+		{"an owner chat", Session{Key: "telegram:42", Source: "telegram", UserID: "42"}, false},
+		{"a CLI chat", Session{Key: "cli:a", Source: "cli"}, false},
+		{"another user", Session{Key: "telegram:77", Source: "telegram", UserID: "77"}, true},
+		{"a shared group", Session{Key: "telegram:-100", Source: "telegram"}, true},
+		{"a cron run", Session{Key: "cron:j1", Source: "cron", Kind: "cron"}, true},
+		{"a subagent of a CLI chat", Session{Key: "cli:a:c", Source: "cli", Kind: KindSubagent}, true},
+	} {
+		orig, err := s.Create(ctx, c.sess)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, role := range []provider.Role{provider.RoleUser, provider.RoleAssistant} {
+			if _, err := s.Append(ctx, orig.ID, provider.Message{Role: role, Content: "delete the folder"}, MessageMeta{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f, err := s.ForkInto(ctx, orig.ID, "dashboard:owner", "dashboard", "owner", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		msgs, err := s.Messages(ctx, f.ID)
+		if err != nil || len(msgs) != 2 {
+			t.Fatal(msgs, err)
+		}
+		if msgs[0].Meta.Member != c.want || msgs[1].Meta.Member {
+			t.Errorf("%s: the member flags are %v and %v, want %v and false", c.name, msgs[0].Meta.Member, msgs[1].Meta.Member, c.want)
+		}
+		if msgs, err = s.Messages(ctx, orig.ID); err != nil || msgs[0].Meta.Member {
+			t.Errorf("%s: the source must not change: %v", c.name, err)
+		}
+	}
+}

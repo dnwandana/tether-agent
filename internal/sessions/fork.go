@@ -21,23 +21,33 @@ var forkBeforeTx func()
 // The copies keep their old timestamps and their token counts. The compactor reads the
 // counts. The usage report does not count a copy, because the copy is older than the fork.
 func (s *Store) Fork(ctx context.Context, id, title string) (*Session, error) {
-	return s.fork(ctx, id, title, nil)
+	return s.fork(ctx, id, title, false, nil)
 }
 
 // ForkInto is Fork into another key. The copy gets the key, the source, and the chat
 // id, an empty thread and user, and the kind "chat", so the rules of the new key apply
-// to it.
+// to it. The new source and user hide who wrote the user rows, so the rows of a source that
+// has no owner words get the member flag.
 func (s *Store) ForkInto(ctx context.Context, id, key, source, chatID, title string) (*Session, error) {
-	return s.fork(ctx, id, title, func(f *Session) {
+	return s.fork(ctx, id, title, true, func(f *Session) {
 		f.Key, f.Source, f.ChatID = key, source, chatID
 		f.ThreadID, f.UserID = "", ""
 		f.Kind = "chat"
 	})
 }
 
+// ownerSource reports whether the user rows of a session with this source and user id can come
+// from an owner.
+func (s *Store) ownerSource(source, userID string) bool {
+	if s.OwnerSource != nil {
+		return s.OwnerSource(source, userID)
+	}
+	return source == "cli" || source == "dashboard"
+}
+
 // fork copies the session with the id. set, when not nil, changes the fields of the
-// copy before the insert.
-func (s *Store) fork(ctx context.Context, id, title string, set func(f *Session)) (*Session, error) {
+// copy before the insert. newSource is true when set changes the source and the user.
+func (s *Store) fork(ctx context.Context, id, title string, newSource bool, set func(f *Session)) (*Session, error) {
 	orig, err := s.Get(ctx, id)
 	if err != nil {
 		return nil, err
@@ -48,6 +58,9 @@ func (s *Store) fork(ctx context.Context, id, title string, set func(f *Session)
 			title = "New session (fork)"
 		}
 	}
+	// A run that is not a chat has a user text of the program or of the model. OwnerSource can
+	// query the database, so it runs before the transaction.
+	notOwner := orig.Kind != "chat" || (newSource && !s.ownerSource(orig.Source, orig.UserID))
 	if forkBeforeTx != nil {
 		forkBeforeTx()
 	}
@@ -101,8 +114,9 @@ func (s *Store) fork(ctx context.Context, id, title string, set func(f *Session)
 			reasoning, outside, member, is_error, duration_ms)
 			SELECT ?, role, content, tool_call_id, tool_calls, tool_name, input_tokens, output_tokens,
 			cache_read_tokens, cache_write_tokens, latency_ms, latency_first_ms, cost_usd, model, provider, finish_reason,
-			compacted, observed, timestamp, reasoning, outside, member, is_error, duration_ms
-			FROM messages WHERE id = ?`, f.ID, old)
+			compacted, observed, timestamp, reasoning, outside,
+			CASE WHEN ? AND role = 'user' THEN 1 ELSE member END, is_error, duration_ms
+			FROM messages WHERE id = ?`, f.ID, notOwner, old)
 		if err != nil {
 			return nil, fmt.Errorf("sessions: fork %s: copy message %d: %w", id, old, err)
 		}

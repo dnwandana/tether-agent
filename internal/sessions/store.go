@@ -40,7 +40,8 @@ type MessageMeta struct {
 	// Outside lists the outside sources of the text that this row brought into the
 	// session, for example web_fetch. The column holds them comma-joined.
 	Outside []string
-	// Member is true when a member, not an owner, sent the user row.
+	// Member is true when a member, not an owner, sent the user row. A copy of a session that
+	// has no owner words has it on each user row.
 	Member bool
 	// IsError is the error flag of a tool row: true when the call failed. Nil writes NULL,
 	// for a row that is not a tool row and for a call that a stop cut.
@@ -69,6 +70,10 @@ type Store struct {
 	db *db.DB
 	// Redactor masks the secrets in an export. A nil Redactor applies the patterns only.
 	Redactor *security.Redactor
+	// OwnerSource reports whether the user rows of a session with this source and user id can
+	// come from an owner. ForkInto calls it with no open rows. Nil accepts only a CLI session
+	// and a dashboard session.
+	OwnerSource func(source, userID string) bool
 }
 
 // SessionSummary is a session with its message count, for the session lists.

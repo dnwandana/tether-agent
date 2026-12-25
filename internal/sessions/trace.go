@@ -33,7 +33,8 @@ type Trace struct {
 	Tools []TraceTool
 	// Calls holds each model call and each tool call in row order.
 	Calls []TraceCall
-	// Approvals counts the decisions of the tool calls of the turn by source.
+	// Approvals counts the decisions of the turn by source: the decisions of the tool calls of
+	// the turn, and each decision of a child session in the time of the turn.
 	Approvals map[string]int
 	// NoTimes is true when the turn has tool rows and none of them has a duration (rows from
 	// before schema 16).
@@ -273,36 +274,44 @@ func (s *Store) Trace(ctx context.Context, sessionID string, back int, running b
 		return Trace{}, fmt.Errorf("sessions: trace children: %w", err)
 	}
 
+	query := `SELECT source, COUNT(*) FROM approval_log
+		WHERE session_id IN (SELECT id FROM sessions WHERE parent_id = ? AND kind IN ('subagent', 'review'))
+			AND at >= ? AND (? = 0 OR at < ?)
+		GROUP BY source`
+	args := []any{sessionID, turn.at, nextAt, nextAt}
 	if len(callIDs) > 0 {
 		marks := strings.TrimSuffix(strings.Repeat("?,", len(callIDs)), ",")
-		args := []any{sessionID}
+		query = `SELECT source, COUNT(*) FROM approval_log
+			WHERE ((session_id = ? AND tool_call_id IN (` + marks + `))
+				OR session_id IN (SELECT id FROM sessions WHERE parent_id = ? AND kind IN ('subagent', 'review')))
+				AND at >= ? AND (? = 0 OR at < ?)
+			GROUP BY source`
+		args = []any{sessionID}
 		for _, id := range callIDs {
 			args = append(args, id)
 		}
-		args = append(args, turn.at, nextAt, nextAt)
-		rows, err = s.db.QueryContext(ctx, `SELECT source, COUNT(*) FROM approval_log
-			WHERE session_id = ? AND tool_call_id IN (`+marks+`) AND at >= ? AND (? = 0 OR at < ?)
-			GROUP BY source`, args...)
-		if err != nil {
+		args = append(args, sessionID, turn.at, nextAt, nextAt)
+	}
+	rows, err = s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return Trace{}, fmt.Errorf("sessions: trace approvals: %w", err)
+	}
+	for rows.Next() {
+		var source string
+		var count int
+		if err := rows.Scan(&source, &count); err != nil {
+			rows.Close()
 			return Trace{}, fmt.Errorf("sessions: trace approvals: %w", err)
 		}
-		for rows.Next() {
-			var source string
-			var count int
-			if err := rows.Scan(&source, &count); err != nil {
-				rows.Close()
-				return Trace{}, fmt.Errorf("sessions: trace approvals: %w", err)
-			}
-			if tr.Approvals == nil {
-				tr.Approvals = map[string]int{}
-			}
-			tr.Approvals[source] = count
+		if tr.Approvals == nil {
+			tr.Approvals = map[string]int{}
 		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return Trace{}, fmt.Errorf("sessions: trace approvals: %w", err)
-		}
+		tr.Approvals[source] = count
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return Trace{}, fmt.Errorf("sessions: trace approvals: %w", err)
 	}
 
 	// Each open call is interrupted. Its window ends just before the next script of the turn

@@ -16,7 +16,7 @@ func traceSec(sec int) int64 {
 
 // seedTrace writes two turns into the active session of the key of c and returns the session.
 // Turn 1 at 0 s has one model call. Turn 2 at 100 s has two model calls, three tool calls, a
-// subagent, a review, and three approvals.
+// subagent, a review, three approvals, and three approvals of the subagent.
 func seedTrace(t *testing.T, c *CommandCtx, firstText, lastText string) *sessions.Session {
 	t.Helper()
 	ctx := context.Background()
@@ -53,6 +53,13 @@ func seedTrace(t *testing.T, c *CommandCtx, firstText, lastText string) *session
 		exec(`INSERT INTO approval_log (at, session_id, decision, source, tool_call_id) VALUES (?, ?, 'allowed', ?, ?)`,
 			traceSec(110), sess.ID, a.source, a.callID)
 	}
+	for _, a := range []struct {
+		source string
+		sec    int
+	}{{"auto-check", 130}, {"auto-check", 131}, {"auto-block", 140}} {
+		exec(`INSERT INTO approval_log (at, session_id, decision, source, tool_call_id) VALUES (?, 'k1', 'allowed', ?, '')`,
+			traceSec(a.sec), a.source)
+	}
 	return sess
 }
 
@@ -65,7 +72,7 @@ const traceLastWant = "🔍 **Last turn · 20s · $6.90**\n" +
 	"tools (slowest)\n" +
 	"terminal        ×1   1 ✗        9s\n" +
 	"patch           ×2   1 ✗        5s\n" +
-	"approvals: 2 by mode full, 1 by owner\n" +
+	"approvals: 2 by auto check, 2 by mode full, 1 by auto block, 1 by owner\n" +
 	"```"
 
 func TestTraceReply(t *testing.T) {
