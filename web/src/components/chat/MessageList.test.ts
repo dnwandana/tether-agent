@@ -98,6 +98,20 @@ beforeEach(() => {
   turn.done = null
 })
 
+const live = (n: number) =>
+  ({
+    running: true,
+    text: "",
+    tools: Array.from({ length: n }, (_, i) => ({
+      ...tool,
+      call: "l" + i,
+      state: "running",
+      text: "",
+    })),
+    plan: [],
+    queue: [],
+  }) as never
+
 describe("MessageList", () => {
   it("renders only message scroller items at its root", () => {
     render(Host)
@@ -364,19 +378,6 @@ describe("MessageList", () => {
   })
 
   it("keeps the live block while tools arrive", async () => {
-    const live = (n: number) =>
-      ({
-        running: true,
-        text: "",
-        tools: Array.from({ length: n }, (_, i) => ({
-          ...tool,
-          call: "l" + i,
-          state: "running",
-          text: "",
-        })),
-        plan: [],
-        queue: [],
-      }) as never
     turn.view = live(1)
     render(Host)
     const sel = '[data-message-id="live"] [data-slot="steps-block"]'

@@ -24,9 +24,10 @@ func TestBeginStoppingClosesAcksWithRestartTexts(t *testing.T) {
 	if got := f.sent(); !reflect.DeepEqual(got, []string{SteerAck, QueueAck}) {
 		t.Fatalf("%q", got)
 	}
-	// The edits end after 100 ms, and the stop waits for them.
-	time.AfterFunc(100*time.Millisecond, func() { close(f.hold) })
+	// The edits end after 100 ms, and the stop waits for them. The time of the start comes
+	// before the timer, so a slow machine cannot measure less than 100 ms.
 	start := time.Now()
+	time.AfterFunc(100*time.Millisecond, func() { close(f.hold) })
 	g.BeginStopping(stopCtx(t))
 	if d := time.Since(start); d < 100*time.Millisecond {
 		t.Fatal("the stop must wait for the edits:", d)

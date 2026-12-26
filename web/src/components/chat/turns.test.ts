@@ -136,12 +136,12 @@ describe("groupTurns", () => {
   })
 })
 
-describe("stepsTime", () => {
-  const step = (over = {}): StepItem => ({
-    kind: "tool",
-    tool: tool("c", over),
-  })
+const step = (over = {}): StepItem => ({
+  kind: "tool",
+  tool: tool("c", over),
+})
 
+describe("stepsTime", () => {
   it("adds the durations after a turn", () => {
     const steps = [
       step({ duration_ms: 1200 }),

@@ -27,6 +27,10 @@ const msg = (id: number, role = "assistant", text = "m" + id) => ({
   files: [],
   tools: [],
 })
+// An API error by shape: the module of the client is a mock in this file.
+const apiErr = (status: number, message: string) =>
+  Object.assign(new Error(message), { status, serverText: null })
+const noop = () => {}
 const range = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => msg(a + i))
 // Wraps views in a page. The cursors default to the smallest and the largest positive view id.
 const pg = (
@@ -319,10 +323,6 @@ describe("session store", () => {
 })
 
 describe("session load state", () => {
-  // An API error by shape: the module of the client is a mock in this file.
-  const apiErr = (status: number, message: string) =>
-    Object.assign(new Error(message), { status, serverText: null })
-
   it("starts idle", () => {
     expect(s.session.loadState).toBe("idle")
     expect(s.session.loadError).toBe("")
@@ -336,7 +336,7 @@ describe("session load state", () => {
   })
 
   it("is loading during the first load and ready after it", async () => {
-    let done: (v: unknown) => void = () => {}
+    let done: (v: unknown) => void = noop
     api.mockImplementation((_m: string, path: string) =>
       path === "/api/sessions/s1"
         ? Promise.resolve({ id: "s1", title: "T" })
@@ -400,7 +400,7 @@ describe("session load state", () => {
     s.session.messages = [msg(20)]
     s.session.lastId = 20
     s.session.firstId = 20
-    let done: (v: unknown) => void = () => {}
+    let done: (v: unknown) => void = noop
     api.mockImplementationOnce(() => new Promise((_r, rej) => (done = rej)))
     const p = s.loadMessages({ before: 20 })
     expect(s.session.loadState).not.toBe("loading")
@@ -419,7 +419,7 @@ describe("session load state", () => {
     s.session.id = "s1"
     s.session.messages = [msg(7)]
     s.session.lastId = 7
-    let done: (v: unknown) => void = () => {}
+    let done: (v: unknown) => void = noop
     api.mockImplementationOnce(() => new Promise((r) => (done = r)))
     const p = s.loadMessages()
     expect(s.session.loadState).toBe("idle")
