@@ -73,7 +73,7 @@ describe("RulesTab", () => {
     expect(now.getAttribute("data-slot")).toBe("badge")
     expect(within(lines[0]).queryByText("now")).toBeNull()
     expect(lines[1].textContent).toContain(
-      "The CLI, the dashboard, and a Telegram private chat of an owner with no stored mode run commands with no question. A check model reads a command that is hard to undo or that changes a skill or the memory, and blocks it when you did not ask for it. A change of the config, the database, the secrets, or a program start still asks. A group or topic with no stored mode is guarded.",
+      "The CLI, the dashboard, and a Telegram private chat of an owner with no stored mode run commands with no question. A check model reads a command that is hard to undo or that changes a skill or the memory, and blocks it when you did not ask for it. After outside content in the turn, it also reads each inline script, and a shell write to a skill or to the memory asks you. A change of the config, the database, the secrets, or a program start still asks. A group or topic with no stored mode is guarded.",
     )
   })
 

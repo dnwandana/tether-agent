@@ -31,7 +31,9 @@ func autoLineWant(guarded string) string {
 		return "no approval prompts and no check in this topic, because approvals.mode is off. Hardline and human-only rules still apply."
 	}
 	return "commands run with no approval prompt. A check model reads a command that is hard to undo or that changes a skill or the memory, " +
-		"and blocks it when you did not ask for it. A change of the config, the database, the secrets, or a program start still asks. " +
+		"and blocks it when you did not ask for it. " +
+		"After outside content in the turn, it also reads each inline script, and a shell write to a skill or to the memory asks you. " +
+		"A change of the config, the database, the secrets, or a program start still asks. " +
 		"A request of a group member still asks. Hardline and human-only rules still apply."
 }
 
