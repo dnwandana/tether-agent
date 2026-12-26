@@ -210,6 +210,15 @@ func defaultRepeat(s Schedule) int {
 	return -1
 }
 
+// StoredName returns the name that Create stores for j: its name, or the default name.
+func StoredName(j Job) string {
+	j = normalize(j)
+	if j.Name != "" {
+		return j.Name
+	}
+	return defaultName(j)
+}
+
 // defaultName gives a job without a name the start of its prompt, or its script name (Hermes).
 func defaultName(j Job) string {
 	src := j.Prompt

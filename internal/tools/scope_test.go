@@ -9,6 +9,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/cron"
 	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/provider"
+	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 )
 
@@ -97,7 +98,13 @@ func TestCronJobScope(t *testing.T) {
 		t.Fatal(out)
 	}
 	runToolEnv(t, tool, `{"action":"update","job_id":"`+id+`","deliver":"telegram:100:3"}`, f.aliceEnv)
+	// The local owner has the full scope. A target in another chat needs the card of the owner.
+	asks := &[]JobChangeRequest{}
+	f.localEnv.Gate = jobGate{allow: true, asks: asks}
 	runToolEnv(t, tool, `{"action":"update","job_id":"`+id+`","deliver":"telegram:-5"}`, f.localEnv)
+	if len(*asks) != 1 || (*asks)[0].Card != security.JobCardTarget {
+		t.Fatalf("%+v", *asks)
+	}
 	// A run of the job of alice reads the sessions of alice only.
 	run, _ := f.store.Create(context.Background(), sessions.Session{Key: "cron:" + id, Source: "cron", Kind: "cron"})
 	search := SessionSearchTool{Store: f.store, Cron: f.jobs}

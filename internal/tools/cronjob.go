@@ -50,6 +50,9 @@ type CronJobTool struct {
 	// PrivateTarget reports whether the deliver value of a call stays with the owner. Nil
 	// skips this check of the tool. The check of the store still runs.
 	PrivateTarget func(ctx context.Context, env *Env, deliver string) bool
+	// TargetInfo gives the title and the kind of a Telegram chat for the card of a new delivery
+	// target. Nil, or an empty title, shows "unknown chat".
+	TargetInfo func(ctx context.Context, t cron.Target) cron.TargetInfo
 	// afterCheck runs after the path check of a script and before the read of the file. Tests
 	// set it.
 	afterCheck func()
@@ -147,7 +150,7 @@ Important safety rule: cron-run sessions should not recursively schedule more cr
     "schedule": {"type": "string", "description": "REQUIRED for action=create. For create/update: '30m', 'every 2h', '0 9 * * *', or ISO timestamp. Examples: '30m' (every 30 minutes), 'every 2h' (every 2 hours), '0 9 * * *' (daily at 9am), '2026-06-01T09:00:00' (one-shot). The time zone is the host time zone."},
     "name": {"type": "string", "description": "Optional human-friendly name"},
     "repeat": {"type": "integer", "description": "Optional repeat count. Omit for defaults (once for one-shot, forever for recurring). In a watch job, it counts only the runs that woke the model."},
-    "deliver": {"type": "string", "description": "Omit this parameter to auto-deliver back to the current chat and topic (recommended). Only set it when the user asks to deliver somewhere else. Values: 'origin' (same as omitting), 'local' (no delivery, save only), or telegram:<chat_id>[:<thread_id>] for a specific destination, for example 'telegram:-1001234567890:17585'. WARNING: 'telegram:<chat_id>' without :<thread_id> loses topic targeting."},
+    "deliver": {"type": "string", "description": "Omit this parameter to auto-deliver back to the current chat and topic (recommended). Only set it when the user asks to deliver somewhere else. Values: 'origin' (same as omitting), 'local' (no delivery, save only), or telegram:<chat_id>[:<thread_id>] for a specific destination, for example 'telegram:-1001234567890:17585'. The owner gets a card before a job stores a target in another chat. WARNING: 'telegram:<chat_id>' without :<thread_id> loses topic targeting."},
     "skills": {"type": "array", "items": {"type": "string"}, "description": "Optional ordered list of skill names to load before executing the cron prompt. On update, pass an empty array to clear attached skills."},
     "model": {
       "type": "object",
@@ -298,16 +301,29 @@ func (t CronJobTool) create(ctx context.Context, a cronArgs, env *Env) (string, 
 		}
 		j.CreatedBySession = env.SessionID
 	}
-	if strings.TrimSpace(j.Script) != "" {
+	asksTarget := targetNeedsCard(env, "", j.Deliver, j.Origin.ChatID)
+	hasScript := strings.TrimSpace(j.Script) != ""
+	if hasScript || asksTarget {
 		// The owner sees no card for a job that the store then refuses.
 		if err := t.Store.CheckCreate(ctx, j); err != nil {
 			return "", cronErr(err)
 		}
-		hash, err := t.bindScript(ctx, env, j)
+	}
+	extra := ""
+	if asksTarget {
+		extra = t.targetLines(ctx, "", j.Deliver)
+	}
+	switch {
+	case hasScript:
+		hash, err := t.bindScriptWith(ctx, env, j, extra)
 		if err != nil {
 			return "", err
 		}
 		j.ScriptSHA256 = hash
+	case asksTarget:
+		if err := t.askTarget(ctx, env, cron.StoredName(j), j.Schedule, j.Deliver, extra); err != nil {
+			return "", err
+		}
 	}
 	created, err := t.Store.Create(ctx, j)
 	if err != nil {
@@ -406,24 +422,33 @@ func (t CronJobTool) update(ctx context.Context, a cronArgs, env *Env) (string, 
 	}
 	changed := next.Script != strings.TrimSpace(old.Script) || next.NoAgent != old.NoAgent ||
 		next.Workdir != strings.TrimSpace(old.Workdir)
-	if (changed && next.Script != "") || clearsDraft {
+	asksTarget := a.Deliver != nil && targetNeedsCard(env, old.Deliver, *a.Deliver, old.Origin.ChatID)
+	if (changed && next.Script != "") || clearsDraft || asksTarget {
 		// The owner sees no card for a change that the store then refuses.
 		if err := t.Store.CheckUpdate(ctx, a.JobID, p); err != nil {
 			return "", cronErr(err)
 		}
 	}
-	if changed && next.Script != "" {
-		extra := ""
-		if clearsDraft {
-			extra = draftNowLine + "\n" + draftAfterLine + "\n"
-		}
+	extra := ""
+	if clearsDraft {
+		extra = draftNowLine + "\n" + draftAfterLine + "\n"
+	}
+	if asksTarget {
+		extra += t.targetLines(ctx, old.Deliver, *a.Deliver)
+	}
+	switch {
+	case changed && next.Script != "":
 		hash, err := t.bindScriptWith(ctx, env, next, extra)
 		if err != nil {
 			return "", err
 		}
 		p.ScriptSHA256 = &hash
-	} else if clearsDraft {
-		if err := t.askDraftClear(ctx, env, old.ID, next.Name, next.Schedule); err != nil {
+	case clearsDraft:
+		if err := t.askDraftClear(ctx, env, old.ID, next.Name, next.Schedule, extra); err != nil {
+			return "", err
+		}
+	case asksTarget:
+		if err := t.askTarget(ctx, env, next.Name, next.Schedule, *a.Deliver, extra); err != nil {
 			return "", err
 		}
 	}
@@ -441,11 +466,68 @@ const (
 )
 
 // askDraftClear asks the owner before an update removes the draft-only limit of the job.
-func (t CronJobTool) askDraftClear(ctx context.Context, env *Env, id, name, schedule string) error {
-	body := fmt.Sprintf("Job: %s · %s\n%s\n%s", cardName(name), foldSpaces(schedule), draftNowLine, draftAfterLine)
+func (t CronJobTool) askDraftClear(ctx context.Context, env *Env, id, name, schedule, extra string) error {
+	body := fmt.Sprintf("Job: %s · %s\n%s", cardName(name), foldSpaces(schedule), strings.TrimSuffix(extra, "\n"))
 	ok, err := GateOf(env).AskJobChange(ctx, env, JobChangeRequest{Card: security.JobCardDraft, Body: body})
 	if err != nil || !ok {
 		return toolErr("the owner did not allow the change of draft_only for the job %s", id)
+	}
+	return nil
+}
+
+// targetNeedsCard reports whether the tool must ask the owner before it stores deliver as the
+// target of a job. stored is the target that the job has now, "" at a create. originChat is the
+// chat of the origin of the job. The tool asks for each target that it cannot prove to be the
+// origin chat. An empty origin chat proves nothing. A change of only the thread in the chat of
+// the stored target does not ask. The form of the owner asks nothing.
+func targetNeedsCard(env *Env, stored, deliver, originChat string) bool {
+	if env != nil && env.OwnerForm {
+		return false
+	}
+	d := strings.TrimSpace(deliver)
+	if d == "" || d == "origin" || d == "local" {
+		return false
+	}
+	target, ok := cron.ParseDeliver(d)
+	if !ok {
+		// The store refuses this value before a card goes out.
+		return true
+	}
+	if originChat != "" && target.ChatID == originChat {
+		return false
+	}
+	if old, ok := cron.ParseDeliver(strings.TrimSpace(stored)); ok && old.ChatID == target.ChatID {
+		return false
+	}
+	return true
+}
+
+// targetLines returns the two lines of a card for a new target: the stored value and the new
+// target with the title and the kind of its chat. Each line ends with a newline. The caller
+// runs the store check first, so deliver has no line break.
+func (t CronJobTool) targetLines(ctx context.Context, stored, deliver string) string {
+	now := foldSpaces(stored)
+	if now == "" {
+		now = "origin"
+	}
+	d := strings.TrimSpace(deliver)
+	chat := "unknown chat"
+	if target, ok := cron.ParseDeliver(d); ok && t.TargetInfo != nil {
+		// The title is text from Telegram. The card shows it as one line of at most 80 runes.
+		if info := t.TargetInfo(ctx, target); info.Title != "" {
+			chat = cardName(info.Title) + ", " + foldSpaces(info.Kind)
+		}
+	}
+	return "Now: " + now + "\nAfter: " + d + " (" + chat + ")\n"
+}
+
+// askTarget asks the owner before a job stores a target in another chat. lines holds the lines
+// of targetLines.
+func (t CronJobTool) askTarget(ctx context.Context, env *Env, name, schedule, deliver, lines string) error {
+	body := fmt.Sprintf("Job: %s · %s\n%s", cardName(name), foldSpaces(schedule), strings.TrimSuffix(lines, "\n"))
+	ok, err := GateOf(env).AskJobChange(ctx, env, JobChangeRequest{Card: security.JobCardTarget, Body: body})
+	if err != nil || !ok {
+		return toolErr("the owner did not allow the delivery target %s", strings.TrimSpace(deliver))
 	}
 	return nil
 }

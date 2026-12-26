@@ -192,3 +192,26 @@ func TestJobCardKeyboardAndResult(t *testing.T) {
 		t.Fatalf("\n got %q\nwant %q\n got %q\nwant %q", mdv2, wantMD, plain, wantPlain)
 	}
 }
+
+func TestTargetCardKeyboardAndPrompt(t *testing.T) {
+	req := security.ApprovalRequest{JobCard: security.JobCardTarget, TapOnly: true, NoAlways: true, NoSession: true,
+		Description: "deliver the output of a job to another chat",
+		Command:     "Job: digest · every 1h\nNow: origin\nAfter: telegram:-1001234567890 (Team, group)"}
+	kb := approvalKeyboard("abc", req)
+	if len(kb.InlineKeyboard) != 2 || len(kb.InlineKeyboard[0]) != 1 || kb.InlineKeyboard[0][0].Text != "❌ Deny" ||
+		len(kb.InlineKeyboard[1]) != 1 || kb.InlineKeyboard[1][0].Text != "✅ Allow" ||
+		kb.InlineKeyboard[1][0].CallbackData != callbackData(approvalPrefix, "abc", "once") {
+		t.Fatalf("%+v", kb)
+	}
+	mdv2, plain, _ := buildApprovalPrompt(req, 0)
+	wantMD := "🛡 *Approval needed*\n_Flagged: deliver the output of a job to another chat_\n```\n" +
+		"Job: digest · every 1h\nNow: origin\nAfter: telegram:-1001234567890 (Team, group)\n```"
+	wantPlain := "🛡 Approval needed\nFlagged: deliver the output of a job to another chat\n" +
+		"Job: digest · every 1h\nNow: origin\nAfter: telegram:-1001234567890 (Team, group)"
+	if mdv2 != wantMD || plain != wantPlain {
+		t.Fatalf("\n got %q\nwant %q\n got %q\nwant %q", mdv2, wantMD, plain, wantPlain)
+	}
+	if err := checkMDV2(mdv2); err != nil {
+		t.Fatal(err)
+	}
+}

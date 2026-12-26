@@ -66,3 +66,15 @@ func TestCardKind(t *testing.T) {
 		}
 	}
 }
+
+func TestCardKindOfATargetCard(t *testing.T) {
+	req := security.ApprovalRequest{JobCard: security.JobCardTarget}
+	if got := CardKind(req); got != "draft" {
+		t.Fatalf("got %q", got)
+	}
+	for scope, want := range map[string]string{"once": "✅ Change allowed", "deny": "❌ Change denied"} {
+		if got := CardResultHeader(CardResult{Kind: CardKind(req), Scope: scope}); got != want {
+			t.Errorf("%s: got %q, want %q", scope, got, want)
+		}
+	}
+}

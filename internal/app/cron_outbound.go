@@ -68,6 +68,9 @@ func (a *App) channelOutbound() func(sid string, chat int64, text string) (strin
 	}
 }
 
+// kindMemberChat is the kind of a private chat with no known owner.
+const kindMemberChat = "private chat of a member"
+
 // targetInfo returns the kind and the title of t. A failed getChat gives the chat id as the title.
 func targetInfo(ctx context.Context, t cron.Target, c *telegram.ChatTitles) cron.TargetInfo {
 	info := cron.TargetInfo{Title: t.ChatID}
@@ -76,7 +79,7 @@ func targetInfo(ctx context.Context, t cron.Target, c *telegram.ChatTitles) cron
 	case t.ThreadID != "":
 		info.Kind = "topic"
 	case err == nil && id > 0:
-		info.Kind = "private chat of a member"
+		info.Kind = kindMemberChat
 	default:
 		info.Kind = "group"
 	}
@@ -90,7 +93,7 @@ func targetInfo(ctx context.Context, t cron.Target, c *telegram.ChatTitles) cron
 	if t.ThreadID == "" {
 		switch chat.Type {
 		case "private":
-			info.Kind = "private chat of a member"
+			info.Kind = kindMemberChat
 		case "channel":
 			info.Kind = "channel"
 		default:
@@ -107,8 +110,15 @@ func targetInfo(ctx context.Context, t cron.Target, c *telegram.ChatTitles) cron
 }
 
 // cronTargetInfo is targetInfo with the client of the Telegram channel and a cache of 1 h.
+// It names the private chat of an owner as such. A delivery reads no info for that chat, so
+// only the card of a new delivery target shows this kind.
 func (a *App) cronTargetInfo(ctx context.Context, t cron.Target) cron.TargetInfo {
-	return targetInfo(ctx, t, a.titles)
+	info := targetInfo(ctx, t, a.titles)
+	if id, err := strconv.ParseInt(t.ChatID, 10, 64); err == nil && t.Source == "telegram" &&
+		info.Kind == kindMemberChat && a.ownerChannel().IsOwnerPrivateChat(ctx, id) {
+		info.Kind = "private chat of an owner"
+	}
+	return info
 }
 
 // cronNoteText returns the owner note of a delivery that the scan masked.

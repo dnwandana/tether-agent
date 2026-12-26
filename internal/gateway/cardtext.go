@@ -63,15 +63,17 @@ func cardNoun(kind string) string {
 	return ""
 }
 
-// CardKind returns the kind of the card of req: "pin" for a pin request, "script" or "draft"
-// for a job card, and "approval" for each other request. Each renderer selects its texts with it.
+// CardKind returns the kind of the card of req: "pin" for a pin request, "script" for a script
+// card, "draft" for a draft card and for a target card, and "approval" for each other request.
+// Each renderer selects its texts with it. A target card has the buttons and the noun of a
+// draft card, so it has no kind of its own.
 func CardKind(req security.ApprovalRequest) string {
 	switch {
 	case req.PinName != "":
 		return "pin"
 	case req.JobCard == security.JobCardScript:
 		return "script"
-	case req.JobCard == security.JobCardDraft:
+	case req.JobCard == security.JobCardDraft, req.JobCard == security.JobCardTarget:
 		return "draft"
 	}
 	return "approval"

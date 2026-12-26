@@ -332,7 +332,7 @@ Important safety rule: cron-run sessions should not recursively schedule more cr
     },
     "deliver": {
       "type": "string",
-      "description": "Omit this parameter to auto-deliver back to the current chat and topic (recommended). Only set it when the user asks to deliver somewhere else. Values: 'origin' (same as omitting), 'local' (no delivery, save only), or telegram:<chat_id>[:<thread_id>] for a specific destination, for example 'telegram:-1001234567890:17585'. WARNING: 'telegram:<chat_id>' without :<thread_id> loses topic targeting."
+      "description": "Omit this parameter to auto-deliver back to the current chat and topic (recommended). Only set it when the user asks to deliver somewhere else. Values: 'origin' (same as omitting), 'local' (no delivery, save only), or telegram:<chat_id>[:<thread_id>] for a specific destination, for example 'telegram:-1001234567890:17585'. The owner gets a card before a job stores a target in another chat. WARNING: 'telegram:<chat_id>' without :<thread_id> loses topic targeting."
     },
     "skills": {
       "type": "array",

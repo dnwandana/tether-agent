@@ -55,7 +55,7 @@ type Note struct {
 }
 
 // TargetInfo describes a target for the guard and the owner cards. Kind is "group", "topic",
-// or "private chat of a member".
+// "channel", "private chat of a member", or "private chat of an owner".
 type TargetInfo struct {
 	Kind, Title string
 }

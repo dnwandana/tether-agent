@@ -43,8 +43,9 @@ func stoppedHeader() approvalHeader {
 // approvalKeyboard returns the buttons of the approval prompt id: "❌ Deny" alone on the
 // first row, and the permitted allow answers on the second row. NoAlways of req removes
 // "✅ Always". NoSession keeps only "✅ Once". A pin request has only "✅ Allow this program".
-// A script card has only "✅ Allow this script", and a draft card has only "✅ Allow". Each
-// has the answer once, after "❌ Deny" alone on the first row. A request with findings has "✅ Send redacted" first on the second row.
+// A script card has only "✅ Allow this script", and a draft card and a target card have only
+// "✅ Allow". Each has the answer once, after "❌ Deny" alone on the first row. A request with
+// findings has "✅ Send redacted" first on the second row.
 func approvalKeyboard(id string, req security.ApprovalRequest) *InlineKeyboardMarkup {
 	btn := func(text, arg string) InlineKeyboardButton {
 		return InlineKeyboardButton{Text: text, CallbackData: callbackData(approvalPrefix, id, arg)}
@@ -57,7 +58,7 @@ func approvalKeyboard(id string, req security.ApprovalRequest) *InlineKeyboardMa
 	case security.JobCardScript:
 		return &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{
 			{btn("❌ Deny", "deny")}, {btn("✅ Allow this script", "once")}}}
-	case security.JobCardDraft:
+	case security.JobCardDraft, security.JobCardTarget:
 		return &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{
 			{btn("❌ Deny", "deny")}, {btn("✅ Allow", "once")}}}
 	}

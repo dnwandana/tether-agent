@@ -14,6 +14,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/agent"
 	"github.com/dnwandana/tether-agent/internal/browser"
 	"github.com/dnwandana/tether-agent/internal/config"
+	"github.com/dnwandana/tether-agent/internal/cron"
 	"github.com/dnwandana/tether-agent/internal/gateway"
 	"github.com/dnwandana/tether-agent/internal/mcp"
 	"github.com/dnwandana/tether-agent/internal/security"
@@ -113,6 +114,14 @@ func (a *App) registerTools() {
 		GraceMin:        time.Duration(cfg.Cron.GraceMinS) * time.Second,
 		GraceMax:        time.Duration(cfg.Cron.GraceMaxS) * time.Second,
 		PrivateTarget:   a.draftPrivateTarget,
+		// AddTelegram sets a.titles after this call, so the function reads the field at each
+		// call. With no Telegram client, the card shows "unknown chat".
+		TargetInfo: func(ctx context.Context, t cron.Target) cron.TargetInfo {
+			if a.titles == nil {
+				return cron.TargetInfo{}
+			}
+			return a.cronTargetInfo(ctx, t)
+		},
 	})
 	// view_image exists only when a vision provider exists.
 	if vp, ok := tools.VisionProvider(cfg, a.Providers); ok {

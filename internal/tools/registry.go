@@ -209,7 +209,7 @@ type PinRequest struct {
 
 // JobChangeRequest asks the owner to allow a change of a cron job that needs a card.
 type JobChangeRequest struct {
-	// Card is security.JobCardScript or security.JobCardDraft.
+	// Card is security.JobCardScript, security.JobCardDraft, or security.JobCardTarget.
 	Card string
 	// Body is the text of the code block of the card.
 	Body string
