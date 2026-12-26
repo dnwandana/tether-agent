@@ -156,8 +156,10 @@ with the results.
 
 The memory change line shows as text. A `/memory delete`, `/memory tidy`, or saved held write
 card shows as text with command lines, for example `Undo: /notice undo 42.a3f1`. The skill
-curator card and the held memory writes go to Telegram only. With no Telegram, `/memory held`
-and `/skills archived` show them.
+curator card and the held memory writes go to Telegram only, except the held writes of a
+`/memory tidy` that you start here. With no Telegram, `/memory held` and `/skills archived` show
+them. A `/memory tidy` run holds each move of an entry from a note into a memory file, and each
+write of new words into `memory.md`. `/memory held` also shows these writes.
 
 The pages update by themselves when the data changes, when the page connects again, and when you
 come back to the tab. Each page header shows the title, the main action of the page, the time of the

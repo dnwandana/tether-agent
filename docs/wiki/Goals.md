@@ -115,6 +115,7 @@ The bot replies:
 
 ```text
 ⚿ Gate added: $ go test ./internal/cron/ -count=20 (3 retries, 300s timeout). It must pass before the goal can complete.
+The gate runs its files as they are at each run. The agent can change them.
 ```
 
 - Tether Agent checks the gate when you add it. It checks the gate again before each run.
@@ -130,7 +131,7 @@ The bot replies:
   notice.
 - The gate then runs before each judge call, with no approval prompt.
 - A gate runs the present content of the files that its command names. A change of such a file
-  changes what the gate runs.
+  changes what the gate runs. The reply of the add says so.
 - It runs in the folder where Tether Agent started, with no secrets in its environment.
   Write `cd /path && <command>` for another folder.
 - The timeout is 300 seconds (`goals.gate_timeout_s`). A timeout counts as a failure.

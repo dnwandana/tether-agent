@@ -372,6 +372,11 @@ The archive contains these items:
 
 The archive never contains `.env`. A literal secret in `config.yaml` becomes a `${NAME}`
 reference, and the known secret values are masked in the database copy and in the text files.
+The mask covers a secret value of 8 or more characters. `tether backup` names each shorter
+secret in a warning, for example
+`Warning: 1 secret is shorter than 8 characters and is not masked: SMTP_PIN.` Make such a
+secret longer, or keep the archive in a safe place. The backup does not mask an encoded form
+of a secret, for example base64.
 The archive still holds your messages, so keep it private.
 
 To make a backup each night, add this line to your crontab (`crontab -e`). Cron does not read

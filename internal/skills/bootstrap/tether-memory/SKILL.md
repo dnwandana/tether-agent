@@ -60,7 +60,11 @@ files. Use `skill_manage` for skills.
   `note` or `file`.
 - A write after outside content (a web page, a browser page, an MCP tool, or a subagent result)
   waits for your user. The result starts with "Held for the owner:". Do not try again, and do
-  not write the text to a file.
+  not write the text to a file. In a cron run, such a write is refused.
+- In a `/memory tidy` run, each move of an entry from a note into a memory file waits for your
+  user. The result is "Held for the owner: a move of a memory tidy into a memory file waits for
+  the owner. The owner decides with a card. Do not try again." Go on with the other changes. An
+  `add` to the target `memory`, and a `replace` there with a word that no entry has, also wait.
 - Give a `topic` to put related facts in one note. For example, use the topic `rpc` for
   the facts about RPC providers.
 - A note has a limit of 1 MiB. When a note is full, an `add` puts the entry in the next

@@ -31,15 +31,18 @@ has one warning, not one line for each take. `tether doctor` shows
 Tether Agent takes a checkpoint before these tool calls:
 
 - `write_file` and `patch`;
-- a `terminal` call that is not `background`, with a command such as `rm`, `rmdir`, `cp`,
-  `install`, `mv`, `sed -i`, `truncate`, `dd`, `shred`, `git reset`, `git clean`,
-  `git checkout`, `git switch`, `git restore`, `git apply`, `git am`, `git stash`, `patch`,
-  `find` with `-delete`, or an overwrite with `>`. A form that only checks or lists takes no
-  checkpoint: `git apply` or `git am` with `--check`, `--stat`, or `--numstat` and no
-  `--apply`, `git stash list`, `git stash show`, and `patch --dry-run`.
+- a `terminal` call with a command such as `rm`, `rmdir`, `cp`, `install`, `mv`, `sed -i`,
+  `truncate`, `dd`, `shred`, `git reset`, `git clean`, `git checkout`, `git switch`,
+  `git restore`, `git apply`, `git am`, `git stash`, `patch`, `find` with `-delete`, or an
+  overwrite with `>`. A form that only checks or lists takes no checkpoint: `git apply` or
+  `git am` with `--check`, `--stat`, or `--numstat` and no `--apply`, `git stash list`,
+  `git stash show`, and `patch --dry-run`.
   Tether Agent reads the command and tests each part, so a verb inside `bash -c '…'`, `$( … )`, a
   subshell, a pipe, `xargs`, or `sudo` also gives a checkpoint. A command that Tether Agent
   cannot read also gets a checkpoint.
+  Such a command with `background: true` also gets a checkpoint. A file that such a command writes
+  after the end of the turn counts as changed after the turn. Only **↩️ Restore all** restores
+  such a file.
 
 These rules apply:
 
@@ -103,6 +106,19 @@ These rules apply:
 - A restore is refused while a turn, a background subagent, or a cron agent run is active:
   "A task runs now. Wait for the end, or send /stop in the chat that runs it." In
   `tether chat`, a restore is also refused while a gateway runs on the same data dir.
+- A restore does not wait for a background command. The preview lists each background
+  command that still runs:
+
+  ```text
+  ⚠️ 1 background command still runs and can write during the restore:
+  • `npm run watch` (pid 4411)
+  ```
+
+  The preview shows 5 commands at most, then `• and N more`. In a chat that is not private to
+  you, each line shows only the pid. The reply of a restore has the line
+  `⚠️ 1 background command still runs and can write the restored files.` The list has only
+  the commands that this process started. After a restart of the gateway, the preview shows
+  no list while such a command can still run.
 - A restore writes only inside the project folder, and never to a protected path. A file
   that fails the check is not restored, and the reply names it.
 - A file in a nested git repository is not restored.

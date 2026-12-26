@@ -434,10 +434,15 @@ finds a new entry at once.
 **Cause:** the turn read outside content before the write: a web page, a browser page, an MCP
 tool, or the result of a background subagent. The write waits for you, so text from outside
 cannot reach the system prompt without you.
+A move of a memory tidy from a note into a memory file also waits for you, with or without
+outside content. The card shows the full entry of the note. An entry that a tidy adds to
+`memory.md`, and a change there with a new word, also wait for you.
 
 **Fix:** tap ✅ Save on the card, or send `/memory held` and save the write there. Tap ❌ Drop
 when you do not want the text. After 24 hours with no answer, the text goes to the note
 `held-memory`. The dashboard Memory page shows that note.
+A held write of a memory tidy is different. After 24 hours with no answer, Tether Agent drops
+it, and the notes and the file do not change.
 
 ### A skill is gone
 

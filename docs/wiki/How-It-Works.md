@@ -684,7 +684,7 @@ for each.
 `/memory delete`, `/memory tidy`, and a saved held write send a card in the full form, with
 ↩ Undo (↩ Undo all for two or more items) and Undo one ›, each on its own row. After an Undo,
 the card shows ↪ Redo. A card stays answerable for 30 days. A cron run sends no line and no
-card.
+card. A tidy also sends one held card for each write that waits, with ❌ Drop and ✅ Save.
 
 When you delete an entry with `/memory delete`, its text goes on a block list. A review that
 tries to save the same text again is refused. When you say the fact again in a chat turn, the
@@ -696,15 +696,25 @@ A memory write in a turn that read outside content waits for you: a web page, a 
 an MCP tool, or the result of a background subagent. A network program in `terminal` does not
 hold a write. The card shows the text and the source, with ❌ Drop on top and ✅ Save below.
 After 24 hours with no answer, the text goes to the note `held-memory`. The agent never reads
-that note. Send `/memory held` to see the held writes.
+that note. Send `/memory held` to see the held writes. A move of a memory tidy from a note into
+a memory file always waits for you, also with no outside content. With no answer after 24 hours,
+such a move is dropped, and the entry stays in the note. An `add` of a tidy to `memory.md`, and a
+`replace` there with a new word, wait and expire in the same way.
+A cron job that read outside content cannot write memory.
 
 ### /memory tidy
 
 `/memory tidy` starts one model run in the background. It merges entries that say the same
-thing, moves old facts and snapshots to notes, and moves a standing rule from an inbox note into
-`rules.md` with your quote. It adds no new facts and never drops text: a remove moves the entry
-to `archive-<target>`. One card lists each change and the fill of each file, for example
-"User profile 1363 → 712 of 1375".
+thing, and it moves old facts and snapshots to notes. It asks you with a card before it moves an
+entry of a note into a memory file, for example a standing rule into `rules.md`. The card shows
+the full entry, with ❌ Drop and ✅ Save. For a move into `rules.md` or `user_profile.md`, it also
+shows your quote. With no answer after 24 hours, the entry stays in the note. When a tidy has
+only such moves, its card says `Memory tidy: 1 move waits for you.` or
+`Memory tidy: N moves wait for you.` The card also comes before it adds an entry to `memory.md`,
+or puts a word there that no entry of the file has. The text then says "change" in place of
+"move". When a move waits already from an earlier tidy, the card names `/memory held`. It adds no new facts and never drops text: a remove moves
+the entry to `archive-<target>`. One card lists each change and the fill of each file, for
+example "User profile 1363 → 712 of 1375".
 
 Each move of an entry from a note into `rules.md`, `memory.md`, or `user_profile.md` runs the
 memory threat scan and the block list on the entry, in a tidy run and in a chat turn. A refused

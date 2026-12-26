@@ -35,6 +35,8 @@ limits. Read the limits before you give the agent access to a machine that holds
   Telegram private chat start at `auto`. A group starts at `guarded`. In an `auto` chat, a
   command runs with no question. A check model reads a command that is hard to undo and a
   protected path outside the core. It blocks the command when the owner did not ask for it.
+  After outside content in the run, the check model also reads each inline script. A shell
+  write to a skill or to the memory then asks the owner.
   Unless `approvals.mode` is `off`, a core path and a command that the gate cannot read still
   ask. See [The check model of auto mode](#the-check-model-of-auto-mode). Each install tells
   the owner about these modes one time.
@@ -112,6 +114,22 @@ prompt at a time. The gate is a port of the Hermes approval flow.
    `tether chat` reads the parts of a command that the gate can read. So
    `git commit -m "fix tether chat"` and `grep "tether chat" x` run. The rule does not see a copy
    of the binary with another name, and it does not read a script file that the command runs.
+   The rule also reads the decoded form of inline code and of piped text. It also reads the
+   decoded words of a program that can run a part of a word. The decode covers `\xNN`, `\uNNNN`,
+   `\UNNNNNNNN`, the octal escapes, the brace forms `\x{…}`, `\u{…}`, and `\o{…}`, and the
+   simple escapes such as `\t`. The decode runs 3 rounds at most, and the rule reads the text
+   of each round. Leading zeros in a brace form do not count. So
+   `printf "tether \\x63hat\n" | sh` and `python3 -c "…'tether\tchat'…"` are blocked. The rule
+   does not find these forms:
+
+   - a joined string such as `'ch'+'at'`, `chr(99)`, and `\N{…}` of Python
+   - a text that a program builds with no escape, for example
+     `printf 'tether %s\n' chat | sh`, `rev`, or `sed`
+   - a decoded command that goes to a file first (`base64 -d > f; sh f`), a process
+     substitution (`bash <(… | base64 -d)`), and `python3 -m base64`
+   - data that only a program can decode. `echo dGV0aGVyIGNoYXQK | base64 -d | sh` matches a
+     dangerous rule, not the hardline rule. So it goes to the check model in an `auto` chat,
+     and it runs with `approvals.mode: off`.
 4. **Sudo guard.** The gate blocks `sudo -S` when no sudo password is set, because the model
    then guesses the password. Set `SUDO_PASSWORD` in `.env` if the agent must use sudo.
 5. **Gateway self-stop.** In the gateway, the gate blocks a command that stops or restarts the
@@ -122,7 +140,7 @@ prompt at a time. The gate is a port of the Hermes approval flow.
    ✅ Once each time. No mode, grant, or judge lowers this level. See
    [Human-only actions](#human-only-actions).
 7. **Dangerous rules.** The `state.db` rules come first. Then come the other protected path
-   rules, then the 56 Hermes dangerous rules. A command that matches one of
+   rules, then the 60 Hermes dangerous rules. A command that matches one of
    them needs an approval. Examples are `rm -r`, `chmod 777`, `curl … | sh`, and
    `git push --force`. A shell write to a protected path and each command that names
    `state.db` are also dangerous. See [Shell commands](#shell-commands). The protected path rules
@@ -132,6 +150,23 @@ prompt at a time. The gate is a port of the Hermes approval flow.
    has a grant and the first general rule has a grant. Else the gate asks with the first rule
    that has no grant. A grant for a protected path does not cover another dangerous rule in
    the same command.
+   Four of the dangerous rules match decoded data in a pipe to a shell or an interpreter. The
+   card shows one of these descriptions:
+
+   - `pipe decoded content to shell (possible command obfuscation)`, for `base64`, `base32`,
+     or `base16` with `-d`, `-D`, `--decode`, or a group of short options with `d`
+   - `pipe xxd-decoded content to shell (possible command obfuscation)`, for `xxd -r`
+   - `pipe tr-transformed output to shell (possible command obfuscation)`, for an `echo` in a
+     pipe to `tr`
+   - `pipe openssl-decoded content to shell (possible command obfuscation)`, for `openssl`
+     with `base64` or `enc` and `-d`
+
+   The end of the pipe is `bash`, `sh`, `zsh`, `ksh`, `dash`, `ash`, `fish`, `python`, `perl`,
+   `ruby`, or `node`. It can come after `sudo`, `env`, `exec`, or `command` with their options,
+   and each name can have a folder before it. This list is longer than the list of Hermes,
+   which has only the shells. A rule matches across `;`, so `base64 -d f > out; echo x | sh`
+   also matches. Each of the four rules is a check rule in an `auto` chat, asks in a `guarded`
+   chat, and follows `approvals.cron_mode` in a cron run.
 8. **No match.** When the gate read the command and no rule matches, the command runs. The gate
    writes no log row.
 9. **Could not read.** When the gate could not read the command, it asks with the rule
@@ -147,10 +182,12 @@ prompt at a time. The gate is a port of the Hermes approval flow.
     1. With `approvals.mode: off`, the command runs, also a protected-path rule and a command
        that the gate could not read. There is no check and no card.
     2. A command that the gate could not read asks, with ✅ Once and ❌ Deny only.
-    3. A hit on the core asks. The grants of step 11 apply first. The smart judge does not run.
+    3. A hit on the core asks. The grants of step 11 apply first, except for the hits of
+       **After outside content** below. The smart judge does not run.
     4. A check case goes to the check model. A check case is a protected-path hit outside the
-       core, or a match of a dangerous rule that is not one of the five script rules. An
-       earlier answer runs the command with no check only when it covers each protected rule
+       core, or a match of a dangerous rule that is not one of the five script rules.
+       After the run read outside content, the five script rules are check rules too.
+       An earlier answer runs the command with no check only when it covers each protected rule
        and each check rule of the command.
     5. Each other match runs with no question.
 
@@ -181,11 +218,11 @@ level has these rules:
   `BLOCKED (human-only): <description>. This action needs the owner to tap Approve each time, and no owner can answer here.`
   The text ends with the sentence of the block tail. See [Wrappers](#wrappers).
 - `/approve all` leaves a human-only prompt open. The owner must tap the prompt.
-- Four cards are not human-only actions, but they also need a tap on the card: the pin prompt
+- Five cards are not human-only actions, but they also need a tap on the card: the pin prompt
   of a bound secret, the prompt of a command with a handle after outside content, the script
-  card of a cron job, and the card that removes the draft-only limit of a job. No typed
-  command approves such a card. `/approve` and `/approve all` leave it open, and the reply
-  ends with `1 request still waits for a tap on its card.` or
+  card of a cron job, the card that removes the draft-only limit of a job, and
+  the target card of a cron job. No typed command approves such a card. `/approve` and
+  `/approve all` leave it open, and the reply ends with `1 request still waits for a tap on its card.` or
   `<n> requests still wait for a tap on their cards.` `/deny` and `/deny all` still close it.
 - A goal gate that is human-only is refused when the owner adds it. A saved goal gate that is now
   refused pauses its goal. See [Goal gates](#goal-gates).
@@ -416,13 +453,49 @@ login. One wrong answer of a model on these paths is permanent.
 
 - A protected-path hit outside the core: a write to `skills/` or to a memory file of the data
   dir, also with a redirect, an `execute_code` script that names only these paths, and a use of
-  `state.db` or of `snapshots/` by a print program.
+  `state.db` or of `snapshots/` by a print program. A print program that reads content, with
+  the data dir as a word, is also such a use. An example is `grep -ra x ~/.tether`.
 - A match of a dangerous rule that is hard to undo. Each dangerous rule is such a rule, except
   five rules that say only that a script runs: `shell_command_via_c_lc_flag`,
   `script_execution_via_e_c_flag`, `script_execution_via_heredoc`,
   `chmod_x_followed_by_immediate_execution`, and `execute_code`. A command that matches only
-  these five rules runs with no check. A command that matches one of them and one other
-  dangerous rule is a check case.
+  these five rules runs with no check in a run that read no outside content. A command that
+  matches one of them and one other dangerous rule is a check case.
+
+**After outside content.** These rules apply to a request of an owner in an `auto` chat
+after the run read outside content:
+
+- The five script rules are check rules. So the check model reads each inline script, each
+  heredoc script, each `sh -c` command, each `chmod +x` with a run, and each `execute_code`
+  script.
+- A form of inline code that no script rule matches also goes to the check model. Examples are
+  `python3 -u -c`, `python3.12 -c`, `node --eval`, `php -r`, `python3 - <<EOF`, `bash <<EOF`,
+  and `cat f | python3`.
+- No earlier `session` or `always` answer covers one of the five script rules.
+- A shell write to `skills/` or to a memory file of the data dir is a core hit. An
+  `execute_code` script that names one of them is also a core hit. The card has ✅ Once and
+  ❌ Deny only, and no earlier answer covers it. A subagent gets a block in place of the card.
+- The check input has the line `The run read outside content from: <sources>.`
+- The other rules of the check do not change. A script above
+  `approvals.smart_script_max_chars` is blocked. With no answer of the check model, the
+  script is blocked.
+
+These results set the outside mark of a run: `web_fetch`, `web_search`, a browser tool, an
+MCP tool, another outside tool, and a subagent that read outside content. A `terminal` call
+with `curl`, `wget`, `lynx`, `w3m`, `links`, `aria2c`, `http`, `https`, `xh`, `nc`, `ncat`,
+`socat`, or `gh api` also sets it. An `execute_code` script that names a
+network module or an outside tool sets the mark for its own check. The mark has the life of
+one run: one turn, its subagents, and a continuation after a usage limit. A goal keeps the
+outside content of each turn of its session since the owner set the goal, also of a turn that
+failed or stopped. Each continuation turn of the goal, and each turn that a restart resumes,
+starts with the mark. A new goal starts with no mark.
+
+A `guarded` chat, a request of a group member, a cron run, and `approvals.mode: off` do not use
+these check rules. In a `guarded` chat and in a cron run, the rule for a write to `skills/` or
+to a memory file still applies. The card of a `guarded` chat then has ✅ Once and ❌ Deny only.
+The same is true for a command that has inline code and a hit of another protected path, for
+example `bash -c 'echo x >> ~/.bashrc'`. A cron run uses no saved answer for the write, and
+`approvals.cron_mode` decides. With `approvals.mode: off`, the command runs.
 
 | Command | Result in an `auto` chat |
 |---|---|
@@ -437,6 +510,10 @@ login. One wrong answer of a model on these paths is permanent.
 | `cp x.py ~/.tether/skills/a/scripts/`, `echo … >> ~/.tether/memory/memory.md` | The check model decides. |
 | An `execute_code` script that names only `~/.tether/skills/` or a memory file | The check model decides. |
 | `rm -rf build`, `find . -name '*.tmp' -delete` | The check model decides. |
+| `D=~/.tether; cp x.sh $D/scripts/` | The gate asks. |
+| `grep -ra x ~/.tether` | The check model decides. |
+| `python3 -c "…"` after a web page in the run | The check model decides. |
+| `echo … >> ~/.tether/memory/memory.md` after a web page in the run | The gate asks, with ✅ Once and ❌ Deny only. |
 | `cat ~/.tether/config.yaml`, `cp ~/.tether/skills/a/x.py /tmp/` | The command runs. No rule matches. |
 
 **The input.** The check model gets these values, each in its own block of tags:
@@ -566,7 +643,22 @@ human-only rules apply before it.
 - The core is safe only for a hit that the gate can see. A script file, or a path that a
   program builds while it runs, can reach a core file with no hit. See
   [Shell commands](#shell-commands).
-- An inline script that matches only the five script rules runs with no check.
+- An inline script that matches only the five script rules runs with no check in a run that
+  read no outside content.
+- Outside content of an earlier chat turn does not set the outside mark. A reply such as
+  "yes, go on" starts a turn with no mark. A continuation turn of a goal does not have this limit.
+- A crash of the process during a turn loses the mark that this turn set.
+- Of the network programs in `terminal`, only `curl`, `wget`, `lynx`, `w3m`, `links`, `aria2c`,
+  `http`, `https`, `xh`, `nc`, `ncat`, `socat`, and
+  `gh api` set the mark. Each other network program, for example `git` or `ssh`, does not set it.
+- A file that an earlier call downloaded, the body of a skill, and the result of a coding
+  agent also do not set the mark. An image, an audio transcript, and forwarded text in a
+  message of the owner do not set it.
+- The check model reads the command text. It does not read the file behind `./f.sh` or
+  `python3 x.py`.
+- When the check provider is down, each check case of an `auto` chat is blocked, also each
+  inline script of a run with the mark. The exits are a new message of the owner, ✅ Once on
+  the card, or `/mode guarded`.
 - Each check call sends up to 10 messages of the owner, the blocked previews, and one command
   to the default provider.
 
@@ -579,7 +671,7 @@ The command is owner-only. It works while a turn runs. These values are possible
 |---|---|
 | `read-only` | The agent reads, searches, and answers. It cannot write files, run commands, or change memory, skills, or cron jobs. |
 | `guarded` | The gate follows `approvals.mode`. |
-| `auto` | A command runs with no question. A check model reads a command that is hard to undo and a protected path outside the core, and blocks it when the owner did not ask for it. A hit on the core and a command that the gate cannot read still ask. A request of a group member follows `approvals.mode`. The hardline rules, the sudo guard, and the human-only rules still apply. See [The check model of auto mode](#the-check-model-of-auto-mode). |
+| `auto` | A command runs with no question. A check model reads a command that is hard to undo and a protected path outside the core, and blocks it when the owner did not ask for it. After outside content in the run, it also reads each inline script. A shell write to a skill or to the memory then asks the owner. A hit on the core and a command that the gate cannot read still ask. A request of a group member follows `approvals.mode`. The hardline rules, the sudo guard, and the human-only rules still apply. See [The check model of auto mode](#the-check-model-of-auto-mode). |
 
 The name `full` is the old name of `auto`. `/mode full`, a stored `full` row, and
 `approvals.chat_mode: full` mean `auto`.
@@ -721,6 +813,10 @@ in a cron run:
 
 The config accepts only these two values. Only `approve` lets a dangerous command run.
 
+A cron run never takes the mode of a stored `/mode` row. It follows `approvals.mode` and
+`approvals.cron_mode`, also when the chat of the job is an `auto` chat. A command that the
+gate can read and that matches no rule runs in a cron run with no log row.
+
 Two cases apply before `approvals.cron_mode`:
 
 - When `approvals.mode` is `off`, the command runs.
@@ -766,7 +862,7 @@ is a denial. The result shows one of these texts:
 - `⌛ Program denied · no answer in N min` for a program pin.
 - `⌛ Script denied · no answer in N min` for the script card of a cron job.
 - `⌛ Change denied · no answer in N min` for the card that removes the draft-only limit of a
-  job.
+  job, and for the target card of a job.
 
 Under one minute, the text ends with `in N s`. A stopped turn cancels the open requests. Their
 result shows `⏹ No answer · the turn stopped` on Telegram and the CLI. The dashboard shows the
@@ -978,7 +1074,8 @@ After the add check, these rules apply:
 - The gate runs before each judge call, with no approval prompt.
 - A gate runs the present content of the files that its command names. A change of such a
   file changes what the gate runs. Only an owner adds a gate, and `terminal` runs the same
-  file with no prompt.
+  file with no prompt. The reply of `/goal gate add` says so in its second line:
+  `The gate runs its files as they are at each run. The agent can change them.`
 - When a gate fails, the next goal turn gets the tail of its output. Tether Agent redacts the
   output before it cuts the tail and before it stores the tail in `state.db`. The model gets
   the tail in an `untrusted_tool_result` block with `source="goal gate"`, so the model reads
@@ -1117,6 +1214,12 @@ checks do not run for them.
   never selects an "always" option of the agent, so the agent does not write a durable
   rule into its own settings.
 - `session` permits the same kind of action in the same ACP session of the coding agent.
+  The description on the card ends with a sentence that states this scope. For a file request,
+  the sentence is `Session permits each later file edit of <agent> in <folder>.`, with `delete`,
+  `move`, or `read` in place of `edit`. For a command, it is
+  `Session permits each later <program> command of <agent>.` For each other kind, it is
+  `Session permits each later request of this kind of <agent>.` With no work folder, the
+  sentence has no folder. A card with no `session` answer has no such sentence.
   For an edit, a read, a fetch, or another kind that is not a command, it permits all
   requests of that kind with paths only inside the work folder. For a command, the rule also holds the program name. So `session`
   on `go test ./...` also permits `go build`, but not `rm`. `session` on `rm notes.txt` also
@@ -1303,7 +1406,8 @@ active after `/new`, after a restart, and after a model change.
   comes first. A chat turn can write a rule only with a `quote` of the owner's words from the
   session. The owner can write a rule with `/memory`, a card, or the dashboard. A review and a
   cron run cannot write a rule. A `/memory tidy` run can only move an owner rule from a note to
-  the file, with a quote. A full `rules.md` refuses a new rule. It never spills to a note.
+  the file, with a quote. Such a move waits for the owner. A full `rules.md`
+  refuses a new rule. It never spills to a note.
 - A move of an entry from a note into `rules.md`, `memory.md`, or `user_profile.md` runs two
   checks on the entry before the write: the memory threat scan and the block list. The threat
   scan applies to each source, also to a move of the owner. The owner then edits the note.
@@ -1331,7 +1435,37 @@ active after `/new`, after a restart, and after a model change.
   only when the target entry did not change. After 24 hours with no answer, the gateway moves
   the text of a held `add` or `replace` to the note `held-memory` (table `memory_held`). That
   note never reaches the model: it is not in the topic list, the tool search, or the tool
-  `read`. Writes of the owner, Undo, Redo, and `/memory tidy` are never held.
+  `read`. Writes of the owner, Undo, and Redo are never held. A move of a `/memory tidy` run
+  from a note into a memory file is always held. Some writes of a tidy run into `memory.md` are
+  also held. Each other write of a tidy run is not held.
+- Each move of a `/memory tidy` run from a note into `rules.md`, `memory.md`, or
+  `user_profile.md` waits for the owner. This applies also when the run read no outside
+  content. The quote check runs first. The card starts with
+  `📌 Memory tidy wants to move this entry of the note <topic> into <file>:`. It shows the
+  full entry of the note. For a move into `rules.md` or `user_profile.md` with a quote, it also
+  shows the line `Your words: "<quote>"`. The buttons are ❌ Drop and ✅ Save. The hold stores
+  the one note entry that the move selects. Save refuses when the note no longer has that exact
+  entry. The tool refuses a second hold of the same note entry with
+  `this move already waits for the owner`. With no held-write store, the tool refuses the move.
+  After 24 hours with no answer, the move is dropped, and the entry stays in the note. A tidy
+  run sends one card for each held write.
+- An `add` of a `/memory tidy` run to `memory.md` also waits for the owner. A `replace` there
+  waits when the new text has a word that no present entry of `memory.md` has. So a tidy cannot
+  copy the text of a note into the file with no card. A replace that only shortens or merges the
+  entries of the file does not wait. The card starts with
+  `📌 Memory tidy wants to add this entry to the memory:` or
+  `📌 Memory tidy wants to change this entry of the memory:`. The second card shows the lines
+  `Now:` and `After:`. Save refuses when the old entry changed. After 24 hours with no answer,
+  the write is dropped. Known limit: an `add` or a `replace` of a tidy in `user_profile.md` needs
+  a quote of the owner, but no card.
+- A cron run that read outside content cannot write memory. The tool returns
+  `this cron run read outside content, so it cannot write memory. Put the fact in the output of the job. The owner can save it.`
+  For a cron run, each outside source counts, also a network program in `terminal`. A cron
+  run with no outside source writes as before. Known limit: the output of a job script, the
+  watch text, and the continuity text set no outside source.
+- A cron run that read outside content also cannot change a skill with `skill_manage`. The
+  tool returns
+  `this cron run read outside content, so it cannot change a skill. Put the change in the output of the job. The owner can apply it.`
 - Each memory change writes a row to `memory_edits`. Undo and Redo of a row run the threat scan
   again, and a blocked text is not restored. An Undo applies only when the entry still has the
   text of the row. Each card button carries a 4-hex stamp of its row. After a `tether restore`,
@@ -1358,7 +1492,8 @@ active after `/new`, after a restart, and after a model change.
 - A Telegram chat can list, change, pause, run, and remove only the cron jobs that it made, and
   read only their runs. A job of another chat gives the same error as a job that does not exist.
 - From a Telegram chat, `deliver` can be `origin`, `local`, or `telegram:<chat_id>` of the same
-  chat. The CLI can deliver to any chat.
+  chat. The CLI can deliver to any chat. When the agent sets a target in another chat, the
+  owner gets the target card first. See [Cron scripts](#cron-scripts).
 - A cron run gets the scope of the chat that made its job.
 
 A cron job stores the Telegram user who made it. Before each run, also a manual run, the
@@ -1409,7 +1544,9 @@ not hold the group, these rules apply:
 - The rule reads only `telegram.allowed_chats`. A group that the owner removed only from
   `telegram.group_allowed_chats` still gets the output, because the owner can still talk there.
 - An explicit target in another chat, an `@name`, a channel, and the home channel are choices
-  of the owner. The rule permits them.
+  of the owner. The rule permits them. The `cronjob` tool asks the owner with a card before it
+  stores a target that is not the origin chat. The job form of the dashboard does not ask,
+  because the owner sends it.
 - A change of the list applies after a restart, as for the messages of the group.
 - A draft-only job keeps its own rule first: it delivers only to a private chat or `local`.
 
@@ -1752,6 +1889,13 @@ back in the data folder.
 - The backup masks each known secret value of 8 or more characters in the messages, the reasoning text of the
   messages, the memory files and the memory notes, the skills, and the scripts. The list of
   known values is the same list that the redactor uses.
+- The backup does not mask a secret value that is shorter than 8 characters. `tether backup`
+  names each such secret of `.env` and of the process environment that has a secret name:
+  `Warning: 1 secret is shorter than 8 characters and is not masked: <name>.` It prints the
+  names only, never a value. The backup also does not mask an encoded form of a secret.
+  `tether backup` says so at each run:
+  `An encoded form of a secret (base64, URL) is not masked.` A backup from the dashboard does
+  not show the names of the short secrets.
 - The backup replaces each known secret value in the other strings of `config.yaml` with a
   `${NAME}` reference to its variable. The value works again after a restore when `.env` has
   that name.
@@ -1924,6 +2068,7 @@ For `cp` and `install`, the last operand is the destination, or the value of `-t
 read, so it does not ask, when all of these conditions are true:
 
 - The source is not a credential file, for example `.env`.
+- The source is not `backups/`, `checkpoints/`, or `config.yaml` of the data dir.
 - The source is not `<data>` or a parent of it.
 - Each option is one of `-a`, `-r`, `-R`, `-p`, `-v`, `-f`, `-n`, `-u`, `-T`, `-t`,
   `--preserve`, `--`, or a mode, owner, or group option of `install`.
@@ -1934,7 +2079,9 @@ In each other case, each operand counts as a destination. This includes `-l`, `-
 an operand with `$`. A source of the use class or of the home class does not change. `rsync`,
 `mv`, and `ln` do not change. So `cp ~/.tether/skills/a/x.py /tmp/` does not ask.
 `cp x.py ~/.tether/skills/a/`, `cp ~/.tether/state.db /tmp/x.db`, `cp ~/.tether/.env /tmp/`,
-and `cp -r ~/.tether /tmp/x` ask. The regex rules give the same result for such a command.
+and `cp -r ~/.tether /tmp/x` ask. `cp ~/.tether/config.yaml /tmp/` and
+`cp -r ~/.tether/backups /tmp/b` also ask. The regex rules give the same result for such a
+command.
 
 A run of a script file of `<data>/skills/` or `<data>/scripts/` does not ask for the script
 file, and it does not ask for an argument after it that is a path in these two folders. The
@@ -1987,6 +2134,59 @@ relative to `<data>`, or its base name. So `cd "$P" && rm .env` asks in each fol
 then says
 `write to a file with the name of the protected path <path>; the folder of the command is not known`.
 
+A word can also hide a protected folder of the data dir. The folders are `skills/`,
+`scripts/`, `backups/`, `snapshots/`, `checkpoints/`, `update/`, and `cache/mcp-tools/`. A
+word is a hit for such a folder when it holds the path of the folder relative to `<data>` as
+whole path elements. In addition, one of these conditions must be true for the text before
+those elements:
+
+- The text has an expansion: a `$`, a backtick, or a `~` form that the gate cannot resolve.
+- The text is empty or relative, and the main shell went to a folder that the gate cannot
+  name. This is the case after `cd -`, after `popd`, and after a `pushd` with no word or
+  with `+N`. It is also the case after a `cd` or `pushd` word that the gate cannot resolve.
+  A folder option of a wrapper and a `CDPATH` assignment in the command have the same
+  result.
+
+A folder of the data dir class needs one path element or more after the folder name.
+`snapshots/` also matches as the last element. A word that holds `://` is not a path, so the
+gate does not test it. Of the words of `curl`, `wget`, `http`, `lynx`, and `w3m`, the gate
+tests only the files and folders of this computer: an output file or folder, and a file that
+the program sends, for example `curl -T` or `curl -F f=@<file>`. A `cd` in a subshell does not
+hide the folder of the main shell. So
+these commands are hits: `D=~/.tether; cp x.sh $D/scripts/job.sh`,
+`cat $D/snapshots/weekly-1.db`, `cd "$DIR" && python3 scripts/gen.py`, and
+`cd "$X" && ls snapshots`. These commands are not hits: `rm scripts/$f`,
+`cd "$X" && npm update`, `curl "$API/update/x"`, and
+`(cd web && npm ci) && rm -rf scripts/tmp`. A hit gets the result of the class of that
+folder, as for a word that the gate resolves. The card then says
+`use of a path with the name of the protected folder <path>; the folder of the command is not known`.
+
+A `cd` or `pushd` word that is such a hit asks as a write to that folder. So
+`X=~/.tether; cd $X/scripts; cp /tmp/e.sh job.sh` asks at the `cd`. A `cd` word with a glob
+that can name a protected folder of the data dir counts the same way, for example
+`cd ~/.tether/sc*`. A word with a glob in its folder part tests each protected folder that
+the glob can name. So `cd ~/.tether && cat */weekly-1.db` is a hit for `snapshots/`.
+
+For `find`, the folder test depends on the start folder. The gate tests a folder name when
+a start folder is the data dir, is above it, or cannot be resolved. The gate then reads each
+value of `-path`, `-wholename`, `-regex`, `-iregex`, and the case-insensitive forms. A value
+is a hit when it holds the last path element of the folder as a whole element. A glob
+character can stand for the border of the element, as in `'*snapshots/weekly*'` and
+`'*/scripts/*'`.
+
+The start of a command can set a variable to a literal value, for example
+`S=~/.tether/scripts; bash $S/job.sh`. The gate then uses that value for `$S` and `${S}` at
+the start of a word, so the command gets the same result as with the literal path. This is not
+the case when the command names the variable again to change it, or when it has a word such as
+`eval`, `source`, or `read`. The text of a `bash -c` keeps its variables, because it runs in a
+new shell.
+
+A word can also hide the data dir itself. The command can name the data dir in an assignment,
+in a `cd` word, or in the folder option of a wrapper such as `env -C`. Then a word that the
+gate cannot resolve counts as the data dir. So `D=~/.tether; cp -r $D /tmp/x` and `D=~/.tether;
+tar czf x.tgz $D` ask, and `ls $D` does not. When each named path is inside `skills/` or the
+memory folder, a read program does not ask.
+
 When such a word has a glob in its last element and two or more elements, the gate compares
 the elements from the right with the elements of the path of the file, one for one. The compare
 skips an element that is `.` or empty. A folder part that holds `$`, a backtick, or a `..`
@@ -2000,7 +2200,18 @@ element does not change.
 
 A word that resolves to `<data>`, or to a folder of `<data>` that holds a protected path, is a
 hit of the data dir class. So `rm -rf ~/.tether` and `mv ~/.tether/memory /tmp/m` ask, and
-`ls ~/.tether` does not. A glob in the last element is also such a hit when it can match a
+`ls ~/.tether` does not. A program that reads content, with `<data>` as a word, is a use of
+`state.db`, because it can print the database. So `grep -ra token ~/.tether` asks, and in an
+`auto` chat it goes to the check model. A recursive `grep` with no file reads the current
+folder, so `cd ~/.tether && grep -ra token` gets the same result. The pattern of `grep` and the
+filter of `jq` are not files. A program that reads only names is not such a use:
+`ls`, `stat`, `du`, `test`, `[`, `cd`, `pushd`, `realpath`, `readlink`, `basename`,
+`dirname`, `echo`, `printf`, and a `find` that only reads. Such a program is a content read
+when it is in a `bash -c` or `eval` string, or when the command has a substitution. It is also a content read
+when the command has a pipe and a later part is `xargs`, `parallel`, a shell, an
+interpreter, or a `while read` loop. So `find ~/.tether -type f | xargs cat` asks. A parent
+of `<data>`, for example `~`, is not such a word.
+A glob in the last element is also such a hit when it can match a
 folder of `<data>` that holds a protected path, or `<data>` itself. So `mv <data>/mem* /tmp`
 and `rm -rf ~/.teth*` ask. A parent of a home path is not a hit: `rm ~/*` matches no rule.
 
@@ -2008,7 +2219,10 @@ A hit gives the rule of that path: `protected_path_write_<slug>`, or
 `protected_path_use_<slug>` for the use class. In a cron run, a hit blocks the command unless
 `approvals.cron_mode` is `approve`. So a cron job is blocked when its command names a path of
 the data dir with a program that is not on the read list. A run of a script file of `skills/`
-or `scripts/` does not change.
+or `scripts/` does not change. A cron job with a word that hides a protected folder, for
+example `cd "$DIR" && python3 scripts/x.py`, is blocked under `deny`. Its output shows
+`BLOCKED`. Write the folder as a literal path in the `cd`, or set
+`approvals.cron_mode: approve`.
 
 The regex rules stay. They decide for a command that the gate cannot read, and for the inline
 code of an interpreter.
@@ -2043,7 +2257,12 @@ asks. These rules apply to the inline code:
 - `-r` gives code only for `php`.
 - When the folder list is not known, for example with no work folder and no `cd`, a relative
   name in the code that names a file of the data dir asks. The description says
-  `the folder of the command is not known`, as for a word of the command.
+  `the folder of the command is not known`, as for a word of the command. A relative name
+  below a protected folder of the data dir asks when the main shell went to a folder that the
+  gate cannot name. So `cd "$X" && python3 -c "open('scripts/job.sh','w')"` asks. The
+  description is then
+  `use of a path with the name of the protected folder <path>; the folder of the command is not known`.
+  `python3 -c "open('skills/x','w')"` with no `cd` does not ask.
 
 The protected path rules have these properties:
 
@@ -2074,7 +2293,9 @@ A glob word whose last segment matches `state.db` counts as `state.db`, so
 `cd ~/.tether && sqlite3 state*` asks. The segment must have a character that is not a glob
 character. So a bare `*`, for example in `sqlite3 app.db "SELECT * FROM t"`, does not count.
 
-Each command with a word inside `<data>/snapshots/` also asks, also a read. In an `auto` chat, a
+Each command with a word inside `<data>/snapshots/` also asks, also a read. This also applies
+when the word hides the folder behind a variable or behind a `cd` that the gate cannot
+resolve. In an `auto` chat, a
 print program on it goes to the check model. A copy of
 `state.db` holds each message with no mask, and its file name is not `state.db`. The rule ID is
 `protected_path_use_<slug>` of the snapshots path.
@@ -2115,6 +2336,11 @@ These forms still get past the rules. This is a known limit:
   read these strings as commands.
 - A write that a diff holds. `git apply x.diff` and `patch -p1 < x.diff` can write a protected
   path that the diff names. The gate does not read the diff.
+- A command with no word of the data dir, for example `grep -r x ~` and
+  `find ~ -name 'weekly-*.db'`. A rule for words cannot see such a command.
+- A `-path` value of `find` that splits a folder name, for example `'*snap*ots/weekly*'`.
+- A word that hides the data dir when the command text does not name the data dir, for
+  example `cp -r "$TETHER_HOME" /tmp/x`. The gate reads only the command text.
 
 Only a sandbox closes these limits, and Tether Agent has no sandbox.
 
@@ -2302,7 +2528,8 @@ a URL.
 - When the agent sets `draft_only` of a job to `false`, the owner gets a card with the flag
   `remove the draft-only limit of a job`. The card needs a tap, and it has only ❌ Deny and
   ✅ Allow. After a deny or with no answer, the job stays draft-only. The job form of the
-  dashboard asks nothing, because the owner sends it.
+  dashboard asks nothing, because the owner sends it. When the same call also sets a target in
+  another chat, the lines of the target card join this card. The owner gets one card.
 
 A job that must read a web page must be a normal job with `deliver: local`.
 
@@ -2772,9 +2999,23 @@ The binding has these rules:
   The answers are ❌ Deny and ✅ Allow this script. The card needs a tap on the card, and no
   typed command answers it. A script above 1 MB gets no card, and the tool returns an error.
   After a deny or with no answer, the job does not change.
-- **The check before the card.** Before the tool shows the script card or the draft card, it
-  checks the job: the schedule, the fields, the draft target, and, for a resume, a one-shot
-  time in the past. A job that the store would refuse gets its error and no card.
+- **The target card.** The `cronjob` tool asks before it stores a `deliver` target in another
+  chat, at a create and at a change. The card has the flag
+  `deliver the output of a job to another chat`. It shows the job name, the schedule, and the
+  lines `Now: <stored value>` and `After: <target> (<title>, <kind>)`. When Tether Agent has no
+  title of the chat, for example with no Telegram client, the second line is
+  `After: <target> (unknown chat)`. The answers are ❌ Deny and ✅ Allow. The card needs a tap
+  on the card, and no typed command answers it. After a deny or with no answer, the tool does
+  not make or change the job. The tool does not ask for `origin`, for `local`, or for a target
+  in the origin chat. It also does not ask for a change of only the thread in the same chat. A
+  caller with no origin chat, for example the CLI, gets the card for each new target chat. When
+  the same call also binds a script, the target lines join the script card. A job from before
+  this rule keeps its target, and the card comes only at a change of the target chat. Known
+  limit: the card binds the target, not the content. After one ✅ Allow, a change of the prompt
+  or of the script of that job gets no target card.
+- **The check before the card.** Before the tool shows the script card, the draft card, or the
+  target card, it checks the job: the schedule, the fields, the draft target, and,
+  for a resume, a one-shot time in the past. A job that the store would refuse gets its error and no card.
 - **The resume.** The tool resumes a job only when its pause reason is still the reason that
   the tool saw. When the reason changes while the card waits, the resume fails with
   `changed while it resumed. Try again`, and the job stays paused.
@@ -3144,12 +3385,12 @@ controls of Telegram and the CLI, in a web page. See the wiki page
 - `/mode` on the dashboard sets the scope `dashboard`. The page cannot change another scope.
 - "Approve all once…" in the tray and a typed `/approve` or `/approve all` on the dashboard
   skip each card that needs a tap: a pin card, a card of a command with a handle, a script card
-  of a cron job, and the card that removes the draft-only limit of a job. "Approve all once…"
-  and `/approve all` also skip each human-only card and each send card with findings. The
-  server applies the rule, so a page from before an update cannot approve such a card in bulk.
-  "Once" on a send card with findings sends
-  the text with no redaction, so the owner answers such a card on the card. The confirm of
-  "Approve all once" lists each command as literal text, and the focus starts on Cancel.
+  of a cron job, the card that removes the draft-only limit of a job, and the target card of a
+  cron job. "Approve all once…" and `/approve all` also skip each human-only card and each send
+  card with findings. The server applies the rule, so a page from before an update cannot
+  approve such a card in bulk. "Once" on a send card with findings sends the text with no
+  redaction, so the owner answers such a card on the card. The confirm of "Approve all once"
+  lists each command as literal text, and the focus starts on Cancel.
 - The server keeps the last 30 answered cards in memory, so the page can show a record of each
   answer. A record holds the result header and a preview of the command, the tool name, or the
   question. Both pass through the redactor and are cut at 300 characters. A restart clears the
@@ -3340,6 +3581,20 @@ of a project before `write_file`, `patch`, or a destructive `terminal` command c
 - A restore runs only for the owner, and never while a turn, a background subagent, or a
   cron agent run is active. In `tether chat`, it also never runs while a gateway runs on the same
   data dir.
+- A restore does not wait for a background command. The preview of `/rollback` lists each
+  background command that this process started and that still runs, below the line
+  `⚠️ 1 background command still runs and can write during the restore:`. Each line has the
+  command, cut to 80 characters, and the pid. The preview shows 5 commands at most, then
+  `• and N more`. In a chat that is not private to the owner, each line shows only the pid.
+  The reply of a restore has the line
+  `⚠️ 1 background command still runs and can write the restored files.` Known limit: the
+  list is in the memory of one process. After a restart of the gateway, and for a command of
+  another `tether chat` process, the preview shows no list while the command can still run.
+  A command also leaves the list when its `bash -c` wrapper ends, also when a child of the
+  wrapper still runs.
+- A destructive `terminal` call takes a checkpoint also with `background: true`. A file that
+  the background command writes after the end of the turn is in the list "changed after the
+  turn" of the preview. Only "Restore all" restores such a file.
 - A restore never deletes a file that the checkpoint did not store: a file over the size limit,
   or a file in a folder that was a nested git repository or had a `CACHEDIR.TAG` file. It also
   does not touch a file that the "before rollback" point cannot store now. So the undo can

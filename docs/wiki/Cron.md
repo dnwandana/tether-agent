@@ -52,7 +52,7 @@ that contains all the information that the job needs.
 | `schedule` | When the job runs. See [Schedule syntax](#schedule-syntax). |
 | `name` | A name that you can read. |
 | `repeat` | The number of runs. The default is one run for a one-shot job and no limit for a recurring job. In a watch job, only the runs that woke the model count. |
-| `deliver` | The target of the result. See [Delivery](#delivery). |
+| `deliver` | The target of the result. The agent asks you with a card before it sets a target in another chat. See [Delivery](#delivery). |
 | `skills` | Skills that the job loads in order before the prompt. |
 | `model` | A `provider` and a `model` for this job. See [Provider and reasoning effort](#provider-and-reasoning-effort). |
 | `script` | A script in the `scripts/` folder. See [Script jobs](#script-jobs). When the agent sets it, you get a card with the script text. |
@@ -91,6 +91,21 @@ A job that you make in `tether chat` has no Telegram origin. It goes to the home
 `/sethome` in a Telegram chat to set it, or set `telegram.home_chat` in the config.
 `telegram.cron_thread` sets the topic for cron results in the home chat.
 
+When the agent sets a target in another chat, you get a card first. The card has the flag
+`deliver the output of a job to another chat`. It shows the job name, the schedule, and the lines
+`Now: <stored value>` and `After: <target> (<title>, <kind>)`. With no chat title, the second line
+is `After: <target> (unknown chat)`. The buttons are ❌ Deny and ✅ Allow, and the card needs a
+tap: `/approve` does not answer it. After a deny or with no answer, the agent does not make or
+change the job. The agent does not ask for `origin`, for `local`, or for the chat where you made
+the job. It also does not ask for a new topic in the same chat. A job from `tether chat` or from
+a dashboard chat has no origin chat, so each new Telegram target chat asks. The job form of the
+dashboard does not ask, because you send it. The card covers the target, not the prompt: a later
+change of the prompt gives no target card.
+
+A job that read outside content cannot write memory or change a skill. Outside content is, for
+example, a web page, an MCP result, or the output of `curl`. The agent puts the fact in the
+output of the job, and you can save it.
+
 If a job has no target, the job still runs, and an agent job still uses tokens. Only the
 delivery fails. The job gets the status `delivery_failed`, and the error tells you to run
 `/sethome` or to set `deliver`. A delivery failure alone does not count as a failed run. See
@@ -121,7 +136,7 @@ this note:
 - The job does not pause.
 - With `telegram.guest_mode: true`, the output still goes to the group.
 - A target that you set to another chat, an `@name`, a channel, and the home channel do not
-  change.
+  change. The agent asks you with a card before it sets such a target. See [Delivery](#delivery).
 - A change of `telegram.allowed_chats` applies after a restart.
 
 ## Held deliveries
@@ -159,7 +174,8 @@ rules apply to the run:
 
 A job that must read a web page must be a normal job with `deliver: local`. When the agent
 removes the draft-only limit of a job, you get a card with ❌ Deny and ✅ Allow, and the card needs a
-tap. See [Security](Security#model_guard-and-draft-only-jobs) for the limits.
+tap. A new target in another chat in the same change is on the same card. See
+[Security](Security#model_guard-and-draft-only-jobs) for the limits.
 
 Example prompt: "Every morning at 8, read new mail and write draft replies. Make it draft-only."
 
@@ -267,6 +283,8 @@ When the agent makes a job for a script, these rules apply:
   of the script. The buttons are ❌ Deny and ✅ Allow this script. The card needs a tap: `/approve`
   does not answer it. An update of the script, of `no_agent`, or of `workdir` gives the card
   again. A change of the schedule or of the prompt gives no card.
+- When the same change also sets a target in another chat, the script card also shows the
+  lines of the target. You get one card.
 - The agent checks the job before it shows the card. A job with a bad schedule or a bad field
   gets the error and no card.
 - When the agent resumes a job that paused for its script, you get the card again. The resume

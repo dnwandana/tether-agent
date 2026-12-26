@@ -565,11 +565,12 @@ time, with ❌ Deny and ✅ Once.
 
 Some cards need a tap on the card, and `/approve` and `/approve all` do not answer them. These are
 the pin card of a secret (`🔑 Give <NAME> to this program?`), the card of a command with a handle,
-the script card of a cron job (✅ Allow this script), and the card that removes the draft-only
-limit of a job. The reply to `/approve` then ends with `1 request still waits for a tap on its
-card.` or `<n> requests still wait for a tap on their cards.` `/deny` and `/deny all` still close
-such a card. A pin card shows the program and, after the line `It runs with this interpreter:`, its
-interpreter when both have no pin. One tap pins both paths.
+the script card of a cron job (✅ Allow this script), the card that removes the draft-only limit
+of a job, and the target card of a cron job (✅ Allow). The reply to `/approve` then ends with
+`1 request still waits for a tap on its card.` or `<n> requests still wait for a tap on their
+cards.` `/deny` and `/deny all` still close such a card. A pin card shows the program and, after
+the line `It runs with this interpreter:`, its interpreter when both have no pin. One tap pins
+both paths.
 
 These commands do not go through the gateway queue, so they work also while a task waits for
 the approval. See [Security](Security) for the approval rules.
