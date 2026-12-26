@@ -15,7 +15,10 @@ import (
 // each time, and the card names the path. In an auto chat, a script with a literal core match
 // asks each time with the answer Once only, a script with a literal match of a check rule or of
 // a protected rule that is not core goes to the check model, and each other script runs. A
-// member request ignores an auto chat.
+// member request ignores an auto chat. In an auto chat, after the run read outside content
+// (req.Outside), a rule that only says that a script runs is a check rule too, and a script with
+// no rule goes to the check model with the rule of execute_code. After the run read outside
+// content, a script that names a skill or a memory file has a core match.
 func (g *Gate) CheckScript(ctx context.Context, req ApprovalRequest, p Prompter) error {
 	if rule, _, err := g.floorRule(req, g.SudoPasswordSet, Parsed{}); err != nil {
 		req.PatternID = rule
@@ -35,10 +38,20 @@ func (g *Gate) CheckScript(ctx context.Context, req ApprovalRequest, p Prompter)
 		req.HumanOnly, req.NoSession = true, true
 		return g.humanOnlyAsk(ctx, req, p)
 	}
+	// After the run read outside content, a script that names a skill or a memory file has a
+	// core match. A script with a literal match already asks with the answer Once only.
+	if req.Outside {
+		for i := range pats {
+			if IsProtectedPatternID(pats[i].ID) && !IsStateDBPatternID(pats[i].ID) {
+				pats[i].Core = true
+			}
+		}
+	}
 	mode, offSource := g.liveMode(ctx, req)
-	// auto is true for an owner request of an auto chat that is not a cron request.
-	auto := fullSource(offSource) && !isCron(req)
-	checks := autoCasePats(pats)
+	// auto is true for an owner request of an auto chat. liveMode gives no auto source to a
+	// cron request.
+	auto := fullSource(offSource)
+	checks := autoCasePats(pats, req.Outside)
 	core := false
 	switch {
 	case auto && g.Mode == "off":
@@ -51,9 +64,11 @@ func (g *Gate) CheckScript(ctx context.Context, req ApprovalRequest, p Prompter)
 		req.NoSession = true
 		req.Description = scriptDescription + " (" + checks[0].Description + ")"
 		return g.autoCheck(ctx, req, p, checks)
-	case !auto && fullSource(offSource) && anyProtected(pats):
-		// A cron request with a stored row: a protected rule follows approvals.cron_mode.
-		mode, offSource = g.Mode, sourceModeOff
+	case auto && req.Outside:
+		// The run read outside content, and the script has no rule. The check model gets the
+		// rule line of execute_code.
+		req.NoSession = true
+		return g.autoCheck(ctx, req, p, []Pattern{{ID: ScriptPatternID, Description: scriptDescription}})
 	}
 	if mode == "off" {
 		g.record(ctx, req, DecisionAllowed, offSource, "")

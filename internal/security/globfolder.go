@@ -46,6 +46,46 @@ func globWordFits(folder string, e ProtectedEntry) bool {
 	return false
 }
 
+// globDirFits reports whether the folder part of a glob word can name the folder of the
+// folder entry e or a folder below it. folder has the form that globWordFits gets. A
+// folder that the function cannot compare fits.
+func globDirFits(folder string, e ProtectedEntry) bool {
+	if strings.ContainsAny(folder, "$`") || strings.HasPrefix(folder, "~") {
+		return true
+	}
+	var word []string
+	for w := range strings.SplitSeq(folder, "/") {
+		switch w {
+		case "", ".":
+			continue
+		case "..":
+			return true
+		}
+		word = append(word, w)
+	}
+	for _, base := range e.Bases {
+		parts := strings.Split(strings.Trim(foldPath(base), "/"), "/")
+		// The first k elements of the word can name the folder of the entry. The other
+		// elements are folders below it.
+		for k := 1; k <= len(word); k++ {
+			fits := true
+			for i, j := k-1, len(parts)-1; i >= 0 && j >= 0; i, j = i-1, j-1 {
+				if word[i] == "**" {
+					break
+				}
+				if !elementFits(word[i], parts[j]) {
+					fits = false
+					break
+				}
+			}
+			if fits {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // elementFits reports whether one folded element of a glob word can match name. An element
 // with a bracket, an extended glob, or a backslash fits each name, because the case fold and
 // the quote removal change its meaning.
@@ -117,14 +157,13 @@ func expandFolder(folder string, budget *int) (out []string, ok bool) {
 	return cur, true
 }
 
-// folderFinder returns a function that reports whether the glob folder names, on the disk, the
-// folder of an entry. It finds a symlink to the data dir with another name. It reads the disk
-// at the first call only. A walk that uses up budget counts as a match. It does not find a
-// symlink behind a relative word when the folder of the command is not known.
-func folderFinder(folder string, d dirList, budget *int) func(ProtectedEntry) bool {
+// globFolders returns a function that gives the real folders that the glob folder names, for
+// each folder of d when folder is relative. It reads the disk at the first call only. over is
+// true when a walk used up budget.
+func globFolders(folder string, d dirList, budget *int) func() (real []string, over bool) {
 	var real []string
 	read, over := false, false
-	return func(e ProtectedEntry) bool {
+	return func() ([]string, bool) {
 		if !read {
 			read = true
 			roots := []string{""}
@@ -140,9 +179,38 @@ func folderFinder(folder string, d dirList, budget *int) func(ProtectedEntry) bo
 				real = append(real, got...)
 			}
 		}
+		return real, over
+	}
+}
+
+// folderFinder returns a function that reports whether the glob folder names, on the disk, the
+// folder of an entry. It finds a symlink to the data dir with another name. It reads the disk
+// at the first call only. A walk that uses up budget counts as a match. It does not find a
+// symlink behind a relative word when the folder of the command is not known.
+func folderFinder(folder string, d dirList, budget *int) func(ProtectedEntry) bool {
+	folders := globFolders(folder, d, budget)
+	return func(e ProtectedEntry) bool {
+		real, over := folders()
 		return over || slices.ContainsFunc(e.Bases, func(b string) bool {
 			dir := foldPath(filepath.Dir(b))
 			return slices.ContainsFunc(real, func(r string) bool { return foldPath(r) == dir })
+		})
+	}
+}
+
+// dirFinder returns a function that reports whether the glob folder names, on the disk,
+// the folder of the folder entry e or a folder below it. It reads the disk at the first
+// call only. A walk that uses up budget counts as a match.
+func dirFinder(folder string, d dirList, budget *int) func(ProtectedEntry) bool {
+	folders := globFolders(folder, d, budget)
+	return func(e ProtectedEntry) bool {
+		real, over := folders()
+		return over || slices.ContainsFunc(e.Bases, func(b string) bool {
+			fb := foldPath(strings.TrimSuffix(b, "/"))
+			return slices.ContainsFunc(real, func(r string) bool {
+				f := foldPath(r)
+				return f == fb || strings.HasPrefix(f, fb+"/")
+			})
 		})
 	}
 }
@@ -170,17 +238,70 @@ func findPathValues(c SimpleCmd) map[string]bool {
 	return values
 }
 
+// findRegexOpts holds the tests of find that match the whole path of a file with a regex.
+// Only the folder test of findPaths reads their values.
+var findRegexOpts = []string{"-regex", "-iregex"}
+
+// findRegexValues returns the values of the regex tests of a find command that have no "!"
+// and no "-not" before them.
+func findRegexValues(c SimpleCmd) []string {
+	if progBase(c) != "find" {
+		return nil
+	}
+	var values []string
+	for i := 1; i+1 < len(c.Argv); i++ {
+		if slices.Contains(findRegexOpts, c.Argv[i]) && c.Argv[i-1] != "!" && c.Argv[i-1] != "-not" {
+			values = append(values, c.Argv[i+1])
+		}
+	}
+	return values
+}
+
+// holdsFolderName reports whether the folded value v of a path test of find holds name as a
+// whole path element. The start and the end of v are a border of an element. In a glob value,
+// "/" and each glob character are a border. In a regex value, each character that cannot be
+// in the name of a sibling folder is a border.
+func holdsFolderName(v, name string, regex bool) bool {
+	border := func(b byte) bool {
+		if regex {
+			return !(b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' || b == '-')
+		}
+		return strings.IndexByte("/*?[]", b) >= 0
+	}
+	for i := 0; ; {
+		j := strings.Index(v[i:], name)
+		if j < 0 {
+			return false
+		}
+		start, end := i+j, i+j+len(name)
+		if (start == 0 || border(v[start-1])) && (end == len(v) || border(v[end])) {
+			return true
+		}
+		i = start + 1
+	}
+}
+
 // findPaths tests the path values of a find command. A "*" of such a value also matches "/"
 // and a first ".", so the test compares the value with the full path that find prints for
-// each file entry. It skips a negated value, because that value names the files to leave out.
+// each file entry. It also tests each folder entry of the data dir, when a start folder can be
+// the data dir or a folder above it: a path value or a regex value that holds the name of the
+// folder is a hit. It skips a negated value, because that value names the files to leave out.
 func (t *targeter) findPaths(c SimpleCmd, values map[string]bool, d dirList) {
+	if t.st.dataDir == "" {
+		return
+	}
+	var globs, regs []string
 	var res []*regexp.Regexp
 	for v, selects := range values {
 		if selects {
+			globs = append(globs, foldPath(v))
 			res = append(res, findPathRegexp(foldPath(v)))
 		}
 	}
-	if len(res) == 0 || t.st.dataDir == "" {
+	for _, v := range findRegexValues(c) {
+		regs = append(regs, foldPath(v))
+	}
+	if len(globs) == 0 && len(regs) == 0 {
 		return
 	}
 	var starts []string
@@ -196,15 +317,30 @@ func (t *targeter) findPaths(c SimpleCmd, values map[string]bool, d dirList) {
 	if len(starts) == 0 {
 		starts = []string{"."}
 	}
+	if len(res) > 0 {
+		for _, e := range t.entries {
+			class := t.class(e)
+			if e.Dir || class == classHome || !t.asks(c, "")(class) {
+				continue
+			}
+			if slices.ContainsFunc(t.printedPaths(e, starts, d), func(p string) bool {
+				return slices.ContainsFunc(res, func(re *regexp.Regexp) bool { return re.MatchString(p) })
+			}) {
+				t.add(e, class, false, true)
+			}
+		}
+	}
 	for _, e := range t.entries {
 		class := t.class(e)
-		if e.Dir || class == classHome || !t.asks(c, "")(class) {
+		// printedPaths gives a path only when a start folder can be the data dir or a folder
+		// above it.
+		if !e.Dir || class == classHome || !t.asks(c, "")(class) || len(t.printedPaths(e, starts, d)) == 0 {
 			continue
 		}
-		if slices.ContainsFunc(t.printedPaths(e, starts, d), func(p string) bool {
-			return slices.ContainsFunc(res, func(re *regexp.Regexp) bool { return re.MatchString(p) })
-		}) {
-			t.add(e, class, false, true)
+		name := path.Base(foldPath(e.Bases[0]))
+		if slices.ContainsFunc(globs, func(v string) bool { return holdsFolderName(v, name, false) }) ||
+			slices.ContainsFunc(regs, func(v string) bool { return holdsFolderName(v, name, true) }) {
+			t.add(e, class, false, class == classUse || !t.softEntry(e))
 		}
 	}
 }

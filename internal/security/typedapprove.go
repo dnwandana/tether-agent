@@ -6,6 +6,8 @@ const (
 	JobCardScript = "script"
 	// JobCardDraft is the card that removes the draft-only limit of a cron job.
 	JobCardDraft = "draft"
+	// JobCardTarget is the card that sets a delivery target of a cron job in another chat.
+	JobCardTarget = "target"
 )
 
 // TypedApproveAnswers reports whether a typed approve, such as /approve, can answer a request.

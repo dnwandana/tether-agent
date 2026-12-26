@@ -11,6 +11,8 @@ copied from Hermes Agent. These parts include:
 - The secret redaction rules (internal/security/redact.go, from agent/redact.py).
 - The dangerous-command rules and the approval flow (internal/security/,
   from tools/approval.py).
+- The rules for decoded data in a pipe to a shell (internal/security/patterns.go,
+  from approval/detection/patterns.py).
 - The threat rules of the skill guard (internal/skills/guard_patterns.go and
   internal/skills/testdata/guard_golden.json, from tools/skills_guard.py).
 - The threat rules of the memory guard (internal/tools/memory_threat.go, from

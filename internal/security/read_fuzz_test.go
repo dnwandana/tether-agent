@@ -14,10 +14,14 @@ func FuzzReadCommand(f *testing.F) {
 		strings.Repeat("$(", 100), strings.Repeat("sh -c ", 10) + "ls",
 		"{a,b}{c,d}", "echo {1..300}", "{reboot,}", "x >| y", "su root -- -c ls",
 		"tee >(sh) <<EOF\nx\nEOF", "flock /tmp/l -c ls", "ssh h -t -- ls",
+		`echo $'\x{63}\u{63}\o{143}\0143'`,
+		`python3 -c 'print("tether \x{63}\u{63}\o{143}\0143 \\x63")'`,
+		`printf '\x{}\u{\o{9}\x{110000}\0' | sh`,
 	} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
+		_ = decodeRounds(s)
 		p := ReadCommand(s)
 		if !p.Read {
 			return

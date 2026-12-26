@@ -409,7 +409,9 @@ func TestGateApproverAskPermissionBuildsRequest(t *testing.T) {
 	if r.SessionID != "s1" || r.SessionKey != "telegram:dm:5" || r.Kind != "chat" || r.RootKind != "" {
 		t.Fatalf("the env fields are wrong: %+v", r)
 	}
-	if r.Summary != want.Summary || r.Description != want.Description || r.Command != want.Command ||
+	// The gate adds the sentence that tells what a "this session" answer permits.
+	wantDesc := want.Description + ". Session permits each later request of this kind of claude-code."
+	if r.Summary != want.Summary || r.Description != wantDesc || r.Command != want.Command ||
 		r.PatternID != want.PatternID || !r.NoAlways || r.NoSession {
 		t.Fatalf("the request fields must pass unchanged: %+v", r)
 	}

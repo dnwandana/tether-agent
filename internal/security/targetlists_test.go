@@ -272,3 +272,48 @@ func TestHasInlineCode(t *testing.T) {
 		}
 	}
 }
+
+func TestContentRead(t *testing.T) {
+	for _, c := range []struct {
+		cmd, prog string
+		want      bool
+	}{
+		{"grep -ra x /d", "grep", true},
+		{"cat /d/x", "cat", true},
+		{"wc -l /d/x", "wc", true},
+		// A name-only program.
+		{"ls /d", "ls", false},
+		{"du -sh /d", "du", false},
+		{"stat /d", "stat", false},
+		{"find /d -type f", "find", false},
+		{"ls /d; python3 main.py", "ls", false},
+		// A program that is not a read program.
+		{"find /d -type f -delete", "find", false},
+		{"tar czf /tmp/x.tgz /d", "tar", false},
+		// The output of a name-only program is the input of another program.
+		{"find /d -type f | xargs cat", "find", true},
+		{"ls /d | parallel cat", "ls", true},
+		{"find /d -name x | bash", "find", true},
+		{`find /d -type f | while read f; do cat "$f"; done`, "find", true},
+		{"cat $(find /d -type f)", "find", true},
+		{"cat `ls /d`", "ls", true},
+	} {
+		part, p := partOf(t, c.cmd, c.prog)
+		if got := contentRead(part, p); got != c.want {
+			t.Errorf("%q: contentRead of %s = %v, want %v", c.cmd, c.prog, got, c.want)
+		}
+	}
+}
+
+// Each name-only program is a read program.
+func TestNameOnlyProgramsAreReadPrograms(t *testing.T) {
+	want := []string{"ls", "stat", "du", "test", "[", "cd", "pushd", "realpath", "readlink", "basename", "dirname", "echo", "printf"}
+	if len(nameOnlyPrograms) != len(want) {
+		t.Fatalf("got %d programs, want %d", len(nameOnlyPrograms), len(want))
+	}
+	for _, name := range want {
+		if !nameOnlyPrograms[name] || !readPlain[name] {
+			t.Errorf("%s: name-only %v, read %v", name, nameOnlyPrograms[name], readPlain[name])
+		}
+	}
+}

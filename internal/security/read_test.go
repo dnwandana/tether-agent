@@ -250,3 +250,68 @@ func TestReadCommandGlobs(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeProgramText(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{`tether \x63hat`, "tether chat"},
+		{`tether \u0063hat`, "tether chat"},
+		{`tether \U00000063hat`, "tether chat"},
+		{`tether \143hat`, "tether chat"},
+		{`tether \0143hat`, "tether chat"},
+		{`tether \x{63}hat`, "tether chat"},
+		{`tether \u{63}hat`, "tether chat"},
+		{`tether \u{000063}hat`, "tether chat"},
+		{`tether \o{143}hat`, "tether chat"},
+		{`tether\tchat`, "tether\tchat"},
+		{`tether\x20chat`, "tether chat"},
+		{`tether\nchat`, "tether\nchat"},
+		// A decoded NUL is dropped, and the text continues.
+		{`te\0ther \x00ch\u0000a\x{0}t`, "tether chat"},
+		// Each round removes one level of backslashes.
+		{`tether \\x63hat`, "tether chat"},
+		{`tether \\\\x63hat`, "tether chat"},
+		// The decode stops after 3 rounds.
+		{`tether \\\\\\\\x63hat`, `tether \x63hat`},
+		// A form that is not complete stays.
+		{`\x{}`, `\x{}`},
+		{`\x{63`, `\x{63`},
+		{`\o{9}`, `\o{9}`},
+		{`\u{zz}`, `\u{zz}`},
+		{`\q`, `\q`},
+		{`a\`, `a\`},
+		{"plain text", "plain text"},
+		{"", ""},
+	}
+	for _, c := range cases {
+		if got := lastRound(c.in); got != c.want {
+			t.Errorf("decodeRounds(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// The text of a $'...' string keeps the rules of bash.
+func TestDecodeANSICKeepsTheBashRules(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{`tether \x63hat`, "tether chat"},
+		{`a\tb\\c`, "a\tb\\c"},
+		{`a\0b`, "a"},
+		{`a\x00b`, "a"},
+		{`\0143`, "\f3"},
+		{`\x{63}`, `\x{63}`},
+		{`\u{63}`, `\u{63}`},
+		{`\o{143}`, `\o{143}`},
+	}
+	for _, c := range cases {
+		if got := decodeANSIC(c.in); got != c.want {
+			t.Errorf("decodeANSIC(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// lastRound returns the text after the last decode round.
+func lastRound(s string) string {
+	if out := decodeRounds(s); len(out) > 0 {
+		return out[len(out)-1]
+	}
+	return s
+}

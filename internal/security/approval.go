@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -113,8 +114,8 @@ type ApprovalRequest struct {
 	// TapOnly is true for a request that only a tap on its card answers. No typed approve
 	// answers it. A deny still answers it.
 	TapOnly bool
-	// JobCard makes the request a card of the cronjob tool. The value is JobCardScript or
-	// JobCardDraft. "" means that the request is not such a card.
+	// JobCard makes the request a card of the cronjob tool. The value is JobCardScript,
+	// JobCardDraft, or JobCardTarget. "" means that the request is not such a card.
 	JobCard string
 	// ACPKind is the kind of a permission request of a coding agent, for example "execute".
 	// "" for each other request.
@@ -129,6 +130,11 @@ type ApprovalRequest struct {
 	HandleNames                  []string
 	OutsideSources, OutsideHosts []string
 	ToolCounts                   map[string]int
+	// Outside is the gate mark: the run read outside content, for the rules of the command
+	// gate. OutsideSources is the full list for the card and the model guard, and only an MCP
+	// request and a pin request have it. OutsideFrom holds the sorted sources that set Outside.
+	Outside     bool
+	OutsideFrom []string
 	// JobName, JobPurpose, and DraftOnly describe the cron job of the run.
 	JobName, JobPurpose string
 	DraftOnly           bool
@@ -318,22 +324,18 @@ func childBlocked(req ApprovalRequest) error {
 		"The parent agent can run it.", req.Description)}
 }
 
-// anyProtected reports whether one pattern of pats is a protected-path rule.
-func anyProtected(pats []Pattern) bool {
-	return slices.ContainsFunc(pats, func(p Pattern) bool { return IsProtectedPatternID(p.ID) })
-}
-
 // anyCore reports whether one pattern of pats is a core hit.
 func anyCore(pats []Pattern) bool {
 	return slices.ContainsFunc(pats, func(p Pattern) bool { return p.Core })
 }
 
 // autoCasePats returns the rules of pats that make a check case of an auto chat: each protected
-// rule, and each general rule that does more than run a script.
-func autoCasePats(pats []Pattern) []Pattern {
+// rule, and each general rule that does more than run a script. With outside, the run read
+// outside content, and the list keeps each rule, also a rule that only says that a script runs.
+func autoCasePats(pats []Pattern, outside bool) []Pattern {
 	var out []Pattern
 	for _, pat := range pats {
-		if IsProtectedPatternID(pat.ID) || !autoRuns(pat.ID) {
+		if outside || IsProtectedPatternID(pat.ID) || !autoRuns(pat.ID) {
 			out = append(out, pat)
 		}
 	}
@@ -346,43 +348,44 @@ func fullSource(src string) bool {
 	return src == sourceModeAuto || src == sourceModeFull || src == sourceModeDefault
 }
 
-// liveMode returns the mode that applies now, and the log source for the mode "off". A stored
-// auto row gives mode-auto. The default auto of a single-owner chat gives mode-default and never
-// applies to a cron request. A member request ignores each stored or default auto and follows
-// approvals.mode. Each other case follows approvals.mode. An auto chat asks for a command that
-// the gate cannot read and for a core hit, sends a check case to the check model, and runs each
-// other match.
+// liveMode returns the mode that applies now, and the log source for the mode "off". A member
+// request and a cron request ignore each stored or default auto and follow approvals.mode. Thus
+// a cron request never takes the mode of a stored row, and approvals.cron_mode decides. For
+// each other request, a stored auto row gives mode-auto, and the default auto of a single-owner
+// chat gives mode-default. Each other case follows approvals.mode. An auto chat asks for a
+// command that the gate cannot read and for a core hit, sends a check case to the check model,
+// and runs each other match.
 func (g *Gate) liveMode(ctx context.Context, req ApprovalRequest) (mode, source string) {
-	if req.Member {
+	if req.Member || isCron(req) {
 		return g.Mode, sourceModeOff
 	}
 	m, isDefault := g.ModeInfo(ctx, req.Scope)
 	switch {
 	case m == ModeAuto && !isDefault:
 		return "off", sourceModeAuto
-	case m == ModeAuto && !isCron(req):
+	case m == ModeAuto:
 		return "off", sourceModeDefault
 	}
 	return g.Mode, sourceModeOff
 }
 
-// Check returns nil when the command may run. Otherwise it returns a
-// *BlockedError with the text for the model. The order is the hardline
-// list, the sudo guard, the gateway self-kill rules, the human-only rules, the
-// "could not read" step, the live mode, the grants, cron, the smart judge, and the question to
-// the owner. An auto chat asks for a command that the gate cannot read and for a core hit, sends
-// a check case to the check model, and runs each other match. No mode and no earlier answer can
-// skip the floor or lower a human-only rule. A
-// human-only request and a request that the gate could not read ask each time, with no grant, no
-// saved answer, and no judge. A state.db rule asks each time too. Else the gate checks the grant
-// of each protected rule that matches and of the first general rule. Thus a
-// grant for a protected path in one part of a compound command cannot cover a
-// different danger in another part. The gate asks about the first rule that
-// has no grant. A protected rule never saves an "Always" answer and never
-// reads one, because an older version saved such rows. A member request reads
-// no earlier answer and saves none. A protected rule never goes to the smart
-// judge. A member request reaches the judge only for a member that SmartMembers lists. The gate
-// asks the user.
+// Check returns nil when the command may run. Otherwise it returns a *BlockedError with the
+// text for the model. The order is the hardline list, the sudo guard, the gateway self-kill
+// rules, the human-only rules, the "could not read" step, the live mode, the grants, cron, the
+// smart judge, and the question to the owner. An auto chat asks for a command that the gate
+// cannot read and for a core hit, sends a check case to the check model, and runs each other
+// match. After the run read outside content (req.Outside), a rule that only says that a script
+// runs is a check rule too. After the run read outside content, a write to a skill or to a
+// memory file is a core hit that asks each time, with no grant and no saved answer. No mode and
+// no earlier answer can skip the floor or lower a human-only rule. A human-only request and a
+// request that the gate could not read ask each time, with no grant, no saved answer, and no
+// judge. A state.db rule asks each time too. Else the gate checks the grant of each protected
+// rule that matches and of the first general rule. Thus a grant for a protected path in one
+// part of a compound command cannot cover a different danger in another part. The gate asks
+// about the first rule that has no grant. A protected rule never saves an "Always" answer and
+// never reads one, because an older version saved such rows. A member request reads no earlier
+// answer and saves none. A protected rule never goes to the smart judge. A member request
+// reaches the judge only for a member that SmartMembers lists. The gate asks the user.
 func (g *Gate) Check(ctx context.Context, req ApprovalRequest, p Prompter) error {
 	c := Classify(req.Command, ClassifyOpts{InGateway: g.InGateway, SudoSet: g.SudoPasswordSet, Cron: isCron(req), Workdir: req.Workdir})
 	parsed, pats := c.Parsed, c.Patterns
@@ -402,7 +405,15 @@ func (g *Gate) Check(ctx context.Context, req ApprovalRequest, p Prompter) error
 		return g.humanOnlyAsk(ctx, staged, p)
 	}
 	if len(pats) == 0 && parsed.Read {
-		return nil
+		// No rule matches each form of inline code. After outside content, an auto chat sends
+		// each form to the check model.
+		if !req.Outside || !runsInline(parsed) {
+			return nil
+		}
+		if _, source := g.liveMode(ctx, req); !fullSource(source) || g.Mode == "off" {
+			return nil
+		}
+		pats = []Pattern{inlineRule}
 	}
 	if !parsed.Read {
 		req.Unread, req.NoSession, req.NoAlways = true, true, true
@@ -414,11 +425,32 @@ func (g *Gate) Check(ctx context.Context, req ApprovalRequest, p Prompter) error
 			req.Description = pats[0].Description + " (the gate could not read the full command: " + parsed.Why + ")"
 		}
 	}
+	// After the run read outside content, a write to a skill or to a memory file is a core hit.
+	// A use of state.db does not change. outsideCore is true when no earlier answer can cover
+	// the request.
+	outsideCore := false
+	if req.Outside {
+		for i := range pats {
+			if IsProtectedPatternID(pats[i].ID) && !IsStateDBPatternID(pats[i].ID) && !pats[i].Core {
+				pats[i].Core, outsideCore = true, true
+			}
+		}
+		// A hit of inline code is core already, so the loop does not see it. No earlier answer
+		// covers a command that has such a hit and inline code.
+		if slices.ContainsFunc(pats, func(p Pattern) bool { return IsProtectedPatternID(p.ID) && !IsStateDBPatternID(p.ID) }) &&
+			(runsInline(parsed) || slices.ContainsFunc(pats, func(p Pattern) bool { return !IsProtectedPatternID(p.ID) && autoRuns(p.ID) })) {
+			outsideCore = true
+		}
+	}
 	// Hermes: approvals.mode=off runs every dangerous command, also in cron.
 	mode, offSource := g.liveMode(ctx, req)
-	// auto is true for an owner request of an auto chat that is not a cron request.
-	auto := fullSource(offSource) && !isCron(req)
+	// auto is true for an owner request of an auto chat. liveMode gives no auto source to a
+	// cron request.
+	auto := fullSource(offSource)
 	core := false
+	// The check rules of this request. Check computes the list one time, so each later step
+	// reads the same list.
+	checks := autoCasePats(pats, req.Outside)
 	switch {
 	case auto && g.Mode == "off":
 		// approvals.mode: off is the choice of the owner for the full gate.
@@ -436,11 +468,8 @@ func (g *Gate) Check(ctx context.Context, req ApprovalRequest, p Prompter) error
 				break
 			}
 		}
-	case auto && len(autoCasePats(pats)) > 0:
-		return g.autoRoute(ctx, req, p, parsed, pats)
-	case !auto && fullSource(offSource) && (anyProtected(pats) || !parsed.Read):
-		// A cron request with a stored row: a protected rule follows approvals.cron_mode.
-		mode, offSource = g.Mode, sourceModeOff
+	case auto && len(checks) > 0:
+		return g.autoRoute(ctx, req, p, parsed, checks)
 	}
 	if mode == "off" {
 		if parsed.Read {
@@ -460,7 +489,7 @@ func (g *Gate) Check(ctx context.Context, req ApprovalRequest, p Prompter) error
 		credential := g.hasCredential(req.Command)
 		pat = pats[0]
 		stateDB := IsStateDBPatternID(pat.ID)
-		if !stateDB && !req.Member && !credential {
+		if !stateDB && !outsideCore && !req.Member && !credential {
 			var ok bool
 			if pat, ok = g.firstUngranted(ctx, sessionOf(req), pats, req.Via, bind); !ok {
 				req.PatternID = pats[0].ID
@@ -478,6 +507,10 @@ func (g *Gate) Check(ctx context.Context, req ApprovalRequest, p Prompter) error
 		}
 		if stateDB {
 			req.NoSession = true
+		}
+		if outsideCore {
+			// An answer from before the outside content must not cover this write.
+			req.NoSession, req.NoAlways = true, true
 		}
 		if req.Member {
 			req.NoSession, req.NoAlways = true, true
@@ -516,16 +549,16 @@ func (g *Gate) Check(ctx context.Context, req ApprovalRequest, p Prompter) error
 	return g.ask(ctx, req, p, bind)
 }
 
-// autoRoute handles a check case of an auto chat: a grant that covers each protected rule and
-// each check rule runs the command, and each other case goes to the check model.
-func (g *Gate) autoRoute(ctx context.Context, req ApprovalRequest, p Prompter, parsed Parsed, pats []Pattern) error {
-	checks := autoCasePats(pats)
+// autoRoute handles a check case of an auto chat: a grant that covers each rule of checks runs
+// the command, and each other case goes to the check model. checks is the list that Check
+// computed. It is not empty.
+func (g *Gate) autoRoute(ctx context.Context, req ApprovalRequest, p Prompter, parsed Parsed, checks []Pattern) error {
 	req.PatternID, req.Description = checks[0].ID, checks[0].Description
 	var bind *alwaysBind
 	if b, ok := g.bindAlways(req, parsed); ok {
 		bind = &b
 	}
-	if !g.hasCredential(req.Command) && g.autoGranted(ctx, sessionOf(req), pats, req.Via, bind) {
+	if !g.hasCredential(req.Command) && g.autoGranted(ctx, sessionOf(req), checks, req.Via, bind, req.Outside) {
 		g.record(ctx, req, DecisionAllowed, sourceGrant, "")
 		return nil
 	}
@@ -649,7 +682,9 @@ func sessionKey(req ApprovalRequest) string {
 //
 // An "always" answer becomes ScopeSession. With req.NoSession, a "this
 // session" or "always" answer becomes ScopeOnce, and the gate saves nothing. A
-// member request reads no earlier answer and saves none.
+// member request reads no earlier answer and saves none. When the card has a
+// "this session" answer, the gate adds one sentence to the description that
+// tells what the answer permits.
 func (g *Gate) AskACP(ctx context.Context, req ApprovalRequest, p Prompter) (Scope, error) {
 	if staged, ok := stageStep(req); ok {
 		req = staged
@@ -687,6 +722,18 @@ func (g *Gate) AskACP(ctx context.Context, req ApprovalRequest, p Prompter) (Sco
 	if req.Member || g.grantsOff.Load() {
 		req.NoSession = true
 	}
+	if !req.NoSession {
+		// The description goes to each card and to the log row, so each surface shows the scope.
+		sentence := acpSessionSentence(req)
+		switch d := strings.TrimSpace(req.Description); {
+		case d == "":
+			req.Description = sentence
+		case strings.HasSuffix(d, "."):
+			req.Description = d + " " + sentence
+		default:
+			req.Description = d + ". " + sentence
+		}
+	}
 	session := sessionOf(req)
 	out := g.askOwner(ctx, req, p, askPolicy{maxScope: ScopeSession, preCheck: func() (Scope, bool) {
 		if req.NoSession || !g.sessionApproved(session, req.PatternID) {
@@ -708,6 +755,35 @@ func (g *Gate) AskACP(ctx context.Context, req ApprovalRequest, p Prompter) (Sco
 		return out.scope, nil
 	}
 	return ScopeDeny, nil
+}
+
+// acpSessionSentence returns the sentence that tells the owner what a "this session" answer to
+// req permits. The grant key of such a request is its pattern id,
+// acp:<agent>:<ACP session>:<kind>, with :<program> at the end for a command. The key holds no
+// folder and no path, so the answer covers each later request of the kind.
+func acpSessionSentence(req ApprovalRequest) string {
+	parts := strings.SplitN(req.PatternID, ":", 5)
+	agent := strings.TrimPrefix(req.Tool, "acp:")
+	if len(parts) > 1 && parts[0] == "acp" {
+		agent = parts[1]
+	}
+	agent = CleanSummary(agent)
+	switch req.ACPKind {
+	case "edit", "delete", "move", "read":
+		sentence := "Session permits each later file " + req.ACPKind + " of " + agent
+		// filepath.Base gives "." for an empty path, so test the path first.
+		if req.Workdir != "" {
+			if folder := CleanSummary(filepath.Base(req.Workdir)); folder != "" {
+				sentence += " in " + folder
+			}
+		}
+		return sentence + "."
+	case "execute":
+		if len(parts) == 5 {
+			return "Session permits each later " + CleanSummary(parts[4]) + " command of " + agent + "."
+		}
+	}
+	return "Session permits each later request of this kind of " + agent + "."
 }
 
 func (g *Gate) logf(msg string, args ...any) {

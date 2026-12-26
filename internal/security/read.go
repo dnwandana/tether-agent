@@ -60,6 +60,8 @@ type SimpleCmd struct {
 	Via    []string
 	Depth  int
 	Data   bool
+	// outside is true when the part runs outside the main shell.
+	outside bool
 	// assigned is true when a variable assignment comes before the program word.
 	assigned bool
 	// inner is the count of the parts that the reader added for the command that this
@@ -425,6 +427,7 @@ func (r *reader) add(c SimpleCmd, lit []bool, wc walkCtx) {
 	c.Via = append([]string(nil), wc.via...)
 	idx := len(r.out.Cmds)
 	r.out.Cmds = append(r.out.Cmds, c)
+	r.out.Cmds[idx].outside = wc.outside
 	if wc.outside {
 		switch filepath.Base(c.Argv[0]) {
 		case "cd", "pushd", "popd":
@@ -609,7 +612,33 @@ func unquoteDouble(s string) string {
 }
 
 // decodeANSIC decodes the text of a $'...' string as bash does.
-func decodeANSIC(s string) string {
+func decodeANSIC(s string) string { return decodeEscapes(s, false) }
+
+// programRounds is the number of decode rounds of decodeRounds.
+const programRounds = 3
+
+// decodeRounds decodes the escapes of text that a program can run, for example the inline
+// code of an interpreter. It returns the text after each round, at most programRounds, and
+// stops when a round changes nothing. A program can decode the text again, and a later round
+// can destroy a word that an earlier round made, so a caller tests each form.
+func decodeRounds(s string) []string {
+	var out []string
+	for range programRounds {
+		next := decodeEscapes(s, true)
+		if next == s {
+			break
+		}
+		out = append(out, next)
+		s = next
+	}
+	return out
+}
+
+// decodeEscapes decodes the backslash escapes of s. With program false it reads the text of
+// a $'...' string as bash does, and a NUL ends the text. With program true it reads the
+// text of a program: it drops a decoded NUL, it reads 3 digits after "\0", and it decodes
+// the brace forms \x{...}, \u{...}, and \o{...}.
+func decodeEscapes(s string, program bool) string {
 	if !strings.Contains(s, `\`) {
 		return s
 	}
@@ -620,7 +649,17 @@ func decodeANSIC(s string) string {
 			continue
 		}
 		i++
-		switch c := s[i]; c {
+		c := s[i]
+		if program && (c == 'x' || c == 'u' || c == 'o') {
+			if v, n, ok := braceEscape(s[i+1:], c == 'o'); ok {
+				i += n
+				if v != 0 {
+					b.WriteRune(v)
+				}
+				continue
+			}
+		}
+		switch c {
 		case 'a':
 			b.WriteByte(7)
 		case 'b':
@@ -640,13 +679,20 @@ func decodeANSIC(s string) string {
 		case '\\', '\'', '"', '?':
 			b.WriteByte(c)
 		case '0', '1', '2', '3', '4', '5', '6', '7':
+			limit := 3
+			if program && c == '0' {
+				limit = 4
+			}
 			n := 1
-			for n < 3 && i+n < len(s) && s[i+n] >= '0' && s[i+n] <= '7' {
+			for n < limit && i+n < len(s) && s[i+n] >= '0' && s[i+n] <= '7' {
 				n++
 			}
 			v, _ := strconv.ParseUint(s[i:i+n], 8, 16)
 			i += n - 1
 			if byte(v) == 0 {
+				if program {
+					continue
+				}
 				return b.String()
 			}
 			b.WriteByte(byte(v))
@@ -664,12 +710,12 @@ func decodeANSIC(s string) string {
 			v, _ := strconv.ParseUint(s[i+1:i+1+n], 16, 32)
 			i += n
 			switch {
-			case c == 'x' && v == 0:
-				return b.String()
+			case v == 0:
+				if !program {
+					return b.String()
+				}
 			case c == 'x':
 				b.WriteByte(byte(v))
-			case v == 0:
-				return b.String()
 			case utf8.ValidRune(rune(v)):
 				b.WriteRune(rune(v))
 			default:
@@ -688,6 +734,40 @@ func decodeANSIC(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// braceEscape reads a brace form at the start of s, the text after "\x", "\u", or "\o". It
+// returns the rune, the number of bytes that it read, and ok false when s has no brace form.
+// octal selects octal digits. A value that is not a rune gives utf8.RuneError.
+func braceEscape(s string, octal bool) (v rune, n int, ok bool) {
+	const maxDigits = 8
+	if !strings.HasPrefix(s, "{") {
+		return 0, 0, false
+	}
+	// The leading zeros do not count for the limit, because a program ignores them.
+	from := 1
+	for from < len(s) && s[from] == '0' {
+		from++
+	}
+	// The limit keeps the search short when the text has many braces that do not close.
+	end := strings.IndexByte(s[from:min(len(s), from+maxDigits+1)], '}')
+	if end < 0 {
+		return 0, 0, false
+	}
+	end += from
+	base := 16
+	if octal {
+		base = 8
+	}
+	u, err := strconv.ParseUint(s[1:end], base, 32)
+	if err != nil {
+		return 0, 0, false
+	}
+	v = rune(u)
+	if !utf8.ValidRune(v) {
+		v = utf8.RuneError
+	}
+	return v, end + 1, true
 }
 
 func isHex(c byte) bool {

@@ -517,6 +517,8 @@ func TestAutoDecisionOrder(t *testing.T) {
 		{cmd: `ls; echo "x`, want: card},
 		// A print of state.db, and a write to a skill or to the memory.
 		{cmd: "grep -c foo ~/.tether/state.db", want: check},
+		// A content read with the data dir as a word.
+		{cmd: "grep -ra token ~/.tether", want: check},
 		{cmd: "cp x.py ~/.tether/skills/a/scripts/", want: check},
 		{cmd: "echo note >> ~/.tether/memory/memory.md", want: check},
 		// A general rule that is hard to undo.
@@ -632,21 +634,18 @@ func TestAutoIgnoredForMemberCronAndOff(t *testing.T) {
 	if err := g.Check(ctx, member, p); err == nil || p.n != 1 || checker.calls() != 0 {
 		t.Fatal(err, p.n, checker.calls())
 	}
-	// A cron request with a stored row takes the path of today: a general rule runs by the mode,
-	// and a protected rule follows approvals.cron_mode. It never reaches the check.
-	cron := ApprovalRequest{SessionID: "c", Kind: "cron", Tool: "terminal", Scope: scope, Command: "rm -rf build"}
-	if err := g.Check(ctx, cron, nil); err != nil || checker.calls() != 0 {
-		t.Fatal(err, checker.calls())
-	}
-	if rows, _ := g.ListLog(ctx, scope, false, 1); len(rows) != 1 || rows[0].Source != "mode-auto" {
-		t.Fatal(rows)
-	}
-	cron.Command = "cp x.py ~/.tether/skills/a/scripts/"
-	if err := g.Check(ctx, cron, nil); err == nil || checker.calls() != 0 {
-		t.Fatal(err, checker.calls())
-	}
-	if rows, _ := g.ListLog(ctx, scope, false, 1); len(rows) != 1 || rows[0].Source != "cron-mode" {
-		t.Fatal(rows)
+	// A cron request never takes the stored row: each rule follows approvals.cron_mode. It never
+	// reaches the check.
+	cron := ApprovalRequest{SessionID: "c", Kind: "cron", Tool: "terminal", Scope: scope}
+	for _, cmd := range []string{"rm -rf build", "python3 -c 'print(1)'", "cp x.py ~/.tether/skills/a/scripts/"} {
+		cron.Command = cmd
+		reason := blockedReason(t, g.Check(ctx, cron, nil))
+		if !strings.HasPrefix(reason, "BLOCKED: Command flagged as dangerous (") || checker.calls() != 0 {
+			t.Fatal(cmd, reason, checker.calls())
+		}
+		if rows, _ := g.ListLog(ctx, scope, false, 1); len(rows) != 1 || rows[0].Source != "cron-mode" || rows[0].Decision != DecisionBlocked {
+			t.Fatal(cmd, rows)
+		}
 	}
 	// approvals.mode: off runs each command with no check and no card.
 	off, offChecker, offScope := autoOrderGate(t, "off", true)
@@ -779,12 +778,13 @@ func TestAutoScriptIgnoredForMemberCronAndOff(t *testing.T) {
 	if err := g.CheckScript(ctx, member, p); err == nil || p.n != 1 || checker.calls() != 0 {
 		t.Fatal(err, p.n, checker.calls())
 	}
-	// A cron request with a stored row runs the script by the mode, as today.
+	// A cron request never takes the stored row: the script follows approvals.cron_mode.
 	cron := ApprovalRequest{SessionID: "c", Kind: "cron", Tool: "execute_code", Scope: scope, Command: code}
-	if err := g.CheckScript(ctx, cron, nil); err != nil || checker.calls() != 0 {
-		t.Fatal(err, checker.calls())
+	reason := blockedReason(t, g.CheckScript(ctx, cron, nil))
+	if !strings.HasPrefix(reason, "BLOCKED: Command flagged as dangerous (recursive delete)") || checker.calls() != 0 {
+		t.Fatal(reason, checker.calls())
 	}
-	if rows, _ := g.ListLog(ctx, scope, false, 1); len(rows) != 1 || rows[0].Source != "mode-auto" {
+	if rows, _ := g.ListLog(ctx, scope, false, 1); len(rows) != 1 || rows[0].Source != "cron-mode" || rows[0].Decision != DecisionBlocked {
 		t.Fatal(rows)
 	}
 	// approvals.mode: off runs each script with no check and no card.

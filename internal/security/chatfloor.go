@@ -60,12 +60,13 @@ func startsOwnerChat(p Parsed, loose func(string) bool) bool {
 		if code, ok := hasInlineCode(c); ok {
 			// Empty code comes from the standard input.
 			stdin = stdin || code == ""
-			if loose(prepare(code)) {
+			if loose(prepare(code)) || looseDecoded(code, loose) {
 				return true
 			}
 		}
 		if (chatTextRunners[name] || awkNames[name]) &&
-			slices.ContainsFunc(words[1:], func(w string) bool { return loose(stripEscapes(w)) || loose(w) }) {
+			(slices.ContainsFunc(words[1:], func(w string) bool { return loose(stripEscapes(w)) || loose(w) }) ||
+				slices.ContainsFunc(c.Argv[1:], func(w string) bool { return looseDecoded(w, loose) })) {
 			return true
 		}
 		stdin = stdin || chatStdinRunners[name] || (chatShells[name] && !shellScript(words[1:])) ||
@@ -76,7 +77,14 @@ func startsOwnerChat(p Parsed, loose func(string) bool) bool {
 	}
 	// The view has no text that the command only prints or stores.
 	view := prepare(p.View)
-	return loose(view) || loose(stripEscapes(view))
+	return loose(view) || loose(stripEscapes(view)) || looseDecoded(p.View, loose)
+}
+
+// looseDecoded reports whether a decoded form of raw has the chat command. A program can
+// write a character of the command as an escape, for example "\x63" for "c". The decode
+// reads the raw text, because prepare makes "\U" lower case.
+func looseDecoded(raw string, loose func(string) bool) bool {
+	return slices.ContainsFunc(decodeRounds(raw), func(dec string) bool { return loose(prepare(dec)) })
 }
 
 // chatWords reports whether the prepared words of one part run tether with the chat command.

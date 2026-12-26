@@ -35,6 +35,10 @@ func FuzzMatchAllDangerous(f *testing.F) {
 		"cat x >| ~/.tether/.env",
 		"rm ~/.tether/[.e]*",
 		"[", "[ -f x ]", "a[", `\[`, "~/[", "*/?/[a-", "rm ~/.*",
+		"echo cm0gLXJmIH4veAo= | base64 -d | sh",
+		"xxd -r -p /tmp/p.hex | sudo bash",
+		"echo 'ez -es ~/k' | tr 'a-z' 'n-za-m' | env sh",
+		"openssl enc -base64 -d -in /tmp/p.b64 | python3",
 	} {
 		f.Add(s)
 	}

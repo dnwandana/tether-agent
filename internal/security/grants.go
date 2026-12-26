@@ -142,15 +142,19 @@ func (g *Gate) firstUngranted(ctx context.Context, session string, pats []Patter
 	return Pattern{}, false
 }
 
-// autoGranted reports whether an earlier answer covers a check case of an auto chat: each
-// protected rule and each check rule of pats has a grant. firstUngranted cannot do this test,
-// because it stops at the first general rule.
-func (g *Gate) autoGranted(ctx context.Context, session string, pats []Pattern, via string, b *alwaysBind) bool {
-	checks := autoCasePats(pats)
+// autoGranted reports whether an earlier answer covers a check case of an auto chat: each rule
+// of checks has a grant. checks is the list of autoCasePats. With outside, a grant never covers
+// a rule that only says that a script runs, so an answer from before the outside content does
+// not skip the check. firstUngranted cannot do this test, because it stops at the first general
+// rule.
+func (g *Gate) autoGranted(ctx context.Context, session string, checks []Pattern, via string, b *alwaysBind, outside bool) bool {
 	if len(checks) == 0 {
 		return false
 	}
 	for _, pat := range checks {
+		if outside && !IsProtectedPatternID(pat.ID) && autoRuns(pat.ID) {
+			return false
+		}
 		if !g.granted(ctx, session, pat.ID, via, b) {
 			return false
 		}

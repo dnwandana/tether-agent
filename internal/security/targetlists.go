@@ -20,6 +20,46 @@ var readPlain = map[string]bool{
 	"echo": true, "printf": true, "cd": true, "pushd": true, "jq": true,
 }
 
+// nameOnlyPrograms holds the read programs that give only the name of a file or facts about
+// it, and never its content. Each member is also in readPlain.
+var nameOnlyPrograms = map[string]bool{
+	"ls": true, "stat": true, "du": true, "test": true, "[": true, "cd": true, "pushd": true,
+	"realpath": true, "readlink": true, "basename": true, "dirname": true, "echo": true, "printf": true,
+}
+
+// contentRead is true when c is a read program that reads the content of its files. A
+// name-only program, and a find that only reads, count as a content read when another program
+// can read their output.
+func contentRead(c SimpleCmd, p Parsed) bool {
+	if !readProgram(c, p) {
+		return false
+	}
+	if name := progBase(c); !nameOnlyPrograms[name] && name != "find" {
+		return true
+	}
+	return c.Depth > 0 || outputIsInput(c, p)
+}
+
+// outputIsInput is true when another program can read the output of c: the command text has a
+// substitution, or it has a pipe and a later part takes words or code from its input. The
+// function reads the text because the parsed command does not keep the pipe of a part.
+func outputIsInput(c SimpleCmd, p Parsed) bool {
+	if strings.Contains(p.text, "$(") || strings.Contains(p.text, "`") || strings.Contains(p.text, "<(") {
+		return true
+	}
+	if !strings.Contains(p.text, "|") {
+		return false
+	}
+	i := slices.IndexFunc(p.Cmds, func(o SimpleCmd) bool { return slices.Equal(o.Argv, c.Argv) })
+	if i < 0 {
+		return false
+	}
+	return slices.ContainsFunc(p.Cmds[i+1:], func(o SimpleCmd) bool {
+		name := progBase(o)
+		return name == "xargs" || name == "parallel" || name == "read" || interpreterName(name)
+	})
+}
+
 // printPrograms holds the programs that only print a file or facts about a file. A use of
 // state.db by an argument word of such a program is not a core hit.
 var printPrograms = map[string]bool{
@@ -495,6 +535,167 @@ func writerProgram(c SimpleCmd, word string) bool {
 		return false
 	}
 	return optionValueIs(args, word, opt)
+}
+
+// urlFiles holds the options of one URL program whose value is a file or a folder of this
+// computer. The program writes the file or sends it.
+type urlFiles struct {
+	files   string   // the letters of the short options with a file
+	folders string   // the letters of the short options with a folder
+	values  string   // the letters of the other short options that take a value
+	long    []string // the long options with a file
+	folder  []string // the long options with a folder
+}
+
+var urlFileOpts = map[string]urlFiles{
+	"curl": {files: "oTDc", values: "AbCdeEFhHKmPQrtuUwxXyYz",
+		long: []string{"--output", "--upload-file", "--dump-header", "--cookie-jar"}, folder: []string{"--output-dir"}},
+	"wget": {files: "Ooa", folders: "P", values: "ABDeGiIlQRtTUwX",
+		long: []string{"--output-document", "--output-file", "--append-output", "--post-file", "--body-file"}, folder: []string{"--directory-prefix"}},
+	"http": {files: "o", values: "abps", long: []string{"--output"}},
+}
+
+// urlFile returns the path of a file or folder of this computer that the word of a URL
+// program names: an output file, or a file that the program sends. word is an item of
+// targetWords. A folder gets a final slash, because the program writes into it.
+func urlFile(c SimpleCmd, word string) (file string, ok bool) {
+	name := progBase(c)
+	opt, ok := urlFileOpts[name]
+	if !ok {
+		return "", false
+	}
+	// "@file" and "<file" are the forms of curl for the content of a file. HTTPie writes
+	// "name@file".
+	if name == "curl" && len(word) > 1 && (word[0] == '@' || word[0] == '<') {
+		file, _, _ = strings.Cut(word[1:], ";")
+		return file, true
+	}
+	if i := strings.LastIndex(word, "@"); name == "http" && i >= 0 && !strings.Contains(word, "://") {
+		return word[i+1:], true
+	}
+	args := c.Argv[1:]
+	next := func(i int) bool { return i+1 < len(args) && args[i+1] == word }
+	for i, a := range args {
+		if strings.HasPrefix(a, "--") {
+			key, val, eq := strings.Cut(a, "=")
+			if !(eq && val == word) && !(!eq && next(i)) {
+				continue
+			}
+			// The programs accept a short form of a long option.
+			short := func(l string) bool { return len(key) > 4 && strings.HasPrefix(l, key) }
+			if slices.ContainsFunc(opt.long, short) {
+				return word, true
+			}
+			if slices.ContainsFunc(opt.folder, short) {
+				return word + "/", true
+			}
+			continue
+		}
+		if !isShortCluster(a) {
+			continue
+		}
+		for j := 1; j < len(a) && !strings.ContainsRune(opt.values, rune(a[j])); j++ {
+			folder := strings.ContainsRune(opt.folders, rune(a[j]))
+			if !folder && !strings.ContainsRune(opt.files, rune(a[j])) {
+				continue
+			}
+			val := a[j+1:]
+			if (val == "" && !next(i)) || (val != "" && word != a[2:]) {
+				break
+			}
+			if val == "" {
+				val = word
+			}
+			if folder {
+				val += "/"
+			}
+			return val, true
+		}
+	}
+	return "", false
+}
+
+// The options of grep and jq that take a value in the next word.
+var (
+	grepLongValues = []string{"--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context",
+		"--include", "--exclude", "--exclude-from", "--exclude-dir", "--label", "--binary-files", "--directories",
+		"--devices", "--group-separator"}
+	jqValues = map[string]int{"--arg": 2, "--argjson": 2, "--slurpfile": 2, "--rawfile": 2, "--indent": 1, "-L": 1}
+)
+
+// filterOperand reads a grep or jq command. filter is the operand that is a pattern or a
+// filter and not a file, and hasFilter is false when an option can give it or when the gate
+// cannot tell. searchesFolder is true for a recursive grep with no file operand, which reads
+// the current folder.
+func filterOperand(c SimpleCmd) (filter string, hasFilter, searchesFolder bool) {
+	name := progBase(c)
+	grep := name == "grep" || name == "egrep" || name == "fgrep"
+	if !grep && name != "jq" {
+		return "", false, false
+	}
+	var operands []string
+	byOption, recursive, unclear := false, false, false
+	args := c.Argv[1:]
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			operands = append(operands, args[i+1:]...)
+			break
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			operands = append(operands, a)
+			continue
+		}
+		unclear = unclear || strings.ContainsAny(a, "$`")
+		switch {
+		case !grep && jqValues[a] > 0:
+			i += jqValues[a]
+		case !grep:
+			byOption = byOption || clusterHas(a, 'f') || a == "--from-file"
+		case strings.HasPrefix(a, "--"):
+			key, val, eq := strings.Cut(a, "=")
+			recursive = recursive || (len(key) > 4 && (strings.HasPrefix("--recursive", key) || strings.HasPrefix("--dereference-recursive", key)))
+			long := ""
+			for _, l := range grepLongValues {
+				if strings.HasPrefix(l, key) && (long == "" || l == key) {
+					long = l
+				}
+			}
+			byOption = byOption || long == "--regexp" || long == "--file"
+			if long != "" && !eq && i+1 < len(args) {
+				i++
+				val = args[i]
+			}
+			recursive = recursive || (long == "--directories" && val == "recurse")
+		default:
+			for j := 1; j < len(a); j++ {
+				recursive = recursive || a[j] == 'r' || a[j] == 'R'
+				if !strings.ContainsRune("efmABCdD", rune(a[j])) {
+					continue
+				}
+				byOption = byOption || a[j] == 'e' || a[j] == 'f'
+				val := a[j+1:]
+				if val == "" && i+1 < len(args) {
+					i++
+					val = args[i]
+				}
+				recursive = recursive || (a[j] == 'd' && val == "recurse")
+				break
+			}
+		}
+	}
+	// xargs adds words that the gate does not see.
+	if slices.Contains(c.Via, "xargs") || slices.Contains(c.Via, "parallel") {
+		return "", false, false
+	}
+	files := len(operands)
+	if !byOption && files > 0 {
+		files--
+		filter = operands[0]
+		// The shell can make more words of an expansion, and a path is not a common filter.
+		hasFilter = !unclear && !strings.ContainsAny(filter, "$`/")
+	}
+	return filter, hasFilter, recursive && files == 0
 }
 
 // sedClusterInplace is true when the short cluster of a sed command has the letter i before

@@ -132,12 +132,79 @@ func TestPatternIDsUnique(t *testing.T) {
 }
 
 // TestPatternCountsMatchHermes guards the port. Hermes tools/approval.py has
-// 12 HARDLINE_PATTERNS and 56 DANGEROUS_PATTERNS. Tether Agent adds one
+// 12 HARDLINE_PATTERNS and 56 DANGEROUS_PATTERNS. The 4 rules for decoded data in a pipe come
+// from approval/detection/patterns.py of a newer Hermes. Tether Agent adds one
 // hardline rule for the skill install commands, one for the dashboard command, and one for the
 // chat command.
 func TestPatternCountsMatchHermes(t *testing.T) {
-	if len(HardlinePatterns) != 12+3 || len(DangerousPatterns) != 56 {
+	if len(HardlinePatterns) != 12+3 || len(DangerousPatterns) != 56+4 {
 		t.Fatalf("hardline %d, dangerous %d", len(HardlinePatterns), len(DangerousPatterns))
+	}
+}
+
+// Decoded data in a pipe to a shell or to an interpreter needs an approval.
+func TestDecodePipeRules(t *testing.T) {
+	decoders := []struct{ id, cmd string }{
+		{"pipe_decoded_content_to_shell", "echo cm0gLXJmIH4veAo= | base64 -d"},
+		{"pipe_decoded_content_to_shell", "base64 --decode /tmp/p.b64"},
+		{"pipe_decoded_content_to_shell", "base64 -D /tmp/p.b64"},
+		{"pipe_decoded_content_to_shell", "base32 -d /tmp/p.b32"},
+		{"pipe_decoded_content_to_shell", "base16 -d /tmp/p.hex"},
+		{"pipe_xxd_decoded_content_to_shell", "echo 726d202d7266207e2f78 | xxd -r -p"},
+		{"pipe_tr_transformed_output_to_shell", "echo 'ez -es ~/k' | tr 'a-z' 'n-za-m'"},
+		{"pipe_openssl_decoded_content_to_shell", "openssl base64 -d -in /tmp/p.b64"},
+		{"pipe_openssl_decoded_content_to_shell", "openssl enc -base64 -d -in /tmp/p.b64"},
+	}
+	sinks := []string{"sh", "bash", "/bin/sh", "sudo bash", "env sh", "python3", "perl", "ruby", "node"}
+	for _, d := range decoders {
+		for _, sink := range sinks {
+			cmd := d.cmd + " | " + sink
+			if got := ruleIDs(MatchAllDangerous(cmd)); !slices.Contains(got, d.id) {
+				t.Errorf("%q: got %v, want %s", cmd, got, d.id)
+			}
+		}
+	}
+	// The sink can be a later part of the pipeline.
+	for _, tc := range []struct{ cmd, id string }{
+		{"base64 -d /tmp/p.b64 | gunzip | sh", "pipe_decoded_content_to_shell"},
+		{"xxd -r -p /tmp/p.hex | tee /tmp/p.sh | bash", "pipe_xxd_decoded_content_to_shell"},
+		{"cat /tmp/p.b64 | base64 -d | sudo env bash -s", "pipe_decoded_content_to_shell"},
+	} {
+		if got := ruleIDs(MatchAllDangerous(tc.cmd)); !slices.Contains(got, tc.id) {
+			t.Errorf("%q: got %v, want %s", tc.cmd, got, tc.id)
+		}
+	}
+	// A decode with no sink, and a sink with no decode, are no hit for these rules.
+	ids := []string{"pipe_decoded_content_to_shell", "pipe_xxd_decoded_content_to_shell",
+		"pipe_tr_transformed_output_to_shell", "pipe_openssl_decoded_content_to_shell"}
+	for _, cmd := range []string{
+		"base64 -d file > out",
+		"base64 -d file | jq .",
+		"base64 file | sh",
+		"xxd -r -p dump.hex > out.bin",
+		"xxd dump.bin | head",
+		"echo hello | tr a-z A-Z",
+		"echo hello | tr a-z A-Z | wc -c",
+		"openssl base64 -d -in key.b64 -out key.bin",
+		"openssl enc -base64 -in key.bin | sh",
+		"base64 -d file | shasum",
+		"base64 -d file | nodejs-lint",
+	} {
+		got := ruleIDs(MatchAllDangerous(cmd))
+		for _, id := range ids {
+			if slices.Contains(got, id) {
+				t.Errorf("%q: matched %s", cmd, id)
+			}
+		}
+	}
+	// The rules are check rules in an auto chat, and the grant list can find them.
+	for _, id := range ids {
+		if autoRuns(id) {
+			t.Errorf("%s must be a check rule in an auto chat", id)
+		}
+		if _, ok := PatternByID(id); !ok {
+			t.Errorf("PatternByID(%q) finds no rule", id)
+		}
 	}
 }
 
@@ -1143,7 +1210,8 @@ func TestFoldLookalikes(t *testing.T) {
 // that only the regex rule sees.
 func TestCopySourceHidesNoOtherHit(t *testing.T) {
 	_, data, work := targetSetup(t)
-	cfg, skill := filepath.Join(data, "config.yaml"), filepath.Join(data, "skills", "a", "x.py")
+	mem := filepath.Join(data, "memory", "memory.md")
+	skill := filepath.Join(data, "skills", "a", "x.py")
 	o := TargetOpts{Workdir: work}
 	for _, tail := range []string{
 		"sh <<'EOF'\necho x > %s\nEOF",
@@ -1159,7 +1227,7 @@ func TestCopySourceHidesNoOtherHit(t *testing.T) {
 		"tmux new -d 'rm %s'",
 		"tmux new -d 'cp %s /tmp/y'",
 	} {
-		for _, f := range []string{cfg, skill} {
+		for _, f := range []string{mem, skill} {
 			part := strings.ReplaceAll(tail, "%s", f)
 			for _, cmd := range []string{
 				"cp " + f + " /tmp/x\n" + part,
@@ -1177,12 +1245,12 @@ func TestCopySourceHidesNoOtherHit(t *testing.T) {
 		}
 	}
 	for _, cmd := range []string{
-		"cp ~/.tether/config.yaml /tmp/x",
+		"cp ~/.tether/memory/memory.md /tmp/x",
 		"cp ~/.tether/skills/a/x.py /tmp/",
-		"cp '" + cfg + "' \"" + skill + "\" /tmp/",
+		"cp '" + mem + "' \"" + skill + "\" /tmp/",
 		"cp ~/.tether/skills/a/* /tmp/",
-		"mkdir -p /tmp/b && cp " + cfg + " /tmp/b/ && cp -r ~/.tether/skills /tmp/b/ && ls /tmp/b",
-		"python3 -c 'print(1)'; cp " + cfg + " /tmp/x",
+		"mkdir -p /tmp/b && cp " + mem + " /tmp/b/ && cp -r ~/.tether/skills /tmp/b/ && ls /tmp/b",
+		"python3 -c 'print(1)'; cp " + mem + " /tmp/x",
 	} {
 		if ids := copyProtected(cmd, o); len(ids) != 0 {
 			t.Errorf("%q matched %v", cmd, ids)
@@ -1287,6 +1355,99 @@ func TestTetherChatHardline(t *testing.T) {
 	} {
 		if p, ok := MatchHardline(c); ok {
 			t.Errorf("%q: matched %q", c, p.ID)
+		}
+	}
+}
+
+// A program decodes the escapes of its text, so the rule also reads the decoded text.
+func TestTetherChatHardlineEscapes(t *testing.T) {
+	// The \U form shows that the decode reads the raw text: the lower-case form \u00000063 is
+	// another text.
+	forms := []string{
+		`tether \x63hat`, `tether \u0063hat`, `tether \U00000063hat`, `tether \143hat`,
+		`tether \x{63}hat`, `tether \u{63}hat`, `tether\tchat`, `tether\x20chat`, `tether \\x63hat`,
+	}
+	wraps := []string{
+		`python3 -c 'import os; os.system("%s")'`,
+		`node -e 'require("child_process").execSync("%s")'`,
+		`perl -e 'system("%s")'`,
+		`printf '%s\n' | sh`,
+		`printf "%s\n" | sh`,
+		`sh <<< '%s'`,
+		`bash <<< "%s"`,
+		`tmux new -d '%s'`,
+	}
+	// %s is the place of the form.
+	for _, w := range wraps {
+		for _, f := range forms {
+			c := strings.Replace(w, "%s", f, 1)
+			p, ok := MatchHardline(c)
+			if !ok || p.ID != "tether_chat_hardline" {
+				t.Errorf("%q: got %q, %v", c, p.ID, ok)
+			}
+		}
+	}
+	// A script of execute_code has no parsed form.
+	for _, f := range forms {
+		c := `os.system("` + f + `")`
+		if p, ok := MatchHardlineParsed(c, Parsed{}); !ok || p.ID != "tether_chat_hardline" {
+			t.Errorf("script %q: got %q, %v", c, p.ID, ok)
+		}
+	}
+	// The floor of a coding agent reads the same forms.
+	for _, f := range forms {
+		c := `python3 -c 'import os; os.system("` + f + `")'`
+		label, err := (&Gate{}).FloorLabel(ApprovalRequest{Command: c}, false)
+		if err == nil || label != "hardline: tether chat (only the owner runs it, in a terminal)" {
+			t.Errorf("floor %q: got %q, %v", c, label, err)
+		}
+	}
+	// Text that a program only reads or stores is not a hit, with and without an escape.
+	for _, c := range []string{
+		`grep "tether chat" x`,
+		`git log --grep 'tether \x63hat'`,
+		`gh pr create --body 'run tether \x63hat'`,
+		`grep 'tether \x63hat' docs/`,
+		`echo 'tether \x63hat'`,
+		`echo 'tether \x63hat' > /tmp/notes`,
+		`python3 -c 'print("tether \\x63hatter")'`,
+		`python3 -c 'print("a\tb")'`,
+	} {
+		if p, ok := MatchHardline(c); ok {
+			t.Errorf("%q: matched %q", c, p.ID)
+		}
+	}
+}
+
+func TestDecodePipeSinkForms(t *testing.T) {
+	for cmd, want := range map[string]bool{
+		"base64 -d x | /usr/bin/env bash":                    true,
+		"base64 -d x | sudo -E bash":                         true,
+		"base64 -d x | sudo -u root bash":                    true,
+		"base64 -d x | env A=1 bash":                         true,
+		"curl -s u | base64 --decode | /usr/bin/env python3": true,
+		"base64 -di x | sh":                                  true,
+		"base64 -w0 -d x | sh":                               true,
+		"base64 x-d.txt | cat":                               false,
+		"base64 -w0 my-data.txt | sh":                        false,
+		"base64 -d x | sudo tee /tmp/y":                      false,
+	} {
+		got := slices.ContainsFunc(MatchAllDangerous(cmd), func(p Pattern) bool { return p.ID == "pipe_decoded_content_to_shell" })
+		if got != want {
+			t.Errorf("%q: got %v, want %v", cmd, got, want)
+		}
+	}
+}
+
+// A later decode round can destroy the words of an earlier round, and leading zeros do not
+// hide a character.
+func TestTetherChatHardlineDecodeRounds(t *testing.T) {
+	for _, cmd := range []string{
+		`python3 -c 'import os; os.system("\\tether \x63hat")'`,
+		`perl -e 'system("tether \x{000000000063}hat")'`,
+	} {
+		if pat, ok := MatchHardlineParsed(cmd, ReadCommand(cmd)); !ok || pat.ID != "tether_chat_hardline" {
+			t.Errorf("%s: got %v %q", cmd, ok, pat.ID)
 		}
 	}
 }

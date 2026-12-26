@@ -389,6 +389,23 @@ func TestCronDenyMode(t *testing.T) {
 	blockedReason(t, g.Check(ctx, ApprovalRequest{Kind: "cron", Command: "rm -rf /tmp/stuff"}, p))
 }
 
+// A cron run with approvals.cron_mode deny blocks a command that hides a protected folder. The
+// run gets the block text and no card.
+func TestCronDenyBlocksHiddenFolder(t *testing.T) {
+	g := protectedGate(t, "manual")
+	p := &countingPrompter{answer: ScopeOnce}
+	req := ApprovalRequest{Kind: "cron", Command: `cd "$DIR" && python3 scripts/x.py`, Workdir: t.TempDir()}
+	reason := blockedReason(t, g.Check(ctx, req, p))
+	if !strings.HasPrefix(reason, "BLOCKED: ") || !strings.Contains(reason, "cron_mode") || p.n != 0 {
+		t.Fatal(reason, p.n)
+	}
+	// A literal cd gives no hit.
+	req.Command = "cd /tmp && python3 scripts/x.py"
+	if err := g.Check(ctx, req, p); err != nil || p.n != 0 {
+		t.Fatal(err, p.n)
+	}
+}
+
 func TestCronApproveMode(t *testing.T) {
 	g := newGate(t, "manual", "approve")
 	p := &countingPrompter{answer: ScopeDeny}

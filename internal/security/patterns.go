@@ -120,8 +120,12 @@ func PatternByID(id string) (Pattern, bool) {
 	return Pattern{}, false
 }
 
+// decodeSink is the end of a rule for decoded data in a pipe: a pipe to a shell or to an
+// interpreter. A launcher word with its options and a folder can come before the program.
+const decodeSink = `\|\s*(?:(?:\S*/)?(?:sudo|env|exec|command)(?:\s+-\S+(?:\s+[^\s|;&-][^\s|;&]*)?|\s+\w+=\S*)*\s+)*(?:\S*/)?(?:bash|sh|zsh|ksh|dash|ash|fish|python[0-9.]*|perl|ruby|node)\b`
+
 // DangerousPatterns need an approval before they run. This is Hermes
-// DANGEROUS_PATTERNS.
+// DANGEROUS_PATTERNS, plus the four Hermes rules for decoded data in a pipe.
 var DangerousPatterns = []Pattern{
 	newPattern("delete_in_root_path", "delete in root path", `\brm\s+(-[^\s]*\s+)*/`),
 	newPattern("recursive_delete", "recursive delete", `\brm\s+-[^\s]*r`),
@@ -155,6 +159,13 @@ var DangerousPatterns = []Pattern{
 	newPattern("script_execution_via_e_c_flag", "script execution via -e/-c flag", `\b(python[23]?|perl|ruby|node)\s+-[ec]\s+`),
 	newPattern("pipe_remote_content_to_shell", "pipe remote content to shell", `\b(curl|wget)\b.*\|\s*(?:[/\w]*/)?(?:ba)?sh(?:\s|$|-c)`),
 	newPattern("execute_remote_script_via_process_substitution", "execute remote script via process substitution", `\b(bash|sh|zsh|ksh)\s+<\s*<?\s*\(\s*(curl|wget)\b`),
+	// The four rules below are the Hermes rules for decoded data in a pipe. Their sink is wider
+	// than the Hermes sink: it also has the interpreters and a launcher word before the program.
+	// The base64 rule also accepts the decode option after other options.
+	newPattern("pipe_decoded_content_to_shell", "pipe decoded content to shell (possible command obfuscation)", `\b(?:base64|base32|base16)\b(?:[^|;&\n]*\s|\s*)-(?:[a-z0-9]*d[a-z0-9]*|-decode)\b.*`+decodeSink),
+	newPattern("pipe_xxd_decoded_content_to_shell", "pipe xxd-decoded content to shell (possible command obfuscation)", `\bxxd\s+-r\b.*`+decodeSink),
+	newPattern("pipe_tr_transformed_output_to_shell", "pipe tr-transformed output to shell (possible command obfuscation)", `\becho\b[^|]*\|\s*\btr\b[^|]*`+decodeSink),
+	newPattern("pipe_openssl_decoded_content_to_shell", "pipe openssl-decoded content to shell (possible command obfuscation)", `\bopenssl\b.*\b(?:base64|enc)\b[^|]*\s+-[dD]\b[^|]*`+decodeSink),
 	newPattern("overwrite_system_file_via_tee", "overwrite system file via tee", `\btee\b.*["\']?(?:(?:/etc/|/private/(?:etc|var|tmp|home)/)|/dev/sd|(?:~|\$home|\$\{home\})/\.ssh(?:/|$)|(?:~/\.tether/|(?:\$home|\$\{home\})/\.tether/|(?:\$tether_home|\$\{tether_home\})/)\.env\b|(?:~/\.tether/|(?:\$home|\$\{home\})/\.tether/|(?:\$tether_home|\$\{tether_home\})/)config\.yaml\b|(?:~|\$home|\$\{home\})/\.(?:bashrc|zshrc|profile|bash_profile|zprofile)\b|(?:~|\$home|\$\{home\})/\.(?:netrc|pgpass|npmrc|pypirc)\b)`),
 	newPattern("overwrite_system_file_via_redirection", "overwrite system file via redirection", `>>?\s*["\']?(?:(?:/etc/|/private/(?:etc|var|tmp|home)/)|/dev/sd|(?:~|\$home|\$\{home\})/\.ssh(?:/|$)|(?:~/\.tether/|(?:\$home|\$\{home\})/\.tether/|(?:\$tether_home|\$\{tether_home\})/)\.env\b|(?:~/\.tether/|(?:\$home|\$\{home\})/\.tether/|(?:\$tether_home|\$\{tether_home\})/)config\.yaml\b|(?:~|\$home|\$\{home\})/\.(?:bashrc|zshrc|profile|bash_profile|zprofile)\b|(?:~|\$home|\$\{home\})/\.(?:netrc|pgpass|npmrc|pypirc)\b)`),
 	newPattern("overwrite_project_env_config_via_tee", "overwrite project env/config via tee", `\btee\b.*["\']?(?:(?:(?:/|\.{1,2}/)?(?:[^\s/"\'`+"`"+`]+/)*\.env(?:\.[^/\s"\'`+"`"+`]+)*)|(?:(?:/|\.{1,2}/)?(?:[^\s/"\'`+"`"+`]+/)*config\.yaml))["\']?(?:\s*(?:&&|\|\||;).*)?$`),
@@ -230,7 +241,8 @@ func MatchHardline(cmd string) (Pattern, bool) {
 
 // MatchHardlineParsed returns the first hardline rule, in list order, that matches the raw
 // text or the rule line of a simple command of p. A rule with its own test of the parsed
-// command uses that test when the reader read the command.
+// command uses that test when the reader read the command. Such a rule also reads the decoded
+// escapes of a text with no parsed form.
 func MatchHardlineParsed(raw string, p Parsed) (Pattern, bool) {
 	texts := make([]string, 0, len(p.Cmds)+1)
 	texts = append(texts, prepare(raw))
@@ -245,6 +257,10 @@ func MatchHardlineParsed(raw string, p Parsed) (Pattern, bool) {
 			continue
 		}
 		if slices.ContainsFunc(texts, pat.matches) {
+			return pat, true
+		}
+		// A rule with its own test also reads the decoded form of a text with no parsed form.
+		if pat.parsed != nil && looseDecoded(raw, pat.matches) {
 			return pat, true
 		}
 	}

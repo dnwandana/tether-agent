@@ -172,6 +172,7 @@ func (g *Gate) autoCheck(ctx context.Context, req ApprovalRequest, p Prompter, p
 		Tool:          req.Tool,
 		Command:       g.Redactor.RedactExact(req.Command),
 		Rules:         rules,
+		Outside:       req.OutsideFrom,
 	}
 	allow, reason, ok, cause := false, "", false, "provider error"
 	if g.AutoCheck != nil {

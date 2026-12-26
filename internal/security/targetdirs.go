@@ -3,6 +3,7 @@ package security
 import (
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -11,11 +12,17 @@ import (
 const maxTargetDirs = 16
 
 // dirList is the list of the folders in which a simple command can run. unknown is true
-// when the command can also run in a folder that the list does not have.
+// when the command can also run in a folder that the list does not have. hidden is true
+// when the main shell went to a folder that the gate cannot name. A hidden list is unknown.
 type dirList struct {
 	dirs    []string
 	unknown bool
+	hidden  bool
 }
+
+// cdpathSet finds an assignment of CDPATH in a command text. With CDPATH, a relative cd
+// can go to a folder that the list does not have.
+var cdpathSet = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])CDPATH\+?=`)
 
 // newDirList returns the list for a work folder. An empty work folder gives an unknown list.
 func newDirList(workdir string) dirList {
@@ -45,11 +52,24 @@ func homeExpand(word, home string) (out string, matched, ok bool) {
 	return word, false, true
 }
 
+// hasExpansion is true when s has a "$", a backtick, or a "~" form that homeExpand does not
+// resolve.
+func hasExpansion(s, home string) bool {
+	out, _, ok := homeExpand(s, home)
+	return !ok || strings.ContainsAny(out, "$`") || strings.HasPrefix(out, "~")
+}
+
+// hide records that the main shell went to a folder that the gate cannot name.
+func (d *dirList) hide() {
+	d.unknown, d.hidden = true, true
+}
+
 func (d *dirList) has(dir string) bool {
 	return slices.Contains(d.dirs, dir)
 }
 
 // step updates the list for one simple command. A cd can fail, so step never removes a folder.
+// It sets hidden only for a cd in the main shell that goes to a folder that it cannot name.
 func (d *dirList) step(c SimpleCmd, p Parsed, home string) {
 	if len(c.Argv) == 0 {
 		return
@@ -58,14 +78,27 @@ func (d *dirList) step(c SimpleCmd, p Parsed, home string) {
 	if name != "cd" && name != "pushd" && name != "popd" {
 		return
 	}
-	if name == "popd" || c.Depth > 0 || p.CdOutsideMain {
+	if c.Depth > 0 || c.outside {
 		d.unknown = true
 		return
+	}
+	// A cd of an other part can run outside the main shell. The list then stays unknown, and
+	// this cd of the main shell still counts.
+	if p.CdOutsideMain {
+		d.unknown = true
+	}
+	if name == "popd" {
+		d.hide()
+		return
+	}
+	// The folder of the word still goes into the list.
+	if cdpathSet.MatchString(p.text) {
+		d.hide()
 	}
 	word := ""
 	for _, a := range c.Argv[1:] {
 		if a == "-" {
-			d.unknown = true
+			d.hide()
 			return
 		}
 		if strings.HasPrefix(a, "-") {
@@ -76,21 +109,22 @@ func (d *dirList) step(c SimpleCmd, p Parsed, home string) {
 	}
 	if word == "" || (name == "pushd" && strings.HasPrefix(word, "+")) {
 		if name == "pushd" {
-			d.unknown = true
+			d.hide()
 			return
 		}
 		word = "~"
 	}
 	word, _, ok := homeExpand(word, home)
-	if !ok {
-		d.unknown = true
+	// MoveDir does not refuse a glob, so this function does.
+	if !ok || strings.ContainsAny(word, "*?[") {
+		d.hide()
 		return
 	}
 	snapshot := append([]string(nil), d.dirs...)
 	for _, dir := range snapshot {
 		next, known := MoveDir(dir, true, []string{word})
 		if !known {
-			d.unknown = true
+			d.hide()
 			return
 		}
 		if d.has(next) {
@@ -104,7 +138,7 @@ func (d *dirList) step(c SimpleCmd, p Parsed, home string) {
 	}
 	if len(snapshot) == 0 {
 		if strings.ContainsAny(word, "$`~") {
-			d.unknown = true
+			d.hide()
 			return
 		}
 		if filepath.IsAbs(word) {
@@ -184,11 +218,11 @@ func wrapperOptions(c SimpleCmd) (got []optVal, pos []string, ok bool) {
 }
 
 // forCmd returns the list for the command behind the wrapper part c. The list is unknown
-// behind chroot and behind an option of folderOpts. It does not change the receiver.
+// and hidden behind chroot and behind an option of folderOpts. It does not change the receiver.
 func (d dirList) forCmd(c SimpleCmd) dirList {
 	name := progBase(c)
 	if name == "chroot" {
-		return dirList{unknown: true}
+		return dirList{unknown: true, hidden: true}
 	}
 	names := folderOpts[name]
 	if len(names) == 0 {
@@ -196,7 +230,7 @@ func (d dirList) forCmd(c SimpleCmd) dirList {
 	}
 	got, _, ok := wrapperOptions(c)
 	if !ok || slices.ContainsFunc(got, func(o optVal) bool { return slices.Contains(names, o.name) }) {
-		return dirList{unknown: true}
+		return dirList{unknown: true, hidden: true}
 	}
 	return d
 }

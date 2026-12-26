@@ -60,6 +60,81 @@ func TestDirListSteps(t *testing.T) {
 	}
 }
 
+// hidden is true only when the main shell went to a folder that the gate cannot name.
+func TestDirListHidden(t *testing.T) {
+	const home = "/home/u"
+	for _, c := range []struct {
+		cmd, workdir, home string
+		hidden             bool
+	}{
+		{"cd - && ls", "/w", home, true},
+		{"popd; ls", "/w", home, true},
+		{"pushd; ls", "/w", home, true},
+		{"pushd +1; ls", "/w", home, true},
+		{`cd "$X" && ls`, "/w", home, true},
+		{`cd "$X" && ls`, "", home, true},
+		{"cd `pwd` && ls", "/w", home, true},
+		{"cd ~bob && ls", "/w", home, true},
+		{"cd ~+ && ls", "/w", home, true},
+		{"cd /x/sc* && ls", "/w", home, true},
+		{"cd && ls", "/w", "", true},
+		{"CDPATH=/x cd scripts && ls", "/w", home, true},
+		{"export CDPATH=/x; cd scripts && ls", "/w", home, true},
+		// A folder that the gate can name, and a list that is unknown for another reason.
+		{"ls", "/w", home, false},
+		{"ls", "", home, false},
+		{"cd /x && ls", "/w", home, false},
+		{"cd /x && ls", "", home, false},
+		{"cd sub; ls", "/w", home, false},
+		{"cd ~/p && ls", "/w", home, false},
+		{"cd $HOME/p && ls", "/w", home, false},
+		{"(cd web && npm ci) && rm -rf scripts/tmp", "/w", home, false},
+		{`(cd "$X" && ls)`, "/w", home, false},
+		{`x=$(cd "$X" && pwd); ls`, "/w", home, false},
+		{"cd /x | ls", "/w", home, false},
+		{`bash -c 'cd "$X" && ls'`, "/w", home, false},
+		{strings.Repeat("cd a; ", 40) + "ls", "/w", home, false},
+	} {
+		d := dirsAfter(c.cmd, c.workdir, c.home)
+		if d.hidden != c.hidden {
+			t.Errorf("%q in %q: hidden %v, want %v", c.cmd, c.workdir, d.hidden, c.hidden)
+		}
+		if d.hidden && !d.unknown {
+			t.Errorf("%q in %q: a hidden list must be unknown", c.cmd, c.workdir)
+		}
+	}
+	// A CDPATH assignment does not remove the folder of the word from the list.
+	if d := dirsAfter("CDPATH=/x cd scripts && ls", "/w", home); !slices.Equal(d.dirs, []string{"/w", "/w/scripts"}) {
+		t.Errorf("CDPATH: got %v", d.dirs)
+	}
+}
+
+func TestHasExpansion(t *testing.T) {
+	const home = "/home/u"
+	for _, c := range []struct {
+		s, home string
+		want    bool
+	}{
+		{"$D/x", home, true},
+		{"`pwd`/x", home, true},
+		{"~root/x", home, true},
+		{"~+", home, true},
+		{"$HOME/$f", home, true},
+		{"~/x", "", true},
+		{"~/x", home, false},
+		{"~", home, false},
+		{"$HOME/x", home, false},
+		{"${HOME}", home, false},
+		{"/tmp/a~b", home, false},
+		{"scripts/x", home, false},
+		{"", home, false},
+	} {
+		if got := hasExpansion(c.s, c.home); got != c.want {
+			t.Errorf("hasExpansion(%q, %q) = %v, want %v", c.s, c.home, got, c.want)
+		}
+	}
+}
+
 // Each relative cd can double the list, so the list has a limit.
 func TestDirListLimit(t *testing.T) {
 	d := dirsAfter(strings.Repeat("cd a; ", 40)+"ls", "/w", "/home/u")
@@ -115,6 +190,9 @@ func TestDirListForCmd(t *testing.T) {
 		got := d.forCmd(wrapper)
 		if got.unknown != unknown {
 			t.Errorf("%q: unknown %v, want %v", cmd, got.unknown, unknown)
+		}
+		if got.hidden != unknown {
+			t.Errorf("%q: hidden %v, want %v", cmd, got.hidden, unknown)
 		}
 		if unknown && len(got.dirs) != 0 {
 			t.Errorf("%q: the list behind the wrapper must have no folder, got %v", cmd, got.dirs)
