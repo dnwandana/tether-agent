@@ -43,8 +43,9 @@ type Continuation struct {
 	Reason    string
 	Used      int
 	Max       int
-	// Limit marks a continuation after a limit wait. Outside and User are the outside facts
-	// and the owner of the turn that stopped. User is empty when not known.
+	// Outside holds the outside facts of the goal. The turn starts with them.
+	// Limit marks a continuation after a limit wait. User is the owner of the turn that
+	// stopped, and it is empty when not known.
 	Limit   bool
 	Outside tools.OutsideFacts
 	User    string
@@ -157,14 +158,16 @@ type stepRun struct {
 }
 
 // AfterTurn runs the goal step after one turn of out.Key: the parked check, the limit
-// check, the failure check, the gates, the judge, and the write. A barrier of a limit wait
-// does not stop a turn that answered. It returns the continuation and the notices. The
+// check, the failure check, the gates, the judge, and the write. The outside facts of the turn
+// go into the goal first, so a step that ends early or is cancelled keeps them. A barrier of a
+// limit wait does not stop a turn that answered. It returns the continuation and the notices. The
 // caller queues the continuation and sends the notices.
 func (m *Manager) AfterTurn(ctx context.Context, out TurnOutcome) StepResult {
 	if out.Session == nil || (out.Session.Kind != "" && out.Session.Kind != "chat") {
 		return StepResult{} // a cron session and a delegate_task child have no goal
 	}
 	sid := out.Session.ID
+	m.KeepOutside(ctx, sid, out.Outside)
 	st, rev, err := m.d.Store.Get(ctx, sid)
 	if err != nil {
 		m.logger().Warn("goals: cannot read the goal for the after-turn step", "session", sid, "err", err.Error())
@@ -196,6 +199,7 @@ func (m *Manager) AfterTurn(ctx context.Context, out TurnOutcome) StepResult {
 		}
 		if entry, ok := provider.NoCreditOf(out.Err); ok {
 			return m.writeStep(ctx, sid, st, rev, func(s *State, _ bool) StepResult {
+				s.LastOutside = joinOutside(s.LastOutside, out.Outside)
 				s.SetStatus(StatusPaused, "the account of "+entry+" has no credit")
 				return StepResult{Ran: true, Notices: []Notice{{Kind: NoticeNoCredit,
 					Limit: limitwait.Info{Entry: entry, Now: now}, StopButtons: true}}}
@@ -221,6 +225,7 @@ func (m *Manager) AfterTurn(ctx context.Context, out TurnOutcome) StepResult {
 			errText = out.Err.Error()
 		}
 		return m.writeStep(ctx, sid, st, rev, func(s *State, _ bool) StepResult {
+			s.LastOutside = joinOutside(s.LastOutside, out.Outside)
 			return applyFailedTurn(s, errText, m.retryDelay())
 		})
 	}
@@ -246,6 +251,7 @@ func (m *Manager) writeLimit(ctx context.Context, sid string, st State, rev int6
 // A turn that streamed did some work, so it counts in the budget and starts a new wait.
 func (m *Manager) applyLimit(s *State, out TurnOutcome, l provider.Limit, held bool, now time.Time) StepResult {
 	s.LimitOutside = joinOutside(s.LimitOutside, out.Outside)
+	s.LastOutside = joinOutside(s.LastOutside, out.Outside)
 	if out.User != "" {
 		s.LimitUser = out.User
 	}
@@ -306,9 +312,40 @@ func (m *Manager) parkAtLimit(s *State, l provider.Limit, fresh bool, now time.T
 	return res
 }
 
-// joinOutside returns the union of old and add with the larger count of each tool. A wake
-// turn already holds the old facts, so a sum would count them two times. Empty facts keep
-// old.
+// maxOutsideHosts is the number of hosts that joinOutside keeps. The set of a turn has the
+// same limit.
+const maxOutsideHosts = 20
+
+// errKeepsOutside makes Update write nothing, because the goal takes no new outside facts.
+var errKeepsOutside = errors.New("goals: the goal takes no new outside facts")
+
+// KeepOutside adds the outside facts f of a turn to the active or paused goal of the session.
+// It changes no other field. It writes nothing when the turn read no outside content, or when
+// the goal already has the sources and the hosts. A failure is logged. A /stop cancels ctx, so
+// the write does not use its cancel.
+func (m *Manager) KeepOutside(ctx context.Context, sessionID string, f tools.OutsideFacts) {
+	if len(f.Sources) == 0 && len(f.Hosts) == 0 {
+		return
+	}
+	_, err := m.Update(context.WithoutCancel(ctx), sessionID, func(st *State, exists bool) error {
+		if !exists || (st.Status != StatusActive && st.Status != StatusPaused) {
+			return errKeepsOutside
+		}
+		old := st.LastOutside
+		st.LastOutside = joinOutside(old, f)
+		if old != nil && slices.Equal(old.Sources, st.LastOutside.Sources) && slices.Equal(old.Hosts, st.LastOutside.Hosts) {
+			return errKeepsOutside
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errKeepsOutside) {
+		m.logger().Warn("goals: cannot save the outside facts of the turn", "session", sessionID, "err", err.Error())
+	}
+}
+
+// joinOutside returns the union of old and add with the larger count of each tool. A
+// continuation turn already holds the old facts, so a sum would count them two times. The
+// hosts of old stay, and new hosts come in up to maxOutsideHosts. Empty facts keep old.
 func joinOutside(old *tools.OutsideFacts, add tools.OutsideFacts) *tools.OutsideFacts {
 	if len(add.Sources) == 0 && len(add.Hosts) == 0 && len(add.ToolCounts) == 0 {
 		return old
@@ -317,19 +354,24 @@ func joinOutside(old *tools.OutsideFacts, add tools.OutsideFacts) *tools.Outside
 	if old != nil {
 		out = *old
 	}
-	union := func(a, b []string) []string {
-		all := slices.Concat(a, b)
-		slices.Sort(all)
-		return slices.Compact(all)
+	out.Sources = slices.Concat(out.Sources, add.Sources)
+	slices.Sort(out.Sources)
+	out.Sources = slices.Compact(out.Sources)
+	out.Hosts = slices.Clone(out.Hosts)
+	for _, h := range add.Hosts {
+		if len(out.Hosts) < maxOutsideHosts && !slices.Contains(out.Hosts, h) {
+			out.Hosts = append(out.Hosts, h)
+		}
 	}
-	out.Sources = union(out.Sources, add.Sources)
-	out.Hosts = union(out.Hosts, add.Hosts)
-	counts := map[string]int{}
-	maps.Copy(counts, out.ToolCounts)
-	for name, n := range add.ToolCounts {
-		counts[name] = max(counts[name], n)
+	slices.Sort(out.Hosts)
+	if len(out.ToolCounts)+len(add.ToolCounts) > 0 {
+		counts := make(map[string]int, len(out.ToolCounts)+len(add.ToolCounts))
+		maps.Copy(counts, out.ToolCounts)
+		for name, n := range add.ToolCounts {
+			counts[name] = max(counts[name], n)
+		}
+		out.ToolCounts = counts
 	}
-	out.ToolCounts = counts
 	return &out
 }
 
@@ -466,6 +508,7 @@ func (m *Manager) applyRun(s *State, sid string, run stepRun, env WaitEnv, now t
 	s.TurnsUsed++
 	s.LastTurnAt = secsOf(now)
 	s.ConsecutiveTurnFailures = 0 // the turn gave an answer
+	s.LastOutside = joinOutside(s.LastOutside, run.outside)
 	for i := range min(len(s.Gates), len(run.gateRuns)) {
 		if s.Gates[i].Command == run.gateRuns[i].Command {
 			s.Gates[i].Attempts = run.gateRuns[i].Attempts
@@ -502,7 +545,8 @@ func (m *Manager) applyRun(s *State, sid string, run stepRun, env WaitEnv, now t
 		return StepResult{
 			Ran: true,
 			Continuation: &Continuation{SessionID: sid, Text: ContinuationPrompt(*s, &f), Epoch: s.Epoch, LineKind: LineContinue,
-				Reason: fmt.Sprintf("gate failed (exit %d): $ %s", f.ExitCode, f.Command), Used: s.TurnsUsed, Max: s.MaxTurns},
+				Reason: fmt.Sprintf("gate failed (exit %d): $ %s", f.ExitCode, f.Command), Used: s.TurnsUsed, Max: s.MaxTurns,
+				Outside: s.TurnOutside()},
 			Notices: []Notice{{Kind: NoticeGateFailed, Used: s.TurnsUsed, Max: s.MaxTurns, Command: f.Command,
 				Attempt: f.Attempt, MaxRetries: f.MaxRetries, ExitCode: f.ExitCode}},
 		}
@@ -571,5 +615,5 @@ func (m *Manager) applyRun(s *State, sid string, run stepRun, env WaitEnv, now t
 		return StepResult{Ran: true, Notices: []Notice{{Kind: NoticeBudget, Used: s.TurnsUsed, Max: s.MaxTurns, StopButtons: true}}}
 	}
 	return StepResult{Ran: true, Continuation: &Continuation{SessionID: sid, Text: ContinuationPrompt(*s, nil), Epoch: s.Epoch,
-		LineKind: LineContinue, Reason: v.Reason, Used: s.TurnsUsed, Max: s.MaxTurns}}
+		LineKind: LineContinue, Reason: v.Reason, Used: s.TurnsUsed, Max: s.MaxTurns, Outside: s.TurnOutside()}}
 }

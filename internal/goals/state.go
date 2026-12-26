@@ -139,6 +139,25 @@ type State struct {
 	// stores no user in its session, so the owner check at the wake reads it here. Hermes does
 	// not have this field.
 	LimitUser string `json:"limit_user,omitempty"`
+	// LastOutside holds the outside facts of all turns of the session since the goal was set,
+	// or nil when no turn read outside content. The session history still has the content of
+	// an earlier turn, so a turn adds its facts and never removes one. A continuation turn
+	// starts with them. Hermes does not have this field.
+	LastOutside *tools.OutsideFacts `json:"last_outside,omitempty"`
+}
+
+// TurnOutside returns the outside facts that the next continuation turn starts with. A row of
+// an older version can have the facts of a limit wait only in LimitOutside. A goal with no
+// stored facts gives the zero value.
+func (st State) TurnOutside() tools.OutsideFacts {
+	all := st.LastOutside
+	if st.LimitOutside != nil {
+		all = joinOutside(all, *st.LimitOutside)
+	}
+	if all == nil {
+		return tools.OutsideFacts{}
+	}
+	return *all
 }
 
 // SetStatus sets the status and adds 1 to Epoch. A pause keeps reason as PausedReason, and an
@@ -179,8 +198,12 @@ func (st *State) ClearWait() {
 	st.WaitingSince = 0
 }
 
-// ClearLimit sets the seven limit fields to their zero values.
+// ClearLimit sets the seven limit fields to their zero values. The outside facts of the wait
+// go to LastOutside.
 func (st *State) ClearLimit() {
+	if st.LimitOutside != nil {
+		st.LastOutside = joinOutside(st.LastOutside, *st.LimitOutside)
+	}
 	st.LimitEntry = ""
 	st.LimitBusy = false
 	st.LimitReset = 0

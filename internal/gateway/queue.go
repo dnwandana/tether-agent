@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/dnwandana/tether-agent/internal/goals"
+	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 // EnqueueAs adds a turn with text for key, for example a synthetic turn or a queued
@@ -18,7 +19,7 @@ import (
 // session of the key. While the gateway stops, it returns ErrStopping. The turn is not a
 // message of the sender, so the queue limit and /now do not count it.
 func (g *Gateway) EnqueueAs(ctx context.Context, key, text string, owner bool) error {
-	return g.enqueue(ctx, key, text, true, owner)
+	return g.enqueue(ctx, key, text, true, owner, tools.OutsideFacts{})
 }
 
 // enqueueGoal adds the continuation turn c of a goal at the end of the queue of key. It
@@ -40,7 +41,7 @@ func (g *Gateway) enqueueGoalBy(ctx context.Context, key string, c goals.Continu
 	if c.Limit {
 		p.limit = &limitRun{byOwner: byOwner, line: c.StatusLine(), outside: c.Outside}
 	} else {
-		p.goalLine = c.StatusLine()
+		p.goalLine, p.goalOutside = c.StatusLine(), c.Outside
 	}
 	p.goalStart = isGoalStart(c)
 	return g.enqueueTurn(ctx, key, p)
@@ -96,9 +97,10 @@ func removeGoalTurnsLocked(ks *keyState, sessionID string, epoch int64) {
 }
 
 // enqueue is EnqueueAs. system is false for a message of the sender, for example a queued
-// text that a restart resumes. owner is the owner flag of the turn.
-func (g *Gateway) enqueue(ctx context.Context, key, text string, system, owner bool) error {
-	p := &pendingTurn{}
+// text that a restart resumes. owner is the owner flag of the turn. The turn starts with the
+// outside facts of outside.
+func (g *Gateway) enqueue(ctx context.Context, key, text string, system, owner bool, outside tools.OutsideFacts) error {
+	p := &pendingTurn{goalOutside: outside}
 	if system {
 		p.kind = turnSystem
 	}

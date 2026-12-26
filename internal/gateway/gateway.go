@@ -16,6 +16,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/goals"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/sessions"
+	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 // Target is the place where a channel sends a message.
@@ -302,6 +303,10 @@ type pendingTurn struct {
 	goalLine string
 	// goalStart is true for the first turn of a goal that the owner set.
 	goalStart bool
+	// goalOutside holds the outside facts of the goal, for a goal turn and for a turn that a
+	// restart resumes. The turn starts with them. A turn after a usage limit uses the facts of
+	// limit.
+	goalOutside tools.OutsideFacts
 	// limit marks a continuation after a usage limit. It is nil for other turns.
 	limit *limitRun
 	// force makes the turn also try the entries that the chain skips, for example for a
@@ -780,6 +785,15 @@ func (g *Gateway) turn(ctx context.Context, p *pendingTurn) (end turnEnd) {
 		r.Done("", context.Canceled)
 		return end
 	}
+	if p.isGoal() {
+		// A turn that ran while p waited in the queue can have added facts to the goal.
+		if f := activeGoalOutside(context.WithoutCancel(tctx), g.Deps, sess, g.logger()); len(f.Sources) > 0 {
+			p.goalOutside = f
+			if p.limit != nil {
+				p.limit.outside = f
+			}
+		}
+	}
 	rs.SessionID = sess.ID
 	r.SetSession(sess.ID)
 	p.force = p.force || g.limitForce(context.WithoutCancel(tctx), p, sess)
@@ -820,8 +834,9 @@ func (g *Gateway) turn(ctx context.Context, p *pendingTurn) (end turnEnd) {
 		Text: p.in.Text, Images: p.in.Images, Channel: p.in.Source, UserID: turnUser, Sink: r, Steer: rs.Steer, Notify: notify,
 		Slash: p.in.Slash, Card: card,
 		Owner: p.in.Owner, Shared: p.in.Shared,
-		OnSteerRead: func(seq uint64) { g.steerRead(rs, seq) },
-		Force:       p.force,
+		OnSteerRead:  func(seq uint64) { g.steerRead(rs, seq) },
+		Force:        p.force,
+		OutsideFacts: p.goalOutside,
 	}
 	if l := p.limit; l != nil {
 		in.Force, in.ReuseNote, in.Limit = true, true, true

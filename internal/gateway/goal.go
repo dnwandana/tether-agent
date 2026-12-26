@@ -422,6 +422,7 @@ func goalResume(ctx context.Context, c *CommandCtx, sess *sessions.Session, _ go
 			Reason:    "the goal resumes.",
 			Used:      st.TurnsUsed,
 			Max:       st.MaxTurns,
+			Outside:   st.TurnOutside(),
 		})
 	}
 	return Reply{Text: EscapeMarkdown(goals.StatusLine(st, nowFunc())) +

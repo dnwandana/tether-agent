@@ -219,7 +219,7 @@ func (w *GoalWaker) retry(key, sessionID string, epoch int64, t *time.Timer) {
 		return
 	}
 	c := goals.Continuation{SessionID: sessionID, Text: goals.ContinuationPrompt(st, nil), Epoch: st.Epoch,
-		LineKind: goals.LineRetry, Used: st.TurnsUsed, Max: st.MaxTurns}
+		LineKind: goals.LineRetry, Used: st.TurnsUsed, Max: st.MaxTurns, Outside: st.TurnOutside()}
 	if err := w.Fire(ctx, key, sessionID, c); err != nil {
 		w.logger().Warn("gateway: cannot enqueue the goal retry", "key", key, "session", sessionID, "err", err.Error())
 	}
@@ -306,14 +306,11 @@ func (w *GoalWaker) wakeOnce(ctx context.Context, key, sessionID string) bool {
 // limit fields waited for a usage limit, so its turn follows the rules of such a wait.
 func liftedContinuation(sessionID string, st goals.State) goals.Continuation {
 	c := goals.Continuation{SessionID: sessionID, Text: goals.ContinuationPrompt(st, nil), Epoch: st.Epoch,
-		LineKind: goals.LineLifted, Used: st.TurnsUsed, Max: st.MaxTurns}
+		LineKind: goals.LineLifted, Used: st.TurnsUsed, Max: st.MaxTurns, Outside: st.TurnOutside()}
 	if st.LimitEntry == "" {
 		return c
 	}
 	c.LineKind, c.Limit, c.User = goals.LineLimit, true, st.LimitUser
-	if st.LimitOutside != nil {
-		c.Outside = *st.LimitOutside
-	}
 	return c
 }
 

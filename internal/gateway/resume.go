@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/agent"
 	"github.com/dnwandana/tether-agent/internal/goals"
 	"github.com/dnwandana/tether-agent/internal/sessions"
+	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 // ResumeLoopText goes to the chat of a key whose turn a restart cut too many times in a row.
@@ -104,10 +106,11 @@ func (g *Gateway) ResumeInterrupted(ctx context.Context, cut time.Time, freshnes
 
 // resumeMarker enqueues the note turn and the queued texts of m. A key with a different
 // active session does not resume, because the user started a new session after the cut.
-// A key with no session goes to EnqueueAs, which fails, so the marker is deleted. A marker
+// A key with no session goes to enqueue, which fails, so the marker is deleted. A marker
 // in the goal step gets no note, because the reply of its turn went out before the cut. A
 // marker of a cut continuation after a limit gets no note, because its wait row starts it
-// again. It returns ResumeResumed, so ResumeGoals starts no second turn.
+// again. It returns ResumeResumed, so ResumeGoals starts no second turn. Each resumed turn
+// starts with the outside facts of the active goal of the session.
 func (g *Gateway) resumeMarker(ctx context.Context, m sessions.TurnMarker) ResumeOutcome {
 	log := g.logger()
 	sess, err := g.Deps.Store.Active(ctx, m.SessionKey)
@@ -139,7 +142,7 @@ func (g *Gateway) resumeMarker(ctx context.Context, m sessions.TurnMarker) Resum
 		return ResumeNone
 	}
 	owner, _ := g.Deps.ownerOf(sess)
-	if err := g.EnqueueAs(ctx, m.SessionKey, agent.ResumeNote, owner); err != nil {
+	if err := g.enqueue(ctx, m.SessionKey, agent.ResumeNote, true, owner, activeGoalOutside(ctx, g.Deps, sess, g.logger())); err != nil {
 		log.Warn("gateway: cannot resume the turn", "key", m.SessionKey, "err", err.Error())
 		g.deleteMarker(ctx, m.SessionKey)
 		return ResumeNone
@@ -186,7 +189,9 @@ func (g *Gateway) resumeInStep(ctx context.Context, m sessions.TurnMarker) Resum
 // owner flag and the owner hook still gives owner for the session. A user that left the
 // allow list then gets a member turn. A row with no flag uses the owner flag of the
 // session. When unknown is true, the session read failed: each text runs as a member turn.
+// The goal step runs after each text, so the turn starts with the outside facts of the goal.
 func (g *Gateway) enqueueQueued(ctx context.Context, m sessions.TurnMarker, sess *sessions.Session, unknown bool) {
+	facts := activeGoalOutside(ctx, g.Deps, sess, g.logger())
 	for _, q := range m.Queued {
 		text := resumeText(q)
 		if text == "" {
@@ -199,11 +204,29 @@ func (g *Gateway) enqueueQueued(ctx context.Context, m sessions.TurnMarker, sess
 				owner = owner && *q.Owner
 			}
 		}
-		if err := g.enqueue(ctx, m.SessionKey, text, false, owner); err != nil {
+		if err := g.enqueue(ctx, m.SessionKey, text, false, owner, facts); err != nil {
 			g.logger().Warn("gateway: cannot resume a queued message", "key", m.SessionKey, "err", err.Error())
 			return
 		}
 	}
+}
+
+// activeGoalOutside returns the outside facts of the active goal of sess. A session with no
+// active goal gives the zero value. A goal that cannot be read gives one generic source, so the
+// turn does not run as a turn with no outside content.
+func activeGoalOutside(ctx context.Context, d *Deps, sess *sessions.Session, log *slog.Logger) tools.OutsideFacts {
+	if d.Goals == nil || sess == nil {
+		return tools.OutsideFacts{}
+	}
+	st, ok, err := d.Goals.Load(ctx, sess.ID)
+	if err != nil {
+		log.Warn("gateway: cannot read the outside facts of the goal", "session", sess.ID, "err", err.Error())
+		return tools.OutsideFacts{Sources: []string{"goal"}}
+	}
+	if !ok || st.Status != goals.StatusActive {
+		return tools.OutsideFacts{}
+	}
+	return st.TurnOutside()
 }
 
 // ResumeGoals continues or pauses the active goals after a restart. It runs after
@@ -288,7 +311,8 @@ func (g *Gateway) resumeGoal(ctx context.Context, a goals.ActiveGoal, cut time.T
 			return
 		}
 		c := goals.Continuation{SessionID: a.SessionID, Text: goals.ContinuationPrompt(st, nil), Epoch: st.Epoch,
-			LineKind: goals.LineContinue, Reason: "the gateway restarted.", Used: st.TurnsUsed, Max: st.MaxTurns}
+			LineKind: goals.LineContinue, Reason: "the gateway restarted.", Used: st.TurnsUsed, Max: st.MaxTurns,
+			Outside: st.TurnOutside()}
 		if err := g.enqueueGoal(ctx, key, c); err != nil {
 			log.Warn("gateway: cannot continue the goal", "key", key, "session", a.SessionID, "err", err.Error())
 		}

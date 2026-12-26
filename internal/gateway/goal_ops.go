@@ -298,9 +298,12 @@ func approvalTimeout(d *Deps) time.Duration {
 	return time.Duration(s) * time.Second
 }
 
-// gateAddedLine returns the Hermes reply for an added gate. It shows the values of the gate.
+// gateAddedLine returns the reply for an added gate. It shows the values of the gate. The
+// second line states that the gate runs the present bytes of its files, which the agent can
+// change.
 func gateAddedLine(g goals.Gate) string {
-	return fmt.Sprintf("⚿ Gate added: $ %s (%d retries, %ds timeout). It must pass before the goal can complete.",
+	return fmt.Sprintf("⚿ Gate added: $ %s (%d retries, %ds timeout). It must pass before the goal can complete.\n"+
+		"The gate runs its files as they are at each run. The agent can change them.",
 		EscapeMarkdown(g.Command), g.MaxRetries, g.TimeoutSeconds)
 }
 

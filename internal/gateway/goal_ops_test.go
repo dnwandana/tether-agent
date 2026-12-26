@@ -105,7 +105,7 @@ func TestGoalGateAddChecks(t *testing.T) {
 	}
 	setGoal(t, c.Deps, c.Session.ID, "ship it")
 	run(t, c, "/goal gate add go test ./internal/cron/")
-	if got := rec.lastText(t); got != "⚿ Gate added: $ go test ./internal/cron/ (3 retries, 300s timeout). It must pass before the goal can complete." {
+	if got := rec.lastText(t); got != "⚿ Gate added: $ go test ./internal/cron/ (3 retries, 300s timeout). It must pass before the goal can complete.\nThe gate runs its files as they are at each run. The agent can change them." {
 		t.Fatalf("%q", got)
 	}
 	for _, cmd := range []string{"mkfs.ext4 /dev/sdb1", "echo pw | sudo -S ls"} {
@@ -138,7 +138,7 @@ func TestGoalGateConfirmButtons(t *testing.T) {
 	}
 	run(t, c, "/goal gate ok 1")
 	rep = rec.sent[len(rec.sent)-1]
-	if !rep.Edit || rep.Text != "⚿ Gate added: $ chmod 777 build (3 retries, 300s timeout). It must pass before the goal can complete." {
+	if !rep.Edit || rep.Text != "⚿ Gate added: $ chmod 777 build (3 retries, 300s timeout). It must pass before the goal can complete.\nThe gate runs its files as they are at each run. The agent can change them." {
 		t.Fatalf("%+v", rep)
 	}
 	run(t, c, "/goal gate add chmod 777 dist")
@@ -292,7 +292,7 @@ func TestGoalGateAddUsesTheConfig(t *testing.T) {
 	c.Deps.Cfg.Goals.GateTimeoutS, c.Deps.Cfg.Goals.GateMaxRetries = 600, 5
 	setGoal(t, c.Deps, c.Session.ID, "ship it")
 	run(t, c, "/goal gate add make test")
-	if got := rec.lastText(t); got != "⚿ Gate added: $ make test (5 retries, 600s timeout). It must pass before the goal can complete." {
+	if got := rec.lastText(t); got != "⚿ Gate added: $ make test (5 retries, 600s timeout). It must pass before the goal can complete.\nThe gate runs its files as they are at each run. The agent can change them." {
 		t.Fatalf("%q", got)
 	}
 	if g := loadGoal(t, c.Deps, c.Session.ID).Gates[0]; g.TimeoutSeconds != 600 || g.MaxRetries != 5 {
@@ -400,5 +400,14 @@ func TestGoalGateAddUsesTheWorkFolder(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].Decision != security.DecisionAllowed ||
 		rows[0].Rule != "protected_path_write_home_d_bashrc" {
 		t.Fatalf("%+v %v", rows, err)
+	}
+}
+
+func TestGateAddedLineStatesTheLimit(t *testing.T) {
+	got := gateAddedLine(goals.Gate{Command: "make test_all", MaxRetries: 3, TimeoutSeconds: 300})
+	want := "⚿ Gate added: $ make test\\_all (3 retries, 300s timeout). It must pass before the goal can complete.\n" +
+		"The gate runs its files as they are at each run. The agent can change them."
+	if got != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
 	}
 }

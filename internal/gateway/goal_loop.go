@@ -17,11 +17,21 @@ import (
 var beforeStepCancel func()
 
 // goalStep runs the goal step after the turn of p and returns its result. The result is the
-// zero value when no step ran. The caller queues the continuation. goalStep does not hold g.mu, so the key stays busy and an owner text steers the run.
-// A panic in the step gives the zero value, so the queue of the key goes on, as after a panic in the
-// turn.
+// zero value when no step ran. The caller queues the continuation. goalStep does not hold g.mu,
+// so the key stays busy and an owner text steers the run. A panic in the step gives the zero
+// value, so the queue of the key goes on, as after a panic in the turn. A turn with no step,
+// for example after /stop, still gives its outside facts to the goal.
 func (g *Gateway) goalStep(ctx context.Context, p *pendingTurn, end turnEnd) (res goals.StepResult) {
-	if g.Deps.Goals == nil || !end.ran || end.sess == nil || end.sess.Kind != "chat" || g.stopping.Load() {
+	if g.Deps.Goals == nil || !end.ran || end.sess == nil || end.sess.Kind != "chat" {
+		return goals.StepResult{}
+	}
+	stepped := false
+	defer func() {
+		if !stepped {
+			g.Deps.Goals.KeepOutside(ctx, end.sess.ID, end.res.Outside)
+		}
+	}()
+	if g.stopping.Load() {
 		return goals.StepResult{}
 	}
 	key := p.in.Key
@@ -91,6 +101,7 @@ func (g *Gateway) goalStep(ctx context.Context, p *pendingTurn, end turnEnd) (re
 			log.Warn("gateway: cannot clear the goal step in the turn marker", "key", key, "err", err.Error())
 		}
 	}()
+	stepped = true // AfterTurn keeps the outside facts itself
 	res = g.Deps.Goals.AfterTurn(stepCtx, goals.TurnOutcome{Key: key, Session: end.sess, Final: end.res.Final, Err: end.err,
 		Streamed: end.res.Streamed, Outside: end.res.Outside, User: g.limitUser(p, end.sess)})
 	g.applyGoalDecision(key, end.sess.ID, before.Epoch, p, rs, res)
@@ -219,6 +230,7 @@ func (g *Gateway) goalTurnLocked(ks *keyState, p *pendingTurn, c goals.Continuat
 	}
 	gt.in.Key = p.in.Key
 	gt.goalSession, gt.goalEpoch, gt.goalLine = c.SessionID, c.Epoch, c.StatusLine()
+	gt.goalOutside = c.Outside
 	return gt
 }
 

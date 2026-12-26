@@ -21,6 +21,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
+	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 // CLI is the interactive chat on the terminal.
@@ -71,6 +72,9 @@ type CLI struct {
 	force bool
 	// turnRun is run for the turn that runs now. runTurn reads it after the turn.
 	turnRun *limitRun
+	// goalOutside holds the outside facts of the goal, for the next goal
+	// turn. turnLoop reads and clears it.
+	goalOutside tools.OutsideFacts
 }
 
 // refresher is a lineReader that can show its prompt again, for example readline.
@@ -249,8 +253,12 @@ func (c *CLI) runWake(ctx context.Context, turn cliTurnFunc, sess *sessions.Sess
 		c.logger().Debug("goal wake dropped", "session", wake.SessionID, "epoch", wake.Epoch)
 		return
 	}
+	// A turn that ran while the wake waited can have added facts to the goal.
+	if f := activeGoalOutside(ctx, c.Deps, sess, c.logger()); len(f.Sources) > 0 {
+		wake.Outside = f
+	}
 	c.wakeTurn(lr, feed, func() {
-		c.run = goalRun(wake)
+		c.run, c.goalOutside = goalRun(wake), wake.Outside
 		c.turnLoop(ctx, turn, sess, wake.Text, cliGoalLine(wake), true, ints)
 	})
 }
@@ -355,12 +363,12 @@ func cliGoalLine(gc goals.Continuation) string {
 func (c *CLI) turnLoop(ctx context.Context, turn cliTurnFunc, sess *sessions.Session, text, goalLine string,
 	goal bool, ints <-chan os.Signal) {
 	// Only the first turn can be the continuation of a limit wait.
-	run := c.run
+	run, outside := c.run, c.goalOutside
 	for first := true; ; first = false {
 		if goalLine != "" {
 			_, _ = io.WriteString(c.Out, ansiDim+termSafe(goalLine)+ansiReset+"\n")
 		}
-		c.run, c.turnRun = run, run
+		c.run, c.turnRun, c.goalOutside = run, run, outside
 		// A message during a wait also tries the entries in a skip.
 		c.force = false
 		if first && run == nil && !goal && c.Deps.limitWaitMax() > 0 {
@@ -369,7 +377,12 @@ func (c *CLI) turnLoop(ctx context.Context, turn cliTurnFunc, sess *sessions.Ses
 		}
 		res, stopped, err := c.runTurn(ctx, turn, sess, text, ints)
 		c.run, c.turnRun, c.force = nil, nil, false
+		c.goalOutside = tools.OutsideFacts{}
 		d := c.Deps
+		if d.Goals != nil && (stopped || ctx.Err() != nil) {
+			// No step runs, so the goal gets the outside facts of the turn here.
+			d.Goals.KeepOutside(ctx, sess.ID, res.Outside)
+		}
 		if ctx.Err() != nil {
 			// At the end of ctx, the exit of Run pauses the goal.
 			return
@@ -408,6 +421,7 @@ func (c *CLI) turnLoop(ctx context.Context, turn cliTurnFunc, sess *sessions.Ses
 			return
 		}
 		run, goal = nil, true
+		outside = step.Continuation.Outside
 		text, goalLine = step.Continuation.Text, cliGoalLine(*step.Continuation)
 	}
 }
@@ -615,7 +629,7 @@ func (c *CLI) command(ctx context.Context, sess *sessions.Session, name, args, t
 		// "/wait now" marked the wait.
 		c.continueLimit(ctx, turn, next, true, ints)
 	case kick != nil && kick.SessionID == next.ID:
-		c.run = goalRun(*kick)
+		c.run, c.goalOutside = goalRun(*kick), kick.Outside
 		c.turnLoop(ctx, turn, next, kick.Text, cliGoalLine(*kick), true, ints)
 	default:
 		return next, nil
@@ -670,7 +684,7 @@ func (c *CLI) AgentTurn(ctx context.Context, sess *sessions.Session, text string
 	slash := text != "" && text == c.slashText
 	c.slashText = ""
 	in := TurnInput{Text: text, Channel: "cli", Sink: sink, Notify: notify, Card: card, Slash: slash, Owner: true,
-		Force: c.force}
+		Force: c.force, OutsideFacts: c.goalOutside}
 	if run := c.run; run != nil {
 		in.Force, in.ReuseNote, in.Limit = true, true, true
 		in.OutsideFacts = run.outside

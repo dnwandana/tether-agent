@@ -11,6 +11,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/goals"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 	"github.com/dnwandana/tether-agent/internal/skills"
+	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 const arxivHeader = `[IMPORTANT: The user has invoked the "arxiv" skill`
@@ -164,10 +165,10 @@ func TestSlashMarkResetOnCopies(t *testing.T) {
 	if err := g.EnqueueAs(ctx, "k", "/arxiv from a batch", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.enqueue(ctx, "k", "[background task done]", false, true); err != nil {
+	if err := g.enqueue(ctx, "k", "[background task done]", false, true, tools.OutsideFacts{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.enqueue(ctx, "k", "/arxiv y", false, true); err != nil {
+	if err := g.enqueue(ctx, "k", "/arxiv y", false, true, tools.OutsideFacts{}); err != nil {
 		t.Fatal(err)
 	}
 	g.mu.Lock()

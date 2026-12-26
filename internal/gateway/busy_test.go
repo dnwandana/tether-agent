@@ -17,6 +17,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/config"
 	"github.com/dnwandana/tether-agent/internal/goals"
 	"github.com/dnwandana/tether-agent/internal/provider"
+	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 // fakeClock is a settable clock for the ack limiter.
@@ -1195,7 +1196,7 @@ func TestStopAfterNowDropsTheSteer(t *testing.T) {
 func TestNowCountsAResumedText(t *testing.T) {
 	g, _, _, done, fp := busyGatewayProv(t)
 	// A restart resumes a queued text of the owner with enqueue, not with EnqueueAs.
-	if err := g.enqueue(context.Background(), "k", "resumed", false, true); err != nil {
+	if err := g.enqueue(context.Background(), "k", "resumed", false, true, tools.OutsideFacts{}); err != nil {
 		t.Fatal(err)
 	}
 	wantNowReply(t, sendNow(t, g, "/now"), nowOneReply)
