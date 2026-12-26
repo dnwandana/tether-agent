@@ -9,8 +9,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dnwandana/tether-agent/internal/db"
 	"github.com/dnwandana/tether-agent/internal/fsutil"
@@ -52,6 +54,9 @@ type Result struct {
 	Replaced []Replacement
 	// Warnings holds the key paths of config.yaml values that look like a secret.
 	Warnings []string
+	// ShortSecrets holds the sorted names of the secrets whose value has fewer than 8
+	// characters. The mask ignores such a value. The manifest does not record the list.
+	ShortSecrets []string
 }
 
 // testHookAfterPrepare runs after the prepare step and before the archive write. Tests set it.
@@ -155,12 +160,33 @@ func Create(ctx context.Context, opts Options) (*Result, error) {
 	return res, nil
 }
 
+// shortSecrets returns the sorted names of the secrets of .env and of the process that have a
+// value with fewer than 8 runes. It reads each source on its own, because one name can have a
+// different value in each. Two names with one value both count. The dotenv argument of
+// IsSecretName is nil, because each key of .env counts as a secret name there, also a name
+// such as PORT.
+func shortSecrets(dotenv map[string]string, environ []string) []string {
+	names := []string{}
+	for _, pairs := range []map[string]string{
+		security.KnownSecretPairs(dotenv, nil), security.KnownSecretPairs(nil, environ),
+	} {
+		for name, value := range pairs {
+			if utf8.RuneCountInString(value) < 8 && security.IsSecretName(name, nil) {
+				names = append(names, name)
+			}
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
 // prepare makes the archive copies of state.db, config.yaml, and the text files in tmp, and
 // returns the manifest and the items in archive order. The returned Result holds Stats,
-// Skipped, Replaced, and Warnings.
+// Skipped, Replaced, Warnings, and ShortSecrets.
 func prepare(ctx context.Context, opts Options, live *db.DB, tmp string) (*Manifest, []item, *Result, error) {
 	known := security.KnownSecretNames(opts.DotEnv, opts.Environ)
-	res := &Result{Skipped: []string{}, Replaced: []Replacement{}, Warnings: []string{}}
+	res := &Result{Skipped: []string{}, Replaced: []Replacement{}, Warnings: []string{},
+		ShortSecrets: shortSecrets(opts.DotEnv, opts.Environ)}
 	red := Redacted{ConfigKeys: []string{}, ConfigWarnings: []string{}}
 
 	livePath := filepath.Join(opts.DataDir, "state.db")

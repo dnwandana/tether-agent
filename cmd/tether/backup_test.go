@@ -85,10 +85,11 @@ func TestPrintBackupReport(t *testing.T) {
 			},
 			Redacted: backup.Redacted{StateDB: 2, Files: 1, KeyLikeCells: 2, KeyLikeFiles: 1},
 		},
-		Stats:    backup.DBStats{Messages: 1204, Sessions: 38},
-		Skipped:  []string{"skills/link"},
-		Replaced: []backup.Replacement{{KeyPath: "providers.openai.api_key", Name: "OPENAI_API_KEY"}},
-		Warnings: []string{"mcp.servers.search.url"},
+		Stats:        backup.DBStats{Messages: 1204, Sessions: 38},
+		Skipped:      []string{"skills/link"},
+		Replaced:     []backup.Replacement{{KeyPath: "providers.openai.api_key", Name: "OPENAI_API_KEY"}},
+		Warnings:     []string{"mcp.servers.search.url"},
+		ShortSecrets: []string{"SMTP_PIN"},
 	}
 	var b bytes.Buffer
 	printBackupReport(&b, r)
@@ -104,6 +105,8 @@ config.yaml   1 value looks like a secret and is in the archive
   Move the secret to .env, and use ${NAME} in config.yaml.
 Masked 2 known secret values in state.db.
 Masked the known secret values in 1 text file.
+Warning: 1 secret is shorter than 8 characters and is not masked: SMTP_PIN.
+An encoded form of a secret (base64, URL) is not masked.
 Note: 3 stored values hold text that looks like a key. The archive keeps them. Keep it private.
 Skipped skills/link. The backup copies only regular files, and in memory/notes only files with a note name.
 Backup saved: /data/backups/tether-backup-20261028-174210.tar.gz (1.3 MB)
@@ -125,6 +128,7 @@ func TestPrintBackupReportEmpty(t *testing.T) {
 	printBackupReport(&b, r)
 	want := `state.db      0.5 KB  (0 messages, 0 sessions)
 config.yaml   saved with no change
+An encoded form of a secret (base64, URL) is not masked.
 Backup written to stdout (2.0 KB)
 The archive holds your messages. Keep it private.
 The archive does not hold .env. Copy .env on its own when you move to a new host.
@@ -217,5 +221,55 @@ func TestBackupKeepsPolicy(t *testing.T) {
 	cmd := "rm /srv/data/a"
 	if len(security.MatchAllDangerousParsed(cmd, security.ReadCommand(cmd))) == 0 {
 		t.Fatal("the backup cleared the protected paths")
+	}
+}
+
+func TestPrintBackupReportShortSecrets(t *testing.T) {
+	report := func(names ...string) string {
+		var b bytes.Buffer
+		printBackupReport(&b, &backup.Result{Path: "-", Size: 2048, ShortSecrets: names,
+			Manifest: backup.Manifest{Files: []backup.FileEntry{{Path: "state.db", Size: 500}}}})
+		return b.String()
+	}
+	const encoded = "An encoded form of a secret (base64, URL) is not masked.\n"
+	if got := report(); strings.Contains(got, "Warning:") || !strings.Contains(got, "\n"+encoded+"Backup written to stdout") {
+		t.Fatalf("a backup with no short secret:\n%s", got)
+	}
+	if got := report("SMTP_PIN"); !strings.Contains(got, "\nWarning: 1 secret is shorter than 8 characters and is not masked: SMTP_PIN.\n"+encoded) {
+		t.Fatalf("one short secret:\n%s", got)
+	}
+	if got := report("DB_PASSWORD", "SMTP_PIN"); !strings.Contains(got, "\nWarning: 2 secrets are shorter than 8 characters and are not masked: DB_PASSWORD, SMTP_PIN.\n"+encoded) {
+		t.Fatalf("two short secrets:\n%s", got)
+	}
+}
+
+func TestBackupNamesShortSecrets(t *testing.T) {
+	t.Cleanup(security.ResetPolicy)
+	dir := dataDirWithDB(t)
+	cfg := "exec_secrets:\n  SMTP_PIN:\n    commands: [\"msmtp\"]\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("SMTP_PIN=1234\nPORT=8080\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"backup", "--data-dir", dir}, &out, &errb); code != 0 {
+		t.Fatal(code, errb.String())
+	}
+	line := ""
+	for l := range strings.Lines(out.String()) {
+		if strings.HasPrefix(l, "Warning: ") {
+			line = strings.TrimSuffix(l, ".\n")
+		}
+	}
+	_, list, ok := strings.Cut(line, " not masked: ")
+	names := strings.Split(list, ", ")
+	// The environment of the host can add a name. The value never shows.
+	if !ok || !slices.Contains(names, "SMTP_PIN") || slices.Contains(names, "PORT") || strings.Contains(line, "1234") || strings.Contains(line, "8080") {
+		t.Fatalf("the warning line: %q in:\n%s", line, out.String())
+	}
+	if !strings.Contains(out.String(), "An encoded form of a secret (base64, URL) is not masked.\n") {
+		t.Fatal(out.String())
 	}
 }

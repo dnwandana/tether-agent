@@ -72,8 +72,9 @@ func runBackup(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// printBackupReport writes the report of a backup that is complete. It names key paths and
-// counts, never a secret value. A line with a zero count does not show.
+// printBackupReport writes the report of a backup that is complete. It names key paths,
+// counts, and the names of the secrets that are too short for the mask, never a secret value.
+// A line with a zero count does not show.
 func printBackupReport(w io.Writer, r *backup.Result) {
 	c := countItems(r.Manifest.Files)
 	fmt.Fprintf(w, "%-14s%s  (%s, %s)\n", "state.db", formatSize(c.dbSize),
@@ -106,6 +107,14 @@ func printBackupReport(w io.Writer, r *backup.Result) {
 	if n := r.Manifest.Redacted.Files; n > 0 {
 		fmt.Fprintf(w, "Masked the known secret values in %s.\n", countNoun(n, "text file", "text files"))
 	}
+	if n := len(r.ShortSecrets); n > 0 {
+		verb := "are shorter than 8 characters and are"
+		if n == 1 {
+			verb = "is shorter than 8 characters and is"
+		}
+		fmt.Fprintf(w, "Warning: %s %s not masked: %s.\n", countNoun(n, "secret", "secrets"), verb, strings.Join(r.ShortSecrets, ", "))
+	}
+	fmt.Fprintln(w, "An encoded form of a secret (base64, URL) is not masked.")
 	if n := r.Manifest.Redacted.KeyLikeCells + r.Manifest.Redacted.KeyLikeFiles; n > 0 {
 		count := strconv.Itoa(n)
 		switch {
