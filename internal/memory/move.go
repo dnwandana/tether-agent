@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -73,6 +74,59 @@ func (s *Store) move(ctx context.Context, op Op, path string, limit int, entries
 	}
 	ids := s.recordIDs(ctx, op, Edit{Target: noteTarget(topic), Idx: i, Action: ActionMove, Dest: op.Target, OldText: entry, NewText: entry})
 	return Result{Text: s.summary(op.Target, next, limit, "Entry moved from note "+topic+"."), Tier1Changed: true, Note: topic, EditIDs: ids}, nil
+}
+
+// NoteEntry returns the one entry of the note topic that oldText selects, with the rule of
+// a move into a file. It takes no lock and writes nothing.
+func (s *Store) NoteEntry(topic, oldText string) (string, error) {
+	oldText = strings.TrimSpace(oldText)
+	if oldText == "" {
+		return "", errors.New("old_text is required for move")
+	}
+	t, err := topicOf(topic)
+	if err != nil {
+		return "", err
+	}
+	if t == "" {
+		return "", fmt.Errorf("the topic %q has no letters a-z or digits; use a topic from the topic list", topic)
+	}
+	n, err := s.openNote(t)
+	if err != nil {
+		return "", err
+	}
+	i, err := find(n.Entries, oldText, false, nil)
+	if err != nil {
+		return "", err
+	}
+	if i < 0 {
+		return "", fmt.Errorf("no entry matches %q in note %s", oldText, t)
+	}
+	return n.Entries[i], nil
+}
+
+// FileEntry returns the one entry of the file of target that oldText selects, with the rule
+// of a replace. It returns "" when no entry matches or oldText is empty, and an error for two
+// different entries. It takes no lock and writes nothing.
+func (s *Store) FileEntry(target, oldText string, mask func(string) (string, bool)) (string, error) {
+	oldText = strings.TrimSpace(oldText)
+	if oldText == "" {
+		return "", nil
+	}
+	entries, err := s.ReadEntries(target)
+	if err != nil {
+		return "", err
+	}
+	i, err := find(entries, oldText, false, mask)
+	if err != nil || i < 0 {
+		return "", err
+	}
+	return entries[i], nil
+}
+
+// EntryText returns the text that the add or the replace op stores: the trimmed content with
+// its until line.
+func (s *Store) EntryText(op Op) (string, error) {
+	return s.checkUntil(op, strings.TrimSpace(op.Content))
 }
 
 // threatError is ErrThreat with the text of the scan as its message.

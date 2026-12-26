@@ -154,6 +154,11 @@ func (h heldStore) Hold(ctx context.Context, op memory.Op, matched, sessionKey s
 	return row.ID, nil
 }
 
+// Waiting returns the id of a held row with the same write that waits for the owner, or 0.
+func (h heldStore) Waiting(ctx context.Context, op memory.Op, matched string) (int64, error) {
+	return h.held.Waiting(ctx, op, matched)
+}
+
 // skillRead returns the function that records a skill read with the given source.
 func (a *App) skillRead(source string) func(ctx context.Context, name, sessionID string) {
 	return func(ctx context.Context, name, sessionID string) {
@@ -224,8 +229,9 @@ func (a *App) refreshMenu(ctx context.Context) {
 	}
 }
 
-// sweepLearn moves the due held memory writes to a note and keeps the old cards. A failed
-// step does not stop the next step.
+// sweepLearn moves the due held adds and replaces to a note, drops the other due held memory
+// writes and each write of a memory tidy, and keeps the old cards. A failed step does not stop
+// the next step.
 func (a *App) sweepLearn(ctx context.Context) {
 	now := a.now()
 	rows, err := a.Learn.Held.Due(ctx, now)
@@ -234,7 +240,8 @@ func (a *App) sweepLearn(ctx context.Context) {
 	}
 	for _, h := range rows {
 		state := "dropped"
-		if h.Op.Action == "add" || h.Op.Action == "replace" {
+		// The text of a tidy write is in a note already, so the sweep only drops the row.
+		if h.Source != memory.SourceTidy && (h.Op.Action == "add" || h.Op.Action == "replace") {
 			if err := a.Memory.AppendHeldNote(ctx, heldNoteText(h)); err != nil {
 				a.Log.Warn("cannot write the held memory note", "id", h.ID, "err", err.Error())
 				continue

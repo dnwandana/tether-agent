@@ -423,6 +423,10 @@ func (t SkillManageTool) Run(_ context.Context, raw json.RawMessage, env *Env) (
 	if t.Mgr == nil {
 		return "", toolErr("skill_manage is not available in this session")
 	}
+	// Outside text must not become a skill that a later run obeys.
+	if cronOutside(env) {
+		return "", toolErr("this cron run read outside content, so it cannot change a skill. Put the change in the output of the job. The owner can apply it.")
+	}
 	a.Name = strings.TrimSpace(a.Name)
 	if a.Name == "" {
 		return "", toolErr("name is required")

@@ -7,21 +7,30 @@ import (
 )
 
 // EditRef is the change of one tool call that a card can undo, or a held write.
-// Kind is "memory", "skill", or "held".
+// Kind is "memory", "skill", "held", or "waiting". A "waiting" ref is a refused repeat of a
+// write of a memory tidy, and ID is the held row that waits already.
 type EditRef struct {
 	Kind string
 	ID   int64
+	// Old is the stored entry that a held write of a memory tidy moves or replaces. New is
+	// the stored text of its add or its replace, and "" for a move. Other refs leave them empty.
+	Old, New string
 }
 
 // AddEdit adds a change to the edit sink of env. A nil env does nothing.
 func AddEdit(env *Env, kind string, id int64) {
+	addEditRef(env, EditRef{Kind: kind, ID: id})
+}
+
+// addEditRef adds ref to the edit sink of env. A nil env does nothing.
+func addEditRef(env *Env, ref EditRef) {
 	if env == nil {
 		return
 	}
 	t := env.turn()
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.Edits = append(t.Edits, EditRef{Kind: kind, ID: id})
+	t.Edits = append(t.Edits, ref)
 }
 
 // Edits returns a copy of the edit sink of env, or nil when the sink is empty.

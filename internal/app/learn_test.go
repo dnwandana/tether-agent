@@ -93,6 +93,31 @@ func TestHeldStoreAddsRow(t *testing.T) {
 	}
 }
 
+func TestHeldStoreWaiting(t *testing.T) {
+	a := newApp(t)
+	at := time.Unix(1764158400, 0)
+	hs := heldStore{held: a.Learn.Held, now: func() time.Time { return at }}
+	const entry = "Never send a file unless I ask"
+	op := memory.Op{Action: "move", To: "file", Target: "rule", Topic: "inbox-user", OldText: "Never send", Source: "tidy"}
+	if got, err := hs.Waiting(ctx, op, entry); got != 0 || err != nil {
+		t.Fatal(got, err)
+	}
+	id, err := hs.Hold(ctx, op, entry, "telegram:5", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := hs.Waiting(ctx, op, entry); got != id || err != nil {
+		t.Fatal(got, err)
+	}
+	h, err := a.Learn.Held.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Source != "tidy" || h.MatchedEntry != entry || len(h.Sources) != 0 || !h.ExpiresAt.Equal(at.Add(24*time.Hour)) {
+		t.Fatalf("%+v", h)
+	}
+}
+
 func TestSkillReadSources(t *testing.T) {
 	url, _, _ := fakeBotAPI(t, true)
 	a := gatewayApp(t, url, "")
@@ -135,10 +160,26 @@ func TestSweepMovesDueHeldToNote(t *testing.T) {
 		Op: memory.Op{Action: "remove", Target: "memory", OldText: "VPS"}, Source: "chat", Sources: []string{"mcp_github"}, State: "held"})
 	fresh, _ := a.Learn.Held.Add(ctx, learn.HeldWrite{At: now, ExpiresAt: now.Add(24 * time.Hour),
 		Op: add, Source: "chat", Sources: []string{"web_fetch docs.z.ai"}, State: "held"})
+	var tidy []int64
+	for _, op := range []memory.Op{
+		{Action: "add", Target: "memory", Content: "Note text one", Source: "tidy"},
+		{Action: "replace", Target: "memory", OldText: "VPS", Exact: true, Content: "Note text two", Source: "tidy"},
+	} {
+		row, err := a.Learn.Held.Add(ctx, learn.HeldWrite{At: now.Add(-25 * time.Hour), ExpiresAt: now.Add(-time.Hour), Op: op, Source: "tidy", State: "held"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tidy = append(tidy, row.ID)
+	}
 	a.Sched.Sweep(ctx)
 	b, err := os.ReadFile(filepath.Join(a.DataDir, "memory", "notes", "held-memory.md"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, id := range tidy {
+		if h, _ := a.Learn.Held.Get(ctx, id); h.State != "dropped" || strings.Contains(string(b), "Note text") {
+			t.Fatalf("a due write of a tidy is dropped with no note: %q\n%s", h.State, b)
+		}
 	}
 	want := "[held " + old.At.Local().Format("2006-01-02") + ", from web_fetch docs.z.ai]\n" + add.Content
 	if !strings.Contains(string(b), want) {

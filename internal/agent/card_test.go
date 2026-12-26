@@ -510,3 +510,43 @@ func TestReviewCardSkipsHeld(t *testing.T) {
 		}
 	}
 }
+
+func TestHeldOfReadsToAndQuote(t *testing.T) {
+	c := tc("m1", "memory", `{"action":"move","to":"file","target":"rule","topic":"inbox-user",`+
+		`"old_text":"Never send a file","quote":"never send a file unless I ask"}`)
+	h, ok := heldOf(c, tools.Result{Text: tools.HeldResultPrefix + " x"})
+	want := heldCall{Action: "move", Target: "rule", Topic: "inbox-user", OldText: "Never send a file",
+		To: "file", Quote: "never send a file unless I ask"}
+	if !ok || h != want {
+		t.Fatalf("%+v %v", h, ok)
+	}
+}
+
+func TestHeldCardTextOfATidyMove(t *testing.T) {
+	const head = "📌 Memory tidy wants to move this entry of the note inbox-user into "
+	long := strings.Repeat("a", 400)
+	for _, c := range []struct {
+		name string
+		h    heldCall
+		want string
+	}{
+		{"rule with a quote", heldCall{Action: "move", Target: "rule", Topic: "inbox-user", OldText: "Never send", To: "file",
+			Quote: "never send a file unless I ask", Entry: "Never send a file unless I ask.\nNot even a `log` file.", Tidy: true},
+			head + "the owner rules:\n`Never send a file unless I ask. Not even a 'log' file.`\nYour words: \"never send a file unless I ask\""},
+		{"memory with no quote", heldCall{Action: "move", Target: "memory", Topic: "inbox-user", OldText: "VPS", To: "file",
+			Entry: "VPS = hetzner", Tidy: true},
+			head + "the memory:\n`VPS = hetzner`"},
+		{"user with no entry", heldCall{Action: "move", Target: "user", Topic: "inbox-user", OldText: "Lives in Jakarta", To: "file",
+			Quote: "I live in *Jakarta* now", Tidy: true},
+			head + "the user profile:\n`Lives in Jakarta`\nYour words: \"I live in \\*Jakarta\\* now\""},
+		{"a long entry is not cut", heldCall{Action: "move", Target: "memory", Topic: "inbox-user", To: "file", Entry: long, Tidy: true},
+			head + "the memory:\n`" + long + "`"},
+		{"not a tidy move", heldCall{Action: "add", Target: "memory", Content: "x"},
+			"💾 Memory write held: this turn read outside content (web_fetch docs.z.ai).\nadd to memory: `x`"},
+	} {
+		facts := tools.OutsideFacts{Sources: []string{"web_fetch"}, Hosts: []string{"docs.z.ai"}}
+		if got := heldCardText(c.h, facts); got != c.want {
+			t.Errorf("%s:\ngot  %q\nwant %q", c.name, got, c.want)
+		}
+	}
+}

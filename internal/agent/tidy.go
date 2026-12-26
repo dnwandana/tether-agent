@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	"github.com/dnwandana/tether-agent/internal/learn"
 	"github.com/dnwandana/tether-agent/internal/memory"
+	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 	"github.com/dnwandana/tether-agent/internal/tools"
 )
@@ -26,13 +29,43 @@ const tidyDeny = "tidy runs may only use memory"
 // tidyNothing is the text of the card of a tidy that changed nothing.
 const tidyNothing = "Memory tidy: nothing to change."
 
+// tidyNoun returns "move" when each of refs is a held move, or "change" when one of them is an
+// add or a replace.
+func tidyNoun(refs []tools.EditRef) string {
+	for _, ref := range refs {
+		if ref.New != "" {
+			return "change"
+		}
+	}
+	return "move"
+}
+
+// tidyWaiting returns the text of the card of a tidy that has the held writes refs and no edit.
+func tidyWaiting(refs []tools.EditRef) string {
+	if len(refs) == 1 {
+		return "Memory tidy: 1 " + tidyNoun(refs) + " waits for you."
+	}
+	return fmt.Sprintf("Memory tidy: %d %ss wait for you.", len(refs), tidyNoun(refs))
+}
+
+// tidyRepeats returns the text of the card of a tidy that only repeated the writes refs, which
+// an earlier tidy held.
+func tidyRepeats(refs []tools.EditRef) string {
+	if len(refs) == 1 {
+		return "Memory tidy: 1 " + tidyNoun(refs) + " waits for you already. Send /memory held to see it."
+	}
+	return fmt.Sprintf("Memory tidy: %d %ss wait for you already. Send /memory held to see them.", len(refs), tidyNoun(refs))
+}
+
 // TidyPrompt asks the tidy run to merge and move memory entries. It never asks for new facts.
 const TidyPrompt = "Tidy the memory of the owner. The memory files and the inbox notes are below. " +
 	"Use only the memory tool, and do these things:\n" +
 	"1. Merge entries that say the same thing: replace one entry with the merged text, and remove the others.\n" +
 	"2. Move a snapshot or an old fact to a note: action move, to \"note\", the target file, and a topic.\n" +
 	"3. Move a standing rule of the owner from an inbox note into the owner rules: action move, to \"file\", " +
-	"target rule, the topic of the note, and the owner's exact words in quote.\n" +
+	"target rule, the topic of the note, and the owner's exact words in quote. " +
+	"The owner confirms each move into a file with a card. The owner also confirms each add to the target memory, " +
+	"and each replace there with a word that no entry of that file has.\n" +
 	"4. Do not add new facts, and do not change what an entry means.\n" +
 	"A remove does not delete text. It moves the entry to the note archive-<target>. " +
 	"When nothing needs a change, say \"Nothing to change.\" and stop."
@@ -150,7 +183,8 @@ func (a *Agent) RunTidy(ctx context.Context, sess *sessions.Session, card func(N
 	return nil
 }
 
-// runTidy runs the tidy turn and sends the card.
+// runTidy runs the tidy turn and sends the cards: the card of the edits, and one card for
+// each held write.
 func (a *Agent) runTidy(ctx context.Context, sess *sessions.Session, card func(Notice)) {
 	system, schemas, parentEnv := a.reviewShape(ctx, sess)
 	prompt, err := tidyPrompt(a.Memory)
@@ -171,8 +205,28 @@ func (a *Agent) runTidy(ctx context.Context, sess *sessions.Session, card func(N
 	allow := map[string]bool{"memory": true}
 	cctx, cancel := context.WithTimeout(ctx, time.Duration(delegationLimits(a.config()).ChildTimeoutS)*time.Second)
 	defer cancel()
-	// The defer also sends the card when the run fails or times out.
-	defer func() { a.sendTidyCard(ctx, sess.Key, env, before, card) }()
+	var (
+		mu   sync.Mutex
+		held []heldCall
+	)
+	onResult := func(c provider.ToolCall, res tools.Result) {
+		h, ok := heldOf(c, res)
+		if !ok {
+			return
+		}
+		h.Tidy = true
+		// The held row has this form of the topic, and the card shows the same text.
+		h.Topic = tools.NormTopic(h.Topic)
+		mu.Lock()
+		defer mu.Unlock()
+		held = append(held, h)
+	}
+	// The defer also sends the cards when the run fails or times out.
+	defer func() {
+		mu.Lock()
+		defer mu.Unlock()
+		a.sendTidyCard(ctx, sess.Key, env, before, held, card)
+	}()
 	a.logger().Info("tidy start", "session", sess.ID)
 	_, err = a.RunTurn(cctx, Turn{
 		Session:  tsess,
@@ -181,9 +235,10 @@ func (a *Agent) runTidy(ctx context.Context, sess *sessions.Session, card func(N
 		System:   system,
 		MaxTurns: a.reviewRounds(),
 		review: &reviewOpts{
-			schemas: schemas,
-			allow:   allow,
-			deny:    tidyDeny,
+			schemas:  schemas,
+			allow:    allow,
+			deny:     tidyDeny,
+			onResult: onResult,
 		},
 	})
 	if err != nil {
@@ -191,19 +246,27 @@ func (a *Agent) runTidy(ctx context.Context, sess *sessions.Session, card func(N
 	}
 }
 
-// sendTidyCard sends the card of the memory edits of the tidy run, with the fill lines. With
-// no edit it sends the card "Memory tidy: nothing to change.".
-func (a *Agent) sendTidyCard(ctx context.Context, key string, env *tools.Env, before []int, card func(Notice)) {
+// sendTidyCard sends the card of the memory edits of the tidy run, with the fill lines, and
+// then one card for each held write. With no edit, the first card gives the number of held
+// writes. When the run only repeated writes that wait already, the card says so. Else it sends
+// the card "Memory tidy: nothing to change.".
+func (a *Agent) sendTidyCard(ctx context.Context, key string, env *tools.Env, before []int, held []heldCall, card func(Notice)) {
 	if card == nil {
 		return
 	}
 	var edits []memory.Edit
 	var items []learn.NoticeItem
-	if a.Memory.History != nil {
-		for _, ref := range tools.Edits(env) {
-			if ref.Kind != "memory" {
-				continue
+	var heldRefs, repeats []tools.EditRef
+	for _, ref := range tools.Edits(env) {
+		switch {
+		case ref.Kind == "held":
+			heldRefs = append(heldRefs, ref)
+		case ref.Kind == "waiting":
+			// The model can repeat one write several times.
+			if !slices.ContainsFunc(repeats, func(r tools.EditRef) bool { return r.ID == ref.ID }) {
+				repeats = append(repeats, ref)
 			}
+		case ref.Kind == "memory" && a.Memory.History != nil:
 			e, err := a.Memory.History.Get(ctx, ref.ID)
 			if err != nil {
 				a.logger().Warn("agent: cannot read the edit for the card", "edit", ref.ID, "err", err.Error())
@@ -215,18 +278,32 @@ func (a *Agent) sendTidyCard(ctx context.Context, key string, env *tools.Env, be
 			}
 		}
 	}
-	if CardText(edits, nil, nil) == "" {
-		card(Notice{Text: tidyNothing})
-		return
-	}
-	n := Notice{Text: CardText(edits, nil, a.tidyFill(before))}
-	if a.Notices != nil {
-		row, err := a.Notices.Create(context.WithoutCancel(ctx), key, n.Text, items)
-		if err != nil {
-			a.logger().Warn("agent: cannot save the notice", "session", key, "err", err.Error())
-		} else {
-			n.ID, n.Stamp = row.ID, row.Stamp
+	switch {
+	case CardText(edits, nil, nil) != "":
+		n := Notice{Text: CardText(edits, nil, a.tidyFill(before))}
+		if a.Notices != nil {
+			row, err := a.Notices.Create(context.WithoutCancel(ctx), key, n.Text, items)
+			if err != nil {
+				a.logger().Warn("agent: cannot save the notice", "session", key, "err", err.Error())
+			} else {
+				n.ID, n.Stamp = row.ID, row.Stamp
+			}
 		}
+		card(n)
+	case len(heldRefs) > 0:
+		card(Notice{Text: tidyWaiting(heldRefs)})
+	case len(repeats) > 0:
+		card(Notice{Text: tidyRepeats(repeats)})
+	default:
+		card(Notice{Text: tidyNothing})
 	}
-	card(n)
+	if len(heldRefs) > 0 {
+		// The card shows the texts of the held row, because Save writes them. A note can change
+		// before the card goes out.
+		for i := range min(len(held), len(heldRefs)) {
+			held[i].Entry, held[i].Content = heldRefs[i].Old, heldRefs[i].New
+		}
+		// The refs hold only held writes, so sendCard sends no change line.
+		a.sendCard(context.WithoutCancel(ctx), key, callerReview, heldRefs, nil, held, tools.Outside(env), card, nil)
+	}
 }

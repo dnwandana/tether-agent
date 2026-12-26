@@ -420,9 +420,11 @@ func TestMemoryToolRuleAndMoveSources(t *testing.T) {
 	if out := runToolEnvErr(t, tool, add, kindEnv(t, "tidy", "t1")); !strings.Contains(out, "In a memory tidy, a rule comes only from a move of an owner rule from a note.") {
 		t.Fatal(out)
 	}
-	move := `{"action":"move","to":"file","target":"rule","topic":"inbox-user","old_text":"Never send a file"}`
-	if res := dispatch(t, tool, move, kindEnv(t, "tidy", "t1")); strings.Contains(res.Text, "In a memory tidy") {
-		t.Fatal("a tidy move into rule must pass the source rules:", res.Text)
+	move := `{"action":"move","to":"file","target":"rule","topic":"inbox-user","old_text":"Never send a file","quote":"never send a file unless I ask"}`
+	quoted := MemoryTool{Store: tool.Store, Quotes: &fakeQuotes{ok: true}}
+	if out := runToolEnvErr(t, quoted, move, kindEnv(t, "tidy", "t1")); strings.Contains(out, "In a memory tidy") ||
+		!strings.Contains(out, "the held-write store is not set") {
+		t.Fatal("a tidy move into rule must pass the source rules and stop at the missing store:", out)
 	}
 	cronMove := `{"action":"move","to":"note","target":"memory","topic":"old","old_text":"VPS"}`
 	if out := runToolEnvErr(t, tool, cronMove, kindEnv(t, "cron", "j1")); !strings.Contains(out, "A cron run cannot move memory entries.") {

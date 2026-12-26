@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
+	"slices"
+	"strings"
 
 	"github.com/dnwandana/tether-agent/internal/security"
 )
@@ -129,7 +132,41 @@ func (g GateApprover) CheckScript(ctx context.Context, env *Env, code, summary s
 	}
 	req := security.ApprovalRequest{Command: code, Summary: summary, Tool: "execute_code"}
 	applyEnv(&req, env, true)
+	// A script can fetch and act in one call, and the mark of the run comes only after the call.
+	if from := scriptSources(code); len(from) > 0 {
+		req.OutsideFrom = append(req.OutsideFrom, from...)
+		slices.Sort(req.OutsideFrom)
+		req.OutsideFrom = slices.Compact(req.OutsideFrom)
+		req.Outside = true
+	}
 	return g.Gate.CheckScript(ctx, req, g.Prompter)
+}
+
+// scriptNetworkSource is the outside source of a script that names a network module. It is
+// the source that runPython gives the run.
+const scriptNetworkSource = "execute_code:network"
+
+// scriptWordRe finds each identifier of a script.
+var scriptWordRe = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
+
+// scriptSources returns the sorted outside sources that the text of a script names:
+// scriptNetworkSource for a network module or program, and the name of each outside tool of
+// the tether_tools module. The text is advice, because a script can build a name at run time.
+func scriptSources(code string) []string {
+	var out []string
+	if scriptNetworkRe.MatchString(code) {
+		out = append(out, scriptNetworkSource)
+	}
+	// A script that does not name the module cannot call a tool.
+	if strings.Contains(code, "tether_tools") {
+		for _, word := range scriptWordRe.FindAllString(code, -1) {
+			if IsOutsideTool(word) {
+				out = append(out, word)
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // AskPermission asks the user about one permission request of a coding agent through
@@ -248,7 +285,8 @@ func (g GateApprover) ResetSession(sessionID string) {
 }
 
 // applyEnv sets the session fields, the user id, the root session, and the child goal of
-// req from env. child true also sets ChildName. A nil env changes nothing.
+// req from env. child true also sets ChildName. It sets the outside mark from the gate
+// sources of the run. A nil env changes nothing.
 func applyEnv(req *security.ApprovalRequest, env *Env, child bool) {
 	if env == nil {
 		return
@@ -258,6 +296,8 @@ func applyEnv(req *security.ApprovalRequest, env *Env, child bool) {
 	req.UserID = env.UserID
 	req.Scope, req.LogScope = env.ModeScope, env.LogScope
 	req.RootSessionID, req.ChildGoal = env.RunRootSession(), env.ChildGoal
+	req.OutsideFrom = GateSources(Outside(env))
+	req.Outside = len(req.OutsideFrom) > 0
 	if child {
 		req.ChildName = childName(env)
 	}

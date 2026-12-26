@@ -144,6 +144,25 @@ func (h *Held) List(ctx context.Context, state string) ([]HeldWrite, error) {
 	return h.read(ctx, `SELECT `+heldCols+` FROM memory_held WHERE state = ? ORDER BY id`, state)
 }
 
+// Waiting returns the id of a row in the state "held" with the write op and the matched
+// entry, or 0. A move is the same with the same topic and entry, also for another file. An add
+// or a replace must also have the same action, target, and content.
+func (h *Held) Waiting(ctx context.Context, op memory.Op, matched string) (int64, error) {
+	rows, err := h.List(ctx, "held")
+	if err != nil {
+		return 0, err
+	}
+	for _, w := range rows {
+		if w.Op.Action != op.Action || w.Op.Topic != op.Topic || w.MatchedEntry != matched {
+			continue
+		}
+		if op.Action == memory.ActionMove || (w.Op.Target == op.Target && w.Op.Content == op.Content) {
+			return w.ID, nil
+		}
+	}
+	return 0, nil
+}
+
 // Due returns the held writes that expire at or before now, in id order.
 func (h *Held) Due(ctx context.Context, now time.Time) ([]HeldWrite, error) {
 	return h.read(ctx, `SELECT `+heldCols+` FROM memory_held WHERE state = 'held' AND expires_at <= ? ORDER BY id`, now.Unix())

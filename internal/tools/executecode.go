@@ -332,7 +332,7 @@ func (t ExecuteCodeTool) runPython(ctx context.Context, env *Env, dir, sock stri
 	hostos.StopFirst(cmd.Process.Pid)
 	if network {
 		// The script started, so the turn read what the script can read from the network.
-		MarkOutside(env, "execute_code:network", "")
+		MarkOutside(env, scriptNetworkSource, "")
 		srv.outside.Store(true)
 	}
 	pgid := cmd.Process.Pid

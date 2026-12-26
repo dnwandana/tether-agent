@@ -369,6 +369,11 @@ func dropCreatedUpdates(copies []skills.Copy) []skills.Copy {
 // heldCall is a memory write that the tool held for the owner.
 type heldCall struct {
 	Action, Target, Topic, Content, OldText string
+	To, Quote                               string
+	// Entry is the stored entry that a held write of a memory tidy moves or replaces.
+	Entry string
+	// Tidy is true for a held write of a memory tidy.
+	Tidy bool
 }
 
 // heldOf returns the held write of a memory call, when the result says that the tool held it.
@@ -383,7 +388,9 @@ func heldOf(c provider.ToolCall, res tools.Result) (heldCall, bool) {
 		Topic   *string `json:"topic"`
 		Content *string `json:"content"`
 		OldText *string `json:"old_text"`
-	}{&h.Action, &h.Target, &h.Topic, &h.Content, &h.OldText}) != nil {
+		To      *string `json:"to"`
+		Quote   *string `json:"quote"`
+	}{&h.Action, &h.Target, &h.Topic, &h.Content, &h.OldText, &h.To, &h.Quote}) != nil {
 		return heldCall{}, false
 	}
 	return h, true
@@ -391,6 +398,9 @@ func heldOf(c provider.ToolCall, res tools.Result) (heldCall, bool) {
 
 // heldCardText returns the text of the card of one held memory write.
 func heldCardText(h heldCall, facts tools.OutsideFacts) string {
+	if h.Tidy {
+		return tidyCardText(h)
+	}
 	sources := strings.Join(tools.HoldSources(facts), ", ")
 	if len(facts.Hosts) > 0 {
 		sources += " " + strings.Join(facts.Hosts, ", ")
@@ -405,6 +415,40 @@ func heldCardText(h heldCall, facts tools.OutsideFacts) string {
 	}
 	text := "💾 Memory write held: this turn read outside content (" + sources + ")."
 	return text + "\n" + cardEscape(h.Action) + " to " + cardEscape(target) + ": `" + cardSpan(detail, 0) + "`"
+}
+
+// tidyCardText returns the text of the card of a held write of a memory tidy. The /memory held
+// command builds the same text from the stored row. The card shows the quote of a move only for
+// the targets whose quote a check reads.
+func tidyCardText(h heldCall) string {
+	switch h.Action {
+	case memory.ActionAdd:
+		return "📌 Memory tidy wants to add this entry to the memory:\n`" + cardSpan(h.Content, 0) + "`"
+	case memory.ActionReplace:
+		return "📌 Memory tidy wants to change this entry of the memory:\nNow: `" + cardSpan(h.Entry, 0) +
+			"`\nAfter: `" + cardSpan(h.Content, 0) + "`"
+	}
+	entry := h.Entry
+	if entry == "" {
+		entry = h.OldText
+	}
+	text := "📌 Memory tidy wants to move this entry of the note " + cardEscape(h.Topic) + " into " +
+		tidyFileName(h.Target) + ":\n`" + cardSpan(entry, 0) + "`"
+	if q := cardSpan(h.Quote, 0); q != "" && (h.Target == memory.TargetRule || h.Target == memory.TargetUser) {
+		text += "\nYour words: \"" + cardEscape(q) + "\""
+	}
+	return text
+}
+
+// tidyFileName returns the name of the memory file of target on a tidy card.
+func tidyFileName(target string) string {
+	switch target {
+	case memory.TargetRule:
+		return "the owner rules"
+	case memory.TargetUser:
+		return "the user profile"
+	}
+	return "the memory"
 }
 
 // cardCaller is the kind of run that sends a change line.
@@ -444,10 +488,11 @@ func ruleEdit(e memory.Edit) bool {
 	return e.Target == memory.TargetRule || (e.Action == memory.ActionMove && e.Dest == memory.TargetRule)
 }
 
-// sendCard sends the change line of a turn or of a review, by memory.notifications and the
-// kind of the caller. A chat turn with on sends only the rule edits. The line has the memory edits that refs name and the skill copies. It
-// makes no notices row. It goes to card, or to notify when card is nil. The held writes of
-// refs and held send their own cards, with a row, after the line.
+// sendCard sends the change line of a turn or of a review, by memory.notifications and the kind
+// of the caller. A chat turn with on sends only the rule edits. The line has the memory edits
+// that refs name and the skill copies. It makes no notices row. It goes to card, or to notify
+// when card is nil. The held writes of refs and held send their own cards, with a row, after
+// the line.
 func (a *Agent) sendCard(ctx context.Context, sessionKey string, caller cardCaller, refs []tools.EditRef, copies []skills.Copy,
 	held []heldCall, facts tools.OutsideFacts, card func(Notice), notify func(string)) {
 	send := func(text string, items []learn.NoticeItem) {

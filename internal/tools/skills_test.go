@@ -544,3 +544,53 @@ func jsonArgs(t *testing.T, v any) string {
 	}
 	return string(b)
 }
+
+const deploySkill = `---\nname: deploy\ndescription: Deploy. Use when deploying.\n---\n# Steps\n1. build\n`
+
+func TestSkillManageCronRefusesAfterOutside(t *testing.T) {
+	const want = "this cron run read outside content, so it cannot change a skill. " +
+		"Put the change in the output of the job. The owner can apply it."
+	for _, source := range []string{"web_fetch", "terminal:curl"} {
+		tool := manageTool(t)
+		runToolEnv(t, tool, `{"action":"create","name":"deploy","content":"`+deploySkill+`"}`, newEnv(t))
+		for _, args := range []string{
+			`{"action":"create","name":"ship","content":"` + strings.ReplaceAll(deploySkill, "deploy", "ship") + `"}`,
+			`{"action":"patch","name":"deploy","old_string":"1. build","new_string":"1. build\n2. ship"}`,
+			`{"action":"write_file","name":"deploy","file":"references/env.md","content":"ENV notes"}`,
+			`{"action":"delete","name":"deploy"}`,
+		} {
+			env := newEnv(t)
+			env.Kind = "cron"
+			MarkOutside(env, source, "example.com")
+			if out := runToolEnvErr(t, tool, args, env); !strings.Contains(out, want) {
+				t.Errorf("%s %s: %s", source, args, out)
+			}
+			if len(Edits(env)) != 0 {
+				t.Errorf("%s %s: a refused change has no edit", source, args)
+			}
+		}
+		// The skill is the same as before, and the new skill does not exist.
+		view := SkillViewTool{Catalog: tool.Catalog}
+		if got := runToolEnv(t, view, `{"name":"deploy"}`, newEnv(t)); !strings.Contains(got, "1. build") || strings.Contains(got, "2. ship") {
+			t.Fatal(source, got)
+		}
+		runToolEnvErr(t, view, `{"name":"deploy","file":"references/env.md"}`, newEnv(t))
+		runToolEnvErr(t, view, `{"name":"ship"}`, newEnv(t))
+	}
+}
+
+func TestSkillManageWritesWithNoCronOutside(t *testing.T) {
+	tool := manageTool(t)
+	// A cron run with no outside source changes a skill as before.
+	cron := newEnv(t)
+	cron.Kind = "cron"
+	runToolEnv(t, tool, `{"action":"create","name":"deploy","content":"`+deploySkill+`"}`, cron)
+	// A chat run that read outside content is not a cron run.
+	chat := newEnv(t)
+	chat.Kind = "chat"
+	MarkOutside(chat, "web_fetch", "docs.z.ai")
+	runToolEnv(t, tool, `{"action":"patch","name":"deploy","old_string":"1. build","new_string":"1. build\n2. ship"}`, chat)
+	if got := runToolEnv(t, SkillViewTool{Catalog: tool.Catalog}, `{"name":"deploy"}`, newEnv(t)); !strings.Contains(got, "2. ship") {
+		t.Fatal(got)
+	}
+}

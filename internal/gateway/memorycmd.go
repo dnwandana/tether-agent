@@ -429,6 +429,9 @@ func (c *CommandCtx) memoryReverse(ctx context.Context, l *LearnDeps, ref notice
 
 // heldText returns the text of the card of a held write.
 func heldText(h learn.HeldWrite) string {
+	if h.Source == memory.SourceTidy {
+		return tidyHeldCardText(h)
+	}
 	sources := strings.Join(h.Sources, ", ")
 	if len(h.Hosts) > 0 {
 		hosts := make([]string, len(h.Hosts))
@@ -445,9 +448,50 @@ func heldText(h learn.HeldWrite) string {
 	if h.Op.Action == memory.ActionRemove || detail == "" {
 		detail = h.Op.OldText
 	}
-	detail = security.ShowHidden(strings.Join(strings.Fields(strings.ReplaceAll(detail, "`", "'")), " "))
+	detail = heldSpan(detail)
 	return "💾 Memory write held: this turn read outside content (" + sources + ").\n" +
 		EscapeMarkdown(h.Op.Action) + " to " + EscapeMarkdown(target) + ": `" + detail + "`"
+}
+
+// heldSpan returns text as the content of a code span: one line, with each backtick written
+// as an apostrophe and with the hidden runes shown.
+func heldSpan(text string) string {
+	return security.ShowHidden(strings.Join(strings.Fields(strings.ReplaceAll(text, "`", "'")), " "))
+}
+
+// isTidyMove reports whether h is a move of a memory tidy from a note into a memory file.
+func isTidyMove(h learn.HeldWrite) bool {
+	return h.Source == memory.SourceTidy && h.Op.Action == memory.ActionMove && h.Op.To == "file"
+}
+
+// tidyHeldCardText returns the text of the card of a held write of a memory tidy. The agent
+// builds the same text for the card of the run. The card shows the quote of a move only for
+// the targets whose quote a check reads.
+func tidyHeldCardText(h learn.HeldWrite) string {
+	switch h.Op.Action {
+	case memory.ActionAdd:
+		return "📌 Memory tidy wants to add this entry to the memory:\n`" + heldSpan(h.Op.Content) + "`"
+	case memory.ActionReplace:
+		return "📌 Memory tidy wants to change this entry of the memory:\nNow: `" + heldSpan(h.MatchedEntry) +
+			"`\nAfter: `" + heldSpan(h.Op.Content) + "`"
+	}
+	entry := h.MatchedEntry
+	if entry == "" {
+		entry = h.Op.OldText
+	}
+	file := "the memory"
+	switch h.Op.Target {
+	case memory.TargetRule:
+		file = "the owner rules"
+	case memory.TargetUser:
+		file = "the user profile"
+	}
+	text := "📌 Memory tidy wants to move this entry of the note " + EscapeMarkdown(h.Op.Topic) + " into " +
+		file + ":\n`" + heldSpan(entry) + "`"
+	if q := heldSpan(h.Op.Quote); q != "" && (h.Op.Target == memory.TargetRule || h.Op.Target == memory.TargetUser) {
+		text += "\nYour words: \"" + EscapeMarkdown(q) + "\""
+	}
+	return text
 }
 
 // heldReply returns the text of a held write with its buttons, or with the command lines
@@ -563,9 +607,18 @@ func answerHeld(ctx context.Context, c *CommandCtx, heldID int64, save bool) {
 }
 
 // heldEntryPresent checks that the entry that a held replace, remove, or move names is
-// still there. An add needs no entry.
+// still there. An add needs no entry. The note entry of a tidy move must be equal to the
+// stored entry, because the card showed only that text. A held tidy replace matches its whole
+// entry, so the general check covers it.
 func heldEntryPresent(m *memory.Store, h learn.HeldWrite) bool {
 	op := h.Op
+	if isTidyMove(h) {
+		if h.MatchedEntry == "" {
+			return false
+		}
+		entry, err := m.NoteEntry(op.Topic, h.MatchedEntry)
+		return err == nil && entry == h.MatchedEntry
+	}
 	switch op.Action {
 	case memory.ActionReplace, memory.ActionRemove, memory.ActionMove:
 	default:
