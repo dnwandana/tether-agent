@@ -79,7 +79,9 @@ func TestTargetsTerminal(t *testing.T) {
 		want          []string
 	}{
 		{`{"command":"ls -la"}`, "/h", nil},
-		{`{"command":"rm a.txt","background":true}`, "/h", nil},
+		{`{"command":"rm a.txt","background":true}`, "/h", []string{"/h"}},
+		{`{"command":"cd /p/app && rm -rf dist","background":true}`, "/h", []string{"/p/app"}},
+		{`{"command":"ls -la","background":true}`, "/h", nil},
 		{`{"command":"rm a.txt"}`, "/h", []string{"/h"}},
 		{`{"command":"rm a.txt"}`, "", nil},
 		{`{"command":"rm a.txt","workdir":"/p/app"}`, "/h", []string{"/p/app"}},
@@ -226,7 +228,7 @@ func TestTargetsOfParsedCommands(t *testing.T) {
 		{`{"command":"cd /p/app && git apply fix.diff"}`, "/h", []string{"/p/app"}},
 		{`{"command":"find /p/app/tmp -name x -delete"}`, "/h", []string{"/h", "/p/app"}},
 		{`{"command":"$RM x"}`, "/h", []string{"/h"}},
-		{`{"command":"bash -c 'rm -rf build'","background":true}`, "/h", nil},
+		{`{"command":"bash -c 'rm -rf build'","background":true}`, "/h", []string{"/h"}},
 		{`{"command":"bash -c 'ls'"}`, "/h", nil},
 	} {
 		got := Targets("terminal", json.RawMessage(c.args), c.workDir, nil)

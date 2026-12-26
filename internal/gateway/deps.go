@@ -98,6 +98,9 @@ type Deps struct {
 	// TasksRunning reports whether a turn, a background delegation batch, or a cron agent run
 	// is active. /rollback refuses a restore while it is true. Nil means that no task runs.
 	TasksRunning func() bool
+	// BackgroundProcs returns the background commands that this process started, also the
+	// exited ones. /rollback shows the commands that still run. Nil means no list.
+	BackgroundProcs func() []tools.ProcInfo
 	// LimitOwner reports whether userID is still an owner of sess, before a wait starts a
 	// turn. Nil means owner. An error leaves the row for the next tick.
 	LimitOwner func(ctx context.Context, sess *sessions.Session, userID string) (bool, error)

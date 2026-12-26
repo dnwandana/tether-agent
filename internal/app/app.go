@@ -648,6 +648,7 @@ func (a *App) Deps() *gateway.Deps {
 		d.Checkpoints = a.Checkpoints
 	}
 	d.TasksRunning = a.tasksRunning
+	d.BackgroundProcs = func() []tools.ProcInfo { return a.Procs.All() }
 	return d
 }
 

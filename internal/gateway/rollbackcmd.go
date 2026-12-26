@@ -17,6 +17,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/checkpoint"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
+	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 // CheckpointSource gives /rollback the checkpoints. The app sets it to the checkpoint manager.
@@ -31,6 +32,9 @@ const rollbackListMax = 10
 
 // rollbackNamesMax is the number of file names in the preview and in the restore reply.
 const rollbackNamesMax = 10
+
+// rollbackProcsMax is the number of background commands in the preview.
+const rollbackProcsMax = 5
 
 // rollbackNoteNamesMax is the number of file names in the restore note.
 const rollbackNoteNamesMax = 20
@@ -240,6 +244,56 @@ func rollbackNames(names []string) string {
 	return b.String()
 }
 
+// rollbackRunning returns the background commands that still run.
+func rollbackRunning(c *CommandCtx) []tools.ProcInfo {
+	if c.Deps.BackgroundProcs == nil {
+		return nil
+	}
+	return slices.DeleteFunc(c.Deps.BackgroundProcs(), func(p tools.ProcInfo) bool { return p.Exited })
+}
+
+// rollbackCommandText returns the text of a command as one safe line for a code span. The
+// redactor reads the full text before the cut, because a cut can split a secret.
+func rollbackCommandText(redact func(string) string, cmd string) string {
+	if redact != nil {
+		cmd = redact(cmd)
+	}
+	cmd = security.CleanPreview(nil, cmd, true, 80)
+	// A backtick would close the code span.
+	return security.ShowHidden(strings.ReplaceAll(cmd, "`", "'"))
+}
+
+// rollbackStillRun returns "1 background command still runs" or the plural form.
+func rollbackStillRun(n int) string {
+	verb := " still run"
+	if n == 1 {
+		verb = " still runs"
+	}
+	return plural(n, "background command") + verb
+}
+
+// rollbackProcsBlock returns the warning of the preview for the running commands, or "". A
+// chat that is not private to the owner gets no command text, because its members read it.
+func rollbackProcsBlock(c *CommandCtx, procs []tools.ProcInfo) string {
+	if len(procs) == 0 {
+		return ""
+	}
+	lines := []string{"⚠️ " + rollbackStillRun(len(procs)) + " and can write during the restore:"}
+	group := groupChat(c)
+	for i, p := range procs {
+		if i == rollbackProcsMax {
+			lines = append(lines, fmt.Sprintf("• and %d more", len(procs)-rollbackProcsMax))
+			break
+		}
+		if group {
+			lines = append(lines, fmt.Sprintf("• pid %d", p.PID))
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("• `%s` (pid %d)", rollbackCommandText(c.Deps.Redact, p.Command), p.PID))
+	}
+	return strings.Join(lines, "\n")
+}
+
 func cmdRollback(ctx context.Context, c *CommandCtx, args string) error {
 	if c.Deps.Checkpoints == nil {
 		c.send(Reply{Text: "Checkpoints are off. Set `checkpoints.enabled: true` in config.yaml and restart the gateway."})
@@ -334,6 +388,9 @@ func cmdRollback(ctx context.Context, c *CommandCtx, args string) error {
 		}
 		text += "\nNot restored: " + strings.Join(names, ", ")
 	}
+	if n := len(rollbackRunning(c)); n > 0 {
+		text += "\n⚠️ " + rollbackStillRun(n) + " and can write the restored files."
+	}
 	r := Reply{Edit: edit}
 	if res.Undo != "" {
 		undo := res.Undo[:min(7, len(res.Undo))]
@@ -426,6 +483,10 @@ func rollbackPreview(c *CommandCtx, p checkpoint.Preview, short, stamp string, n
 	}
 	b.WriteString("Compared with: ")
 	b.WriteString(EscapeMarkdown(p.Source))
+	if block := rollbackProcsBlock(c, rollbackRunning(c)); block != "" {
+		b.WriteString("\n")
+		b.WriteString(block)
+	}
 	if !c.interactive() {
 		if n > 0 {
 			fmt.Fprintf(&b, "\nSend /rollback %s go to restore %s.", short, rollbackFiles(n))

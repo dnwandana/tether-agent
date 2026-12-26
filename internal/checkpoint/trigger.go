@@ -165,11 +165,10 @@ func Targets(tool string, args json.RawMessage, workDir string, paths []string) 
 		return out
 	case "terminal":
 		var a struct {
-			Command    string `json:"command"`
-			Workdir    string `json:"workdir"`
-			Background bool   `json:"background"`
+			Command string `json:"command"`
+			Workdir string `json:"workdir"`
 		}
-		if json.Unmarshal(args, &a) != nil || a.Background {
+		if json.Unmarshal(args, &a) != nil {
 			return nil
 		}
 		parsed := security.ReadCommand(a.Command)

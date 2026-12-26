@@ -35,6 +35,9 @@ func TestCheckpointsOffByDefault(t *testing.T) {
 	if d.TasksRunning == nil || d.TasksRunning() {
 		t.Fatal("an idle app runs no task")
 	}
+	if d.BackgroundProcs == nil || len(d.BackgroundProcs()) != 0 {
+		t.Fatal("Deps().BackgroundProcs must be set, and an idle app has no background command")
+	}
 }
 
 func TestCheckpointsOnWiresTheManager(t *testing.T) {

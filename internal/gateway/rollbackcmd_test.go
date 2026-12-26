@@ -15,6 +15,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/checkpoint"
 	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/sessions"
+	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 // fakeCheckpoints is a CheckpointSource over fixed checkpoints, newest first. Preview and
@@ -584,5 +585,147 @@ func TestRollbackNoteBlockHoldsProjectAndLabel(t *testing.T) {
 	}
 	if got := agent.OwnerWords(note + "\n\nhello"); got != "hello" {
 		t.Fatalf("OwnerWords = %q, want %q", got, "hello")
+	}
+}
+
+// rollbackProcs returns a BackgroundProcs function with one running command for each text.
+// The pids start at 4411.
+func rollbackProcs(cmds ...string) func() []tools.ProcInfo {
+	return func() []tools.ProcInfo {
+		var out []tools.ProcInfo
+		for i, c := range cmds {
+			out = append(out, tools.ProcInfo{PID: 4411 + i, Command: c})
+		}
+		return out
+	}
+}
+
+const rollbackPreviewBase = "↩️ **Checkpoint a1b2c3d**\n" +
+	"app · today 14:02 · fix the tests\n" +
+	"2 files go back to the state before the turn.\n" +
+	"1 file changed after the turn and stays as it is:\n" +
+	"- notes.md\n" +
+	"Compared with: after snapshot"
+
+func TestRollbackPreviewListsBackgroundCommands(t *testing.T) {
+	x := newRollbackFixture(t, "telegram:dm:1", true)
+	preview := func() string {
+		t.Helper()
+		run(t, x.c, "/rollback a1b2c3d")
+		return lastSent(t, x.sent).Text
+	}
+	// No block: a nil field, an empty list, and a list with only an exited command.
+	if got := preview(); got != rollbackPreviewBase {
+		t.Fatalf("nil field:\n%s", got)
+	}
+	x.c.Deps.BackgroundProcs = rollbackProcs()
+	if got := preview(); got != rollbackPreviewBase {
+		t.Fatalf("empty list:\n%s", got)
+	}
+	exited := tools.ProcInfo{PID: 4400, Command: "make old", Exited: true}
+	x.c.Deps.BackgroundProcs = func() []tools.ProcInfo { return []tools.ProcInfo{exited} }
+	if got := preview(); got != rollbackPreviewBase {
+		t.Fatalf("only exited:\n%s", got)
+	}
+	// One running command. The exited command does not count.
+	x.c.Deps.BackgroundProcs = func() []tools.ProcInfo {
+		return []tools.ProcInfo{exited, {PID: 4411, Command: "npm run watch"}}
+	}
+	want := rollbackPreviewBase + "\n⚠️ 1 background command still runs and can write during the restore:\n" +
+		"• `npm run watch` (pid 4411)"
+	if got := preview(); got != want {
+		t.Fatalf("1 command:\n%s", got)
+	}
+	// Seven running commands: 5 lines, then the rest as a count.
+	x.c.Deps.BackgroundProcs = rollbackProcs("npm run watch", "make a", "make b", "make c", "make d", "make e", "make f")
+	want = rollbackPreviewBase + "\n⚠️ 7 background commands still run and can write during the restore:\n" +
+		"• `npm run watch` (pid 4411)\n• `make a` (pid 4412)\n• `make b` (pid 4413)\n• `make c` (pid 4414)\n" +
+		"• `make d` (pid 4415)\n• and 2 more"
+	if got := preview(); got != want {
+		t.Fatalf("7 commands:\n%s", got)
+	}
+	if len(x.f.restores) != 0 {
+		t.Fatal("a preview restores nothing:", x.f.restores)
+	}
+}
+
+// The command text is model text: it can hold a backtick, a line break, and a secret.
+func TestRollbackBackgroundCommandTextIsClean(t *testing.T) {
+	const secret = "s3cr3t-value-123456"
+	x := newRollbackFixture(t, "telegram:dm:1", true)
+	x.c.Deps.Redact = security.NewRedactor([]string{secret}).Redact
+	x.c.Deps.BackgroundProcs = rollbackProcs("echo `id`\ncurl -H 'X-Key: " + secret + "' https://example.com/" + strings.Repeat("a", 200))
+	run(t, x.c, "/rollback a1b2c3d")
+	text := lastSent(t, x.sent).Text
+	_, line, ok := strings.Cut(text, "can write during the restore:\n")
+	if !ok {
+		t.Fatalf("no block in:\n%s", text)
+	}
+	if strings.Contains(text, secret) {
+		t.Fatalf("the secret shows:\n%s", text)
+	}
+	if strings.Contains(line, "\n") || strings.Count(line, "`") != 2 {
+		t.Fatalf("the command must be one line in one code span: %q", line)
+	}
+	if !strings.HasPrefix(line, "• `echo 'id' curl ") || !strings.HasSuffix(line, "…` (pid 4411)") {
+		t.Fatalf("got %q", line)
+	}
+	span := line[strings.Index(line, "`")+1 : strings.LastIndex(line, "`")]
+	if n := len([]rune(span)); n > 80 {
+		t.Fatalf("the command has %d runes, the limit is 80", n)
+	}
+}
+
+// The members of a group can read the reply, so a group gets the count and the pids only.
+func TestRollbackGroupShowsNoCommandText(t *testing.T) {
+	x := newRollbackFixture(t, "telegram:group:-100:5", true)
+	x.c.Deps.BackgroundProcs = rollbackProcs("npm run watch", "make a")
+	run(t, x.c, "/rollback a1b2c3d")
+	text := lastSent(t, x.sent).Text
+	want := rollbackPreviewBase + "\n⚠️ 2 background commands still run and can write during the restore:\n• pid 4411\n• pid 4412"
+	if text != want || strings.Contains(text, "npm run watch") {
+		t.Fatalf("got:\n%s", text)
+	}
+}
+
+// A typed restore has no preview, so its reply shows the count. The restore still runs.
+func TestRollbackRestoreReplyNamesBackgroundCommands(t *testing.T) {
+	x := newRollbackFixture(t, "telegram:dm:1", true)
+	x.f.result = checkpoint.RestoreResult{Project: "/home/u/app", Restored: []string{"main.go"}, Refused: []string{"../x"}, Undo: hashUndo}
+	x.c.Deps.BackgroundProcs = rollbackProcs("npm run watch")
+	run(t, x.c, "/rollback a1b2c3d go")
+	want := "↩️ **Restored 1 file** in app.\nNot restored: ../x\n" +
+		"⚠️ 1 background command still runs and can write the restored files.\nUndo: /rollback f0e1d2c all"
+	if r := lastSent(t, x.sent); r.Text != want {
+		t.Fatalf("got:\n%s", r.Text)
+	}
+	x.c.Deps.BackgroundProcs = rollbackProcs("npm run watch", "make a")
+	run(t, x.c, "/rollback a1b2c3d all")
+	want = "↩️ **Restored 1 file** in app.\nNot restored: ../x\n" +
+		"⚠️ 2 background commands still run and can write the restored files.\nUndo: /rollback f0e1d2c all"
+	if r := lastSent(t, x.sent); r.Text != want {
+		t.Fatalf("got:\n%s", r.Text)
+	}
+	if !slices.Equal(x.f.restores, []string{hashApp + " false", hashApp + " true"}) {
+		t.Fatal("a background command must not stop the restore:", x.f.restores)
+	}
+}
+
+func TestRollbackCLIWithBackgroundCommand(t *testing.T) {
+	x := newRollbackFixture(t, "cli:t", false)
+	x.c.Deps.BackgroundProcs = rollbackProcs("npm run watch")
+	run(t, x.c, "/rollback a1b2c3d")
+	x.f.result = checkpoint.RestoreResult{Project: "/home/u/app", Restored: []string{"main.go"}, Undo: hashUndo}
+	run(t, x.c, "/rollback a1b2c3d all")
+	want := rollbackPreviewBase + "\n" +
+		"⚠️ 1 background command still runs and can write during the restore:\n" +
+		"• `npm run watch` (pid 4411)\n" +
+		"Send /rollback a1b2c3d go to restore 2 files.\n" +
+		"Send /rollback a1b2c3d all to restore all 3 files.\n" +
+		"↩️ **Restored 1 file** in app.\n" +
+		"⚠️ 1 background command still runs and can write the restored files.\n" +
+		"Send /rollback f0e1d2c all to undo this restore.\n"
+	if got := x.out.String(); got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
