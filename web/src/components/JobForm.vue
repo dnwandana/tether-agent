@@ -417,7 +417,8 @@ onMounted(async () => {
       </Button>
     </div>
     <p class="text-xs text-muted-foreground">
-      The server runs the same cronjob tool as the agent, so the same checks apply.
+      This page asks no card for the script, the target, or draft only. A new script is approved as
+      it is now. An edit does not approve a changed script again.
     </p>
   </form>
 </template>

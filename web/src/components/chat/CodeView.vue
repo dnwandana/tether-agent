@@ -10,7 +10,7 @@ import {
   CodeBlockTitle,
 } from "@/components/ui/code-block"
 import { isSecure } from "../../stores/ui"
-import { parseReadFile, unwrapUntrusted } from "./parse"
+import { parseReadFile } from "./parse"
 import { toolIcon } from "../../lib/glyphs"
 
 const props = defineProps<{ path: string; text: string }>()
@@ -18,16 +18,12 @@ const props = defineProps<{ path: string; text: string }>()
 // The copy button needs a secure context (HTTPS) to be reliable.
 const secure = isSecure()
 const res = computed(() => parseReadFile(props.text))
-const untrusted = computed(() => unwrapUntrusted(props.text).untrusted)
 const source = computed(() => res.value.lines.join("\n"))
 const last = computed(() => res.value.start + res.value.lines.length - 1)
 </script>
 
 <template>
-  <CodeBlock
-    :data-untrusted="untrusted || undefined"
-    :class="untrusted ? 'border-dashed border-warning' : undefined"
-  >
+  <CodeBlock>
     <CodeBlockHeader>
       <component :is="toolIcon('read_file')" class="size-4 shrink-0" />
       <CodeBlockTitle>{{ path }}</CodeBlockTitle>

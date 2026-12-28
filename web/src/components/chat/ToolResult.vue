@@ -55,8 +55,15 @@ const imageTools = ["browser_take_screenshot", "generate_image"]
 const a = computed(() => args(props.tool))
 const name = computed(() => props.tool.name)
 const text = computed(() => props.tool.text)
-const firstLine = computed(() => text.value.split("\n")[0])
 const unwrapped = computed(() => unwrapUntrusted(text.value))
+const firstLine = computed(() => unwrapped.value.body.split("\n")[0])
+// The root shows the mark of outside content. These views show their own mark.
+const marked = computed(
+  () =>
+    unwrapped.value.untrusted &&
+    name.value !== "execute_code" &&
+    !untrustedTools.includes(name.value),
+)
 // The columns of the inner calls of a script. The args column hides in a narrow container.
 const callCols: Column[] = [
   { key: "seq", label: "#", type: "num" },
@@ -76,7 +83,7 @@ const callRows = computed(() =>
   })),
 )
 const html = computed(() => renderMarkdown(unwrapped.value.body))
-const nav = computed(() => parseNavigate(text.value))
+const nav = computed(() => parseNavigate(unwrapped.value.body))
 const link = computed(() => fileLink(text.value))
 // Each new view applies only when its parser gives a result.
 const readOk = computed(() => {
@@ -107,8 +114,16 @@ const known = computed(
 </script>
 
 <template>
-  <div v-if="name !== 'todo_list'" class="flex min-w-0 flex-col gap-2">
-    <TerminalView v-if="name === 'terminal'" :command="str(a.command)" :text="text" />
+  <div
+    v-if="name !== 'todo_list'"
+    class="flex min-w-0 flex-col gap-2"
+    :class="marked && !webOk ? 'rounded-md border border-dashed border-warning p-1' : undefined"
+    :data-untrusted="marked || undefined"
+  >
+    <p v-if="marked" class="flex items-center gap-1 text-xs text-muted-foreground">
+      <TriangleAlertIcon class="size-3 text-warning" /><span>Untrusted content</span>
+    </p>
+    <TerminalView v-if="name === 'terminal'" :command="str(a.command)" :text="unwrapped.body" />
     <template v-else-if="name === 'execute_code'">
       <CodeBlock size="sm">
         <CodeBlockContent wrap>{{ str(a.code) }}</CodeBlockContent>
@@ -143,7 +158,7 @@ const known = computed(
         </template>
       </DataTable>
     </template>
-    <DiffView v-else-if="name === 'patch'" :text="text" />
+    <DiffView v-else-if="name === 'patch'" :text="unwrapped.body" />
     <CodeBlock v-else-if="oneLine.includes(name)" size="sm">
       <CodeBlockContent wrap>{{ firstLine }}</CodeBlockContent>
     </CodeBlock>
@@ -190,7 +205,7 @@ const known = computed(
       </CodeBlock>
     </template>
     <CodeBlock v-if="!known" size="sm">
-      <CodeBlockContent wrap>{{ text }}</CodeBlockContent>
+      <CodeBlockContent wrap>{{ unwrapped.body }}</CodeBlockContent>
     </CodeBlock>
     <p v-if="props.tool.cut" class="text-xs text-muted-foreground">
       The text is cut at 16 KB.

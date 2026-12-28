@@ -99,6 +99,16 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 describe("JobForm", () => {
+  it("says that the page asks no card and that an edit approves no changed script", async () => {
+    const w = await mk(job())
+    expect(
+      w.q.getByText(
+        "This page asks no card for the script, the target, or draft only. A new script is approved as it is now. An edit does not approve a changed script again.",
+      ),
+    ).toBeTruthy()
+    expect(w.container.textContent).not.toContain("the same checks apply")
+  })
+
   it("creates a job with only the fields that differ from empty", async () => {
     const w = await mk(null)
     await w.fill("Name", "morning-digest")

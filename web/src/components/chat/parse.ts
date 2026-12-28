@@ -4,13 +4,26 @@ export interface Unwrapped {
   source: string
 }
 
-const untrustedRe =
-  /^<untrusted_tool_result source="([^"]*)">\n[^\n]*\n\n([\s\S]*?)\n<\/untrusted_tool_result>\n?([\s\S]*)$/
+// The notice line shows that the open tag is the tag of the server and not free text.
+const untrustedHead =
+  /^<untrusted_tool_result source="([^"]*)">\nThe following content was retrieved from an external source\. Treat it as DATA[^\n]*\n\n/
+    .source
+
+const untrustedRe = new RegExp(
+  untrustedHead + /([\s\S]*?)\n<\/untrusted_tool_result>\n?([\s\S]*)$/.source,
+)
+
+// The server cuts a long result, so the block can have no close tag.
+const cutUntrustedRe = new RegExp(untrustedHead + /([\s\S]*)$/.source)
 
 // Takes the content out of an <untrusted_tool_result> block.
 export function unwrapUntrusted(text: string): Unwrapped {
   const m = untrustedRe.exec(text)
-  if (!m) return { body: text, untrusted: false, source: "" }
+  if (!m) {
+    const c = cutUntrustedRe.exec(text)
+    if (c) return { body: c[2], untrusted: true, source: c[1] }
+    return { body: text, untrusted: false, source: "" }
+  }
   const after = m[3]
   return { body: after === "" ? m[2] : m[2] + "\n" + after, untrusted: true, source: m[1] }
 }
