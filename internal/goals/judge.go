@@ -56,6 +56,8 @@ type Verdict struct {
 	WaitSeconds     float64
 	ParseFailed     bool
 	TransportFailed bool
+	// Err is the error of a failed judge call, or nil. Reason has its full text.
+	Err error
 	// LimitErr is the error of a judge call that stopped at a provider limit, or nil.
 	// TransportFailed is also set, for a goal that cannot wait.
 	LimitErr error
@@ -329,7 +331,7 @@ func (j *Judge) Call(ctx context.Context, prov provider.Provider, system, user s
 }
 
 // Evaluate asks the judge whether the reply of the agent completes the goal. An API error or a
-// timeout fails open to continue, with TransportFailed set. A provider limit also sets
+// timeout fails open to continue, with TransportFailed and Err set. A provider limit also sets
 // LimitErr.
 func (j *Judge) Evaluate(ctx context.Context, prov provider.Provider, in JudgeInput) Verdict {
 	if strings.TrimSpace(in.Response) == "" {
@@ -340,7 +342,7 @@ func (j *Judge) Evaluate(ctx context.Context, prov provider.Provider, in JudgeIn
 	}
 	res, err := j.Call(ctx, prov, JudgeSystemPrompt, JudgeUserPrompt(in))
 	if err != nil {
-		v := Verdict{Kind: VerdictContinue, Reason: "judge error: " + err.Error(), TransportFailed: true}
+		v := Verdict{Kind: VerdictContinue, Reason: "judge error: " + err.Error(), TransportFailed: true, Err: err}
 		if _, ok := provider.LimitOf(err); ok {
 			v.LimitErr = err
 		}

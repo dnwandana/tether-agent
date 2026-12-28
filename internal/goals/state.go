@@ -86,6 +86,9 @@ type State struct {
 	LastReason *string `json:"last_reason"`
 	// PausedReason is the reason of a pause, or nil.
 	PausedReason *string `json:"paused_reason"`
+	// ShortReason is the text that a group gets in place of a reason with a raw error, or "".
+	// Hermes does not have this field.
+	ShortReason string `json:"short_reason,omitempty"`
 	// PausedAt is the time of the pause, or 0. Hermes does not have this field.
 	PausedAt float64 `json:"paused_at,omitempty"`
 	// ConsecutiveParseFailures counts the judge replies in a row that did not parse.
@@ -162,11 +165,12 @@ func (st State) TurnOutside() tools.OutsideFacts {
 
 // SetStatus sets the status and adds 1 to Epoch. A pause keeps reason as PausedReason, and an
 // empty reason gives nil. Each other status clears PausedReason. A pause also sets PausedAt, and each other status
-// clears it. Each status also clears the limit fields.
+// clears it. Each status also clears the limit fields and ShortReason.
 func (st *State) SetStatus(status, reason string) {
 	st.ClearLimit()
 	st.Status = status
 	st.PausedReason = nil
+	st.ShortReason = ""
 	st.PausedAt = 0
 	if status == StatusPaused {
 		st.PausedAt = float64(nowFunc().UnixMilli()) / 1000
@@ -175,6 +179,20 @@ func (st *State) SetStatus(status, reason string) {
 		}
 	}
 	st.Epoch++
+}
+
+// ForGroup returns the state for a reply in a group. When ShortReason is set, it takes the
+// place of LastReason, and of PausedReason when the goal has one. st does not change.
+func (st State) ForGroup() State {
+	if st.ShortReason == "" {
+		return st
+	}
+	short := st.ShortReason
+	st.LastReason = &short
+	if st.PausedReason != nil {
+		st.PausedReason = &short
+	}
+	return st
 }
 
 // Resume makes the goal active again with a new turn budget and no barrier. The judge

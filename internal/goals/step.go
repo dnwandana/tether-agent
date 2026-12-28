@@ -41,14 +41,25 @@ type Continuation struct {
 	Epoch     int64
 	LineKind  string
 	Reason    string
-	Used      int
-	Max       int
+	// ShortReason is the text that a group gets in place of Reason, or "".
+	ShortReason string
+	Used        int
+	Max         int
 	// Outside holds the outside facts of the goal. The turn starts with them.
 	// Limit marks a continuation after a limit wait. User is the owner of the turn that
 	// stopped, and it is empty when not known.
 	Limit   bool
 	Outside tools.OutsideFacts
 	User    string
+}
+
+// ForGroup returns the continuation for a group. When ShortReason is set, it takes the place
+// of Reason.
+func (c Continuation) ForGroup() Continuation {
+	if c.ShortReason != "" {
+		c.Reason = c.ShortReason
+	}
+	return c
 }
 
 // StatusLine returns the plain-text goal line of the continuation turn.
@@ -101,20 +112,30 @@ const (
 // Notice is one goal event for the owner. The gateway formats it. Only the fields of its
 // Kind are set.
 type Notice struct {
-	Kind        string
-	Reason      string
-	Used        int
-	Max         int
-	Count       int
-	Target      string
-	Command     string
-	Attempt     int
-	MaxRetries  int
-	ExitCode    int
-	Err         string
+	Kind       string
+	Reason     string
+	Used       int
+	Max        int
+	Count      int
+	Target     string
+	Command    string
+	Attempt    int
+	MaxRetries int
+	ExitCode   int
+	Err        string
+	// ShortErr is the text that a group gets in place of Err, or "".
+	ShortErr    string
 	Down        time.Duration
 	StopButtons bool
 	Limit       limitwait.Info
+}
+
+// ForGroup returns the notice for a group. When ShortErr is set, it takes the place of Err.
+func (n Notice) ForGroup() Notice {
+	if n.ShortErr != "" {
+		n.Err = n.ShortErr
+	}
+	return n
 }
 
 // TurnOutcome is the end of one turn, the input of the after-turn step.
@@ -220,13 +241,13 @@ func (m *Manager) AfterTurn(ctx context.Context, out TurnOutcome) StepResult {
 	// A failed or empty turn skips the judge and does not count. The first one asks for
 	// one retry. The second one in a row pauses the goal.
 	if failed {
-		errText := "the turn gave no answer"
+		errText, short := "the turn gave no answer", ""
 		if out.Err != nil {
-			errText = out.Err.Error()
+			errText, short = m.redact(out.Err.Error()), shortText(out.Err, "", "the turn failed")
 		}
 		return m.writeStep(ctx, sid, st, rev, func(s *State, _ bool) StepResult {
 			s.LastOutside = joinOutside(s.LastOutside, out.Outside)
-			return applyFailedTurn(s, errText, m.retryDelay())
+			return applyFailedTurn(s, errText, short, m.retryDelay())
 		})
 	}
 	run := m.runChecks(ctx, out, cloneState(st), env, now)
@@ -375,12 +396,34 @@ func joinOutside(old *tools.OutsideFacts, add tools.OutsideFacts) *tools.Outside
 	return &out
 }
 
-// applyFailedTurn counts one failed or empty turn in s.
-func applyFailedTurn(s *State, errText string, delay time.Duration) StepResult {
+// shortText returns a text of err for a group: prefix and the short cause, or fallback when the
+// cause is not known. It has no URL and no part of a provider body.
+func shortText(err error, prefix, fallback string) string {
+	cause := provider.ShortCause(err)
+	if cause == "error" {
+		return fallback
+	}
+	return prefix + cause
+}
+
+// redact returns s with no secrets. With no redactor, it returns s.
+func (m *Manager) redact(s string) string {
+	if m.d.Redact == nil {
+		return s
+	}
+	return m.d.Redact(s)
+}
+
+// applyFailedTurn counts one failed or empty turn in s. errText is the full text of the failure,
+// and short is the text for a group, or "".
+func applyFailedTurn(s *State, errText, short string, delay time.Duration) StepResult {
 	s.ConsecutiveTurnFailures++
 	if s.ConsecutiveTurnFailures >= 2 {
 		s.SetStatus(StatusPaused, "the last turn failed: "+errText)
-		return StepResult{Ran: true, Notices: []Notice{{Kind: NoticeTurnFailed, Err: errText, StopButtons: true}}}
+		if short != "" {
+			s.ShortReason = "the last turn failed: " + short
+		}
+		return StepResult{Ran: true, Notices: []Notice{{Kind: NoticeTurnFailed, Err: errText, ShortErr: short, StopButtons: true}}}
 	}
 	return StepResult{Ran: true, RetryAfter: delay}
 }
@@ -445,10 +488,7 @@ func (m *Manager) runChecks(ctx context.Context, out TurnOutcome, work State, en
 	}
 	if m.d.Procs != nil {
 		for _, p := range m.d.Procs.Running(sid) {
-			tail := m.d.Procs.Tail(p.PID, 480)
-			if m.d.Redact != nil {
-				tail = m.d.Redact(tail)
-			}
+			tail := m.redact(m.d.Procs.Tail(p.PID, 480))
 			in.Processes = append(in.Processes, ProcLine{
 				PID:     p.PID,
 				Command: p.Command,
@@ -570,8 +610,14 @@ func (m *Manager) applyRun(s *State, sid string, run stepRun, env WaitEnv, now t
 		return m.parkAtLimit(s, l, s.LimitSince == 0, now)
 	}
 	s.ClearLimit()
+	// The reason of a failed call has the error, so it gets no secrets and a short text.
+	short := ""
+	if v.Err != nil {
+		v.Reason = m.redact(v.Reason)
+		short = shortText(v.Err, "judge error: ", "the judge call failed")
+	}
 	kindCopy, reasonCopy := v.Kind, v.Reason
-	s.LastVerdict, s.LastReason = &kindCopy, &reasonCopy
+	s.LastVerdict, s.LastReason, s.ShortReason = &kindCopy, &reasonCopy, short
 	if s.JudgeSessionID == "" {
 		s.JudgeSessionID = run.judgeSession
 	}
@@ -615,5 +661,5 @@ func (m *Manager) applyRun(s *State, sid string, run stepRun, env WaitEnv, now t
 		return StepResult{Ran: true, Notices: []Notice{{Kind: NoticeBudget, Used: s.TurnsUsed, Max: s.MaxTurns, StopButtons: true}}}
 	}
 	return StepResult{Ran: true, Continuation: &Continuation{SessionID: sid, Text: ContinuationPrompt(*s, nil), Epoch: s.Epoch,
-		LineKind: LineContinue, Reason: v.Reason, Used: s.TurnsUsed, Max: s.MaxTurns, Outside: s.TurnOutside()}}
+		LineKind: LineContinue, Reason: v.Reason, ShortReason: short, Used: s.TurnsUsed, Max: s.MaxTurns, Outside: s.TurnOutside()}}
 }

@@ -516,7 +516,7 @@ func TestStepFailedTurnRetriesOnceThenPauses(t *testing.T) {
 		t.Fatal("a failed turn skips the judge")
 	}
 	res = f.failedTurn(boom)
-	want := Notice{Kind: NoticeTurnFailed, Err: "HTTP 503: the provider is down", StopButtons: true}
+	want := Notice{Kind: NoticeTurnFailed, Err: "HTTP 503: the provider is down", ShortErr: "the turn failed", StopButtons: true}
 	if res.RetryAfter != 0 || res.Continuation != nil || len(res.Notices) != 1 || res.Notices[0] != want {
 		t.Fatalf("the second failure in a row pauses: %+v", res)
 	}
