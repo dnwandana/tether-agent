@@ -209,6 +209,24 @@ func TestApprovalPromptText(t *testing.T) {
 	}
 }
 
+// deadlineCtx is a context whose deadline passes when done is closed. A test then chooses the
+// time of the deadline by a state, not by a clock.
+type deadlineCtx struct {
+	context.Context
+	done chan struct{}
+}
+
+func (c *deadlineCtx) Done() <-chan struct{} { return c.done }
+
+func (c *deadlineCtx) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 func TestApprovalEditKeepsCommand(t *testing.T) {
 	const body = "\nDelete the build folder\\.\n**>rm \\-rf \\./build||"
 	req := security.ApprovalRequest{Command: "rm -rf ./build", Description: "d", Summary: "Delete the build folder."}
@@ -220,7 +238,7 @@ func TestApprovalEditKeepsCommand(t *testing.T) {
 	} {
 		it, api := interactions(t)
 		go func() {
-			waitSends(t, api, 1)
+			waitMessageIDs(t, it)
 			_, data := keyboardOf(api, 0)
 			it.HandleCallback(ctx, press(5, approvalData(t, data, []string{"once", "session", "always", "deny"}[i])))
 		}()
@@ -238,8 +256,11 @@ func TestApprovalEditKeepsCommand(t *testing.T) {
 	// The timeout names the wait.
 	it, api := interactions(t)
 	it.ApprovalTimeout = 10 * time.Minute
-	tctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
-	defer cancel()
+	tctx := &deadlineCtx{Context: ctx, done: make(chan struct{})}
+	go func() {
+		waitMessageIDs(t, it)
+		close(tctx.done)
+	}()
 	_, _ = it.For(5, "", "").PromptApproval(tctx, req)
 	if got := api.lastCall("editMessageText").Body["text"]; got != "⌛ *Approval denied* · no answer in 10 min"+body {
 		t.Fatal(got)
@@ -248,7 +269,7 @@ func TestApprovalEditKeepsCommand(t *testing.T) {
 	it, api = interactions(t)
 	sctx, stop := context.WithCancel(ctx)
 	go func() {
-		waitSends(t, api, 1)
+		waitMessageIDs(t, it)
 		stop()
 	}()
 	_, _ = it.For(5, "", "").PromptApproval(sctx, req)
