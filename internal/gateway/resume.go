@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/dnwandana/tether-agent/internal/agent"
 	"github.com/dnwandana/tether-agent/internal/goals"
+	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 	"github.com/dnwandana/tether-agent/internal/tools"
 )
@@ -110,7 +112,8 @@ func (g *Gateway) ResumeInterrupted(ctx context.Context, cut time.Time, freshnes
 // in the goal step gets no note, because the reply of its turn went out before the cut. A
 // marker of a cut continuation after a limit gets no note, because its wait row starts it
 // again. It returns ResumeResumed, so ResumeGoals starts no second turn. Each resumed turn
-// starts with the outside facts of the active goal of the session.
+// starts with the outside facts of the active goal of the session. The note turn also starts
+// with the outside facts of the cut turn, because it continues that turn.
 func (g *Gateway) resumeMarker(ctx context.Context, m sessions.TurnMarker) ResumeOutcome {
 	log := g.logger()
 	sess, err := g.Deps.Store.Active(ctx, m.SessionKey)
@@ -142,7 +145,8 @@ func (g *Gateway) resumeMarker(ctx context.Context, m sessions.TurnMarker) Resum
 		return ResumeNone
 	}
 	owner, _ := g.Deps.ownerOf(sess)
-	if err := g.enqueue(ctx, m.SessionKey, agent.ResumeNote, true, owner, activeGoalOutside(ctx, g.Deps, sess, g.logger())); err != nil {
+	outside := joinOutside(activeGoalOutside(ctx, g.Deps, sess, log), cutTurnOutside(ctx, g.Deps.Store, sess, log))
+	if err := g.enqueue(ctx, m.SessionKey, agent.ResumeNote, true, owner, outside); err != nil {
 		log.Warn("gateway: cannot resume the turn", "key", m.SessionKey, "err", err.Error())
 		g.deleteMarker(ctx, m.SessionKey)
 		return ResumeNone
@@ -189,7 +193,8 @@ func (g *Gateway) resumeInStep(ctx context.Context, m sessions.TurnMarker) Resum
 // owner flag and the owner hook still gives owner for the session. A user that left the
 // allow list then gets a member turn. A row with no flag uses the owner flag of the
 // session. When unknown is true, the session read failed: each text runs as a member turn.
-// The goal step runs after each text, so the turn starts with the outside facts of the goal.
+// The goal step runs after each text, so the turn starts with the outside facts of the goal
+// and with its own facts.
 func (g *Gateway) enqueueQueued(ctx context.Context, m sessions.TurnMarker, sess *sessions.Session, unknown bool) {
 	facts := activeGoalOutside(ctx, g.Deps, sess, g.logger())
 	for _, q := range m.Queued {
@@ -204,11 +209,65 @@ func (g *Gateway) enqueueQueued(ctx context.Context, m sessions.TurnMarker, sess
 				owner = owner && *q.Owner
 			}
 		}
-		if err := g.enqueue(ctx, m.SessionKey, text, false, owner, facts); err != nil {
+		outside := facts
+		if q.Outside != "" {
+			outside = joinOutside(readOutside(q.Outside), facts)
+		}
+		if err := g.enqueue(ctx, m.SessionKey, text, false, owner, outside); err != nil {
 			g.logger().Warn("gateway: cannot resume a queued message", "key", m.SessionKey, "err", err.Error())
 			return
 		}
 	}
+}
+
+// joinOutside returns the union of a and b with the larger count of each tool. After a first
+// restart, the facts of a queued text already include the facts of the goal, so a sum would
+// count them again at each restart.
+func joinOutside(a, b tools.OutsideFacts) tools.OutsideFacts {
+	more := map[string]int{}
+	for name, n := range b.ToolCounts {
+		if n > a.ToolCounts[name] {
+			more[name] = n - a.ToolCounts[name]
+		}
+	}
+	// AddOutside keeps the limit of the number of hosts.
+	env := &tools.Env{}
+	tools.AddOutside(env, a)
+	tools.AddOutside(env, tools.OutsideFacts{Sources: b.Sources, Hosts: b.Hosts, ToolCounts: more})
+	return tools.Outside(env)
+}
+
+// cutTurnOutside returns the outside facts that the stored rows of the last turn of sess have:
+// the sources of each row, and the count of the tool rows. The rows hold no hosts. A turn with
+// no source gives the zero value. The turn starts at the last user row that is not an observed
+// message. That row holds the sources that the turn started with, so a turn that a restart cut
+// two times keeps its sources. A turn that a restart cut before its first row was saved gets
+// the facts of the turn before it. When the rows cannot be read, the result has one generic
+// source, so the turn does not run as a turn with no outside content.
+func cutTurnOutside(ctx context.Context, st *sessions.Store, sess *sessions.Session, log *slog.Logger) tools.OutsideFacts {
+	if sess == nil {
+		return tools.OutsideFacts{}
+	}
+	// Messages closes its rows before it returns.
+	msgs, err := st.Messages(ctx, sess.ID)
+	if err != nil {
+		log.Warn("gateway: cannot read the outside facts of the cut turn", "session", sess.ID, "err", err.Error())
+		return tools.OutsideFacts{Sources: []string{"cut_turn"}}
+	}
+	facts := tools.OutsideFacts{ToolCounts: map[string]int{}}
+	for _, m := range slices.Backward(msgs) {
+		facts.Sources = append(facts.Sources, m.Meta.Outside...)
+		if m.Msg.Role == provider.RoleTool {
+			facts.ToolCounts[m.Msg.ToolName]++
+		}
+		if m.Msg.Role == provider.RoleUser && !m.Meta.Observed {
+			break
+		}
+	}
+	if len(facts.Sources) == 0 {
+		return tools.OutsideFacts{}
+	}
+	return facts
 }
 
 // activeGoalOutside returns the outside facts of the active goal of sess. A session with no

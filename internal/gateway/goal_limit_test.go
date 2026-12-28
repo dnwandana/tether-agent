@@ -16,6 +16,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/limitwait"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/sessions"
+	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 // quotaProv answers "ok", or fails each call with err before the first byte.
@@ -160,7 +161,7 @@ func TestGoalWaitsAtTheLimit(t *testing.T) {
 	if len(reps) != 1 || !strings.HasPrefix(reps[0].Text, "⏸ Still paused. I read your message at ") || reps[0].Buttons != nil {
 		t.Fatalf("%+v", reps)
 	}
-	if err := g.EnqueueAs(ctx, "k", "[batch b1 done]", true); err != nil {
+	if err := g.EnqueueAs(ctx, "k", "[batch b1 done]", true, tools.OutsideFacts{}); err != nil {
 		t.Fatal(err)
 	}
 	if !g.Wait(5 * time.Second) {

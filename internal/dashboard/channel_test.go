@@ -18,6 +18,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/dbtest"
 	"github.com/dnwandana/tether-agent/internal/gateway"
 	"github.com/dnwandana/tether-agent/internal/sessions"
+	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 // testDeps returns the deps of a channel on a random loopback port.
@@ -474,7 +475,7 @@ func TestChannelQueueRedacts(t *testing.T) {
 	ev := cmdEvents(t, h.ch.Hub())
 	ctx := context.Background()
 	h.gw.Submit(ctx, h.ch.Inbound("hi"), func() gateway.Renderer { return h.ch.NewRenderer("r1") }, nil)
-	if err := h.gw.EnqueueAs(ctx, SessionKey, "pw hunter22secret", true); err != nil {
+	if err := h.gw.EnqueueAs(ctx, SessionKey, "pw hunter22secret", true, tools.OutsideFacts{}); err != nil {
 		t.Fatal(err)
 	}
 	got := cmdEvent(t, ev, "queue", `"kind":"system"`)

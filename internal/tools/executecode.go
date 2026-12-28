@@ -257,7 +257,7 @@ func socketDir(dir string) (string, func(), error) {
 
 // scriptNetworkRe finds a script that names a network module or program in plain text. The
 // rule is advice for the owner, because a script can build an import at run time.
-var scriptNetworkRe = regexp.MustCompile(`\b(?:urllib3?|requests|httpx|aiohttp|http\.client|socket|websockets|ftplib|smtplib|curl|wget)\b`)
+var scriptNetworkRe = regexp.MustCompile(`\b(?:urllib3?|requests|httpx|aiohttp|httplib2|pycurl|xmlrpc|http\.client|http\s+import\s+client|socket|websockets|open_connection|ftplib|smtplib|curl|wget)\b`)
 
 // scriptOutput holds the parts of the result of one script run. stdout and stderr are text
 // that the script wrote. cut and status are lines that the host wrote.

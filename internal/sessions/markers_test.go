@@ -111,3 +111,20 @@ func TestMarkerInStep(t *testing.T) {
 	}
 	must(t, s.SetMarkerInStep(ctx, "missing", true))
 }
+
+// The outside facts survive the marker. A row with no facts has no such field, so an old
+// row and a new row have the same form.
+func TestMarkerQueuedOutside(t *testing.T) {
+	s := New(openTestDB(t))
+	ctx, now := context.Background(), time.UnixMilli(1_000_000)
+	q := []QueuedText{{Text: "a", Outside: `{"Sources":["web_fetch"]}`}, {Text: "b"}}
+	must(t, s.UpsertMarker(ctx, "k", "s1", q, now))
+	if m := markers(t, s); len(m) != 1 || !reflect.DeepEqual(m[0].Queued, q) {
+		t.Fatalf("queued = %+v, want %+v", m, q)
+	}
+	var raw string
+	must(t, s.db.QueryRowContext(ctx, `SELECT queued FROM turn_markers WHERE session_key = ?`, "k").Scan(&raw))
+	if want := `[{"text":"a","lost":0,"outside":"{\"Sources\":[\"web_fetch\"]}"},{"text":"b","lost":0}]`; raw != want {
+		t.Fatalf("raw = %s, want %s", raw, want)
+	}
+}

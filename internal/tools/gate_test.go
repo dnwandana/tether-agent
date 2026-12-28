@@ -189,6 +189,12 @@ func TestScriptSources(t *testing.T) {
 		{"from tether_tools import read_file, write_file\nprint(read_file(path='a.txt'))", nil},
 		// A script that does not import the module cannot call a tool.
 		{"web_fetch = 1\nprint(web_fetch)", nil},
+		{"import httplib2\nhttplib2.Http().request('https://x.io')", []string{"execute_code:network"}},
+		{"import pycurl", []string{"execute_code:network"}},
+		{"import xmlrpc.client", []string{"execute_code:network"}},
+		{"from http import client\nclient.HTTPSConnection('x.io')", []string{"execute_code:network"}},
+		{"import asyncio\nasyncio.run(asyncio.open_connection('x.io', 443))", []string{"execute_code:network"}},
+		{"from http import HTTPStatus\nreopen_connections = 1", nil},
 	}
 	for _, c := range cases {
 		if got := scriptSources(c.code); !reflect.DeepEqual(got, c.want) {

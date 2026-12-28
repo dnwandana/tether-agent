@@ -198,7 +198,7 @@ func TestEnqueueRunsAfterCurrentTurn(t *testing.T) {
 	done := make(chan struct{})
 	go func() { _ = g.Handle(ctx, inb("k1", "first"), f.new); close(done) }()
 	waitFor(t, func() bool { _, ok := g.Running("k1"); return ok })
-	if err := g.EnqueueAs(ctx, "k1", "[background task done]", true); err != nil {
+	if err := g.EnqueueAs(ctx, "k1", "[background task done]", true, tools.OutsideFacts{}); err != nil {
 		t.Fatal(err)
 	}
 	// One release is for each of the two turns.
@@ -220,13 +220,13 @@ func TestEnqueueRunsAfterCurrentTurn(t *testing.T) {
 func TestEnqueueUnknownKeyUsesSessionChannel(t *testing.T) {
 	ctx := context.Background()
 	g, _ := gatewayWithSlowProvider(t, 0)
-	if err := g.EnqueueAs(ctx, "nokey", "x", true); err == nil {
+	if err := g.EnqueueAs(ctx, "nokey", "x", true, tools.OutsideFacts{}); err == nil {
 		t.Fatal("a key with no session must fail")
 	}
 	sess, _ := g.Deps.Store.ActiveOrCreate(ctx, "telegram:dm:5", sessions.Session{Source: "telegram", ChatID: "5"})
 	ch := &recChannel{sent: make(chan Outbound, 1)}
 	g.Channels = map[string]Channel{"telegram": ch}
-	if err := g.EnqueueAs(ctx, sess.Key, "hello", true); err != nil {
+	if err := g.EnqueueAs(ctx, sess.Key, "hello", true, tools.OutsideFacts{}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -551,7 +551,7 @@ func TestTurnUserReachesNewTurnEnv(t *testing.T) {
 		}
 	}
 	// An enqueued turn has no user.
-	if err := g.EnqueueAs(ctx, key, "batch result", true); err != nil {
+	if err := g.EnqueueAs(ctx, key, "batch result", true, tools.OutsideFacts{}); err != nil {
 		t.Fatal(err)
 	}
 	if !g.Wait(5 * time.Second) {
@@ -611,7 +611,7 @@ func TestSenderIDReachesNewTurnEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An enqueued turn copies the route of the newest message, but it has no sender.
-	if err := g.EnqueueAs(ctx, key, "batch result", true); err != nil {
+	if err := g.EnqueueAs(ctx, key, "batch result", true, tools.OutsideFacts{}); err != nil {
 		t.Fatal(err)
 	}
 	if !g.Wait(5 * time.Second) {

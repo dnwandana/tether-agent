@@ -328,13 +328,13 @@ func TestEnqueueOwnerFlag(t *testing.T) {
 	if !g.Wait(5 * time.Second) {
 		t.Fatal("the turns did not end")
 	}
-	if err := g.EnqueueAs(ctx, "k", "batch result", true); err != nil {
+	if err := g.EnqueueAs(ctx, "k", "batch result", true, tools.OutsideFacts{}); err != nil {
 		t.Fatal(err)
 	}
 	if !g.Wait(5 * time.Second) {
 		t.Fatal("the turns did not end")
 	}
-	if err := g.EnqueueAs(ctx, "k", "member result", false); err != nil {
+	if err := g.EnqueueAs(ctx, "k", "member result", false, tools.OutsideFacts{}); err != nil {
 		t.Fatal(err)
 	}
 	if !g.Wait(5 * time.Second) {

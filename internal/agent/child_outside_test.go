@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/sessions"
 	"github.com/dnwandana/tether-agent/internal/tools"
 )
@@ -44,8 +45,10 @@ func TestChildInheritsAndReturnsSources(t *testing.T) {
 	}
 }
 
-func TestBackgroundChildQueuesSources(t *testing.T) {
-	a, dl := delegatorAgent(t, scripted(text("batch turn")))
+// Only the turn of a batch gets the outside facts of the batch. A message of the owner that
+// runs between the end of a child and that turn gets none.
+func TestOnlyTheBatchTurnGetsItsFacts(t *testing.T) {
+	a, dl := delegatorAgent(t, scripted(text("message turn"), text("batch turn")))
 	dl.runChild = func(context.Context, ChildSpec) ChildResult {
 		return ChildResult{Status: ChildOK, Summary: "child done", Outside: tools.OutsideFacts{Sources: []string{"web_fetch"}}}
 	}
@@ -57,9 +60,28 @@ func TestBackgroundChildQueuesSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitUntil(t, func() bool { return len(q.list()) == 1 })
-	turnEnv := &tools.Env{SessionID: parent.ID, SessionKey: parent.Key}
-	res, err := a.RunTurn(ctx, Turn{Session: parent, UserText: "[Background delegation finished]", Toolsets: all(), Env: turnEnv})
-	if err != nil || !reflect.DeepEqual(res.Outside.Sources, []string{"web_fetch"}) {
-		t.Fatalf("%+v %v", res.Outside, err)
+	turn := func(text string, f tools.OutsideFacts) []string {
+		t.Helper()
+		res, err := a.RunTurn(ctx, Turn{Session: parent, UserText: text, Toolsets: all(), Sink: &recSink{}, OutsideFacts: f,
+			Env: &tools.Env{SessionID: parent.ID, SessionKey: parent.Key}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Outside.Sources
+	}
+	if got := turn("a message", tools.OutsideFacts{}); got != nil {
+		t.Fatalf("the message turn has the facts of the batch: %v", got)
+	}
+	if got := turn("batch", q.factList()[0]); !reflect.DeepEqual(got, []string{"web_fetch"}) {
+		t.Fatalf("the batch turn has %v", got)
+	}
+	var users [][]string
+	for _, m := range outsideRows(t, a, parent.ID) {
+		if m.Msg.Role == provider.RoleUser {
+			users = append(users, m.Meta.Outside)
+		}
+	}
+	if want := [][]string{nil, {"web_fetch"}}; !reflect.DeepEqual(users, want) {
+		t.Fatalf("the user rows have %v, want %v", users, want)
 	}
 }

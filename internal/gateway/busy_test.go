@@ -216,7 +216,7 @@ func TestSystemEntriesDoNotFillTheQueue(t *testing.T) {
 	f := &replyFactory{}
 	system := []string{"batch result one", "batch result two", "batch result three"}
 	for _, text := range system {
-		if err := g.EnqueueAs(context.Background(), "k", text, true); err != nil {
+		if err := g.EnqueueAs(context.Background(), "k", text, true, tools.OutsideFacts{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -627,10 +627,10 @@ func TestStopAndSteerInCommandTable(t *testing.T) {
 
 func TestQueuedSlashCommandDiscarded(t *testing.T) {
 	g, f, _, done := busyGateway(t)
-	if err := g.EnqueueAs(context.Background(), "k", "/frobnicate", true); err != nil {
+	if err := g.EnqueueAs(context.Background(), "k", "/frobnicate", true, tools.OutsideFacts{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.EnqueueAs(context.Background(), "k", "after", true); err != nil {
+	if err := g.EnqueueAs(context.Background(), "k", "after", true, tools.OutsideFacts{}); err != nil {
 		t.Fatal(err)
 	}
 	fp := g.Deps.Agent.Chains.Raw["primary"].(*fakeProv)
@@ -1087,7 +1087,7 @@ func TestNowWithNoHookRepliesNothingWaits(t *testing.T) {
 func TestNowSkipsEnqueuedTurns(t *testing.T) {
 	g, f, _, done, fp := busyGatewayProv(t)
 	rs := g.mustRun(t, "k")
-	if err := g.EnqueueAs(context.Background(), "k", "batch result", true); err != nil {
+	if err := g.EnqueueAs(context.Background(), "k", "batch result", true, tools.OutsideFacts{}); err != nil {
 		t.Fatal(err)
 	}
 	wantNowReply(t, sendNow(t, g, "/now"), nowNothingReply)

@@ -9,6 +9,7 @@ import (
 
 	"github.com/dnwandana/tether-agent/internal/agent"
 	"github.com/dnwandana/tether-agent/internal/goals"
+	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 // steerInto admits in as a busy text of the key "k" and returns the outcome.
@@ -117,7 +118,7 @@ func TestOwnerTurnClearsTheOwnerSteers(t *testing.T) {
 	g.mu.Unlock()
 	_, before := g.OwnerSteers(sess.ID)
 	// A system turn (a batch result) writes no owner row, so the steers stay.
-	if err := g.EnqueueAs(ctx, "k", "[Background delegation bg_1 finished]\n{}", true); err != nil {
+	if err := g.EnqueueAs(ctx, "k", "[Background delegation bg_1 finished]\n{}", true, tools.OutsideFacts{}); err != nil {
 		t.Fatal(err)
 	}
 	g.Wait(5 * time.Second)

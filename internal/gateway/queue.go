@@ -17,9 +17,10 @@ import (
 // that wait before it. EnqueueAs does not wait for the turn. The answer goes to the channel
 // of the newest message of the key, or else to the channel and the chat of the active
 // session of the key. While the gateway stops, it returns ErrStopping. The turn is not a
-// message of the sender, so the queue limit and /now do not count it.
-func (g *Gateway) EnqueueAs(ctx context.Context, key, text string, owner bool) error {
-	return g.enqueue(ctx, key, text, true, owner, tools.OutsideFacts{})
+// message of the sender, so the queue limit and /now do not count it. The turn starts with
+// the outside facts of outside.
+func (g *Gateway) EnqueueAs(ctx context.Context, key, text string, owner bool, outside tools.OutsideFacts) error {
+	return g.enqueue(ctx, key, text, true, owner, outside)
 }
 
 // enqueueGoal adds the continuation turn c of a goal at the end of the queue of key. It
@@ -32,8 +33,12 @@ func (g *Gateway) enqueueGoal(ctx context.Context, key string, c goals.Continuat
 }
 
 // enqueueGoalBy is enqueueGoal. byOwner is true for a turn that a command of the owner
-// started. It has an effect only for a turn after a limit wait.
+// started. It has an effect only for a turn after a limit wait. In a group, the goal line
+// has the short text of an error, because each member can read it.
 func (g *Gateway) enqueueGoalBy(ctx context.Context, key string, c goals.Continuation, byOwner bool) error {
+	if groupKey(key) {
+		c = c.ForGroup()
+	}
 	g.mu.Lock()
 	p := g.newGoalTurnLocked(g.key(key), c.Text)
 	g.mu.Unlock()

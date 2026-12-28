@@ -78,14 +78,22 @@ type enqueued struct {
 	mu     sync.Mutex
 	got    []string
 	owners []bool
+	facts  []tools.OutsideFacts
 }
 
-func (e *enqueued) fn(_ context.Context, k, txt string, owner bool) error {
+func (e *enqueued) fn(_ context.Context, k, txt string, owner bool, outside tools.OutsideFacts) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.got = append(e.got, k+"|"+txt)
 	e.owners = append(e.owners, owner)
+	e.facts = append(e.facts, outside)
 	return nil
+}
+
+func (e *enqueued) factList() []tools.OutsideFacts {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]tools.OutsideFacts(nil), e.facts...)
 }
 
 func (e *enqueued) ownerList() []bool {
@@ -1107,8 +1115,8 @@ func TestBatchStatusNoEndCallAfterOff(t *testing.T) {
 }
 
 func TestFormatBatchDoneResultFile(t *testing.T) {
-	rs := []ChildResult{{Status: ChildOK, Summary: "did g1", ToolCalls: 1}}
-	js := tools.FormatDelegateResults(liteResults(rs))
+	rs := liteResults([]ChildResult{{Status: ChildOK, Summary: "did g1", ToolCalls: 1}})
+	js := tools.FormatDelegateResults(rs)
 	// An empty file path gives the message with no path line.
 	if got, want := FormatBatchDone("bg_04c15f37b175", "", 7, rs), "[Background delegation bg_04c15f37b175 finished]\n"+js; got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
@@ -1131,7 +1139,7 @@ func TestFormatBatchDoneResultFile(t *testing.T) {
 func batchMessage(t *testing.T, b *Batches, run func(context.Context, ChildSpec) ChildResult, inEnqueue func(text string)) (id, text string) {
 	t.Helper()
 	got := make(chan string, 1)
-	b.Enqueue = func(_ context.Context, _, text string, _ bool) error {
+	b.Enqueue = func(_ context.Context, _, text string, _ bool, _ tools.OutsideFacts) error {
 		if inEnqueue != nil {
 			inEnqueue(text)
 		}
@@ -1258,7 +1266,7 @@ func TestBatchResultFileDecodesAfterRedaction(t *testing.T) {
 		{Status: ChildOK, Summary: "mail a@b.c"},
 	}
 	before := slices.Clone(results)
-	path := b.writeResultFile("bg_1", results)
+	path := b.writeResultFile("bg_1", b.redactedResults(results))
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -1279,5 +1287,52 @@ func TestBatchResultFileDecodesAfterRedaction(t *testing.T) {
 	}
 	if !reflect.DeepEqual(results, before) {
 		t.Fatal("the redaction changed the results of the caller")
+	}
+}
+
+// The batch turn gets the union of the outside facts and the redacted results. The batch row
+// keeps the text of the child.
+func TestBatchGivesTheUnionOfItsFacts(t *testing.T) {
+	d, q := openTestDB(t), &enqueued{}
+	b := &Batches{DB: d, Enqueue: q.fn,
+		Redact: func(s string) string { return strings.ReplaceAll(s, "hunter2", "[password]") }}
+	run := func(_ context.Context, s ChildSpec) ChildResult {
+		switch s.Goal {
+		case "g1":
+			return ChildResult{Status: ChildOK, Summary: "the key is hunter2", Outside: tools.OutsideFacts{
+				Sources: []string{"web_search"}, Hosts: []string{"b.example"}, ToolCounts: map[string]int{"web_search": 1}}}
+		case "g2":
+			return ChildResult{Status: ChildCancelled, Error: "stopped at hunter2", Outside: tools.OutsideFacts{
+				Sources: []string{"web_fetch", "web_search"}, Hosts: []string{"a.example"}, ToolCounts: map[string]int{"web_search": 2}}}
+		}
+		return ChildResult{Status: ChildOK, Summary: "no outside content"}
+	}
+	id, err := b.Start(ctx, "telegram:dm:1", "s1", specs(3), run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool { return len(q.list()) == 1 })
+	want := tools.OutsideFacts{Sources: []string{"web_fetch", "web_search"}, Hosts: []string{"a.example", "b.example"},
+		ToolCounts: map[string]int{"web_search": 3}}
+	if got := q.factList()[0]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	if text := q.list()[0]; strings.Contains(text, "hunter2") || strings.Count(text, "[password]") != 2 {
+		t.Fatalf("the turn text is not redacted: %s", text)
+	}
+	if _, results := batchRow(t, d, id); strings.Count(results, "hunter2") != 2 {
+		t.Fatalf("the row changed: %s", results)
+	}
+}
+
+// A lost batch has no result, so its turn has no outside facts.
+func TestLostBatchHasNoFacts(t *testing.T) {
+	d, q := openTestDB(t), &enqueued{}
+	insertRunningBatch(t, d, "bg_1", "telegram:dm:1")
+	if err := (&Batches{DB: d, Enqueue: q.fn}).RecoverLost(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := q.factList(); len(got) != 1 || !reflect.DeepEqual(got[0], tools.OutsideFacts{}) {
+		t.Fatalf("%+v", got)
 	}
 }

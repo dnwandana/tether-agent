@@ -303,9 +303,9 @@ type pendingTurn struct {
 	goalLine string
 	// goalStart is true for the first turn of a goal that the owner set.
 	goalStart bool
-	// goalOutside holds the outside facts of the goal, for a goal turn and for a turn that a
-	// restart resumes. The turn starts with them. A turn after a usage limit uses the facts of
-	// limit.
+	// goalOutside holds the outside facts that the turn starts with: the facts of the goal, for
+	// a goal turn and for a turn that a restart resumes, or the facts of the caller of EnqueueAs.
+	// A turn after a usage limit uses the facts of limit.
 	goalOutside tools.OutsideFacts
 	// limit marks a continuation after a usage limit. It is nil for other turns.
 	limit *limitRun

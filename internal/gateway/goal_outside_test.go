@@ -280,3 +280,208 @@ func TestCLIWakeStartsWithTheNewestOutsideFacts(t *testing.T) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }
+
+// A turn that EnqueueAs starts has the outside facts of the caller. The next turn of the key
+// has none of them.
+func TestEnqueueAsStartsWithTheOutsideFacts(t *testing.T) {
+	ctx := context.Background()
+	g, fp := gatewayWithGatedProvider(t)
+	f := &recFactory{}
+	g.Submit(ctx, inb("k", "first"), f.new, nil)
+	waitFor(t, func() bool { return requests(fp) == 1 })
+	facts := tools.OutsideFacts{Sources: []string{"web_fetch"}, Hosts: []string{"a.example"}}
+	if err := g.EnqueueAs(ctx, "k", "[batch done]", true, facts); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.EnqueueAs(ctx, "k", "plain", true, tools.OutsideFacts{}); err != nil {
+		t.Fatal(err)
+	}
+	// One release is for each of the three turns.
+	for range 3 {
+		fp.release()
+	}
+	if !g.Wait(10 * time.Second) {
+		t.Fatal("the turns did not end")
+	}
+	sess, err := g.Deps.Store.Active(ctx, "k")
+	if err != nil || sess == nil {
+		t.Fatal(sess, err)
+	}
+	msgs, err := g.Deps.Store.Messages(ctx, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	for _, m := range msgs {
+		if m.Msg.Role == provider.RoleUser {
+			got[m.Msg.Content] = m.Meta.Outside
+		}
+	}
+	want := map[string][]string{"first": nil, "[batch done]": {"web_fetch"}, "plain": nil}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+// The marker of a queued turn holds its outside facts. A turn with no facts has none.
+func TestQueuedTextsKeepTheOutsideFacts(t *testing.T) {
+	q := []*pendingTurn{
+		{in: inb("k", "[batch done]"), kind: turnSystem, goalOutside: tools.OutsideFacts{Sources: []string{"web_fetch"}, Hosts: []string{"a.example"}}},
+		{in: inb("k", "plain")},
+	}
+	want := []sessions.QueuedText{
+		{Text: "[batch done]", Owner: new(true), Outside: `{"Sources":["web_fetch"],"Hosts":["a.example"],"ToolCounts":null}`},
+		{Text: "plain", Owner: new(true)},
+	}
+	if got := queuedTexts(q); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+// A queued turn that a restart resumes starts with its own facts and the facts of the active
+// goal. A value that does not parse gives one generic source, never an empty set.
+func TestResumedTextsStartWithTheirOutsideFacts(t *testing.T) {
+	own := `{"Sources":["web_fetch"],"Hosts":["a.example"],"ToolCounts":null}`
+	for _, c := range []struct {
+		name, outside string
+		goal          bool
+		want          tools.OutsideFacts
+	}{
+		{"no facts", "", false, tools.OutsideFacts{}},
+		{"own facts", own, false, tools.OutsideFacts{Sources: []string{"web_fetch"}, Hosts: []string{"a.example"}}},
+		{"own facts and a goal", own, true, tools.OutsideFacts{Sources: []string{"mcp_x", "web_fetch"}, Hosts: []string{"a.example"}}},
+		{"damaged", `{"Sources":[`, false, tools.OutsideFacts{Sources: []string{"limit_wait"}}},
+		{"damaged and a goal", `{"Sources":[`, true, tools.OutsideFacts{Sources: []string{"limit_wait", "mcp_x"}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			g, _, sess, _ := goalResumeGateway(t)
+			if c.goal {
+				setGoal(t, g.Deps, sess.ID, "ship it")
+				setLastOutside(t, g, sess.ID, tools.OutsideFacts{Sources: []string{"mcp_x"}})
+			}
+			putMarker(t, g.Deps.Store, "k", sess.ID, []sessions.QueuedText{{Text: "[batch done]", Outside: c.outside}}, time.Now(), 0)
+			// The key is busy, so the resumed turns stay in the queue.
+			g.mu.Lock()
+			g.key("k").busy = true
+			g.mu.Unlock()
+			if _, err := g.ResumeInterrupted(ctx, time.Now(), time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			q := g.key("k").queue
+			if len(q) != 2 {
+				t.Fatalf("got %d turns in the queue, want 2", len(q))
+			}
+			if !reflect.DeepEqual(q[1].goalOutside, c.want) {
+				t.Fatalf("got the facts %+v in the second turn, want %+v", q[1].goalOutside, c.want)
+			}
+		})
+	}
+}
+
+// restartQueue resumes the marker of the key "k" while the key is busy, and returns the turns
+// that wait in its queue. The queue is empty before the resume, as after a restart.
+func restartQueue(t *testing.T, g *Gateway) []*pendingTurn {
+	t.Helper()
+	g.mu.Lock()
+	ks := g.key("k")
+	ks.busy, ks.queue = true, nil
+	g.mu.Unlock()
+	if _, err := g.ResumeInterrupted(context.Background(), time.Now(), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.key("k").queue)
+}
+
+// The stored facts of a queued text include the facts of the goal after a restart, so one more
+// restart must not count the tool calls again.
+func TestResumedTextsKeepTheirToolCounts(t *testing.T) {
+	g, _, sess, _ := goalResumeGateway(t)
+	setGoal(t, g.Deps, sess.ID, "ship it")
+	setLastOutside(t, g, sess.ID, tools.OutsideFacts{Sources: []string{"mcp_x"}, ToolCounts: map[string]int{"mcp_x": 2, "web_fetch": 1}})
+	queued := []sessions.QueuedText{{Text: "[batch done]",
+		Outside: `{"Sources":["web_fetch"],"Hosts":["a.example"],"ToolCounts":{"web_fetch":3}}`}}
+	want := tools.OutsideFacts{Sources: []string{"mcp_x", "web_fetch"}, Hosts: []string{"a.example"},
+		ToolCounts: map[string]int{"mcp_x": 2, "web_fetch": 3}}
+	for restart := 1; restart <= 2; restart++ {
+		putMarker(t, g.Deps.Store, "k", sess.ID, queued, time.Now(), 0)
+		q := restartQueue(t, g)
+		if len(q) != 2 {
+			t.Fatalf("restart %d: got %d turns in the queue, want 2", restart, len(q))
+		}
+		if !reflect.DeepEqual(q[1].goalOutside, want) {
+			t.Fatalf("restart %d: got %+v, want %+v", restart, q[1].goalOutside, want)
+		}
+		queued = queuedTexts(q[1:])
+	}
+}
+
+// A turn that a restart cut resumes with the outside sources of its own stored rows. The rows
+// of an earlier turn do not count.
+func TestResumedTurnStartsWithTheOutsideFactsOfTheCutTurn(t *testing.T) {
+	row := func(role provider.Role, tool string, outside ...string) sessions.StoredMessage {
+		return sessions.StoredMessage{Msg: provider.Message{Role: role, Content: "x", ToolName: tool}, Meta: sessions.MessageMeta{Outside: outside}}
+	}
+	observed := row(provider.RoleUser, "")
+	observed.Meta.Observed = true
+	earlier := []sessions.StoredMessage{row(provider.RoleUser, ""), row(provider.RoleTool, "web_search", "web_search"), row(provider.RoleAssistant, "")}
+	for _, c := range []struct {
+		name string
+		rows []sessions.StoredMessage
+		goal bool
+		want tools.OutsideFacts
+	}{
+		{"no rows", nil, false, tools.OutsideFacts{}},
+		{"no outside content", []sessions.StoredMessage{row(provider.RoleUser, ""), row(provider.RoleTool, "read_file")}, false, tools.OutsideFacts{}},
+		{"outside content", []sessions.StoredMessage{row(provider.RoleUser, ""), row(provider.RoleTool, "read_file"), row(provider.RoleTool, "web_fetch", "web_fetch")}, false,
+			tools.OutsideFacts{Sources: []string{"web_fetch"}, ToolCounts: map[string]int{"read_file": 1, "web_fetch": 1}}},
+		{"a resumed turn", []sessions.StoredMessage{row(provider.RoleUser, "", "mcp_x"), row(provider.RoleTool, "web_fetch", "web_fetch")}, false,
+			tools.OutsideFacts{Sources: []string{"mcp_x", "web_fetch"}, ToolCounts: map[string]int{"web_fetch": 1}}},
+		{"a resumed turn with no calls", []sessions.StoredMessage{row(provider.RoleUser, "", "mcp_x")}, false, tools.OutsideFacts{Sources: []string{"mcp_x"}}},
+		{"an observed message", []sessions.StoredMessage{row(provider.RoleUser, ""), row(provider.RoleTool, "web_fetch", "web_fetch"), observed}, false,
+			tools.OutsideFacts{Sources: []string{"web_fetch"}, ToolCounts: map[string]int{"web_fetch": 1}}},
+		{"outside content and a goal", []sessions.StoredMessage{row(provider.RoleUser, ""), row(provider.RoleTool, "web_fetch", "web_fetch")}, true,
+			tools.OutsideFacts{Sources: []string{"mcp_x", "web_fetch"}, ToolCounts: map[string]int{"mcp_x": 1, "web_fetch": 2}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			g, _, sess, _ := goalResumeGateway(t)
+			rows := c.rows
+			if len(rows) > 0 {
+				rows = slices.Concat(earlier, rows)
+			}
+			for _, m := range rows {
+				if _, err := g.Deps.Store.Append(ctx, sess.ID, m.Msg, m.Meta); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.goal {
+				setGoal(t, g.Deps, sess.ID, "ship it")
+				setLastOutside(t, g, sess.ID, tools.OutsideFacts{Sources: []string{"mcp_x"}, ToolCounts: map[string]int{"mcp_x": 1, "web_fetch": 2}})
+			}
+			putMarker(t, g.Deps.Store, "k", sess.ID, nil, time.Now(), 0)
+			q := restartQueue(t, g)
+			if len(q) != 1 {
+				t.Fatalf("got %d turns in the queue, want 1", len(q))
+			}
+			if !reflect.DeepEqual(q[0].goalOutside, c.want) {
+				t.Fatalf("got %+v, want %+v", q[0].goalOutside, c.want)
+			}
+		})
+	}
+}
+
+// When the rows of the cut turn cannot be read, the resumed turn has one generic source.
+func TestCutTurnOutsideReadError(t *testing.T) {
+	g, _, _, _, sess := resumeGateway(t, 0)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	want := tools.OutsideFacts{Sources: []string{"cut_turn"}}
+	if got := cutTurnOutside(ctx, g.Deps.Store, sess, g.logger()); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}

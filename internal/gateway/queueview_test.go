@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/dnwandana/tether-agent/internal/provider"
+	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 // queueCalls records the keys that the queue hook of g gets.
@@ -45,7 +46,7 @@ func TestQueueViewAndHook(t *testing.T) {
 	photo.IsText, photo.Images = false, []provider.Image{{Path: "/tmp/a.jpg", MIME: "image/jpeg"}}
 	g.Submit(ctx, photo, f.new, nil)
 	g.Submit(ctx, inb("k1", "/frobnicate "+strings.Repeat("x", 100)), f.new, nil)
-	if err := g.EnqueueAs(ctx, "k1", "[batch b1 done]", true); err != nil {
+	if err := g.EnqueueAs(ctx, "k1", "[batch b1 done]", true, tools.OutsideFacts{}); err != nil {
 		t.Fatal(err)
 	}
 	want := []QueueItem{

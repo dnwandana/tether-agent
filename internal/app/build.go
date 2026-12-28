@@ -277,8 +277,8 @@ func (b *builder) gatewayParts(_ context.Context) error {
 		SpillDir:  filepath.Join(a.DataDir, "cache", "spill"),
 		SpillDays: a.Cfg.Context.SpillRetentionDays,
 		Redact:    a.Redactor.Redact,
-		Enqueue: func(ctx context.Context, key, text string, owner bool) error {
-			if err := a.Gateway().EnqueueAs(ctx, key, text, owner); err != nil {
+		Enqueue: func(ctx context.Context, key, text string, owner bool, outside tools.OutsideFacts) error {
+			if err := a.Gateway().EnqueueAs(ctx, key, text, owner, outside); err != nil {
 				return err
 			}
 			// A batch result can lift the barrier of a goal that waits on the batches.

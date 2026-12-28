@@ -14,7 +14,8 @@ import (
 // RecoverLimits prepares the stored waits for a new gateway. Call it before ResumeInterrupted.
 // A running wait lost its continuation, so it waits again and is due now. When its planned time
 // is more than limitwait.MaxLate ago, the tick asks the owner first. It keeps its count of
-// continuations, so a continuation that stops the process each time does not run with no end.
+// continuations, so a continuation that stops the process each time does not run with no end. It
+// also gets the outside facts of the cut continuation.
 // When the automatic continuation is off, each wait ends. Only an error of the row read is
 // returned. The other errors are logged, and the next row continues.
 func (g *Gateway) RecoverLimits(ctx context.Context) error {
@@ -41,6 +42,10 @@ func (g *Gateway) RecoverLimits(ctx context.Context) error {
 		// A start that is too late keeps its planned time, so the tick asks the owner first.
 		if now.Sub(w.NextAt) <= limitwait.MaxLate {
 			next.NextAt = now
+		}
+		// The next continuation continues the cut one, so it keeps the outside content of it.
+		if cut := cutTurnOutside(ctx, g.Deps.Store, &sessions.Session{ID: w.SessionID}, log); len(cut.Sources) > 0 {
+			next.Outside = mergeOutside("{}", joinOutside(readOutside(w.Outside), cut))
 		}
 		ok, err := g.Deps.Store.ChangeLimitWait(ctx, w, next)
 		if err != nil {

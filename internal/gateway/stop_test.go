@@ -11,6 +11,7 @@ import (
 
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/sessions"
+	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 func TestStopNoticeTexts(t *testing.T) {
@@ -265,7 +266,7 @@ func TestStoppingRefusesNewWork(t *testing.T) {
 	ctx := context.Background()
 	g, fp := gatewayWithSlowProvider(t, 0)
 	g.BeginStopping(stopCtx(t))
-	if err := g.EnqueueAs(ctx, "k", "follow-up", true); !errors.Is(err, ErrStopping) {
+	if err := g.EnqueueAs(ctx, "k", "follow-up", true, tools.OutsideFacts{}); !errors.Is(err, ErrStopping) {
 		t.Fatal(err)
 	}
 	f := &recFactory{}

@@ -56,10 +56,15 @@ func (a *Agent) handleTool(c provider.ToolCall, env *tools.Env) string {
 // bgLogName matches the file name of a background log.
 var bgLogName = regexp.MustCompile(`^bg-[0-9]+\.log$`)
 
+// openTagRe matches the open tag of an untrusted block at the start of a text.
+var openTagRe = regexp.MustCompile(`^<untrusted_tool_result source="([^"\n]*)">\n`)
+
 // toolText returns the stored text of one tool result. A terminal result and a background
-// log read get the handles of root first. Then the text is redacted and truncated. The text of an
-// outside result goes into the untrusted block last, so the spill note is inside the block and the
-// close tag is never cut. The note of Tether Agent follows the block.
+// log read get the handles of root first. Then the text is redacted and truncated. The spill file
+// of an outside result has the tool name. The spill file of a read_file result that starts with an
+// untrusted block has the name of the source of the block. Then a read of that file gives the
+// block again. The text of an outside result goes into the untrusted block last, so the spill note is
+// inside the block and the close tag is never cut. The note of Tether Agent follows the block.
 func (a *Agent) toolText(tool, root string, r tools.Result) string {
 	s := r.Text
 	if a.Handles != nil && (tool == "terminal" || tool == bgLogTool) {
@@ -67,13 +72,17 @@ func (a *Agent) toolText(tool, root string, r tools.Result) string {
 	}
 	s = a.Redactor.Redact(s)
 	max := a.config().Context.ToolOutputMaxChars
-	var out string
-	var err error
+	// An empty name gives a spill file with no source.
+	name := ""
 	if r.Outside {
-		out, err = ctxmgr.TruncateNamed(s, max, a.SpillDir, tool)
-	} else {
-		out, err = ctxmgr.Truncate(s, max, a.SpillDir)
+		name = tool
+	} else if tool == "read_file" {
+		// Each line of a plain file starts with its number, so a file cannot make this start.
+		if m := openTagRe.FindStringSubmatch(s); m != nil {
+			name = tools.SpillNameOf(m[1])
+		}
 	}
+	out, err := ctxmgr.TruncateNamed(s, max, a.SpillDir, name)
 	if err != nil {
 		a.logger().Warn("agent: cannot write the spill file; the tool output is cut without a copy",
 			"dir", a.SpillDir, "err", err.Error())

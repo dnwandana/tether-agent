@@ -12,6 +12,7 @@ import (
 
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/sessions"
+	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 // flushMarkers waits until the marker writer of g ran every op that the test sent.
@@ -129,7 +130,7 @@ func TestMarkerEnqueueFollowsTheQueue(t *testing.T) {
 	f := &recFactory{}
 	g.Submit(ctx, inb("k", "hi"), f.new, nil)
 	waitFor(t, func() bool { _, ok := g.Running("k"); return ok })
-	if err := g.EnqueueAs(ctx, "k", "follow-up", true); err != nil {
+	if err := g.EnqueueAs(ctx, "k", "follow-up", true, tools.OutsideFacts{}); err != nil {
 		t.Fatal(err)
 	}
 	flushMarkers(t, g)

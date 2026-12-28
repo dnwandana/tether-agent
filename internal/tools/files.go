@@ -211,6 +211,7 @@ const scriptSpillName = "execute_code"
 var spillNameRE = regexp.MustCompile(`^(.+)-\d{8}-\d{6}[0-9a-f]{6}\.txt$`)
 
 // outsideSpillSource returns the source of a spill file of an outside tool, or "" for each other file.
+// SpillNameOf is its reverse, so change the two functions together.
 func outsideSpillSource(env *Env, path string) string {
 	if env == nil || env.DataDir == "" {
 		return ""
@@ -238,6 +239,24 @@ func outsideSpillSource(env *Env, path string) string {
 		return ""
 	}
 	return m[1]
+}
+
+// SpillNameOf returns the source in the spill file name for the source of an untrusted block,
+// or "" for a source that outsideSpillSource never gives. It is the reverse of
+// outsideSpillSource, so change the two functions together.
+func SpillNameOf(source string) string {
+	switch source {
+	case security.UntrustedCronSource:
+		return cronScriptSpillName
+	case scriptSpillName:
+		return scriptSpillName
+	case DelegateSpillSource:
+		return DelegateOutsideSpillSource
+	}
+	if !IsOutsideTool(source) {
+		return ""
+	}
+	return source
 }
 
 // readLine returns the next line of br without its line end, as valid UTF-8

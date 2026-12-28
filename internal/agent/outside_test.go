@@ -43,23 +43,6 @@ func TestTurnOutsideStartsWithTurnSources(t *testing.T) {
 	}
 }
 
-func TestTurnOutsideTakesQueuedFacts(t *testing.T) {
-	fp := scripted(text("one"), text("two"))
-	a, sess := newAgent(t, fp)
-	a.queueOutside(sess.Key, tools.OutsideFacts{Sources: []string{"web_search"}, Hosts: []string{"x.io"}})
-	a.queueOutside(sess.Key, tools.OutsideFacts{Sources: []string{"mcp_gh_search"}})
-	a.queueOutside("", tools.OutsideFacts{Sources: []string{"web_fetch"}})
-	env := &tools.Env{SessionID: sess.ID, SessionKey: sess.Key}
-	res, _ := a.RunTurn(ctx, Turn{Session: sess, UserText: "x", Toolsets: all(), Env: env})
-	if !reflect.DeepEqual(res.Outside.Sources, []string{"mcp_gh_search", "web_search"}) || !reflect.DeepEqual(res.Outside.Hosts, []string{"x.io"}) {
-		t.Fatalf("%+v", res.Outside)
-	}
-	res, _ = a.RunTurn(ctx, Turn{Session: sess, UserText: "y", Toolsets: all(), Env: env})
-	if res.Outside.Sources != nil {
-		t.Fatalf("the queued facts go to one turn only: %+v", res.Outside)
-	}
-}
-
 func TestTurnOutsideAfterCancel(t *testing.T) {
 	fp := scripted(toolCalls(tc("c1", "web_fetch", `{}`)), step{text: "half", stall: true})
 	a, sess := newAgent(t, fp, newNamed("web_fetch", tools.SetWeb))

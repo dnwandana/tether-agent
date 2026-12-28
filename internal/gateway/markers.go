@@ -204,7 +204,8 @@ func (w *markerWriter) run(op markerOp) {
 // left out, because the queue drops it. Lost counts the images and the files of a message,
 // because the marker keeps the text only. A goal turn is left out, so a restart does not
 // run an old continuation. The goal state makes the continuation again. A continuation after a
-// limit is left out, because its wait row starts it again one time.
+// limit is left out, because its wait row starts it again one time. Outside keeps the outside
+// facts of the turn, so a restart does not lose them.
 func queuedTexts(q []*pendingTurn) []sessions.QueuedText {
 	var out []sessions.QueuedText
 	for _, p := range q {
@@ -212,7 +213,11 @@ func queuedTexts(q []*pendingTurn) []sessions.QueuedText {
 			continue
 		}
 		owner := p.in.Owner // a copy, so no two entries share one pointer
-		out = append(out, sessions.QueuedText{Text: p.in.Text, Lost: len(p.in.Images) + len(p.in.Files), Owner: &owner})
+		outside := ""
+		if f := p.goalOutside; len(f.Sources) > 0 || len(f.Hosts) > 0 || len(f.ToolCounts) > 0 {
+			outside = mergeOutside("{}", f)
+		}
+		out = append(out, sessions.QueuedText{Text: p.in.Text, Lost: len(p.in.Images) + len(p.in.Files), Owner: &owner, Outside: outside})
 	}
 	return out
 }

@@ -134,8 +134,7 @@ func TestReuseNoteWithAPendingRollbackNote(t *testing.T) {
 
 func TestTurnOutsideFacts(t *testing.T) {
 	a, sess := newAgent(t, scripted(text("ok")))
-	a.queueOutside(sess.Key, tools.OutsideFacts{Sources: []string{"mcp_x"}})
-	res, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "go", OutsideFacts: tools.OutsideFacts{
+	res, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "go", Outside: []string{"mcp_x"}, OutsideFacts: tools.OutsideFacts{
 		Sources: []string{"web_fetch"}, Hosts: []string{"a.example"}, ToolCounts: map[string]int{"web_fetch": 2}}})
 	if err != nil {
 		t.Fatal(err)

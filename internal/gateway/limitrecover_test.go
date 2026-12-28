@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/dnwandana/tether-agent/internal/limitwait"
 	"github.com/dnwandana/tether-agent/internal/provider"
 	"github.com/dnwandana/tether-agent/internal/sessions"
+	"github.com/dnwandana/tether-agent/internal/tools"
 )
 
 // recover_ runs the two start steps of a new gateway and waits for the turns.
@@ -45,6 +47,41 @@ func TestRecoverRunningRow(t *testing.T) {
 	r.tick(t, r.now)
 	if got := r.userTexts(t, r.sess.ID); !slices.Equal(got, []string{agent.LimitNote}) {
 		t.Fatalf("one continuation and no resume note: %q", got)
+	}
+}
+
+// The next continuation keeps the outside facts that the cut continuation read, and the facts of
+// the wait row. A tool count that both have counts one time.
+func TestRecoverRunningRowKeepsTheOutsideFactsOfTheCutTurn(t *testing.T) {
+	for _, c := range []struct {
+		name, row string
+		tool      string
+		outside   []string
+		want      tools.OutsideFacts
+	}{
+		{"no outside content", "{}", "read_file", nil, tools.OutsideFacts{}},
+		{"the cut turn read a page", "{}", "web_fetch", []string{"web_fetch"},
+			tools.OutsideFacts{Sources: []string{"web_fetch"}, ToolCounts: map[string]int{"web_fetch": 1}}},
+		{"the row and the cut turn", `{"Sources":["mcp_x"],"Hosts":["a.example"],"ToolCounts":{"web_fetch":1}}`, "web_fetch", []string{"web_fetch"},
+			tools.OutsideFacts{Sources: []string{"mcp_x", "web_fetch"}, Hosts: []string{"a.example"}, ToolCounts: map[string]int{"web_fetch": 1}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newLimitRig(t)
+			r.put(t, sessions.LimitWait{State: sessions.LimitRunning, Continues: 1, NextAt: r.now, Outside: c.row})
+			for _, m := range []sessions.StoredMessage{
+				{Msg: provider.Message{Role: provider.RoleUser, Content: agent.LimitNote}},
+				{Msg: provider.Message{Role: provider.RoleTool, Content: "x", ToolName: c.tool}, Meta: sessions.MessageMeta{Outside: c.outside}},
+			} {
+				if _, err := r.g.Deps.Store.Append(context.Background(), r.sess.ID, m.Msg, m.Meta); err != nil {
+					t.Fatal(err)
+				}
+			}
+			putMarker(t, r.g.Deps.Store, "k", r.sess.ID, nil, time.Now(), 0)
+			r.recover_(t)
+			if got := readOutside(r.row(t, "k").Outside); !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("got %+v, want %+v", got, c.want)
+			}
+		})
 	}
 }
 

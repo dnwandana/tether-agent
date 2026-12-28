@@ -43,9 +43,10 @@ const (
 type Batches struct {
 	DB *db.DB
 	// Enqueue puts a synthetic user turn on a session key. The gateway sets it
-	// (Gateway.EnqueueAs). owner is the flag of the turn that started the batch. When the
+	// (Gateway.EnqueueAs). owner is the flag of the turn that started the batch. outside is
+	// the union of the outside facts of the children, and the turn starts with them. When the
 	// key is busy, the turn waits in the queue.
-	Enqueue func(ctx context.Context, sessionKey, text string, owner bool) error
+	Enqueue func(ctx context.Context, sessionKey, text string, owner bool, outside tools.OutsideFacts) error
 	// Owns reports whether this process handles the batches of a session key in
 	// RecoverLost. Nil handles every key. The gateway and a chat process share state.db, so
 	// each process must recover only the keys of its own channels.
@@ -67,7 +68,8 @@ type Batches struct {
 	SpillDir string
 	// SpillDays is the number of days that the cleanup keeps a result file. The message shows it.
 	SpillDays int
-	// Redact cleans the summary and the error of each result in a result file. Nil writes the text as it is.
+	// Redact cleans the summary and the error of each result, for the result file and for the
+	// turn text. Nil keeps the text as it is.
 	Redact func(string) string
 
 	mu sync.Mutex
@@ -326,8 +328,9 @@ func (b *Batches) Start(ctx context.Context, parentKey, parentSessionID string, 
 			b.logger().Warn("agent: background delegation finished, but no channel can receive the results", "batch", id, "key", parentKey)
 			return
 		}
-		file := b.writeResultFile(id, results)
-		if err := b.Enqueue(base, parentKey, FormatBatchDone(id, file, b.SpillDays, results), owner); err != nil {
+		lite := b.redactedResults(results)
+		file := b.writeResultFile(id, lite)
+		if err := b.Enqueue(base, parentKey, FormatBatchDone(id, file, b.SpillDays, lite), owner, batchOutside(results)); err != nil {
 			b.logger().Error("agent: cannot deliver the results of a background delegation", "batch", id, "key", parentKey, "err", err.Error())
 		}
 	}()
@@ -521,7 +524,7 @@ func (b *Batches) RecoverLost(ctx context.Context) error {
 		if b.Enqueue == nil {
 			continue
 		}
-		if err := b.Enqueue(ctx, l.key, FormatBatchLost(l.id), l.owner); err != nil {
+		if err := b.Enqueue(ctx, l.key, FormatBatchLost(l.id), l.owner, tools.OutsideFacts{}); err != nil {
 			errs = append(errs, fmt.Errorf("agent: report the lost batch %s on %s: %w", l.id, l.key, err))
 		}
 	}
@@ -542,22 +545,36 @@ func (b *Batches) logger() *slog.Logger {
 	return b.Log
 }
 
-// writeResultFile writes the results of the batch id to a new file in SpillDir and returns
-// its path. It returns "" when SpillDir is empty and when the write fails. A failed write
-// logs a warning with the batch id.
-func (b *Batches) writeResultFile(id string, results []ChildResult) string {
-	if b.SpillDir == "" {
-		return ""
-	}
+// redactedResults returns a redacted copy of results for the result file and for the turn text.
+// Each field is clean before the encode. A pattern can take a quote or span two fields, and then
+// the JSON is not valid. A nil Redact changes nothing.
+func (b *Batches) redactedResults(results []ChildResult) []tools.ChildResultLite {
 	lite := liteResults(results) // a copy, so the redaction does not change results
 	if b.Redact != nil {
-		// Clean each field before the encode. A pattern can take a quote or span two fields,
-		// and then the file is not valid JSON.
 		for i := range lite {
 			lite[i].Summary, lite[i].Error = b.Redact(lite[i].Summary), b.Redact(lite[i].Error)
 		}
 	}
-	content := tools.FormatDelegateResultsIndent(lite)
+	return lite
+}
+
+// batchOutside returns the union of the outside facts of results.
+func batchOutside(results []ChildResult) tools.OutsideFacts {
+	env := &tools.Env{}
+	for _, r := range results {
+		tools.AddOutside(env, r.Outside)
+	}
+	return tools.Outside(env)
+}
+
+// writeResultFile writes the results of the batch id to a new file in SpillDir and returns
+// its path. It returns "" when SpillDir is empty and when the write fails. A failed write
+// logs a warning with the batch id.
+func (b *Batches) writeResultFile(id string, results []tools.ChildResultLite) string {
+	if b.SpillDir == "" {
+		return ""
+	}
+	content := tools.FormatDelegateResultsIndent(results)
 	source := tools.DelegateSpillSource
 	for _, r := range results {
 		if len(r.Outside.Sources) > 0 {
@@ -576,12 +593,12 @@ func (b *Batches) writeResultFile(id string, results []ChildResult) string {
 // FormatBatchDone returns the synthetic user turn of a finished batch:
 // "[Background delegation <id> finished]\n<results JSON>". When resultFile is not empty, the
 // line "Result file (kept <days> days): <resultFile>" goes between the two.
-func FormatBatchDone(id, resultFile string, days int, results []ChildResult) string {
+func FormatBatchDone(id, resultFile string, days int, results []tools.ChildResultLite) string {
 	head := "[Background delegation " + id + " finished]\n"
 	if resultFile != "" {
 		head += fmt.Sprintf("Result file (kept %d days): %s\n", days, resultFile)
 	}
-	return head + tools.FormatDelegateResults(liteResults(results))
+	return head + tools.FormatDelegateResults(results)
 }
 
 // FormatBatchLost returns the synthetic user turn of a batch that a restart lost.
@@ -665,16 +682,7 @@ func (d *Delegator) StartBackground(ctx context.Context, env *tools.Env, specs [
 		}
 		tasks[i] = cs
 	}
-	// The batch turn runs after the parent turn. Each child queues its facts for that turn.
-	key := env.SessionKey
-	run := func(ctx context.Context, spec ChildSpec) ChildResult {
-		r := d.run(ctx, spec)
-		if len(r.Outside.Sources) > 0 {
-			d.Agent.queueOutside(key, r.Outside)
-		}
-		return r
-	}
-	return d.Batches.Start(ctx, env.SessionKey, env.SessionID, tasks, run)
+	return d.Batches.Start(ctx, env.SessionKey, env.SessionID, tasks, d.run)
 }
 
 // childSpec builds a ChildSpec from a tools.ChildSpecLite. The parent session and the parent

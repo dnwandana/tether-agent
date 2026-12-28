@@ -202,11 +202,6 @@ type Agent struct {
 	// ckEndIdle is closed when ckEndRun drops to 0. It is nil when no caller waits.
 	ckEndIdle chan struct{}
 
-	// outsideMu guards pendingOutside: the outside facts of finished background batches, by
-	// session key, for the next turn of the key.
-	outsideMu      sync.Mutex
-	pendingOutside map[string]tools.OutsideFacts
-
 	// Background is the base context of the background reviews. Its end stops the running
 	// reviews, and no new review starts. Nil means context.Background().
 	Background context.Context
@@ -445,7 +440,6 @@ func (a *Agent) RunTurn(ctx context.Context, t Turn) (res TurnResult, err error)
 	for _, src := range t.Outside {
 		tools.MarkOutside(env, src, "")
 	}
-	tools.AddOutside(env, a.takeOutside(t.Session.Key))
 	tools.AddOutside(env, t.OutsideFacts)
 	a.turnTools(ctx, run)
 

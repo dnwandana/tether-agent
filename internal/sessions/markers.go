@@ -15,6 +15,9 @@ type QueuedText struct {
 	// Owner is the owner flag of the text. A row of v0.18 has no owner field, so Owner is
 	// nil. The gateway then uses the owner flag of the session.
 	Owner *bool `json:"owner,omitempty"`
+	// Outside is the JSON of the outside facts of the text. An empty string means no facts.
+	// This package does not read the value.
+	Outside string `json:"outside,omitempty"`
 }
 
 // TurnMarker is one row of the turn_markers table. It records a busy session key, so the

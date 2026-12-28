@@ -101,8 +101,8 @@ func TestOldSourceIsNotNewInARound(t *testing.T) {
 func TestUserRowGetsTurnOutside(t *testing.T) {
 	fp := scripted(text("one"), text("two"))
 	a, sess := newAgent(t, fp)
-	a.queueOutside(sess.Key, tools.OutsideFacts{Sources: []string{"mcp_github_search"}})
-	if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "a", Toolsets: all(), Sink: &recSink{}, Outside: []string{"web_fetch"}}); err != nil {
+	if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "a", Toolsets: all(), Sink: &recSink{}, Outside: []string{"web_fetch"},
+		OutsideFacts: tools.OutsideFacts{Sources: []string{"mcp_github_search"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.RunTurn(ctx, Turn{Session: sess, UserText: "b", Toolsets: all(), Sink: &recSink{}}); err != nil {
