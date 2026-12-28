@@ -46,7 +46,7 @@ A secret reaches a command only when you bind it. These parts work together:
   `terminal` command that runs alone gets the secret, for example
   `twine upload -p "$PYPI_TOKEN" dist/*`. `cd dist && twine upload *` gets no secret.
 - `request_secret` asks you in a private chat for the value of a bound secret that is missing or
-  bad. The agent never sees the value.
+  bad. The agent never sees your reply. The redactor masks the raw value in the tool output.
 - `/secrets` shows the bound names, the pins, and the marks. `/secrets set <name>` saves a value.
   `/secrets unpin <name>` removes the pins. `/secrets unpin <name> <path>` removes the pin of one program.
 
@@ -434,7 +434,9 @@ The permission preset sets what the coding agent asks before it acts. The preset
 to loose, are `all`, `risky`, `auto`, and `folder`. The default is `auto`. Each request of the
 coding agent comes to you as an approval with three buttons: "Deny", "Once", and
 "Session". A request with no session answer, for example a compound command, has
-two buttons: "Deny" and "Once". There is no "Always" button. No answer in
+two buttons: "Deny" and "Once". A command with the note `(the command could not be read)` also has
+two buttons. The card says what "Session" permits, for example each later file search in the work
+folder. There is no "Always" button. No answer in
 `approvals.timeout_s` denies the request. Refer to [Security](Security#coding-agents).
 
 The status message shows the `acp_delegate` call as its own tool line. Below it, the status
@@ -540,11 +542,12 @@ calls. The model does not read the rows.
 - Each script needs an approval for the rule `execute_code` (`run a Python script on the
   host`). Each new script text needs one approval. A ✅ Session answer covers only the same
   script text. A script with a literal dangerous command, or with the name of a protected path,
-  asks each time. In an `auto` chat, a script with a literal dangerous command that is hard to
+  asks each time. A joined path counts too, for example `Path.home()/'.tether'/'.env'`.
+  In an `auto` chat, a script with a literal dangerous command that is hard to
   undo goes to the check model, and the gate does not ask. A script that names only `skills/` or
   a memory file also goes to the check model. A script with the name of a core path, for example
   `config.yaml` or `.env`, still asks. Refer to
   [Security](Security#scripts-of-execute_code).
-- When the text of a script names a network module, for example `requests` or `urllib`, the model
+- When the text of a script names a network module, for example `requests` or `httplib2`, the model
   gets the output of the script as untrusted content, and the memory writes of the turn wait for
   you.

@@ -182,6 +182,9 @@ A member turn has less power than an owner turn:
 - In a shared session, a member text does not steer an owner turn. The text waits in the queue as
   its own turn. The texts of one member merge into one waiting turn.
 
+When a turn fails, a group sees only a short cause, for example
+`The model gave no answer (HTTP 400). The owner can find the details in the log.`
+
 ## Groups and topics
 
 ### Privacy mode

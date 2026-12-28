@@ -57,7 +57,7 @@ that contains all the information that the job needs.
 | `model` | A `provider` and a `model` for this job. See [Provider and reasoning effort](#provider-and-reasoning-effort). |
 | `script` | A script in the `scripts/` folder. See [Script jobs](#script-jobs). When the agent sets it, you get a card with the script text. |
 | `no_agent` | `true` runs only the script, with no model call. |
-| `draft_only` | `true` makes the job draft-only: it can read and write drafts, but it cannot send or fetch a URL. See [Draft-only jobs](#draft-only-jobs). |
+| `draft_only` | `true` makes the job draft-only: it can read and write drafts, but it cannot send or fetch a URL. A web search and a media tool send their input to an outside service. See [Draft-only jobs](#draft-only-jobs). |
 | `toolsets` | A smaller list of toolsets for this job. |
 | `workdir` | An absolute path of a folder to run the job from. |
 | `watch` | `true` makes a watch job. The model runs only when the output of the script changes. See [Watch jobs](#watch-jobs). |
@@ -157,7 +157,8 @@ A draft-only job can read and write drafts, but it cannot send, and it cannot fe
 rules apply to the run:
 
 - The run has no `terminal`, `execute_code`, `web_fetch`, browser tools, `delegate_task`, or
-  `acp_delegate`. `web_search` stays.
+  `acp_delegate`. `web_search` and the media tools stay. They send their input to an outside
+  service, so the prompt tells the agent to put no private data of the job into them.
 - `view_image` reads only a local file. `view_image` and `transcribe_audio` send the bytes of a
   local file to the vision provider or to the speech-to-text backend of the config.
 - The run can call MCP read tools, except a tool that takes a URL (a parameter `url`, `urls`,
@@ -196,6 +197,10 @@ An agent run has these rules:
 - A failure sends "⚠ Cron job X failed: …". A time-out sends "⚠ Cron job X failed (timed out
   after Ns)". When the model wrote a part of its answer before the time-out, the part follows
   the alert.
+- When a run fails with an error, a target that is not private gets only a short cause, for example
+  `⚠ Cron job X failed (HTTP 400). The owner can find the details in the log.`
+  Each target gets the full text of these alerts: a script job whose script failed, a time-out, an
+  empty answer, and a usage limit.
 - A failed run sends its alert to the target, also when the answer has `[SILENT]`. A
   `local` job has no target. When the next runs fail with the same error, they send no new
   alert. See [Repeat errors](#repeat-errors).
@@ -214,9 +219,15 @@ Nobody can answer an approval during a cron run. `approvals.cron_mode` sets the 
 dangerous command:
 
 - `deny` (the default): the command does not run.
-- `approve`: the command runs.
+- `approve`: the command runs. A hardline command, a human-only action, and a command that the gate
+  cannot read stay blocked.
 
 This also applies to the subagents of a cron job. See [Security](Security).
+
+Each spelling of inline code counts as a dangerous command, for example `python3 -c`,
+`node --eval`, and `python3 - <<EOF`. A shell read of the content of `~/.tether/.env` counts too.
+With `deny`, tell the agent to put the code in a file and then run the file, or to use
+`read_file` for `.env`. A command that already has your ✅ Always answer still runs.
 
 ### Continuity
 
@@ -301,7 +312,9 @@ When the agent makes a job for a script, these rules apply:
   job with `/jobs resume <id>` or on the dashboard. The agent cannot resume such a job. A job of
   a user who is no longer an owner also keeps its pause reason after each update.
 - A job from an earlier release stores its hash at the first run after the update.
-- The job form of the dashboard asks nothing, because you send it.
+- The job form of the dashboard asks nothing, because you send it. A new script is approved as it is
+  now. An edit that keeps the script also keeps the stored sha256. So the edit does not approve a
+  changed script again, and the next run pauses the job.
 
 ### Example
 

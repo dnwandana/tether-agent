@@ -224,7 +224,8 @@ These rules apply to each stream:
   stream, because they have no result.
 - An HTTP error keeps the first 512 bytes of the body, on one line. The adapter removes the API
   key from the error text. When a chat shows the error, Tether Agent redacts the text and
-  escapes it, so it shows as plain text. In a group, the group mask applies too.
+  escapes it, so it shows as plain text. A Telegram group gets only a short cause, for example
+  `The model gave no answer (HTTP 400). The owner can find the details in the log.`
 - After a cancel, the adapter waits a maximum of 2 seconds to send its last event. Then the
   goroutine stops.
 
@@ -618,7 +619,8 @@ The agent changes memory with the `memory` tool. The tool has six actions:
   text does not fit in the memory file, the new text goes to the inbox note, and the old
   entry leaves the file. A `replace` that makes a note larger than 1 MiB fails.
 - `remove` finds an entry by a unique part of its text and removes it. When a note has no
-  more entries, the tool deletes the note.
+  more entries, the tool deletes the note. With `old_text: m-<id>`, it removes the blocked entry
+  with that ID. For an entry of a note, the call also needs the `topic`.
 - `move` moves one entry, found by `old_text`, between a memory file and a note. `to: "note"`
   moves it out of the file of `target` into the note of `topic`. `to: "file"` moves it from the
   note of `topic` into the file of `target`. The cap of the destination applies.
@@ -626,6 +628,10 @@ The agent changes memory with the `memory` tool. The tool has six actions:
   most 8 matches.
 - `read` shows the numbered entries of one note. The `from` parameter sets the first
   entry to show.
+
+An entry that matches the memory threat scan shows as a `[BLOCKED m-<id>: …]` line in `search` and
+`read`, and in the error text of a change. The line gives the ID, and for a note also the topic.
+The file keeps the entry, and the dashboard shows it to you.
 
 `replace` and `remove` look in the memory file of the target first. When the file has no
 match, they look in all notes. With a `topic`, they look only in that note.

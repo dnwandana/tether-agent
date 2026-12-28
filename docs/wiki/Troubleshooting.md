@@ -444,6 +444,18 @@ when you do not want the text. After 24 hours with no answer, the text goes to t
 A held write of a memory tidy is different. After 24 hours with no answer, Tether Agent drops
 it, and the notes and the file do not change.
 
+### A cron job shows `BLOCKED` for `python3 - <<EOF`
+
+**Cause:** `approvals.cron_mode` is `deny` (the default), and the agent used inline code. Each
+spelling of inline code is a dangerous command, for example `python3 -c`, `node --eval`, and
+`python3 - <<EOF`. A shell read of `~/.tether/.env` is blocked for the same reason.
+
+**Fix:** change the prompt of the job. Tell the agent to write the code to a file in one call and
+to run the file in the next call. For `.env`, tell it to use `read_file`. You can also set
+`approvals.cron_mode: approve` in `config.yaml`. Each dangerous command of each cron job then runs
+with no question. A hardline command, a human-only action, and a command that the gate cannot read
+stay blocked.
+
 ### A skill is gone
 
 **Cause:** the skill curator moved it to `skills/.archive/`, because no chat turn, skill

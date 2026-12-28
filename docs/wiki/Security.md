@@ -9,7 +9,9 @@ before you give the agent access to a machine with important data.
 > permissions that the agent needs.
 
 The [security model](https://github.com/dnwandana/tether-agent/blob/main/docs/SECURITY.md) in the
-repository gives the full rule lists.
+repository gives the full rule lists. Its section
+[Accepted limits](https://github.com/dnwandana/tether-agent/blob/main/docs/SECURITY.md#accepted-limits)
+lists each behavior that is a decision, with the reason.
 
 ## The layers
 
@@ -17,7 +19,7 @@ repository gives the full rule lists.
 |---|---|
 | [The approval gate](#the-approval-gate) | Asks you before a dangerous shell command runs in a guarded chat. |
 | [Coding agents](#coding-agents) | Asks you before a coding agent of `acp_delegate` acts. |
-| [Protected paths](#protected-paths) | Keeps the agent away from its own config, secrets, and database. |
+| [Protected paths](#protected-paths) | Asks before the agent changes its own config, secrets, and database. |
 | [Secrets](#secrets) | Keeps API keys out of child processes, logs, and the model input. |
 | [Provider keys](#provider-keys) | Sends each API key only to its own host, and keeps it out of errors, exports, and backups. |
 | [Toolsets](Tools#turn-toolsets-on-or-off) | Hides tools from a channel. |
@@ -50,6 +52,10 @@ approval flow.
      `tether chat` counts as your words, so with it the agent could permit its own actions.
      The gate also finds `tether chat` behind an escape such as `\x63` or `\t`, in inline code
      and in piped text.
+
+   The rules also read a text that a shell of the same command runs. So
+   `echo 'rm -rf /' > f; sh f` and `echo reboot | sh` are blocked. A `cat` or a `tee` between the
+   text and the shell changes nothing.
 4. **Sudo guard.** The gate blocks `sudo -S` when `SUDO_PASSWORD` is not set in `.env` or in
    the process environment. Without a password, the model guesses it.
 5. **Gateway self-stop.** In the gateway only, the gate blocks a command that stops or restarts
@@ -63,13 +69,20 @@ approval flow.
    SQL `DROP`. A shell write to a protected path is also dangerous.
    A pipe of decoded data into a shell or an interpreter is also dangerous, for example
    `base64 -d | sh`.
+   A download that the same command runs is also dangerous, for example `curl … | python3` or
+   `curl -o i.sh … && bash i.sh`. So is a read of the environment of another process, for example
+   of `/proc/<pid>/environ`.
+   Each spelling of inline code has a rule, for example `python3 -u -c` or `python3 - <<EOF`.
+   A shell read of the content of `~/.tether/.env` has a rule too.
    A command that names `state.db` is dangerous, also a read. The `state.db` rules come first,
    then the other protected path rules, then the other rules. The gate looks at all the rules
    that match. The command runs with no question only when each matched protected rule has a
-   grant and the first general rule has a grant. Else the gate asks with the first rule that has
-   no grant. The hardline and protected path rules read the raw text and each simple command.
+   grant, and the first general rule has a `session` answer or one general rule has an `always`
+   answer. After outside content, a `session` answer covers no script rule. Else the gate asks
+   with the first rule that has no grant. The hardline and protected path rules read the raw text and each simple command.
    The other rules read the command view: the command with the comments and the plain text of
-   `echo`, `printf`, `cat`, and `tee` removed.
+   `echo`, `printf`, `cat`, and `tee` removed. A text that goes to a file stays in the view when
+   the same command runs that file.
 8. **No match.** The command runs.
 9. **Could not read.** A command that the gate cannot read asks each time, with no grant and no
    judge. See [Commands that the gate cannot read](#commands-that-the-gate-cannot-read).
@@ -145,7 +158,7 @@ does not cover `sudo rm -r x`. The question shows the wrapper, for example
 | Mode | Result |
 |---|---|
 | `manual` | The gate asks you. |
-| `smart` (default) | The default fallback chain, which starts at the primary provider, judges the command first. It has 30 seconds (`approvals.smart_timeout_s`). On `APPROVE`, this one command runs. The next command of the same rule goes to the judge again. On `ESCALATE` or on an error, the gate asks you. A command that names `state.db` never goes to the judge. |
+| `smart` (default) | The default fallback chain, which starts at the primary provider, judges the command first. It has 30 seconds (`approvals.smart_timeout_s`). On `APPROVE`, this one command runs. The next command of the same rule goes to the judge again. On `ESCALATE` or on an error, the gate asks you. A command that names `state.db` never goes to the judge. The judge gets a label in place of each known secret value. |
 | `off` | The command runs with no question. The hardline rules, the sudo guard, and the human-only rules still apply. In the gateway, the block on a stop or a restart of the gateway also still applies. |
 
 `approvals.mode` is the default for the whole process. It applies only in a `guarded` chat or topic.
@@ -207,20 +220,32 @@ The gate sorts each matched command of an `auto` chat into one of three groups:
 
 | Group | Commands | Result |
 |---|---|---|
-| The core | A write to `config.yaml`, `.env`, `state.db`, `snapshots/`, `scripts/`, `backups/`, `checkpoints/`, `update/`, or `cache/mcp-tools/` of the data folder. A write to `~/.ssh/`, a shell start file, a start folder, or a credential folder. Each use of `state.db` or `snapshots/` that is not a plain print. A script that names one of these paths. Inline code such as `python3 -c` that names a protected path. A command that the gate cannot read. After outside content in the turn, a shell write to `skills/` or to a memory file. | The gate asks you. |
-| A check case | A write to `skills/` or to a memory file with a shell command. An `execute_code` script that names only `skills/` or a memory file, with no parent folder such as `..` in its text. A print program on `state.db` or `snapshots/`. A dangerous command that is hard to undo, for example `rm -rf build` or `find . -delete`. A program that reads content with the data folder as a word, for example `grep -ra x ~/.tether`. A pipe of decoded data into a shell. After outside content in the turn, each script start and each other form of inline code. | The check model decides. |
-| A script start | A command that matches only a rule such as `python -c`, `bash -c`, a heredoc script, or `execute_code`. | The command runs when the turn read no outside content. |
+| The core | A write to `config.yaml`, `.env`, `state.db`, `snapshots/`, `scripts/`, `backups/`, `checkpoints/`, `update/`, or `cache/mcp-tools/` of the data folder. A write to `~/.ssh/`, a shell start file, a start folder, or a credential folder. Each use of `state.db` or `snapshots/` that is not a plain print. A shell read of `.env` that is not a plain print, for example `cat ~/.tether/.env > x`. A script that names one of these paths. Inline code such as `python3 -c` that names a protected path. A command that the gate cannot read. After outside content in the turn, a shell write to `skills/` or to a memory file, and a print of `state.db`, `snapshots/`, or `.env`. | The gate asks you. |
+| A check case | A write to `skills/` or to a memory file with a shell command. An `execute_code` script that names only `skills/` or a memory file, with no parent folder such as `..` in its text. A plain print of `state.db`, `snapshots/`, or `.env`. A dangerous command that is hard to undo, for example `rm -rf build` or `find . -delete`. A program that reads content with the data folder as a word, for example `grep -ra x ~/.tether`. A pipe of decoded data into a shell. After outside content in the turn, each script start. | The check model decides. |
+| A script start | A command that matches only a rule for inline code, such as `python3 -u -c`, `bash -c`, or a heredoc script, or for `execute_code`. | The command runs when the turn read no outside content. |
+
+A plain print shows its output only in the chat. It uses only programs that print or filter a
+text, it writes no file, and it has no substitution. Each program comes from `/bin`, `/usr/bin`, or
+your `PATH`. So `cat ~/.tether/state.db > x` asks you, and
+so does `cat ~/.tether/state.db | curl -T - …`. A command that gives only a fact about `state.db`,
+for example `ls -l` or `grep -c`, always goes to the check model.
 
 Outside content is the result of `web_fetch`, `web_search`, a browser tool, an MCP tool, a
 subagent that read outside content, or another outside tool. It is also the output of `curl`,
 `wget`, `lynx`, `w3m`, `links`, `aria2c`, `http`, `https`, `xh`, `nc`, `ncat`, `socat`, or
-`gh api` in `terminal`. An `execute_code` script that names a network module
+`gh api` in `terminal`. A `terminal` command that names a spill file with outside content counts
+too. A path after `$HOME` or `$TETHER_HOME`, a glob such as `cache/spill/*`, and a path after `=`,
+for example `if=<path>`, also count. An `execute_code` script that names a network module
 or an outside tool counts for its own check. After outside content in the turn, a shell write
 to a skill or to a memory file is a core hit, also in a `guarded` chat. An `execute_code`
 script that names `skills/` or a memory file is also a core hit, also for a read. The card has
 only ✅ Once and ❌ Deny. Outside content of an earlier chat turn does not count. A continuation
-after a usage limit keeps the outside content of the run. A continuation turn of a goal counts
+after a usage limit keeps the outside content of the run. A turn that continues after a restart
+keeps the outside content of the turn that the restart cut. A continuation turn of a goal counts
 the outside content of each turn since you set the goal.
+
+In a `guarded` chat, an earlier ✅ Session answer covers no inline script of a shell command after
+outside content. The card then has only ✅ Once and ❌ Deny.
 
 The check model gets your last 10 messages of the chat (each cut to 2000 characters), the
 earlier blocked commands, the work folder, the tool, the matched rules, and the command. It
@@ -290,6 +315,10 @@ has a grant, the command runs. A child agent of a cron job follows the same rule
 A cron run always blocks a human-only command and a command that the gate cannot read, also with
 `approve`. It also blocks an MCP `write` or `send` call under `deny`.
 A cron run never takes the mode that `/mode` stored for its chat.
+
+With `deny`, a cron run blocks each spelling of inline code, for example `python3 - <<EOF`, and a
+shell read of `~/.tether/.env`. The agent can put the code in a file in one call and run the file
+in the next call. It can read `.env` with `read_file`.
 
 A cron run also blocks these sends, also with `approve`:
 
@@ -377,6 +406,7 @@ with no match writes no row. A failed write never changes a decision.
 - `/approvals log` shows the last 15 decisions of this chat or topic.
 - `/approvals log all` shows the last 15 decisions of all chats. It works only in the CLI and in a
   private chat.
+- In a group, `/approvals log` shows no command and no reason, because each member can read it.
 - `approvals.log_retention_days` (default `180`) sets the age at which the gateway deletes a row.
   `0` keeps all rows.
 
@@ -390,7 +420,7 @@ is a denial.
 | Answer | Effect |
 |---|---|
 | `once` | Permits this command only. |
-| `session` | Permits the same rule for the rest of the session. |
+| `session` | Permits the same rule for the rest of the session. After outside content in the turn, it covers no inline script of a shell command. |
 | `always` | Permits the same rule for the same command from now on. The row binds the command, the workdir, and the programs. The program saves it in `state.db`. |
 | `deny` | Refuses the command. The model gets `BLOCKED by user: <pattern name>` and an instruction to stop and wait for you. |
 
@@ -406,9 +436,12 @@ Some commands do not have all answers:
 - A grant covers one rule. A grant for a protected path does not cover another dangerous rule
   in the same command.
 - A command that names `state.db` has only `once` and `deny`. It asks each time. In an `auto`
-  chat, a print program on `state.db` or `snapshots/` goes to the check model.
+  chat, a plain print of `state.db` or `snapshots/` goes to the check model, but not after outside
+  content in the turn.
   A program that reads content with the data folder as a word also counts as a use of
   `state.db`.
+- A shell read of `~/.tether/.env` has no `always` answer. A read that is not a plain print, for
+  example `base64 ~/.tether/.env`, and each read after outside content have only `once` and `deny`.
 - Only an owner can answer. See [Owners and members](#owners-and-members).
 
 ### What you see in the CLI
@@ -571,8 +604,9 @@ so the agent does not write a durable rule into its own settings.
 
 These rules apply to `session`:
 
-- For an edit, a read, a fetch, or another kind that is not a command, `session` permits all
-  requests of that kind in the same ACP session.
+- For a request that is not a command, `session` permits each later request of that kind in the same
+  ACP session. Examples are an edit, a read, a search, and a fetch. A path outside the work folder
+  still asks.
 - For a command, `session` on `go test ./...` also permits `go build`, but not `rm`.
 - `session` on `rm notes.txt` also permits `rm old.txt`, but `rm -r build` asks.
 - `/new`, `/reset`, and `/delete` remove the `session` answers.
@@ -586,6 +620,7 @@ These requests have no session answer. They ask each time:
 - a program word with a `/`, for example `./ls` or `/usr/bin/go`
 - a command that starts with a `NAME=value` word, for example `LD_PRELOAD=...` or `PATH=...`
 - a command request with no command text
+- a request with the note `(the command could not be read)`
 - a request to leave plan mode
 - a command that matches a dangerous rule, for example `rm -r build`
 
@@ -635,13 +670,18 @@ gives the full list.
 The file tools resolve `..` and symbolic links before the check. A link that points to a protected
 path is refused. The check ignores case. For example, `~/.SSH/authorized_keys` is refused.
 
-Each command that names `~/.tether/snapshots/` asks, also a read. In an `auto` chat, a print
-program such as `ls` on it goes to the check model.
+Each command that names `~/.tether/snapshots/` asks, also a read. In an `auto` chat, a plain
+print of it goes to the check model.
 This also applies when a variable or a `cd` hides the folder.
 
 The gate resolves each path word of a command that it can read, also a relative path after a
 `cd` and a symbolic link. In the data folder, each program asks unless it only reads, for
 example `cat`, `grep`, or `ls`. A run of a script file of `skills/` or `scripts/` does not ask.
+An extract in the data folder also asks, for example `cd ~/.tether && tar xf x.tar`.
+A shell read of the content of `~/.tether/.env` is different. In an `auto` chat, a plain print goes
+to the check model, and each other read asks. After outside content in the turn, a plain print asks
+too. In a guarded chat, it asks. `read_file` of the file
+needs no answer, and it shows the names with masked values.
 For a home path, a writer program asks, for example `cp`, `rm`, `sed -i`, `vim`, `patch`,
 `touch`, or `sort -o`. A file that a command writes asks for each protected path, for example
 the output file of `strace -o` or a file that a `sed` or `awk` script writes. A relative word
@@ -662,14 +702,16 @@ literal path in the `cd`, or set `cron_mode: approve`. The rule also reads the f
 or `wget` writes or sends, for example `curl -T`.
 
 A `cp` or an `install` that copies a file out of the data folder is a read, so it does not ask.
-A copy of `state.db`, of `.env`, of `config.yaml`, of `backups/`, of `checkpoints/`, or of
-the data folder still asks. A glob word such as
+A copy of `state.db`, of `snapshots/`, of `.env`, of `config.yaml`, of `backups/`, of
+`checkpoints/`, or of the data folder still asks. A glob word such as
 `*/node_modules/*` is a hit only when each of its elements can match the path of a protected
 file. A folder part with `$`, a backtick, or `..` fits each folder.
 
 Each command that names `state.db` is dangerous, also a read. Its description is
-`use of the Tether Agent database`. Such a command asks each time. In an `auto` chat, a print
-program such as `grep` on `state.db` goes to the check model. A recursive read of `~/.tether`,
+`use of the Tether Agent database`. Such a command asks each time. In an `auto` chat, a plain
+print such as `grep x ~/.tether/state.db` goes to the check model. It asks when the output goes to
+a file or to a program that does more than print or filter, and after outside content in the turn.
+A recursive read of `~/.tether`,
 for example `grep -ra token ~/.tether`, is also a use of the database. It goes to the check
 model in an `auto` chat, and it asks in a guarded chat. For the full result of a background
 delegation, the agent reads the result file in `cache/spill/`, not `state.db`.
@@ -681,7 +723,9 @@ The error is
 
 Tether Agent scans each entry of `rules.md`, `memory.md`, and `user_profile.md` when it builds the prompt.
 A blocked entry becomes a `[BLOCKED m-<id>: …]` line. Run `tether doctor` to see the blocked
-entries.
+entries. The `memory` tool shows the same line in its `read` and `search` results, also for an
+entry of a note. The agent can remove such an entry by its ID. `read_file` of a note file shows
+the raw text.
 
 A memory write in a turn that read outside content waits for you: a web page, a browser page,
 an MCP tool, or the result of a background subagent. A network program in `terminal` does not
@@ -748,6 +792,10 @@ exec_secrets:
 A name in both `exec_secrets` and `terminal.env_passthrough` is a config error. Use
 `terminal.env_passthrough` only for a name that each command needs.
 
+The redactor masks the raw value in the tool output, but not an encoded form of it. A process of
+the same user can read the environment of a running command. The gate has a rule for the common
+forms of this read.
+
 A bound secret goes only to a command text that is one simple command. The secret goes to the
 whole shell, so a second part of the text could read it. Only fixed wrappers can come before the
 bound command: `timeout`, `nice`, `nohup`, `stdbuf`, `setsid`, `ionice`, `taskset`, `chrt`,
@@ -784,7 +832,7 @@ restart. After outside content in the turn, a command with a handle asks first.
 
 When a bound secret has no value, the agent calls `request_secret`. You get the card
 `🔑 Secret needed: PYPI_TOKEN` in a private chat. Reply with the value. The bot deletes your reply
-and saves the value to `.env`. The model never sees the value.
+and saves the value to `.env`. The model never sees your reply.
 
 - While a card waits, a value that starts with `/` goes to the card, unless it is a known command.
 - The bot deletes an edit of your reply. The edit never reaches the agent.
@@ -813,7 +861,7 @@ and in the text that goes to the model.
 - The redactor also masks the exact values from `.env` and the values of the secret names in the
   process environment. It ignores values of fewer than 8 characters. This rule also covers each
   provider key.
-- An exact value becomes its label, for example `«PYPI_TOKEN»`. A read of `.env` shows
+- An exact value becomes its label, for example `«PYPI_TOKEN»`. A `read_file` of `.env` shows
   `PYPI_TOKEN=«PYPI_TOKEN»`.
 - The redactor masks OpenCode Console keys (`oc_sk_…`), also a key that is not in `.env`.
 
@@ -895,7 +943,9 @@ names a network module, for example `urllib` or `requests`, is also marked, and 
 into the block. A script that hides the import is not found. The output of a failed goal gate
 goes to the model redacted and in the block. The stdout of a cron data script uses the source
 `cron data script`. A `read_file` of its spill file `cache/spill/cron_data_script-<id>.txt`
-is wrapped too.
+is wrapped too. A second spill file of such a text keeps its source, so it is wrapped too. A
+`terminal` command that names such a file marks the turn as a turn that read outside content. The
+turn that reports a background delegation has the outside content of its subagents.
 
 ## Provider keys
 
@@ -914,7 +964,9 @@ These rules protect the keys of the provider entries:
   a redirect from `https` to `http`. Set `base_url` to the final URL.
 - **Errors carry no key.** The adapter removes the API key from the error text and from the
   error body. It keeps only the first 512 bytes of the body. When a chat shows the error,
-  Tether Agent redacts it and shows it as plain text.
+  Tether Agent redacts it and shows it as plain text. A group gets only a short cause of a failed
+  turn, a goal error, or a cron job that failed with an error. The log has the details. The alerts
+  of a failed script job, a time-out, an empty answer, and a usage limit keep their full text.
 - **Chat replies carry no detail.** The fallback state in `/new` and `/model` shows only a short
   cause: `HTTP <code>`, `no connection`, or `error`. It never shows the response body or the URL.
 - **An entry that is not complete makes no call.** A preset entry with no API key and an entry
@@ -1055,9 +1107,9 @@ the message has no list. While the disk stays low, the message comes again after
   Telegram chat sees only its own sessions and cron jobs in `session_search` and `cronjob`.
 - **Scripts can build commands.** Each new `execute_code` script asks in manual mode, but the
   gate cannot see a command that the script builds while it runs. A Python file that `terminal`
-  runs gets only the shell rules. A command that one step writes and a later step runs, for
-  example `echo 'rm -rf x' > s.sh && sh s.sh`, does not ask at `echo`. The same holds for a path
-  and for an import that a script builds while it runs. Only a sandbox closes this limit, and
+  runs gets only the shell rules. The gate does not read a script file that an earlier call wrote.
+  When one command writes and runs the file, the gate reads the text. The gate also cannot see a
+  path or an import that a script builds while it runs. Only a sandbox closes these limits, and
   Tether Agent has no sandbox.
 - **The fallback chain sends the conversation to other providers.** When an entry fails before
   the first byte, the next entry gets the full request. Put only the providers that you trust in
