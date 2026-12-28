@@ -821,3 +821,31 @@ func TestLogRuleTextKeepsTelegramText(t *testing.T) {
 		}
 	}
 }
+
+// The members of a group can read the log view, so it shows no command and no reason there.
+func TestApprovalsLogInAGroup(t *testing.T) {
+	setNow(t, time.Date(2026, 11, 18, 14, 30, 0, 0, time.Local))
+	at := time.Date(2026, 11, 18, 10, 0, 0, 0, time.Local)
+	registerTestCommand(t, ApprovalsCommand(logGate(t,
+		security.LogRow{At: at, Scope: "telegram:-100:0", Kind: "chat", Tool: "terminal", Rule: "recursive_delete",
+			Decision: security.DecisionAllowed, Source: "owner", Answer: "once", Preview: "rm -rf /home/u/x"},
+		security.LogRow{At: at.Add(time.Minute), Scope: "telegram:-100:0", Kind: "chat", Tool: "terminal", Rule: "recursive_delete",
+			Decision: security.DecisionBlocked, Source: "auto-block", Reason: "deletes /home/u/data", Preview: "rm -rf /home/u/data"})))
+	c, sent := interactiveCtx(t)
+	c.Key = "telegram:group:-100"
+	c.Session = &sessions.Session{Source: "telegram", ChatID: "-100"}
+	run(t, c, "/approvals log")
+	want := "📜 **Approval log** (this topic, last 2)\n" +
+		"10:01 ⛔ auto-block · recursive delete\n" +
+		"10:00 ✅ owner · Once · recursive delete\n\n" +
+		"A group does not show the commands. Send /approvals log all in a private chat with me."
+	if r := lastSent(t, sent); r.Text != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", r.Text, want)
+	}
+	// A group with no decision gets the empty text only.
+	registerTestCommand(t, ApprovalsCommand(logGate(t)))
+	run(t, c, "/approvals log")
+	if r := lastSent(t, sent); r.Text != "No approval decisions in this topic yet." {
+		t.Fatalf("%q", r.Text)
+	}
+}

@@ -166,7 +166,7 @@ func subgoalOp(ctx context.Context, c *CommandCtx, sess *sessions.Session, sc go
 			return Reply{Text: goals.NoGoalText}, nil
 		}
 		var b strings.Builder
-		b.WriteString(EscapeMarkdown(goals.StatusLine(st, nowFunc())))
+		b.WriteString(EscapeMarkdown(goals.StatusLine(goalView(c, st), nowFunc())))
 		if len(st.Subgoals) == 0 {
 			b.WriteString("\n")
 			b.WriteString(noSubgoalsLine)

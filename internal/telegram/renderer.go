@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -522,16 +523,13 @@ func (ch *Channel) clearActive(r *tgRenderer) {
 }
 
 // errorText returns the error text of a failed turn. A reply text of Tether Agent keeps its
-// Markdown. A raw error, for example a provider error with a part of the remote body, is
-// redacted, masked, and then escaped as user text. The mask of a group matches exact values,
-// so it runs before the escape adds a backslash to a value.
+// Markdown. A private chat gets the raw error, redacted, and a group gets a short cause with
+// no part of the remote body. The text is then masked and escaped as user text. The mask of a
+// group matches exact values, so it runs before the escape adds a backslash to a value.
 func (r *tgRenderer) errorText(err error) string {
 	if text, ok := gateway.ReplyText(err); ok {
 		return text
 	}
-	text := err.Error()
-	if r.ch.Redact != nil {
-		text = r.ch.Redact(text)
-	}
-	return gateway.EscapeMarkdown(r.maskOut(text))
+	group := gateway.IsGroupChat("telegram", strconv.FormatInt(r.chatID, 10))
+	return gateway.EscapeMarkdown(r.maskOut(gateway.RawErrorText(err, r.ch.Redact, group)))
 }

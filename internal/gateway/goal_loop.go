@@ -222,8 +222,12 @@ func (g *Gateway) newGoalTurnLocked(ks *keyState, text string) *pendingTurn {
 }
 
 // goalTurnLocked returns the queued goal turn of c for the key of p. It uses the newest
-// message of the key, or else the message of p. The caller holds g.mu.
+// message of the key, or else the message of p. In a group, the goal line has the short text
+// of an error, because each member can read it. The caller holds g.mu.
 func (g *Gateway) goalTurnLocked(ks *keyState, p *pendingTurn, c goals.Continuation) *pendingTurn {
+	if groupKey(p.in.Key) {
+		c = c.ForGroup()
+	}
 	gt := g.newGoalTurnLocked(ks, c.Text)
 	if gt.newRenderer == nil {
 		gt.in, gt.newRenderer = textTurn(p.in, c.Text, true), p.newRenderer

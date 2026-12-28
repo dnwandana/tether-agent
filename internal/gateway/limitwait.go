@@ -61,7 +61,7 @@ func (g *Gateway) limitStep(ctx context.Context, p *pendingTurn, end turnEnd, st
 	// fail promises no continuation, because the wait is not stored.
 	fail := func(cause error) {
 		log.Warn("gateway: cannot store the limit wait", "key", key, "session", end.sess.ID, "err", cause.Error())
-		send(Reply{Text: limitErrorText(end.err, g.Deps.Redact)})
+		send(Reply{Text: limitErrorText(end.err, g.Deps.Redact, IsGroupChat(end.sess.Source, end.sess.ChatID))})
 	}
 	if rerun {
 		// A try shows nothing, so a store error gives no reply to it unless the owner asked.
@@ -78,7 +78,7 @@ func (g *Gateway) limitStep(ctx context.Context, p *pendingTurn, end turnEnd, st
 		// The goal step did not take the wait, for example because the owner paused the goal
 		// during the turn. A chat wait must not continue that work. A try shows nothing.
 		if !limitTry(p, end.res, end.err) {
-			send(Reply{Text: limitErrorText(end.err, g.Deps.Redact)})
+			send(Reply{Text: limitErrorText(end.err, g.Deps.Redact, IsGroupChat(end.sess.Source, end.sess.ChatID))})
 		}
 		return
 	}
@@ -349,7 +349,7 @@ func (g *Gateway) limitRow(ctx context.Context, key, sessionID string) (*session
 	return w, nil
 }
 
-// readOutside decodes the outside facts of a row. A text that does not parse gives one generic source.
+// readOutside decodes the outside facts of a limit wait row or of a queued text. A text that does not parse gives one generic source.
 func readOutside(s string) tools.OutsideFacts {
 	var f tools.OutsideFacts
 	if err := json.Unmarshal([]byte(s), &f); err != nil {
@@ -489,12 +489,12 @@ func (g *Gateway) limitDone(p *pendingTurn, sessionID string, res agent.TurnResu
 }
 
 // limitErrorText returns the text of the limit err when no wait starts. It promises no
-// continuation.
-func limitErrorText(err error, redact func(string) string) string {
+// continuation. For an error with no limit text, a group gets the short cause of RawErrorText.
+func limitErrorText(err error, redact func(string) string, group bool) string {
 	if text, ok := agent.LimitReply(err, nowFunc(), false); ok {
 		return text
 	}
-	return "error: " + doneErrorText(err, redact)
+	return "error: " + doneErrorText(err, redact, group)
 }
 
 // limitForce reports whether the turn p must also call the entries in a skip.

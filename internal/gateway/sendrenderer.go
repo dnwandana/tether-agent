@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
+
+	"github.com/dnwandana/tether-agent/internal/provider"
 )
 
 // sendRenderer returns the inbound fields and a renderer for a key with no message in this
@@ -66,7 +69,7 @@ func (s *sendRenderer) Done(final string, err error) {
 		return
 	}
 	if err != nil && !PausedEnd(err) && !errors.Is(err, context.Canceled) {
-		final = strings.TrimSpace(final + "\n\nerror: " + doneErrorText(err, s.redact))
+		final = strings.TrimSpace(final + "\n\nerror: " + doneErrorText(err, s.redact, IsGroupChat(s.to.Source, s.to.ChatID)))
 	}
 	s.send(final)
 }
@@ -83,15 +86,38 @@ func (s *sendRenderer) sendOut(msg Outbound) {
 }
 
 // doneErrorText returns the error text of a failed turn for a Markdown channel. A reply text
-// of Tether Agent keeps its Markdown. A raw error is redacted first and then escaped as user
-// text, because an escape can change a secret value so that the redactor misses it.
-func doneErrorText(err error, redact func(string) string) string {
+// of Tether Agent keeps its Markdown, also in a group. Else it escapes the text of
+// RawErrorText as user text, so a group gets the short cause. The redactor runs before the
+// escape, because an escape can change a secret value so that the redactor misses it.
+func doneErrorText(err error, redact func(string) string, group bool) string {
 	if text, ok := ReplyText(err); ok {
 		return text
+	}
+	return EscapeMarkdown(RawErrorText(err, redact, group))
+}
+
+// RawErrorText returns the text of a raw error with no Markdown escape. A group gets only a
+// short cause, because the error of a provider can have a URL and a part of the body, and
+// each member reads the reply. Each other chat gets the full error, redacted. A nil redact
+// changes nothing.
+func RawErrorText(err error, redact func(string) string, group bool) string {
+	if group {
+		cause := provider.ShortCause(err)
+		if cause == "error" {
+			return "The turn failed. The owner can find the details in the log."
+		}
+		return "The model gave no answer (" + cause + "). The owner can find the details in the log."
 	}
 	text := err.Error()
 	if redact != nil {
 		text = redact(text)
 	}
-	return EscapeMarkdown(text)
+	return text
+}
+
+// IsGroupChat reports whether the chat is a Telegram group. Such a chat has an ID below 0.
+// The test does not read the sender or Shared.
+func IsGroupChat(source, chatID string) bool {
+	id, err := strconv.ParseInt(chatID, 10, 64)
+	return source == "telegram" && err == nil && id < 0
 }

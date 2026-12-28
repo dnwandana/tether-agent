@@ -80,8 +80,12 @@ func FormatNotice(n goals.Notice) Reply {
 	return rep
 }
 
-// sendGoalNotice sends a goal notice to the owner of key with sendReplyNotice.
+// sendGoalNotice sends a goal notice to the owner of key with sendReplyNotice. A group gets
+// the short text of an error, because each member can read it.
 func (g *Gateway) sendGoalNotice(ctx context.Context, key string, sess *sessions.Session, r Renderer, n goals.Notice) {
+	if groupKey(key) {
+		n = n.ForGroup()
+	}
 	g.sendReplyNotice(ctx, key, sess, r, FormatNotice(n))
 }
 

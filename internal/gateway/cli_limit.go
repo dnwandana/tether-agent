@@ -113,7 +113,7 @@ func (c *CLI) limitAfter(ctx context.Context, sess *sessions.Session, run *limit
 		// goal step handles its limit.
 		if c.wait == nil || c.wait.row.State != sessions.LimitRunning {
 			if goal && limited && res.Streamed && maxWait > 0 {
-				c.printLimit(limitErrorText(err, c.Deps.Redact))
+				c.printLimit(limitErrorText(err, c.Deps.Redact, false))
 			}
 			return
 		}
@@ -145,7 +145,7 @@ func (c *CLI) limitAfter(ctx context.Context, sess *sessions.Session, run *limit
 		// Another error of a typed message keeps the wait.
 	case goal:
 		// The goal step did not take the wait, so a chat wait must not continue its work.
-		c.printLimit(limitErrorText(err, c.Deps.Redact))
+		c.printLimit(limitErrorText(err, c.Deps.Redact, false))
 	case c.wait != nil && c.wait.row.State != sessions.LimitStopped:
 		now := nowFunc()
 		next, ok := joinLimit(c.wait.row, l, true, res.Outside, now, maxWait)

@@ -118,10 +118,15 @@ func approvalDescription(patternID string) string {
 	return EscapeMarkdown(patternID)
 }
 
+// groupKey reports whether the session key key is a Telegram group or a topic of a group.
+func groupKey(key string) bool {
+	return strings.HasPrefix(key, "telegram:") && !strings.HasPrefix(key, "telegram:dm:")
+}
+
 // groupChat reports whether the caller writes in a Telegram group. The members of a group
-// can read the reply, so the list shows no command text there.
+// can read the reply, so the list and the log view show no command text there.
 func groupChat(c *CommandCtx) bool {
-	return strings.HasPrefix(c.Key, "telegram:") && !strings.HasPrefix(c.Key, "telegram:dm:")
+	return groupKey(c.Key)
 }
 
 // oneLine returns s as one visible line: hidden runes are shown and each newline is a space.
@@ -403,8 +408,12 @@ const approvalsLogPreviewRunes = 60
 // approvalsLogReasonRunes is the longest reason of a log row, in runes.
 const approvalsLogReasonRunes = 120
 
+// approvalsLogGroup is the last line of the log view in a group.
+const approvalsLogGroup = "A group does not show the commands. Send /approvals log all in a private chat with me."
+
 // approvalsLog sends the last decisions of the gate for the scope of this chat, or for all
-// scopes with all.
+// scopes with all. A group sees no command and no reason, because each member can read the
+// reply.
 func approvalsLog(ctx context.Context, c *CommandCtx, gate *security.Gate, all bool) error {
 	if all && !privateChat(c) {
 		c.send(Reply{Text: "Send /approvals log all in a private chat. A group can read this reply."})
@@ -428,8 +437,15 @@ func approvalsLog(ctx context.Context, c *CommandCtx, gate *security.Gate, all b
 	}
 	now := nowFunc()
 	lines := []string{fmt.Sprintf("📜 **Approval log** (%s, last %d)", title, len(rows))}
+	group := groupChat(c)
 	for _, r := range rows {
+		if group {
+			r.Preview, r.Reason = "", ""
+		}
 		lines = append(lines, logRowText(r, now, all))
+	}
+	if group {
+		lines = append(lines, "", approvalsLogGroup)
 	}
 	c.send(Reply{Text: strings.Join(lines, "\n")})
 	return nil

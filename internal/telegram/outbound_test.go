@@ -290,7 +290,7 @@ func TestDoneErrorSuffixAfterMask(t *testing.T) {
 	if got := allTexts(h); strings.Contains(got, "4111") {
 		t.Fatalf("got:\n%s", got)
 	}
-	if last := StripMarkdownV2(h.api.lastText()); !strings.HasSuffix(last, "error: boom [card ••••1111]") {
+	if last := StripMarkdownV2(h.api.lastText()); !strings.HasSuffix(last, "error: The turn failed. The owner can find the details in the log.") {
 		t.Fatalf("last text: %q", last)
 	}
 }
@@ -313,18 +313,31 @@ func TestDoneRawErrorRedactedAndEscaped(t *testing.T) {
 	}
 }
 
-// In a group, the mask of a raw error runs before the escape, so a value with "_" still matches.
-func TestDoneRawErrorMaskedBeforeEscape(t *testing.T) {
-	h, _ := outboundHarness(t)
-	h.ch.Outbound = func(_ string, _ int64, text string) (string, []security.Finding) {
-		return strings.ReplaceAll(text, "tok_secret_9", "[handle]"), nil
-	}
-	r := h.ch.newRenderer(ctx, -100, "", false)
-	r.SetSession("s1")
-	r.Delta("Hi")
-	r.Done("Hi", errors.New("bad tok_secret_9"))
-	if got := allTexts(h); strings.Contains(got, "secret") {
-		t.Fatalf("got:\n%s", got)
+// A group gets the short cause of a raw error, in a supergroup and in a basic group. A
+// private chat gets the full error.
+func TestDoneRawErrorInAGroup(t *testing.T) {
+	raw := fmt.Errorf("provider primary: POST http://10.0.0.4/v1: BODY-MARK: %w", &provider.HTTPStatusError{Code: 400, Body: "BODY-MARK"})
+	for _, c := range []struct {
+		chat int64
+		dm   bool
+		want string
+	}{
+		{-100, false, "error: The model gave no answer (HTTP 400). The owner can find the details in the log."},
+		{-5, false, "error: The model gave no answer (HTTP 400). The owner can find the details in the log."},
+		{5, true, "error: provider primary: POST http://10.0.0.4/v1: BODY-MARK: HTTP 400"},
+	} {
+		h, _ := outboundHarness(t)
+		r := h.ch.newRenderer(ctx, c.chat, "", c.dm)
+		r.SetSession("s1")
+		r.Delta("Hi")
+		r.Done("Hi", raw)
+		if last := StripMarkdownV2(h.api.lastText()); !strings.HasSuffix(last, c.want) {
+			t.Errorf("chat %d: last text %q", c.chat, last)
+		}
+		got := allTexts(h)
+		if c.chat < 0 && (strings.Contains(got, "http://") || strings.Contains(got, "BODY-MARK")) {
+			t.Errorf("chat %d shows the raw error:\n%s", c.chat, got)
+		}
 	}
 }
 

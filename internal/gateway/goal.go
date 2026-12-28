@@ -274,6 +274,15 @@ func goalMaxTurns(d *Deps) int {
 	return d.Cfg.Goals.MaxTurns
 }
 
+// goalView returns st for a reply to c. A group gets the short text of an error, because each
+// member can read the reply.
+func goalView(c *CommandCtx, st goals.State) goals.State {
+	if groupKey(c.Key) {
+		return st.ForGroup()
+	}
+	return st
+}
+
 // goalStatus replies the status line. The buttons or the command line give the next step.
 func goalStatus(ctx context.Context, c *CommandCtx, sess *sessions.Session, _ goals.Command) (Reply, error) {
 	st, ok, err := c.Deps.Goals.Load(ctx, sess.ID)
@@ -283,7 +292,7 @@ func goalStatus(ctx context.Context, c *CommandCtx, sess *sessions.Session, _ go
 	if !ok || st.Status == goals.StatusCleared {
 		return Reply{Text: goals.NoGoalText}, nil
 	}
-	rep := Reply{Text: EscapeMarkdown(goals.StatusLine(st, nowFunc()))}
+	rep := Reply{Text: EscapeMarkdown(goals.StatusLine(goalView(c, st), nowFunc()))}
 	switch st.Status {
 	case goals.StatusActive:
 		if c.interactive() {
@@ -310,7 +319,7 @@ func goalShow(ctx context.Context, c *CommandCtx, sess *sessions.Session, _ goal
 	if !ok || st.Status == goals.StatusCleared {
 		return Reply{Text: goals.NoGoalText}, nil
 	}
-	return Reply{Text: EscapeMarkdown(goals.ShowText(st, nowFunc()))}, nil
+	return Reply{Text: EscapeMarkdown(goals.ShowText(goalView(c, st), nowFunc()))}, nil
 }
 
 // goalStartReason is the reason text of the first turn of a new goal.
@@ -425,7 +434,7 @@ func goalResume(ctx context.Context, c *CommandCtx, sess *sessions.Session, _ go
 			Outside:   st.TurnOutside(),
 		})
 	}
-	return Reply{Text: EscapeMarkdown(goals.StatusLine(st, nowFunc())) +
+	return Reply{Text: EscapeMarkdown(goals.StatusLine(goalView(c, st), nowFunc())) +
 		"\nContinuing now — I'll take the next step right away."}, nil
 }
 
