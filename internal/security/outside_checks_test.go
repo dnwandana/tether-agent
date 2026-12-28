@@ -113,7 +113,7 @@ func TestOutsideMarkChangesNoGuardedMemberCronOrOffRequest(t *testing.T) {
 }
 
 // After outside content, each form of inline code goes to the check model in an auto chat. A
-// guarded chat and a run with no outside content do not change.
+// normal run of an auto chat runs it with no check.
 func TestInlineFormsAreCheckedOutside(t *testing.T) {
 	inline := []string{"python3 -u -c 'print(1)'", "python3 -Bc 'print(1)'", "python3.12 -c 'print(1)'", "node --eval '1'", "php -r '1;'",
 		"python3 - <<EOF\nprint(1)\nEOF", "bash <<EOF\nid\nEOF", "bash <<< 'id'", "printf 'id' | sh", "cat f | python3", "bash /dev/stdin", "source /dev/stdin"}

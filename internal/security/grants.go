@@ -125,28 +125,43 @@ func (g *Gate) approveSession(session, patternID string) {
 	g.sessions[session][patternID] = true
 }
 
-// firstUngranted returns the first rule in pats that has no grant. It checks
-// each protected rule and the first general rule. Like Hermes, it ignores the
-// general rules after the first. It returns false when each checked rule has a
-// grant. pats must be in the order of MatchAllDangerous. via is the wrapper text of the
-// command. A nil b means that no Always row can cover the request.
-func (g *Gate) firstUngranted(ctx context.Context, session string, pats []Pattern, via string, b *alwaysBind) (Pattern, bool) {
+// firstUngranted returns the first rule in pats that has no grant, or false when no rule needs
+// an answer. Each protected rule needs its own session answer. An Always answer for one general
+// rule covers each general rule, because its row binds the command bytes, the folder, and the
+// programs. With no such row, the first general rule needs a session answer. Like Hermes, the
+// function ignores the general rules after the first. With outside, the run read outside
+// content: a rule that only says that a script runs ignores the session answer, and the function
+// tests each such rule. pats must be in the order of MatchAllDangerous. via is the wrapper text
+// of the command. A nil b means that no Always row can cover the request.
+func (g *Gate) firstUngranted(ctx context.Context, session string, pats []Pattern, via string, b *alwaysBind, outside bool) (Pattern, bool) {
+	var general []Pattern
 	for _, pat := range pats {
-		if !g.granted(ctx, session, pat.ID, via, b) {
+		if !IsProtectedPatternID(pat.ID) {
+			general = append(general, pat)
+		} else if !g.granted(ctx, session, pat.ID, via, b) {
 			return pat, true
 		}
-		if !IsProtectedPatternID(pat.ID) {
-			break
-		}
 	}
-	return Pattern{}, false
+	missing := slices.IndexFunc(general, func(pat Pattern) bool {
+		if outside && autoRuns(pat.ID) {
+			return true
+		}
+		return pat.ID == general[0].ID && !g.sessionApproved(session, grantKey(pat.ID, via))
+	})
+	if missing < 0 {
+		return Pattern{}, false
+	}
+	if b != nil && slices.ContainsFunc(general, func(pat Pattern) bool { return g.alwaysGranted(ctx, pat.ID, *b) }) {
+		return Pattern{}, false
+	}
+	return general[missing], true
 }
 
 // autoGranted reports whether an earlier answer covers a check case of an auto chat: each rule
 // of checks has a grant. checks is the list of autoCasePats. With outside, a grant never covers
 // a rule that only says that a script runs, so an answer from before the outside content does
-// not skip the check. firstUngranted cannot do this test, because it stops at the first general
-// rule.
+// not skip the check. firstUngranted cannot do this test, because it does not need a grant for
+// each general rule.
 func (g *Gate) autoGranted(ctx context.Context, session string, checks []Pattern, via string, b *alwaysBind, outside bool) bool {
 	if len(checks) == 0 {
 		return false

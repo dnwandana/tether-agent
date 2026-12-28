@@ -840,3 +840,97 @@ func TestAutoCredentialNeverUsesAGrant(t *testing.T) {
 		t.Fatal("a command with a credential goes to the check, also with a grant:", err, checker.calls())
 	}
 }
+
+// The result of a read of the secrets file in each mode.
+func TestSecretsFileReadModes(t *testing.T) {
+	const plain, leaves = "cat ~/.tether/.env", "cat ~/.tether/.env | base64"
+	const run, check, card, block = "run", "check", "card", "block"
+	for _, c := range []struct {
+		name, cmd        string
+		auto             bool // an auto chat, else a guarded chat
+		mode, cron, kind string
+		member, outside  bool
+		want             string
+		session          bool // the card has the answer Session
+	}{
+		{name: "auto", cmd: plain, auto: true, want: check},
+		{name: "auto leaves", cmd: leaves, auto: true, want: card},
+		{name: "auto mark", cmd: plain, auto: true, outside: true, want: card},
+		{name: "auto leaves mark", cmd: leaves, auto: true, outside: true, want: card},
+		{name: "guarded manual", cmd: plain, want: card, session: true},
+		{name: "guarded smart", cmd: plain, mode: "smart", want: card, session: true},
+		{name: "guarded leaves", cmd: leaves, mode: "smart", want: card},
+		{name: "guarded mark", cmd: plain, outside: true, want: card},
+		{name: "member", cmd: plain, auto: true, member: true, want: card},
+		{name: "member mark", cmd: plain, auto: true, member: true, outside: true, want: card},
+		{name: "cron deny", cmd: plain, kind: "cron", want: block},
+		{name: "cron deny mark", cmd: leaves, kind: "cron", outside: true, want: block},
+		{name: "cron approve", cmd: plain, kind: "cron", cron: "approve", want: run},
+		{name: "cron approve mark", cmd: leaves, kind: "cron", cron: "approve", outside: true, want: run},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			mode := c.mode
+			if mode == "" {
+				mode = "manual"
+			}
+			g, checker, scope := autoOrderGate(t, mode, true)
+			if !c.auto {
+				scope = "telegram:42:8"
+			}
+			if c.cron != "" {
+				g.CronMode = c.cron
+			}
+			var judged int
+			g.Judge = countJudge{n: &judged}
+			p := &countingPrompter{answer: ScopeOnce}
+			req := ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "terminal", Scope: scope, Command: c.cmd,
+				Workdir: t.TempDir(), Member: c.member, Outside: c.outside}
+			if c.kind != "" {
+				req.Kind = c.kind
+			}
+			err := g.Check(ctx, req, p)
+			cards, checks := 0, 0
+			switch c.want {
+			case card:
+				cards = 1
+			case check:
+				checks = 1
+			}
+			if (err != nil) != (c.want == block) || p.n != cards || checker.calls() != checks || judged != 0 {
+				t.Fatalf("want %s: %v, %d cards, %d checks, %d judge calls", c.want, err, p.n, checker.calls(), judged)
+			}
+			if c.want == card && (!p.last.NoAlways || p.last.NoSession == c.session ||
+				!strings.HasPrefix(p.last.PatternID, "protected_path_read_")) {
+				t.Fatalf("%+v", p.last)
+			}
+		})
+	}
+}
+
+// A session answer for a plain read covers a later plain read. It covers no read that leaves
+// the chat and no write.
+func TestSecretsFileReadSessionAnswer(t *testing.T) {
+	g := protectedGate(t, "manual")
+	g.ChatMode = "guarded"
+	p := &countingPrompter{answer: ScopeSession}
+	for i, c := range []struct {
+		cmd     string
+		outside bool
+		cards   int
+	}{
+		{"cat ~/.tether/.env", false, 1},
+		{"grep NAME ~/.tether/.env", false, 1},
+		{"cat ~/.tether/.env | base64", false, 2},
+		{"cat ~/.tether/.env | base64", false, 3},
+		{"echo x >> ~/.tether/.env", false, 4},
+		{"base64 ~/.tether/.env", false, 5},
+		{"base64 ~/.tether/.env", false, 6},
+		{"cat ~/.tether/.env", true, 7},
+	} {
+		req := ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "terminal", Scope: "cli", Command: c.cmd,
+			Workdir: t.TempDir(), Outside: c.outside}
+		if err := g.Check(ctx, req, p); err != nil || p.n != c.cards {
+			t.Fatal(i, c.cmd, err, p.n, "cards")
+		}
+	}
+}

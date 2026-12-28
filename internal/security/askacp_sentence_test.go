@@ -12,6 +12,8 @@ func TestAskACPSessionSentence(t *testing.T) {
 		{"acp:claude-code:a1:move", "move", "/home/u/proj", "Session permits each later file move of claude-code in proj."},
 		{"acp:claude-code:a1:read", "read", "/home/u/proj", "Session permits each later file read of claude-code in proj."},
 		{"acp:claude-code:a1:edit", "edit", "", "Session permits each later file edit of claude-code."},
+		{"acp:codex:a1:search", "search", "/home/u/proj", "Session permits each later file search of codex in proj."},
+		{"acp:codex:a1:search", "search", "", "Session permits each later file search of codex."},
 		{"acp:codex:a1:execute:go", "execute", "/home/u/proj", "Session permits each later go command of codex."},
 		{"acp:codex:a1:fetch", "fetch", "/home/u/proj", "Session permits each later request of this kind of codex."},
 		{"acp:codex:a1:other", "other", "", "Session permits each later request of this kind of codex."},

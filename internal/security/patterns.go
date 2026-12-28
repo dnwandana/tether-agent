@@ -37,6 +37,9 @@ type Pattern struct {
 	// Core is true for a protected hit that keeps the approval card in an auto chat.
 	// MatchAllDangerousIn sets it. It is false for each rule that is not a protected rule.
 	Core bool
+	// Fact is true for a state.db hit when each part that made the hit gives only a fact, such
+	// as the size of the file. Such a hit is never a core hit.
+	Fact bool
 }
 
 // matches reports whether the rule matches the prepared command s.
@@ -93,6 +96,20 @@ var tetherChatPattern = func() Pattern {
 // are not in DangerousPatterns, so that list stays the Hermes list.
 var TetherDangerousPatterns = []Pattern{
 	newPattern("sqlite_client_state_db", "SQLite client on state.db", `\b(?:sqlite3?|litecli|sqlite-utils)\b[^\n;&|]*\bstate\.db\b`),
+	// RE2 has no lookahead, so notOwnProcess drops the environment of the program itself.
+	{
+		ID:          "read_process_environment",
+		Description: "read the environment of another process (it can hold secrets)",
+		Re:          regexp.MustCompile(`(?is)/proc/(?:\$\([^)]*\)|` + "`[^`]*`" + `|[^/\s]+)/environ\b`),
+		accept:      notOwnProcess,
+	},
+}
+
+// notOwnProcess accepts a match that does not name the program itself: /proc/self and
+// /proc/thread-self.
+func notOwnProcess(s string, loc []int) bool {
+	m := s[loc[0]:loc[1]]
+	return m != "/proc/self/environ" && m != "/proc/thread-self/environ"
 }
 
 // IsProtectedPatternID reports whether id is the ID of a protected path rule
@@ -120,9 +137,25 @@ func PatternByID(id string) (Pattern, bool) {
 	return Pattern{}, false
 }
 
+// sinkLauncher finds the launcher words before the program of a sink: a launcher with its
+// options and their values, and with its NAME=value words.
+const sinkLauncher = `(?:(?:\S*/)?(?:sudo|env|exec|command)(?:\s+-\S+(?:\s+[^\s|;&-][^\s|;&]*)?|\s+\w+=\S*)*\s+)*`
+
+// fetchSink is a pipe into a program that runs its standard input: a shell, or an interpreter
+// with no word after it or with "-" as its next word. An interpreter with a module, a script
+// file, or inline code reads the pipe as data.
+const fetchSink = `\|\s*(?:\w+=\S*\s+)*` + sinkLauncher + `(?:\S*/)?(?:` +
+	`(?:ba|z|k|da|a|fi)?sh(?:\s|$|-c|[;&|)>])` +
+	`|(?:python[0-9.]*|perl|ruby|node(?:js)?|uv\s+run)(?: -(?:\s|$)| ?(?:$|[\n;&|)>]|[0-9]>)))`
+
+// fetchSubst is a program that runs a downloaded text from a process substitution or from a
+// here-string with a substitution.
+const fetchSubst = `(?:\b(?:bash|sh|zsh|ksh|dash|ash|fish|python[0-9.]*|perl|ruby|node(?:js)?|source)|(?:^|[\n;&|(])\s*\.)\s*(?:-\S*\s+)*` +
+	`(?:<\s*<?\s*\(|<<<\s*["']?(?:\$\(|` + "`" + `))\s*(?:curl|wget)\b`
+
 // decodeSink is the end of a rule for decoded data in a pipe: a pipe to a shell or to an
 // interpreter. A launcher word with its options and a folder can come before the program.
-const decodeSink = `\|\s*(?:(?:\S*/)?(?:sudo|env|exec|command)(?:\s+-\S+(?:\s+[^\s|;&-][^\s|;&]*)?|\s+\w+=\S*)*\s+)*(?:\S*/)?(?:bash|sh|zsh|ksh|dash|ash|fish|python[0-9.]*|perl|ruby|node)\b`
+const decodeSink = `\|\s*` + sinkLauncher + `(?:\S*/)?(?:bash|sh|zsh|ksh|dash|ash|fish|python[0-9.]*|perl|ruby|node)\b`
 
 // DangerousPatterns need an approval before they run. This is Hermes
 // DANGEROUS_PATTERNS, plus the four Hermes rules for decoded data in a pipe.
@@ -157,8 +190,10 @@ var DangerousPatterns = []Pattern{
 	newPattern("fork_bomb", "fork bomb", `:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:`),
 	newPattern("shell_command_via_c_lc_flag", "shell command via -c/-lc flag", `\b(bash|sh|zsh|ksh)\s+-[^\s]*c(\s+|$)`),
 	newPattern("script_execution_via_e_c_flag", "script execution via -e/-c flag", `\b(python[23]?|perl|ruby|node)\s+-[ec]\s+`),
-	newPattern("pipe_remote_content_to_shell", "pipe remote content to shell", `\b(curl|wget)\b.*\|\s*(?:[/\w]*/)?(?:ba)?sh(?:\s|$|-c)`),
-	newPattern("execute_remote_script_via_process_substitution", "execute remote script via process substitution", `\b(bash|sh|zsh|ksh)\s+<\s*<?\s*\(\s*(curl|wget)\b`),
+	// The two rules below are Hermes rules. Their sink is wider than the Hermes sink: it also
+	// has the interpreters, "source", a launcher word, and a here-string.
+	newPattern("pipe_remote_content_to_shell", "pipe remote content to shell", `\b(curl|wget)\b.*`+fetchSink),
+	newPattern("execute_remote_script_via_process_substitution", "execute remote script via process substitution", fetchSubst),
 	// The four rules below are the Hermes rules for decoded data in a pipe. Their sink is wider
 	// than the Hermes sink: it also has the interpreters and a launcher word before the program.
 	// The base64 rule also accepts the decode option after other options.
@@ -239,16 +274,47 @@ func MatchHardline(cmd string) (Pattern, bool) {
 	return MatchHardlineParsed(cmd, ReadCommand(cmd))
 }
 
+// uniqueTexts returns texts with each text one time, in the same order. A command can repeat one
+// long text many times, and each rule reads each text.
+func uniqueTexts(texts []string) []string {
+	seen := make(map[string]bool, len(texts))
+	return slices.DeleteFunc(texts, func(t string) bool {
+		if seen[t] {
+			return true
+		}
+		seen[t] = true
+		return false
+	})
+}
+
 // MatchHardlineParsed returns the first hardline rule, in list order, that matches the raw
-// text or the rule line of a simple command of p. A rule with its own test of the parsed
-// command uses that test when the reader read the command. Such a rule also reads the decoded
-// escapes of a text with no parsed form.
+// text, the rule line of a simple command of p, or a text that a shell of the command runs,
+// for example a file that the command writes. It also reads the text of echo and printf with its
+// escapes decoded, because printf and "echo -e" write that form. A hardline block has no way
+// out, so the list does not read the text that another interpreter runs, and it decodes no
+// text of a here-document. A rule with its own test of
+// the parsed command uses that test when the reader read the command. Such a rule also reads
+// the decoded escapes of a text with no parsed form.
 func MatchHardlineParsed(raw string, p Parsed) (Pattern, bool) {
 	texts := make([]string, 0, len(p.Cmds)+1)
 	texts = append(texts, prepare(raw))
 	for _, c := range p.Cmds {
 		texts = append(texts, prepare(c.RuleLine()))
 	}
+	for _, t := range p.ranText {
+		if !t.shell {
+			continue
+		}
+		texts = append(texts, prepare(t.text))
+		if !t.escapes {
+			continue
+		}
+		// The decode reads the raw text, because prepare makes "\U" lower case.
+		for _, dec := range decodeRounds(t.text) {
+			texts = append(texts, prepare(dec))
+		}
+	}
+	texts = uniqueTexts(texts)
 	for _, pat := range HardlinePatterns {
 		if pat.parsed != nil && p.Read {
 			if pat.parsed(p) {
@@ -310,11 +376,14 @@ func MatchAllDangerousParsed(raw string, p Parsed) []Pattern {
 // MatchAllDangerousIn returns each dangerous rule that matches, one time for each ID, in
 // the order of MatchDangerous. A protected rule reads the raw text, its second form, and the
 // rule lines. Another rule reads the rule lines and the command view, and reads the raw
-// text only when the reader could not read the command. It also returns each hit of the
-// target rule, with the folder facts of o. A regex hit of a protected rule is dropped when
-// the target rule read a copy source of that entry as a read, the target rule has no hit for
-// that ID, and the text without the source words has no match. Each protected rule in the result has the core
-// mark of its hits. A protected rule that only its regex matches is core.
+// text only when the reader could not read the command. Each rule also reads the decoded
+// forms of a text that the command runs, because printf and "echo -e" write that form. It
+// also returns each hit of the target rule, with the folder facts of o. A regex hit of a
+// protected rule is dropped when the target rule read a copy source of that entry as a read,
+// the target rule has no hit for that ID, and the text without the source words has no match.
+// Each protected rule in the result has the core mark and the fact mark of its hits. A
+// protected rule that only its regex matches is core and is not a fact, also when a path in a
+// ran text gives a hit that is not core.
 func MatchAllDangerousIn(raw string, p Parsed, o TargetOpts) []Pattern {
 	s := prepare(raw)
 	st := currentPolicy()
@@ -329,6 +398,13 @@ func MatchAllDangerousIn(raw string, p Parsed, o TargetOpts) []Pattern {
 	for _, c := range p.Cmds {
 		lines = append(lines, prepare(c.RuleLine()))
 	}
+	// The decode reads the raw text, because prepare makes "\U" lower case.
+	for _, t := range p.ranText {
+		for _, dec := range decodeRounds(t.text) {
+			lines = append(lines, prepare(dec))
+		}
+	}
+	lines = uniqueTexts(lines)
 	view := s
 	if p.Read && p.View != "" {
 		view = prepare(p.View)
@@ -344,6 +420,7 @@ func MatchAllDangerousIn(raw string, p Parsed, o TargetOpts) []Pattern {
 			for _, c := range p.Cmds {
 				rest = append(rest, prepare(lineWithoutReads(c, reads.parts)))
 			}
+			rest = uniqueTexts(rest)
 		}
 		return slices.ContainsFunc(rest, pat.matches)
 	}
@@ -369,8 +446,8 @@ func MatchAllDangerousIn(raw string, p Parsed, o TargetOpts) []Pattern {
 			}
 		}
 		if hit(p) {
-			if t, ok := targets[p.ID]; ok {
-				p.Core = t.Core
+			if t, ok := targets[p.ID]; ok && !reads.ran[p.ID] {
+				p.Core, p.Fact = t.Core, t.Fact
 			} else if IsProtectedPatternID(p.ID) {
 				p.Core = true
 			}

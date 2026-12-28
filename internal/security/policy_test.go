@@ -133,6 +133,56 @@ func TestMentionHits(t *testing.T) {
 	}
 }
 
+// A protected path in a joined form is a mention.
+func TestMentionJoinedPath(t *testing.T) {
+	home, data, work := targetSetup(t)
+	st := currentPolicy()
+	env, db := filepath.Join(data, ".env"), filepath.Join(data, "state.db")
+	mention := func(path string) string { return "protected_path_mention_" + protectedSlug(path) }
+	for text, want := range map[string]string{
+		"open(Path.home()/'.tether'/'.env')":                          mention(env),
+		`open(Path.home() / ".tether" / ".env")`:                      mention(env),
+		"open(os.path.join(home, '.tether', 'state.db'))":             useRuleID(db),
+		"open(os.path.join(home, '.tether',\n    '.env'))":            mention(env),
+		"open(os.path.join(os.path.expanduser('~/.tether'), '.env'))": mention(env),
+		"open(Path('~/.tether').expanduser() / '.env')":               mention(env),
+		"open(Path('~/.tether').expanduser().resolve() / '.env')":     mention(env),
+		"open(Path.home()/'.ssh'/'id_ed25519')":                       mention(filepath.Join(home, ".ssh")),
+		"open(Path.home()/'.tether'/'skills'/'a'/'SKILL.md', 'w')":    mention(filepath.Join(data, "skills")),
+		"x = ['.tether', '.env']":                                     mention(env),
+	} {
+		hits := mentionHits(text, nil, st)
+		if len(hits) != 1 || hits[0].ID != want {
+			t.Errorf("%q: got %v, want %s", text, ruleIDs(hits), want)
+		}
+	}
+	for _, text := range []string{
+		"x = ['.tether','work','.env']",
+		"x = ['app', '.env']",
+		"open(Path('config') / 'config.yaml')",
+		"d = Path.home()/'.tether'\nopen(d/'.env')",
+	} {
+		if hits := mentionHits(text, nil, st); len(hits) != 0 {
+			t.Errorf("%q matched %v", text, ruleIDs(hits))
+		}
+	}
+	// A path in the plain form and a path in the joined form are two hits, in policy order.
+	text := "open('~/.tether/state.db'); open(Path.home()/'.tether'/'.env')"
+	if got := ruleIDs(mentionHits(text, nil, st)); !slices.Equal(got, []string{mention(env), useRuleID(db)}) {
+		t.Errorf("got %v", got)
+	}
+	// Inline code and a script file that the command writes and runs use the same test.
+	for _, cmd := range []string{
+		`python3 -c "open(Path.home()/'.tether'/'.env')"`,
+		"cat > x.py <<'EOF'\nopen(Path.home()/'.tether'/'.env')\nEOF\npython3 x.py",
+	} {
+		hits := targetOf(cmd, TargetOpts{Workdir: work})
+		if len(hits) != 1 || hits[0].ID != writeRuleID(env) || !hits[0].Core {
+			t.Errorf("%q: got %+v", cmd, hits)
+		}
+	}
+}
+
 func TestMentionPatternIDs(t *testing.T) {
 	for id, want := range map[string][3]bool{
 		"protected_path_mention_home_d_tether_env":  {true, true, false},

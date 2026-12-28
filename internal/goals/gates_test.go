@@ -168,3 +168,22 @@ func TestCheckGateCommandWorkdir(t *testing.T) {
 		}
 	}
 }
+
+// Each spelling of inline code needs the confirm step, and a script file needs none.
+func TestGateCommandInlineCode(t *testing.T) {
+	for _, c := range []struct{ cmd, desc string }{
+		{"python3 -c 'print(1)'", "script execution via -e/-c flag"},
+		{"python3 -u -c 'print(1)'", "script execution via -e/-c flag"},
+		{"python3 - <<EOF\nprint(1)\nEOF", "script execution via -e/-c flag"},
+		{"bash -x -c 'go test ./...'", "shell command via -c/-lc flag"},
+	} {
+		if got := CheckGateCommand(c.cmd, true, false, ""); !got.Dangerous || got.Refused || got.Description != c.desc {
+			t.Errorf("%q: %+v", c.cmd, got)
+		}
+	}
+	for _, cmd := range []string{"python3 run.py", "python3 -mpytest", "bash build.sh"} {
+		if got := CheckGateCommand(cmd, true, false, ""); got != (GateCheck{}) {
+			t.Errorf("%q: %+v", cmd, got)
+		}
+	}
+}

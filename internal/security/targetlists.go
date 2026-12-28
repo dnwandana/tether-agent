@@ -34,7 +34,7 @@ func contentRead(c SimpleCmd, p Parsed) bool {
 	if !readProgram(c, p) {
 		return false
 	}
-	if name := progBase(c); !nameOnlyPrograms[name] && name != "find" {
+	if name := progBase(c); (!nameOnlyPrograms[name] && name != "find") || listsFromFile(c) {
 		return true
 	}
 	return c.Depth > 0 || outputIsInput(c, p)
@@ -61,7 +61,8 @@ func outputIsInput(c SimpleCmd, p Parsed) bool {
 }
 
 // printPrograms holds the programs that only print a file or facts about a file. A use of
-// state.db by an argument word of such a program is not a core hit.
+// state.db by an argument word of such a program is not a core hit when the full command only
+// prints.
 var printPrograms = map[string]bool{
 	"cat": true, "head": true, "tail": true, "grep": true, "wc": true, "stat": true,
 	"ls": true, "file": true, "strings": true, "sha256sum": true, "du": true,
@@ -77,6 +78,138 @@ func printProgram(c SimpleCmd, p Parsed) bool {
 // meaning with a function, an alias, or a change of the program lookup.
 func plainProgram(c SimpleCmd, p Parsed) bool {
 	return len(c.Argv) > 0 && !p.lookupChanged && !p.shadowed[progBase(c)] && !p.shadowed[c.Argv[0]]
+}
+
+// systemProgram is true when the program word of c has no folder, or a system folder. A program
+// in another folder can be a different one with the same name.
+func systemProgram(c SimpleCmd) bool {
+	return len(c.Argv) > 0 && slices.Contains(systemFolders, strings.TrimSuffix(c.Argv[0], progBase(c)))
+}
+
+// listsFromFile is true when wc or du reads the names of its files from a file. Its error text
+// then shows the content of that file.
+func listsFromFile(c SimpleCmd) bool {
+	if name := progBase(c); name != "wc" && name != "du" {
+		return false
+	}
+	for _, a := range c.Argv[1:] {
+		if a == "--" {
+			return false
+		}
+		// GNU accepts a short form of --files0-from, and no other long option starts with "--f".
+		if strings.HasPrefix(a, "--f") {
+			return true
+		}
+	}
+	return false
+}
+
+// factOnly is true when c gives only a fact about its files and never their content: a
+// name-only program whose output no other program reads, wc, or a grep that only counts or only
+// tells whether a line matches.
+func factOnly(c SimpleCmd, p Parsed) bool {
+	if !plainProgram(c, p) || !systemProgram(c) || listsFromFile(c) {
+		return false
+	}
+	switch name := progBase(c); name {
+	case "wc":
+		return true
+	case "grep", "egrep", "fgrep":
+		return grepGivesFact(c.Argv[1:])
+	default:
+		return nameOnlyPrograms[name] && !contentRead(c, p)
+	}
+}
+
+// grepGivesFact is true when an option of grep in args makes it count the lines or tell only
+// whether a line matches. The value of another option is not an option.
+func grepGivesFact(args []string) bool {
+	fact := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--":
+			return fact
+		case a == "--count" || a == "--quiet" || a == "--silent":
+			fact = true
+		case strings.HasPrefix(a, "--"):
+			// GNU accepts a short form of a long option, so the next word can be its value.
+			if !strings.Contains(a, "=") && slices.ContainsFunc(grepLongValues, func(l string) bool { return strings.HasPrefix(l, a) }) {
+				i++
+			}
+		case isShortCluster(a):
+			for j := 1; j < len(a); j++ {
+				if a[j] == 'c' || a[j] == 'q' {
+					fact = true
+				}
+				if strings.IndexByte("efmABCdD", a[j]) >= 0 {
+					if j+1 == len(a) {
+						i++
+					}
+					break
+				}
+			}
+		}
+	}
+	return fact
+}
+
+// filterPrograms holds the programs that only change the text that they print. less and more are
+// not here, because "less -o" writes a file.
+var filterPrograms = map[string]bool{
+	"sort": true, "uniq": true, "cut": true, "tr": true, "jq": true, "column": true, "nl": true, "fold": true,
+}
+
+// plainPrint is true when the full command only prints: each program is a print program, a
+// name-only program, or a filter, no part writes a file, and the text has no substitution.
+func plainPrint(p Parsed) bool {
+	if !p.Read || slices.ContainsFunc([]string{"$(", "`", "<(", ">("}, func(s string) bool { return strings.Contains(p.text, s) }) {
+		return false
+	}
+	return !slices.ContainsFunc(p.Cmds, func(c SimpleCmd) bool { return !printsOnly(c, p) })
+}
+
+// printsOnly is true when the part c of a command writes no file and sends its text only to the
+// output of the command. A wrapper passes, because the parts that it runs are tested too. A
+// wrapper that runs them on another host sends its input away. A program or a wrapper that is
+// not in a system folder does not pass.
+func printsOnly(c SimpleCmd, p Parsed) bool {
+	if RedirectWrites(c.Redirs) || len(wrapperOutputs(c)) > 0 || !systemProgram(c) {
+		return false
+	}
+	name := progBase(c)
+	if c.inner > 0 {
+		kind, ok := LookupWrapper(name)
+		return !ok || kind != WrapHost
+	}
+	if !plainProgram(c, p) {
+		return false
+	}
+	args := c.Argv[1:]
+	switch name {
+	case "sort":
+		// GNU accepts a short form of a long option.
+		return !slices.ContainsFunc(args, func(a string) bool {
+			return clusterHas(a, 'o') || strings.HasPrefix(a, "--o") || strings.HasPrefix(a, "--co")
+		})
+	case "uniq":
+		// The second operand is the output file.
+		operands, endOpts := 0, false
+		for _, a := range args {
+			switch {
+			case !endOpts && a == "--":
+				endOpts = true
+			case endOpts || a == "-" || !strings.HasPrefix(a, "-"):
+				operands++
+			}
+		}
+		return operands <= 1
+	case "popd", "true", ":", "date":
+		return true
+	case "awk", "gawk", "sed", "gsed":
+		return readProgram(c, p)
+	}
+	return printPrograms[name] || nameOnlyPrograms[name] || filterPrograms[name]
 }
 
 // findWriteArgs holds the arguments that make find run a program or delete a file.
@@ -130,9 +263,8 @@ var installValueOpts = map[string]bool{
 	"-m": true, "--mode": true, "-o": true, "--owner": true, "-g": true, "--group": true,
 }
 
-// copyFolders holds the folder part of a cp or install program: none, or a system folder. A
-// program in another folder can be a different one.
-var copyFolders = []string{"", "/bin/", "/usr/bin/"}
+// systemFolders holds the folder part of a program word that systemProgram accepts.
+var systemFolders = []string{"", "/bin/", "/usr/bin/"}
 
 // copySources returns the source words of a cp or install command. ok is false when the
 // program is another one, when the command gives the name another meaning, when an option is
@@ -140,7 +272,7 @@ var copyFolders = []string{"", "/bin/", "/usr/bin/"}
 // destination. Each operand is then a destination.
 func copySources(c SimpleCmd, p Parsed) (sources []string, ok bool) {
 	name := progBase(c)
-	if (name != "cp" && name != "install") || !plainProgram(c, p) || !slices.Contains(copyFolders, strings.TrimSuffix(c.Argv[0], name)) {
+	if (name != "cp" && name != "install") || !plainProgram(c, p) || !systemProgram(c) {
 		return nil, false
 	}
 	var operands []string
@@ -227,21 +359,18 @@ var writerOutput = map[string]outputOpt{
 // such as "python3.12" is tested with pythonName.
 var scriptInterpreters = map[string]bool{
 	"python": true, "python2": true, "python3": true,
-	"node": true, "deno": true, "bun": true, "ruby": true, "perl": true, "php": true,
+	"node": true, "nodejs": true, "deno": true, "bun": true, "ruby": true, "perl": true, "php": true,
 	"lua": true, "bash": true, "sh": true, "zsh": true, "dash": true,
 }
 
 // inlineInterpreters holds the programs that run code from an option or from the standard
 // input. A shell is not here: the reader reads the "-c" string of a shell as its own part.
 var inlineInterpreters = map[string]bool{
-	"python": true, "perl": true, "ruby": true, "node": true, "deno": true, "bun": true,
+	"python": true, "perl": true, "ruby": true, "node": true, "nodejs": true, "deno": true, "bun": true,
 	"php": true, "lua": true,
 }
 
-var (
-	pythonName    = regexp.MustCompile(`^python[0-9]*(\.[0-9]+)?$`)
-	inlineCodeOpt = regexp.MustCompile(`^-[A-Za-z0-9]*[ce]$`)
-)
+var pythonName = regexp.MustCompile(`^python[0-9]*(\.[0-9]+)?$`)
 
 // inlineValueOpts holds, for each interpreter, the options that take the next word as a
 // value. That word is not the code and not the script file, so the option list goes on after
@@ -251,13 +380,37 @@ var inlineValueOpts = map[string][]string{
 	"ruby":   {"-I", "-r", "-C", "-E", "--encoding"},
 	"node":   {"-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions"},
 	"bun":    {"-r", "--preload"},
+	"deno":   {"-c", "--config", "--import-map", "-L", "--log-level"},
 	"lua":    {"-l"},
 	"perl":   {"-I", "-M", "-m"},
 	"php":    {"-c", "-d", "-z", "-t"},
 }
 
-// inlineCodeOpts holds, for each interpreter, the options other than --eval and the -c and -e
-// forms whose next word is code. For php, -c names a php.ini file and -e is a flag, so php
+// shortValueOpts holds, for each interpreter, the letters of a short option that take the
+// rest of the word as their value. No letter after such a letter is an option. The letters K
+// and W of ruby take one character, so readCluster has their rule.
+var shortValueOpts = map[string]string{
+	"python": "mXW",
+	"ruby":   "IrCE",
+	"deno":   "cL",
+	"php":    "cdztfrBREFS",
+	"node":   "rC",
+	"bun":    "r",
+	"lua":    "l",
+	"perl":   "IMmi",
+}
+
+// uvValueOpts holds the options of uv and of "uv run" that take the next word as a value.
+var uvValueOpts = map[string]bool{
+	"--with": true, "-w": true, "--with-editable": true, "--with-requirements": true,
+	"--python": true, "-p": true, "--env-file": true, "--extra": true, "--group": true,
+	"--package": true, "--project": true, "--directory": true, "--index": true,
+	"--default-index": true, "--index-url": true, "-i": true, "--extra-index-url": true,
+	"--find-links": true, "-f": true, "--cache-dir": true, "--config-file": true,
+}
+
+// inlineCodeOpts holds, for each interpreter, the options other than --eval and the letters of
+// codeLetters whose next word is code. For php, -c names a php.ini file and -e is a flag, so php
 // has only the options of this table.
 var inlineCodeOpts = map[string][]string{
 	"php":  {"-r", "-B", "-R", "-E"},
@@ -270,6 +423,9 @@ var inlineCodeOpts = map[string][]string{
 func interpKey(name string) string {
 	if pythonName.MatchString(name) {
 		return "python"
+	}
+	if name == "nodejs" {
+		return "node"
 	}
 	return name
 }
@@ -752,6 +908,88 @@ func optionValueIs(args []string, word string, opt outputOpt) bool {
 	return false
 }
 
+// longOptIs is true when the option a, without its value, is one of the long options, or a short
+// form of one. GNU accepts each prefix that fits only one option, and a prefix with one letter
+// usually fits more than one.
+func longOptIs(a string, long []string) bool {
+	key, _, _ := strings.Cut(a, "=")
+	return len(key) >= len("--xx") && slices.ContainsFunc(long, func(l string) bool { return strings.HasPrefix(l, key) })
+}
+
+// hereOpt tells when a program writes into its current folder.
+type hereOpt struct {
+	needs      string   // the letter of the extract option, or "" when the program always writes
+	needsLong  []string // the long forms of that option
+	folder     string   // the letter of the option that names another folder
+	folderLong []string // the long forms of that option
+	values     string   // the letters of the other options that take a value
+}
+
+var hereWriters = map[string]hereOpt{
+	"tar":   {needs: "x", needsLong: []string{"--extract", "--get"}, folder: "C", folderLong: []string{"--directory", "--cd"}, values: "fbgHIKLNTVX"},
+	"unzip": {folder: "d", values: "P"},
+	"cpio":  {needs: "i", needsLong: []string{"--extract"}, folder: "D", folderLong: []string{"--directory"}, values: "CEFHIMOR"},
+	"patch": {folder: "d", folderLong: []string{"--directory"}, values: "BDFVYgiopr"},
+}
+
+// writesHere is true when c extracts an archive or applies a patch into its current folder, and
+// no option names another folder. No word of such a command names the folder.
+func writesHere(c SimpleCmd) bool {
+	name := progBase(c)
+	if name == "git" {
+		return gitApplies(c.Argv[1:])
+	}
+	h, ok := hereWriters[name]
+	if !ok {
+		return false
+	}
+	extracts := h.needs == ""
+	for i, a := range c.Argv[1:] {
+		// The first word of tar can be a cluster with no dash. The values of its letters are
+		// the next words, so no letter ends it.
+		old := name == "tar" && i == 0 && !strings.HasPrefix(a, "-")
+		switch {
+		case strings.HasPrefix(a, "--"):
+			if longOptIs(a, h.folderLong) {
+				return false
+			}
+			extracts = extracts || longOptIs(a, h.needsLong)
+			continue
+		case strings.HasPrefix(a, "-"):
+			a = a[1:]
+		case !old:
+			continue
+		}
+		for _, r := range a {
+			letter := string(r)
+			if letter == h.folder {
+				return false
+			}
+			extracts = extracts || letter == h.needs
+			// The rest of the word is the value of this option.
+			if !old && strings.Contains(h.values, letter) {
+				break
+			}
+		}
+	}
+	return extracts
+}
+
+// gitApplies is true when the words of a git command run "apply" in the current folder.
+func gitApplies(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case strings.HasPrefix(a, "-C"):
+			return false
+		case a == "-c" || a == "--git-dir" || a == "--work-tree" || a == "--namespace":
+			i++
+		case !strings.HasPrefix(a, "-"):
+			return a == "apply"
+		}
+	}
+	return false
+}
+
 // tarArchiveIs is true when the tar command creates an archive and word is the archive file.
 // The archive file is the word after a cluster that ends in "f".
 func tarArchiveIs(args []string, word string) bool {
@@ -792,15 +1030,26 @@ func interpreterName(name string) bool {
 // scriptRun returns the script file of an interpreter run with no inline code and no edit
 // option.
 func scriptRun(c SimpleCmd) (script string, ok bool) {
+	script, edits, ok := scriptFile(c)
+	if !ok || edits {
+		return "", false
+	}
+	return script, true
+}
+
+// scriptFile returns the script file of an interpreter run with no inline code. edits is true
+// when the interpreter has the option -i: Perl and Ruby then edit a file in place, and Python
+// reads more code after the script.
+func scriptFile(c SimpleCmd) (script string, edits, ok bool) {
 	name := progBase(c)
 	if name == "uv" {
-		return uvScriptRun(c)
+		return uvScriptFile(c)
 	}
 	if !interpreterName(name) {
-		return "", false
+		return "", false, false
 	}
 	if _, inline := hasInlineCode(c); inline {
-		return "", false
+		return "", false, false
 	}
 	args := c.Argv[1:]
 	key := interpKey(name)
@@ -809,80 +1058,126 @@ func scriptRun(c SimpleCmd) (script string, ok bool) {
 		a := args[i]
 		switch {
 		case a == "-":
-			return "", false
+			return "", false, false
 		case a == "--eval" || slices.Contains(inlineCodeOpts[key], a):
-			return "", false
-		case slices.Contains(inlineValueOpts[key], a):
+			return "", false, false
+		case takesNext(key, a):
 			i++
-		case isShortCluster(a):
+		case isShortCluster(a) && chatShells[name]:
 			if clusterHas(a, 'c') || clusterHas(a, 'e') || clusterHas(a, 'i') {
-				return "", false
+				return "", false, false
 			}
+		case isShortCluster(a):
+			cl := readCluster(key, a)
+			if cl.isCode {
+				return "", false, false
+			}
+			edits = edits || cl.edits
 		case strings.HasPrefix(a, "-"):
-		case (name == "deno" || name == "bun") && !skipRun && a == "run":
+		case hasRunWord(key) && !skipRun && a == "run":
 			skipRun = true
 		default:
-			return a, true
+			return a, edits, true
 		}
 	}
-	return "", false
+	return "", false, false
 }
 
-// uvScriptRun handles "uv run": the word after run is the script file, or an interpreter
-// with its own script file.
-func uvScriptRun(c SimpleCmd) (script string, ok bool) {
+// hasRunWord is true for an interpreter whose word "run" comes before the script file.
+func hasRunWord(key string) bool {
+	return key == "deno" || key == "bun"
+}
+
+// uvInner returns the command that "uv run" starts, with the redirects of c. For the
+// operand "-", the command is "python -". ok is false for another command of uv and for
+// "uv run -m".
+func uvInner(c SimpleCmd) (in SimpleCmd, ok bool) {
 	args := c.Argv[1:]
-	i := 0
-	for i < len(args) && strings.HasPrefix(args[i], "-") {
-		i++
-	}
-	if i >= len(args) || args[i] != "run" {
-		return "", false
-	}
-	for i++; i < len(args); i++ {
+	run := false
+	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if strings.HasPrefix(a, "-") {
-			continue
+		switch {
+		case run && a == "-":
+			return SimpleCmd{Argv: append([]string{"python"}, args[i:]...), Redirs: c.Redirs}, true
+		case run && (a == "--module" || (isShortCluster(a) && a[1] == 'm')):
+			return SimpleCmd{}, false
+		case uvValueOpts[a]:
+			i++
+		case strings.HasPrefix(a, "-"):
+		case run:
+			return SimpleCmd{Argv: args[i:], Redirs: c.Redirs}, true
+		case a == "run":
+			run = true
+		default:
+			return SimpleCmd{}, false
 		}
-		if interpreterName(filepath.Base(a)) {
-			return scriptRun(SimpleCmd{Argv: args[i:], Redirs: c.Redirs})
-		}
-		return a, true
 	}
-	return "", false
+	return SimpleCmd{}, false
 }
 
-// hasInlineCode returns the inline code of an interpreter: the text of "-c" or "-e", or the
-// text of a here-string. An empty code with ok true means the code comes from the standard
-// input and is not known.
+// uvScriptFile handles "uv run": the command after run is the script file, or an interpreter
+// with its own script file.
+func uvScriptFile(c SimpleCmd) (script string, edits, ok bool) {
+	in, ok := uvInner(c)
+	if !ok {
+		return "", false, false
+	}
+	if interpreterName(progBase(in)) {
+		return scriptFile(in)
+	}
+	return in.Argv[0], false, true
+}
+
+// hasInlineCode returns the inline code of an interpreter, also behind "uv run". The code is
+// the text of "-c" or "-e", the words after "deno eval", or the text of a here-string. An empty
+// code with ok true means the code comes from the standard input and is not known.
 func hasInlineCode(c SimpleCmd) (code string, ok bool) {
 	name := progBase(c)
+	if name == "uv" {
+		if in, ok := uvInner(c); ok {
+			return hasInlineCode(in)
+		}
+		return "", false
+	}
 	if !inlineInterpreters[name] && !pythonName.MatchString(name) {
 		return "", false
 	}
 	args := c.Argv[1:]
+	if name == "deno" && len(args) > 0 && args[0] == "eval" {
+		return strings.Join(args[1:], " "), true
+	}
+	// Another mode runs no inline code, and the words after it are arguments of that mode.
+	if otherMode(name, args) {
+		return "", false
+	}
 	key := interpKey(name)
-	php := key == "php"
+	run := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		switch {
-		case a == "-":
+		if a == "-" {
 			return hereString(c.Redirs), true
-		case slices.Contains(inlineValueOpts[key], a):
+		}
+		if takesNext(key, a) {
 			i++
-		case a == "--eval" || slices.Contains(inlineCodeOpts[key], a) || (!php && inlineCodeOpt.MatchString(a)):
-			if i+1 < len(args) {
-				return args[i+1], true
+			continue
+		}
+		if code, attached, ok := codeOption(key, a); ok {
+			if !attached && i+1 < len(args) {
+				code = args[i+1]
 			}
-			return "", true
-		case !php && len(a) > 2 && a[0] == '-' && (a[1] == 'e' || a[1] == 'c'):
-			return a[2:], true
-		case php && len(a) > 2 && strings.HasPrefix(a, "-r"):
-			return a[2:], true
-		case strings.HasPrefix(a, "-"):
-		default:
+			return code, true
+		}
+		if hasRunWord(key) && !run && a == "run" {
+			run = true
+			continue
+		}
+		if !strings.HasPrefix(a, "-") {
 			return "", false
 		}
+	}
+	// "deno run" with no file does not read its standard input.
+	if run {
+		return "", false
 	}
 	for i := 0; i+1 < len(c.Redirs); i += 2 {
 		switch c.Redirs[i] {
@@ -893,6 +1188,79 @@ func hasInlineCode(c SimpleCmd) (code string, ok bool) {
 		}
 	}
 	return "", false
+}
+
+// codeOption reports whether the word a is an option of the interpreter key that gives code.
+// attached is true when code holds the code. Else the code is the next word.
+func codeOption(key, a string) (code string, attached, ok bool) {
+	if a == "--eval" || slices.Contains(inlineCodeOpts[key], a) {
+		return "", false, true
+	}
+	if key == "php" {
+		if len(a) > 2 && strings.HasPrefix(a, "-r") {
+			return a[2:], true, true
+		}
+		return "", false, false
+	}
+	if opt, val, eq := strings.Cut(a, "="); eq && (opt == "--eval" || (opt == "--print" && slices.Contains(inlineCodeOpts[key], opt))) {
+		return val, true, true
+	}
+	if !isShortCluster(a) {
+		return "", false, false
+	}
+	cl := readCluster(key, a)
+	return cl.code, cl.code != "", cl.isCode
+}
+
+// codeLetters gives the letters of the short options that give code. For Perl, Ruby, and
+// Node.js, -c only checks the syntax.
+func codeLetters(key string) string {
+	switch key {
+	case "python":
+		return "c"
+	case "perl":
+		return "eE"
+	case "php":
+		return ""
+	}
+	return "e"
+}
+
+// optionCluster holds the facts of one word of short options.
+type optionCluster struct {
+	isCode bool   // a letter gives code
+	code   string // the code in the same word, or "" when the code is the next word
+	next   bool   // the last letter takes the next word as its value
+	edits  bool   // the word has the letter i
+}
+
+// readCluster reads the cluster a of the interpreter key from the left, so a letter in a value
+// is no option.
+func readCluster(key, a string) (cl optionCluster) {
+	for i := 1; i < len(a); i++ {
+		ch := a[i]
+		cl.edits = cl.edits || ch == 'i'
+		switch {
+		case strings.IndexByte(codeLetters(key), ch) >= 0:
+			cl.isCode, cl.code = true, a[i+1:]
+			return cl
+		case strings.IndexByte(shortValueOpts[key], ch) >= 0:
+			cl.next = i+1 == len(a) && slices.Contains(inlineValueOpts[key], "-"+string(ch))
+			return cl
+		case key == "ruby" && ch == 'K' && i+1 < len(a):
+			i++
+		case key == "ruby" && ch == 'W' && i+1 < len(a) && a[i+1] >= '0' && a[i+1] <= '9':
+			i++
+		case !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9'):
+			return cl
+		}
+	}
+	return cl
+}
+
+// takesNext is true when the option a of the interpreter key takes the next word as its value.
+func takesNext(key, a string) bool {
+	return slices.Contains(inlineValueOpts[key], a) || (isShortCluster(a) && readCluster(key, a).next)
 }
 
 // hereString returns the target word of the first here-string redirect, or "".

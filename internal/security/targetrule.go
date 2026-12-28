@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // The target rule works on the parsed command. A regex rule needs a writer program before an
@@ -40,6 +41,12 @@ func unresolvedFolderDescription(path string) string {
 	return "use of a path with the name of the protected folder " + path + "; the folder of the command is not known"
 }
 
+// unresolvedReadDescription returns the description of a read hit for a word that cannot be
+// resolved.
+func unresolvedReadDescription(path string) string {
+	return "read of a file with the name of the secrets file " + path + "; the folder of the command is not known"
+}
+
 // urlPrograms holds the programs whose words are URLs. Only the output file of such a
 // program is a path.
 var urlPrograms = map[string]bool{"curl": true, "wget": true, "http": true, "lynx": true, "w3m": true}
@@ -54,6 +61,39 @@ var leadAssign = regexp.MustCompile(`^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=
 
 // varChange finds the words that can change a variable with no plain assignment.
 var varChange = regexp.MustCompile(`\b(?:eval|source|read|mapfile|readarray|declare|typeset|local|getopts|let|unset|trap|readonly|IFS)\b|(?:^|[\s;&|(])\.\s|printf\s+-v|\$\{!|\$\(\(|\(\(`)
+
+// tetherHomeLen returns the length of a leading $TETHER_HOME, ${TETHER_HOME}, or
+// ${TETHER_HOME:-...} of a word, or 0. The word after ":-" can have its own braces.
+func tetherHomeLen(w string) int {
+	const plain, braced = "$TETHER_HOME", "${TETHER_HOME"
+	if rest, ok := strings.CutPrefix(w, plain); ok && (rest == "" || rest[0] == '/') {
+		return len(plain)
+	}
+	rest, ok := strings.CutPrefix(w, braced)
+	if !ok || rest == "" || !strings.ContainsRune("}:-=+?#%/^,@", rune(rest[0])) {
+		return 0
+	}
+	depth := 1
+	for i := range len(rest) {
+		switch rest[i] {
+		case '{':
+			depth++
+		case '}':
+			if depth--; depth == 0 {
+				return len(braced) + i + 1
+			}
+		}
+	}
+	return 0
+}
+
+// expandTetherHome returns w with data in place of a leading $TETHER_HOME.
+func expandTetherHome(w, data string) string {
+	if n := tetherHomeLen(w); n > 0 {
+		return data + w[n:]
+	}
+	return w
+}
 
 // resolveVars returns the parts of p with each leading "$NAME" of a word replaced by its
 // value. It uses only a variable that the start of the command sets to a literal value, and
@@ -116,6 +156,8 @@ const (
 	classHome = iota
 	classData
 	classUse
+	// classRead is a read of the content of the secrets file. class never returns it.
+	classRead
 )
 
 // targeter holds the state of one targetHits call.
@@ -130,6 +172,15 @@ type targeter struct {
 	hits    map[string]Pattern
 	exact   map[string]bool // the IDs that have a resolved hit
 	reads   copyReads
+	// plain is true when the full command only prints. See plainPrint.
+	plain bool
+	// fact is true while the rule tests a word whose program gives only a fact about it.
+	fact bool
+	// secretRead is true while the rule tests a word whose content the program reads.
+	secretRead bool
+	// secretUse is true while the rule tests a word that names a file for a program that the
+	// rule does not know, for example base64. Such a program can print the file.
+	secretUse bool
 	// written holds the words of the current part as the command has them, before
 	// resolveVars.
 	written []string
@@ -140,17 +191,26 @@ type targeter struct {
 	urlWord bool
 	// globReads is the count of the disk reads that are left for the folder globs.
 	globReads int
+	// dirs holds the union of the folders of all parts, for the paths in a ran text.
+	dirs []string
 	// named holds the clean paths in the data dir that the command names in an assignment
 	// or in a cd word. named is nil when the command names no such path.
 	named []string
+	// readNames gives the result of namesSecrets for the command. It computes the result at
+	// the first call only.
+	readNames func() (named, secrets bool)
 }
 
-// copyReads holds the sources of the cp and install commands that the target rule read as a
-// read of an entry of the data dir. A source of backups/, checkpoints/, or config.yaml is not
-// such a read.
+// copyReads holds the facts of a target scan that the regex rules need:
+//   - the hits that come from a ran text
+//   - the sources of the cp and install commands that the target rule read as a read of an
+//     entry of the data dir
+//
+// A source of backups/, checkpoints/, or config.yaml is not such a read.
 type copyReads struct {
 	ids   map[string]bool // the rule IDs of the entries
 	parts []copyPart
+	ran   map[string]bool // the IDs that only the ran text gives
 }
 
 // copyPart is one cp or install command with the source words that are such a read.
@@ -165,15 +225,15 @@ func targetHits(p Parsed, o TargetOpts, st *policyState) []Pattern {
 	return hits
 }
 
-// targetScan returns the rules of the protected paths that the words of p name, and the
-// sources of a cp or install command that are a read.
+// targetScan returns the rules of the protected paths that the words and the ran text of p
+// name. It also returns the facts of the scan for the regex rules.
 func targetScan(p Parsed, o TargetOpts, st *policyState) (hits []Pattern, reads copyReads) {
 	if !p.Read || len(st.raw.ProtectedPaths) == 0 {
 		return nil, reads
 	}
 	// The resolve of the entries reads the disk, so a command with no word to test stops here.
 	// Inline code needs an argument or a redirect too.
-	if !slices.ContainsFunc(p.Cmds, func(c SimpleCmd) bool { return len(c.Argv) > 1 || len(c.Redirs) > 0 }) {
+	if len(p.inputs) == 0 && !slices.ContainsFunc(p.Cmds, func(c SimpleCmd) bool { return len(c.Argv) > 1 || len(c.Redirs) > 0 }) {
 		return nil, reads
 	}
 	entries := ResolveProtected(st.raw.ProtectedPaths)
@@ -181,7 +241,8 @@ func targetScan(p Parsed, o TargetOpts, st *policyState) (hits []Pattern, reads 
 		return nil, reads
 	}
 	t := &targeter{st: st, p: p, entries: entries, byID: map[string]Pattern{},
-		hits: map[string]Pattern{}, exact: map[string]bool{}, reads: copyReads{ids: map[string]bool{}}, globReads: maxGlobReads}
+		hits: map[string]Pattern{}, exact: map[string]bool{}, reads: copyReads{ids: map[string]bool{}, ran: map[string]bool{}},
+		globReads: maxGlobReads, plain: plainPrint(p)}
 	for _, pat := range st.protected {
 		t.byID[pat.ID] = pat
 	}
@@ -193,6 +254,7 @@ func targetScan(p Parsed, o TargetOpts, st *policyState) (hits []Pattern, reads 
 		}
 	}
 	t.walk(o)
+	t.ranPaths()
 	out := make([]Pattern, 0, len(t.order))
 	for _, id := range t.order {
 		out = append(out, t.hits[id])
@@ -206,9 +268,12 @@ func (d dirList) addsFlag(cur dirList) bool {
 	return (d.unknown && !cur.unknown) || (d.hidden && !cur.hidden)
 }
 
-// walk tests each part of the command with the list of its folders.
+// walk tests each part of the command with the list of its folders. Then it tests each input
+// of a statement with no program with all folders.
 func (t *targeter) walk(o TargetOpts) {
-	t.named = t.namedDataPaths(o)
+	words := t.namedWords()
+	t.named = t.dataPaths(words, o)
+	t.readNames = sync.OnceValues(func() (bool, bool) { return t.namesSecrets(words, o) })
 	written := t.p.Cmds
 	t.p.Cmds = resolveVars(t.p)
 	d := newDirList(o.Workdir)
@@ -224,6 +289,11 @@ func (t *targeter) walk(o TargetOpts) {
 		if left > 0 {
 			cur = override
 			left--
+		}
+		for _, dir := range cur.dirs {
+			if !slices.Contains(t.dirs, dir) {
+				t.dirs = append(t.dirs, dir)
+			}
 		}
 		if c.inner > 0 {
 			if fc := cur.forCmd(c); fc.addsFlag(cur) {
@@ -249,12 +319,22 @@ func (t *targeter) walk(o TargetOpts) {
 		}
 		t.part(c, cur)
 	}
+	// The list never loses a folder, so the last list has each folder of the command.
+	t.secretRead = true
+	for _, w := range t.p.inputs {
+		if t.words >= maxTargetWords {
+			break
+		}
+		t.words++
+		t.word(w, d, func(class int) bool { return class == classUse }, nil, false, false, false)
+	}
+	t.secretRead = false
 }
 
-// namedDataPaths returns the paths in the data dir that the command names: the value of each
-// assignment, the folder option of a wrapper, and each word of a cd or pushd part. The parsed command keeps no assignment,
-// so the values come from the command text.
-func (t *targeter) namedDataPaths(o TargetOpts) []string {
+// namedWords returns the words that can name the data dir for the full command. They are the
+// value of each assignment, the folder option of a wrapper, and each word of a cd or pushd
+// part. The parsed command keeps no assignment, so the values come from the command text.
+func (t *targeter) namedWords() []string {
 	if t.st.dataDir == "" {
 		return nil
 	}
@@ -284,6 +364,11 @@ func (t *targeter) namedDataPaths(o TargetOpts) []string {
 			}
 		}
 	}
+	return words
+}
+
+// dataPaths returns the clean paths of words that are in the data dir.
+func (t *targeter) dataPaths(words []string, o TargetOpts) []string {
 	d := newDirList(o.Workdir)
 	var out []string
 	for _, w := range words {
@@ -296,6 +381,28 @@ func (t *targeter) namedDataPaths(o TargetOpts) []string {
 		}
 	}
 	return out
+}
+
+// namesSecrets reports whether the command names the data dir for the read rule, and whether
+// such a name can be the secrets file: the data dir, or a word that covers the file. The names
+// are words, and the words of each for list, with the data dir in place of $TETHER_HOME.
+func (t *targeter) namesSecrets(words []string, o TargetOpts) (named, secrets bool) {
+	if t.st.dataDir == "" {
+		return false, false
+	}
+	// A longer list costs too much to test, so the rule asks.
+	if len(t.p.forItems) > maxTargetWords {
+		return true, true
+	}
+	all := slices.Concat(words, t.p.forItems)
+	for i, w := range all {
+		all[i] = expandTetherHome(w, t.st.dataDir)
+	}
+	paths := t.dataPaths(all, o)
+	for _, p := range paths {
+		t.pathHits(p, func(e ProtectedEntry, _ bool) { secrets = secrets || t.secretsFile(e) })
+	}
+	return len(paths) > 0, secrets
 }
 
 // namedSoft is true when each named data path is in the skills folder or the memory folder
@@ -317,7 +424,12 @@ func partWords(c SimpleCmd) int {
 	if c.inner > 0 {
 		return len(c.Redirs)/2 + len(wrapperOutputs(c))
 	}
-	return len(targetWords(c)) + len(scriptWrites(c))
+	n := len(targetWords(c)) + len(scriptWrites(c))
+	// The current folder of an extract or a patch is one more word.
+	if writesHere(c) {
+		n++
+	}
+	return n
 }
 
 // asks returns the class rule for the word w of the part c.
@@ -375,8 +487,13 @@ func (t *targeter) cdFolderHits(w string, d dirList) []ProtectedEntry {
 	return out
 }
 
-// part tests the arguments and the redirects of one simple command.
+// part tests the arguments and the redirects of one simple command. It also tests the current
+// folder of an extract or a patch as a write. The hits of a part that gives only a fact about
+// its files have the fact mark. A hit of a cd into a folder that the gate cannot name does not
+// have that mark.
 func (t *targeter) part(c SimpleCmd, d dirList) {
+	t.fact = factOnly(c, t.p)
+	defer func() { t.fact = false }()
 	exempt, known := false, false
 	exemptFn := func() bool {
 		if !known {
@@ -402,7 +519,11 @@ func (t *targeter) part(c SimpleCmd, d dirList) {
 	filter, hasFilter, searchesFolder := filterOperand(c)
 	if searchesFolder && content && t.words < maxTargetWords {
 		t.words++
-		t.word(".", d, t.asks(c, "."), scriptEntry, false, printProgram(c, t.p), true)
+		t.word(".", d, t.asks(c, "."), scriptEntry, false, t.plain && printProgram(c, t.p), true)
+	}
+	if writesHere(c) && t.words < maxTargetWords {
+		t.words++
+		t.word(".", d, writeAsks, nil, false, false, false)
 	}
 	for _, w := range targetWords(SimpleCmd{Argv: c.Argv}) {
 		if t.words >= maxTargetWords {
@@ -427,16 +548,21 @@ func (t *targeter) part(c SimpleCmd, d dirList) {
 		// A cd into a protected folder that the gate cannot name asks as a write of the
 		// folder, because the later words are plain file names.
 		if cd {
+			fact := t.fact
+			t.fact = false
 			for _, e := range t.cdFolderHits(w, d) {
 				class := t.class(e)
 				t.add(e, class, false, class == classUse || !t.softEntry(e))
 			}
+			t.fact = fact
 		}
-		if t.word(w, d, t.asks(c, w), scriptEntry, copySrc, printProgram(c, t.p), content && !isFilter) {
+		t.secretRead = content && !isFilter && !t.fact
+		t.secretUse = !isFilter && !t.fact && !readProgram(c, t.p) && !writerProgram(c, w)
+		if t.word(w, d, t.asks(c, w), scriptEntry, copySrc, t.plain && printProgram(c, t.p), content && !isFilter) {
 			read = append(read, w)
 		}
 	}
-	t.pattern, t.urlWord = false, false
+	t.pattern, t.urlWord, t.secretRead, t.secretUse = false, false, false, false
 	if len(read) > 0 {
 		// The caller looks for these words in the command text.
 		for i, w := range read {
@@ -495,7 +621,8 @@ func codeNameRune(r rune) bool {
 	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_.-/~", r)
 }
 
-// redirects tests each redirect pair of c on its own, so the rule knows the operator.
+// redirects tests each redirect pair of c on its own, so the rule knows the operator. A pair
+// that writes a file is never a fact.
 func (t *targeter) redirects(c SimpleCmd, d dirList) {
 	for i := 0; i+1 < len(c.Redirs); i += 2 {
 		if t.words >= maxTargetWords {
@@ -503,10 +630,24 @@ func (t *targeter) redirects(c SimpleCmd, d dirList) {
 		}
 		t.words++
 		pair := []string{c.Redirs[i], c.Redirs[i+1]}
+		fact := t.fact
+		t.fact = factOnly(c, t.p) && !RedirectWrites(pair)
+		// An input redirect gives the content of the file to each program.
+		t.secretRead = !t.fact && strings.TrimLeft(pair[0], "0123456789") == "<"
 		t.word(pair[1], d, func(class int) bool {
 			return class == classUse || RedirectWrites(pair)
 		}, nil, false, false, false)
+		t.fact, t.secretRead = fact, false
 	}
+}
+
+// secretsFile is true when e is the file .env of the data dir.
+func (t *targeter) secretsFile(e ProtectedEntry) bool {
+	if e.Dir {
+		return false
+	}
+	fb := foldPath(e.Bases[0])
+	return slices.ContainsFunc(t.roots, func(r string) bool { return fb == r+"/.env" })
 }
 
 // scriptDir is true when e is the skills folder or the scripts folder of the data dir.
@@ -573,11 +714,15 @@ func (t *targeter) scriptExempt(c SimpleCmd, d dirList) bool {
 // word tests one word. asks says for a class whether the hit asks. scriptEntry, when it is
 // set, says that a data dir entry is the folder of the script that the command runs.
 // copySrc is true when the word is a source of a cp or install command. printArg is true
-// when the word is an argument word of a print program. contentRead is true when the word is
-// an argument word of a program that reads the content of its files, so the data dir as that
-// word is a use of state.db. A word that hides its folder and names no entry counts as the
-// data dir when the command names the data dir. read is true when a copy source named an
-// entry as a read.
+// when the word is an argument word of a print program in a command that only prints.
+// contentRead is true when the word is an argument word of a program that reads the content of
+// its files, so the data dir as that word is a use of state.db. A word that hides its folder
+// and names no entry counts as the data dir when the command names the data dir. read is true
+// when a copy source named an entry as a read. While secretRead or secretUse is set, a word
+// that names the secrets file also gets the read rule. A word that cannot be resolved gets that
+// rule when the command names the data dir, or when the folder of the word can be the data dir.
+// While secretRead is set, a word that hides its folder and names no entry gets it when a name
+// of the command can be the secrets file, or when the word itself can be that file.
 func (t *targeter) word(w string, d dirList, asks func(class int) bool, scriptEntry func(ProtectedEntry) bool, copySrc, printArg, contentRead bool) (read bool) {
 	paths, ok := targetPaths(w, d, t.st.home)
 	add := func(e ProtectedEntry, parent bool) {
@@ -589,6 +734,10 @@ func (t *targeter) word(w string, d dirList, asks func(class int) bool, scriptEn
 			core = !printArg
 		} else {
 			core = !t.softEntry(e)
+		}
+		// The test goes on, so a program that is not a read program also gets its write rule.
+		if !parent && (t.secretRead || t.secretUse) && t.secretsFile(e) {
+			t.add(e, classRead, true, !t.plain)
 		}
 		if !parent && class == classData && scriptEntry != nil && scriptEntry(e) {
 			return
@@ -613,6 +762,15 @@ func (t *targeter) word(w string, d dirList, asks func(class int) bool, scriptEn
 		t.unresolved(w, d, func(e ProtectedEntry) {
 			hit = true
 			class := t.class(e)
+			if (t.secretRead || t.secretUse) && t.secretsFile(e) {
+				named := tetherHomeLen(w) > 0 || t.inDataFolder(w, d)
+				if !named {
+					named, _ = t.readNames()
+				}
+				if named {
+					t.add(e, classRead, false, !t.plain)
+				}
+			}
 			if class == classData && scriptEntry != nil && scriptEntry(e) {
 				return
 			}
@@ -628,13 +786,125 @@ func (t *targeter) word(w string, d dirList, asks func(class int) bool, scriptEn
 				t.add(e, class, false, core)
 			}
 		})
-		relative := !strings.HasPrefix(w, "/") && !strings.HasPrefix(w, "~")
-		if !hit && len(t.named) > 0 && !t.pattern && !t.urlWord && !strings.Contains(w, "://") &&
-			(hasExpansion(w, t.st.home) || (d.hidden && relative)) {
-			t.namedWord(add, asks, contentRead, printArg)
+		if !hit && t.hidesFolder(w, d) {
+			if len(t.named) > 0 {
+				t.namedWord(add, asks, contentRead, printArg)
+			}
+			if t.secretRead {
+				t.hiddenSecretsRead(t.hidesSecretsName(w, d))
+			}
 		}
 	}
 	return read
+}
+
+// hidesFolder is true when w is a path word whose folder the gate cannot name.
+func (t *targeter) hidesFolder(w string, d dirList) bool {
+	relative := !strings.HasPrefix(w, "/") && !strings.HasPrefix(w, "~")
+	return !t.pattern && !t.urlWord && !strings.Contains(w, "://") &&
+		(hasExpansion(w, t.st.home) || (d.hidden && relative))
+}
+
+// hiddenSecretsRead records the read rule for a word that hides its folder and names no entry.
+// It does so only when named is true, or when a name of the command can be the secrets file.
+func (t *targeter) hiddenSecretsRead(named bool) {
+	i := slices.IndexFunc(t.entries, t.secretsFile)
+	if i < 0 {
+		return
+	}
+	if !named {
+		_, named = t.readNames()
+	}
+	if named {
+		t.add(t.entries[i], classRead, false, !t.plain)
+	}
+}
+
+// hidesSecretsName is true when the last element of w has an expansion that can give the name
+// of the secrets file, and the folder of w can be the data dir.
+func (t *targeter) hidesSecretsName(w string, d dirList) bool {
+	last := w[strings.LastIndex(w, "/")+1:]
+	i := strings.IndexAny(last, "$`")
+	if i < 0 || !strings.HasPrefix(".env", last[:i]) {
+		return false
+	}
+	// A name such as "$x.log" is not ".env".
+	if ext := path.Ext(last); ext != "" && ext != ".env" && !strings.ContainsAny(ext, "$`{})") {
+		return false
+	}
+	return t.inDataFolder(w, d)
+}
+
+// inDataFolder is true when the folder part of the word w can be the data dir: the literal
+// elements before the first glob or expansion name it, its globs match it, or a ".." after them
+// can go back to it. A folder with an expansion that has no literal part in the data dir gives
+// false, because each path of the disk fits it.
+func (t *targeter) inDataFolder(w string, d dirList) bool {
+	slash := strings.LastIndex(w, "/")
+	if slash < 0 || t.st.dataDir == "" {
+		return false
+	}
+	folder, _, _ := homeExpand(expandTetherHome(w[:slash], t.st.dataDir), t.st.home)
+	if strings.HasPrefix(folder, "~") {
+		return false
+	}
+	elems := strings.Split(folder, "/")
+	n := slices.IndexFunc(elems, func(s string) bool { return strings.ContainsAny(s, "$`*?[") })
+	if n < 0 {
+		n = len(elems)
+	}
+	bases := []string{strings.Join(elems[:n], "/") + "/"}
+	if !strings.HasPrefix(folder, "/") {
+		bases = nil
+		for _, dir := range d.dirs {
+			bases = append(bases, dir+"/"+strings.Join(elems[:n], "/"))
+		}
+	}
+	rest := elems[n:]
+	isRoot := func(f string) bool { return slices.Contains(t.roots, f) }
+	for _, base := range bases {
+		forms := t.forms(base)
+		switch {
+		case slices.Contains(rest, ".."):
+			if slices.ContainsFunc(forms, t.inData) {
+				return true
+			}
+		case len(rest) == 0 || strings.ContainsAny(strings.Join(rest, ""), "$`"):
+			if slices.ContainsFunc(forms, isRoot) {
+				return true
+			}
+		default:
+			if slices.ContainsFunc(forms, func(f string) bool { return t.globRoot(f, rest) }) {
+				return true
+			}
+		}
+	}
+	if len(rest) == 0 || strings.ContainsAny(folder, "$`") {
+		return false
+	}
+	// A link with another name can go to the data dir.
+	i := slices.IndexFunc(t.entries, t.secretsFile)
+	return i >= 0 && folderFinder(folder, d, &t.globReads)(t.entries[i])
+}
+
+// globRoot is true when the glob elements rest below the folded folder base match the data dir.
+func (t *targeter) globRoot(base string, rest []string) bool {
+	return slices.ContainsFunc(t.roots, func(r string) bool {
+		tail, ok := strings.CutPrefix(r, strings.TrimSuffix(base, "/")+"/")
+		if !ok {
+			return false
+		}
+		names := strings.Split(tail, "/")
+		for i, el := range rest {
+			if el == "**" {
+				return true
+			}
+			if i >= len(names) || !elementFits(foldPath(el), names[i]) {
+				return false
+			}
+		}
+		return len(rest) == len(names)
+	})
 }
 
 // namedWord records the hit of a word that hides its folder in a command that names the data
@@ -680,7 +950,7 @@ func (t *targeter) namesData(p string) bool {
 }
 
 // dataRead records a read of the content of the data dir as a use of state.db. The hit is not
-// core for an argument word of a print program.
+// core for an argument word of a print program in a command that only prints.
 func (t *targeter) dataRead(printArg bool) {
 	i := slices.IndexFunc(t.entries, func(e ProtectedEntry) bool { return !e.Dir && t.class(e) == classUse })
 	if i >= 0 {
@@ -932,23 +1202,29 @@ func (t *targeter) unresolved(w string, d dirList, add func(ProtectedEntry)) {
 	}
 }
 
-// add records a hit with its core mark. A resolved hit replaces an unresolved hit of the
-// same ID. A core hit sets the mark of the stored hit.
+// add records a hit with its core mark and its fact mark. The class gives the rule: the use
+// rule, the read rule of the secrets file, or else the write rule. A resolved hit replaces an
+// unresolved hit of the same ID. A core hit sets the mark of the stored hit. A use hit is a
+// fact only when each call for its ID is made with t.fact, and such a call adds no core mark.
 func (t *targeter) add(e ProtectedEntry, class int, resolved, core bool) {
 	id := "protected_path_write_" + protectedSlug(e.Path)
-	if class == classUse {
+	switch class {
+	case classUse:
 		id = "protected_path_use_" + protectedSlug(e.Path)
+	case classRead:
+		id = "protected_path_read_" + protectedSlug(e.Path)
 	}
+	prior, seen := t.hits[id]
+	fact := class == classUse && t.fact
+	core = (core && !fact) || prior.Core
+	fact = fact && (!seen || prior.Fact)
 	if t.exact[id] {
-		if core {
-			if pat, ok := t.hits[id]; ok && !pat.Core {
-				pat.Core = true
-				t.hits[id] = pat
-			}
+		if seen {
+			prior.Core, prior.Fact = core, fact
+			t.hits[id] = prior
 		}
 		return
 	}
-	priorCore := t.hits[id].Core
 	var pat Pattern
 	if resolved {
 		var ok bool
@@ -958,13 +1234,16 @@ func (t *targeter) add(e ProtectedEntry, class int, resolved, core bool) {
 		t.exact[id] = true
 	} else {
 		desc := unresolvedDescription(e.Path)
-		if e.Dir {
+		switch {
+		case class == classRead:
+			desc = unresolvedReadDescription(e.Path)
+		case e.Dir:
 			desc = unresolvedFolderDescription(e.Path)
 		}
 		pat = Pattern{ID: id, Description: desc}
 	}
-	pat.Core = core || priorCore
-	if _, seen := t.hits[id]; !seen {
+	pat.Core, pat.Fact = core, fact
+	if !seen {
 		t.order = append(t.order, id)
 	}
 	t.hits[id] = pat
@@ -972,8 +1251,7 @@ func (t *targeter) add(e ProtectedEntry, class int, resolved, core bool) {
 
 // inlineHits returns the protected rules of the paths that the inline code of c names. The
 // words of an interpreter with inline code do not show the paths of the code, so this uses the
-// mention forms of a script, with the folders of the command for the relative form. A mention
-// hit becomes the write rule of the same path, so no mention rule ID reaches a shell command.
+// mention forms of a script, with the folders of the command for the relative form.
 func inlineHits(c SimpleCmd, p Parsed, list dirList, st *policyState) []Pattern {
 	text, ok := hasInlineCode(c)
 	if !ok {
@@ -984,21 +1262,24 @@ func inlineHits(c SimpleCmd, p Parsed, list dirList, st *policyState) []Pattern 
 	}
 	// The value is never nil, so the script folder form is not used.
 	dirs := append([]string{}, list.dirs...)
-	hits := mentionHits(text, dirs, st)
+	return writeRules(mentionHits(text, dirs, st), st)
+}
+
+// writeRules returns hits with the write rule of the same path in place of each mention rule.
+// Thus no mention rule ID reaches a shell command. The write rule keeps the core mark of the
+// mention hit.
+func writeRules(hits []Pattern, st *policyState) []Pattern {
 	out := make([]Pattern, 0, len(hits))
 	for _, h := range hits {
 		if IsMentionPatternID(h.ID) {
 			id := "protected_path_write_" + strings.TrimPrefix(h.ID, "protected_path_mention_")
-			found := false
-			for _, pat := range st.protected {
-				if pat.ID == id {
-					h, found = pat, true
-					break
-				}
-			}
-			if !found {
+			i := slices.IndexFunc(st.protected, func(p Pattern) bool { return p.ID == id })
+			if i < 0 {
 				continue
 			}
+			core := h.Core
+			h = st.protected[i]
+			h.Core = core
 		}
 		out = append(out, h)
 	}
@@ -1008,16 +1289,44 @@ func inlineHits(c SimpleCmd, p Parsed, list dirList, st *policyState) []Pattern 
 // addInline records a hit of inline code as a resolved and core hit.
 func (t *targeter) addInline(pat Pattern) {
 	pat.Core = true
+	t.addHit(pat)
+}
+
+// addHit records a resolved hit of a text rule. It never removes a core mark. A text that a
+// program runs gives more than a fact, so it removes the fact mark.
+func (t *targeter) addHit(pat Pattern) {
 	if t.exact[pat.ID] {
-		if p, ok := t.hits[pat.ID]; ok && !p.Core {
-			p.Core = true
+		if p, ok := t.hits[pat.ID]; ok {
+			p.Core, p.Fact = p.Core || pat.Core, false
 			t.hits[pat.ID] = p
 		}
 		return
 	}
+	pat.Core, pat.Fact = pat.Core || t.hits[pat.ID].Core, false
 	t.exact[pat.ID] = true
 	if _, seen := t.hits[pat.ID]; !seen {
 		t.order = append(t.order, pat.ID)
 	}
 	t.hits[pat.ID] = pat
+}
+
+// ranPaths adds the hits of the protected paths that the ran text of the command names. The
+// folder of one part counts for the text of another part, so it reads all texts one time with
+// all folders.
+func (t *targeter) ranPaths() {
+	if len(t.p.ranText) == 0 {
+		return
+	}
+	texts := make([]string, len(t.p.ranText))
+	for i, r := range t.p.ranText {
+		texts[i] = r.text
+	}
+	// The value is never nil, so the script folder form is not used.
+	dirs := append([]string{}, t.dirs...)
+	for _, pat := range writeRules(mentionHits(strings.Join(texts, "\n"), dirs, t.st), t.st) {
+		if _, seen := t.hits[pat.ID]; !seen {
+			t.reads.ran[pat.ID] = true
+		}
+		t.addHit(pat)
+	}
 }

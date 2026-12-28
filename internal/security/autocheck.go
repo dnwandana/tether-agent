@@ -2,7 +2,6 @@ package security
 
 import (
 	"context"
-	"slices"
 	"strings"
 )
 
@@ -39,39 +38,23 @@ type BlockNoticer interface {
 	NoticeBlock(ctx context.Context, n AutoBlock)
 }
 
-// inlineRule is the rule of inline code that no rule matches, for example "python3 -u -c".
-// Check uses it in an auto chat after outside content. It has the ID of the rule for the
-// common form, so the check model and the log see one name.
-var inlineRule = func() Pattern {
-	i := slices.IndexFunc(DangerousPatterns, func(p Pattern) bool { return p.ID == "script_execution_via_e_c_flag" })
-	return DangerousPatterns[i]
-}()
-
 // runsInline reports whether a part of p runs code that is not in a file: the inline code of
-// an interpreter, or the standard input of a shell or of an interpreter.
+// an interpreter, or the standard input of a shell or of an interpreter. The "-c" string of a
+// shell does not count, because the reader reads it as its own part.
 func runsInline(p Parsed) bool {
-	return slices.ContainsFunc(p.Cmds, func(c SimpleCmd) bool {
+	for i, c := range p.Cmds {
 		if len(c.Argv) == 0 || c.Data {
-			return false
+			continue
 		}
-		if _, ok := hasInlineCode(c); ok {
+		// "source <(...)" is normal for a completion script. A rule for a fetch covers it.
+		if name := partName(c); (name == "source" || name == ".") && len(c.Argv) > 1 && strings.HasPrefix(c.Argv[1], "<(") {
+			continue
+		}
+		if _, ok := hasInlineCode(c); ok || runsStdin(p, i) {
 			return true
 		}
-		name, args := progBase(c), c.Argv[1:]
-		if slices.ContainsFunc(args, func(a string) bool { return slices.Contains([]string{"--version", "-V", "-v", "--help", "-h"}, a) }) {
-			return false
-		}
-		switch {
-		case name == "source" || name == ".":
-			return len(args) > 0 && stdinFile(args[0])
-		case chatShells[name]:
-			return !shellScript(args)
-		case inlineInterpreters[name] || pythonName.MatchString(name):
-			i := slices.IndexFunc(args, func(a string) bool { return !strings.HasPrefix(a, "-") })
-			return i < 0 || stdinFile(args[i])
-		}
-		return false
-	})
+	}
+	return false
 }
 
 // autoRuns reports whether the rule id only says that a script runs. In an auto chat, such a

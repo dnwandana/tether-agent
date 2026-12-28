@@ -17,6 +17,7 @@ func FuzzReadCommand(f *testing.F) {
 		`echo $'\x{63}\u{63}\o{143}\0143'`,
 		`python3 -c 'print("tether \x{63}\u{63}\o{143}\0143 \\x63")'`,
 		`printf '\x{}\u{\o{9}\x{110000}\0' | sh`,
+		"echo 'rm x' > f; sh f", "echo a | tee b c | sh", "cat <<A | bash\nid\nA",
 	} {
 		f.Add(s)
 	}
@@ -24,11 +25,17 @@ func FuzzReadCommand(f *testing.F) {
 		_ = decodeRounds(s)
 		p := ReadCommand(s)
 		if !p.Read {
+			if p.ranText != nil {
+				t.Fatalf("%q: a command that is not read has ran text: %+v", s, p.ranText)
+			}
 			return
 		}
 		for _, c := range p.Cmds {
 			if len(c.Argv) == 0 || c.Argv[0] == "" {
 				t.Fatalf("%q: a SimpleCmd has no program word: %+v", s, c)
+			}
+			if c.pipeline < 0 || c.pipeAt < 0 {
+				t.Fatalf("%q: a SimpleCmd has a place below 0: %+v", s, c)
 			}
 		}
 	})

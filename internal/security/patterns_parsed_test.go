@@ -87,6 +87,56 @@ func TestMatchHardlineParsed(t *testing.T) {
 	}
 }
 
+func TestHardlineRanText(t *testing.T) {
+	const root, down = "recursive_delete_root_filesystem", "system_shutdown_reboot"
+	for _, tc := range []struct{ cmd, want string }{
+		{"echo 'rm -rf /' > f; sh f", root},
+		{`printf 'rm -rf /\n' > f; bash f`, root},
+		{`bash -c "echo 'rm -rf /' > f; sh f"`, root},
+		{`bash -c "echo reboot > f; sh f"`, down},
+		{"echo reboot | sh", down},
+		{"echo -n reboot | sh", down},
+		{`echo -e 'id\nreboot' | sh`, down},
+		{"echo 'shutdown now' | sh", down},
+		{"echo 'systemctl poweroff' | sh", "systemctl_poweroff_reboot"},
+		{"sh <<< reboot", down},
+		{`printf '#!/bin/sh\nreboot\n' > f; sh f`, down},
+		{`printf '#!/bin/sh\nreboot\n' > f; chmod 755 f && ./f`, down},
+		{"echo reboot | tee a.txt run.sh; bash run.sh", down},
+		{"echo reboot | cat > f; sh f", down},
+		{`printf '%s\n' '#!/bin/sh' reboot > f; sh f`, down},
+		{`printf '%s\n' '#!/bin/sh' 'set -e' 'systemctl reboot' > f; sh f`, "systemctl_poweroff_reboot"},
+		{"printf %s reboot | sh", down},
+		{`printf -- 'reboot\n' | sh`, down},
+		{"echo 'rm -rf /' > /dev/shm/x.sh; sh /dev/shm/x.sh", root},
+		{`echo 'rm -rf /' > "$F"; bash "${F}"`, root},
+
+		{"echo 'rm -rf /' > notes.md", ""},
+		{"echo 'rm -rf /' > notes.md; cat notes.md", ""},
+		{"echo 'rm -rf /' > notes.md; python3 lint.py notes.md", ""},
+		{"echo 'rm -rf /' > docs/run.sh; bash scripts/run.sh", ""},
+		{"echo 'rm -rf /' > cases.txt; python3 check.py cases.txt", ""},
+		{`echo '{"cmd":"rm -rf /"}' > t.json && python3 -m json.tool t.json`, ""},
+		{"echo 'rm -rf /' > in.txt; python3 sol.py < in.txt", ""},
+		{"echo 'rm -rf /' > notes.md; cat notes.md | head; python3 - <<EOF\nprint(1)\nEOF", ""},
+		{"echo \"Reboot required\" | tee log; python3 - <<EOF\nprint(1)\nEOF", ""},
+		{"echo \"reboot needed\" | tee log; python3 - <<EOF\nprint(1)\nEOF", ""},
+		{"echo \"halt on error\" | grep -q halt && python3 - <<EOF\nprint(1)\nEOF", ""},
+		// cat writes the escapes of a here-document as they are.
+		{"cat > install.sh <<'EOF'\nmake install\necho -e \"Done.\\nReboot required to finish\"\nEOF\nbash install.sh", ""},
+		{"bash <<'EOF'\nprintf 'Done.\\n\\nHalt the VM now.\\n'\nEOF", ""},
+		// A program between the text and the shell reads the text as data.
+		{"echo reboot | python3 gen.py | sh", ""},
+		// An interpreter runs the text, not a shell.
+		{"echo 'reboot = 1' > x.py; python3 x.py", ""},
+		{"echo reboot | python3", ""},
+	} {
+		if p, ok := MatchHardline(tc.cmd); ok != (tc.want != "") || p.ID != tc.want {
+			t.Errorf("%q: got %q %v, want %q", tc.cmd, p.ID, ok, tc.want)
+		}
+	}
+}
+
 // A protected rule reads the raw text, also when the view drops the text.
 func TestParsedProtectedReadsRaw(t *testing.T) {
 	t.Cleanup(ResetPolicy)
@@ -218,6 +268,30 @@ func TestParsedCannotReadHiddenCommands(t *testing.T) {
 		p := ReadCommand(tc.cmd)
 		if p.Read || p.Why != tc.why {
 			t.Errorf("%q: read=%v why=%q, want %q", tc.cmd, p.Read, p.Why, tc.why)
+		}
+	}
+}
+
+func TestRanTextRules(t *testing.T) {
+	for _, tc := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"cat > r.sh <<'EOF'\ngit reset --hard\nEOF\nbash r.sh", []string{"git_reset_hard"}},
+		{"cat > f <<'EOF'\ngit reset --hard\nEOF\n. f", []string{"git_reset_hard"}},
+		{"cat > f <<'EOF'\ngit reset --hard\nEOF\nsh < f", []string{"git_reset_hard"}},
+		{"cat > f <<'EOF'\ngit reset --hard\nEOF\ncat f | sh", []string{"git_reset_hard"}},
+		{"cat > f <<'EOF'\ngit reset --hard\nEOF\nchmod 755 f && ./f", []string{"git_reset_hard"}},
+		{`printf 'git re\x73et --hard\n' > f; sh f`, []string{"git_reset_hard"}},
+		{`printf 'git re\x73et --hard\n' | sh`, []string{"git_reset_hard"}},
+		{"echo 'import os; os.system(\"rm -rf /\")' > x.py; python3 x.py", []string{"delete_in_root_path", "recursive_delete"}},
+
+		{"cat > build.sh <<'EOF'\nnpm run build\nEOF\nbash build.sh", []string{}},
+		{"cat > README.md <<'EOF'\nrm -rf dist\nEOF\nnode scripts/format.js README.md", []string{}},
+		{`printf 'git re\x73et --hard\n' > notes.md; cat notes.md`, []string{}},
+	} {
+		if got := ruleIDs(MatchAllDangerous(tc.cmd)); !slices.Equal(got, tc.want) {
+			t.Errorf("%q: %v, want %v", tc.cmd, got, tc.want)
 		}
 	}
 }

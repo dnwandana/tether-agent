@@ -376,16 +376,22 @@ func (g *Gate) liveMode(ctx context.Context, req ApprovalRequest) (mode, source 
 // cannot read and for a core hit, sends a check case to the check model, and runs each other
 // match. After the run read outside content (req.Outside), a rule that only says that a script
 // runs is a check rule too. After the run read outside content, a write to a skill or to a
-// memory file is a core hit that asks each time, with no grant and no saved answer. No mode and
-// no earlier answer can skip the floor or lower a human-only rule. A human-only request and a
-// request that the gate could not read ask each time, with no grant, no saved answer, and no
-// judge. A state.db rule asks each time too. Else the gate checks the grant of each protected
-// rule that matches and of the first general rule. Thus a grant for a protected path in one
-// part of a compound command cannot cover a different danger in another part. The gate asks
-// about the first rule that has no grant. A protected rule never saves an "Always" answer and
-// never reads one, because an older version saved such rows. A member request reads no earlier
-// answer and saves none. A protected rule never goes to the smart judge. A member request
-// reaches the judge only for a member that SmartMembers lists. The gate asks the user.
+// memory file is a core hit that asks each time, with no grant and no saved answer. A print of
+// state.db after outside content is a core hit too, and a fact about it stays a check case. A
+// read of the secrets file that leaves the chat asks each time, with no grant and no saved
+// answer. No mode and no earlier answer can skip the floor or lower a human-only rule. A
+// human-only request and a request that the gate could not read ask each time, with no grant,
+// no saved answer, and no judge. A state.db rule asks each time too. Else the gate checks the
+// grant of each protected rule that matches and of the first general rule. After the run read
+// outside content, it also checks each rule that only says that a script runs. Such a rule then
+// reads no session answer, and its card has the answers Once and Deny. An "Always" answer for
+// one general rule covers each general rule of the command. Thus a grant for a protected path
+// in one part of a compound command cannot cover a different danger in another part. The gate
+// asks about the first rule that has no grant. A protected rule never saves an "Always" answer
+// and never reads one, because an older version saved such rows. A member request reads no
+// earlier answer and saves none. A protected rule never goes to the smart judge. A member
+// request reaches the judge only for a member that SmartMembers lists. The judge gets the
+// command with a label in place of each known secret. The gate asks the user.
 func (g *Gate) Check(ctx context.Context, req ApprovalRequest, p Prompter) error {
 	c := Classify(req.Command, ClassifyOpts{InGateway: g.InGateway, SudoSet: g.SudoPasswordSet, Cron: isCron(req), Workdir: req.Workdir})
 	parsed, pats := c.Parsed, c.Patterns
@@ -405,15 +411,7 @@ func (g *Gate) Check(ctx context.Context, req ApprovalRequest, p Prompter) error
 		return g.humanOnlyAsk(ctx, staged, p)
 	}
 	if len(pats) == 0 && parsed.Read {
-		// No rule matches each form of inline code. After outside content, an auto chat sends
-		// each form to the check model.
-		if !req.Outside || !runsInline(parsed) {
-			return nil
-		}
-		if _, source := g.liveMode(ctx, req); !fullSource(source) || g.Mode == "off" {
-			return nil
-		}
-		pats = []Pattern{inlineRule}
+		return nil
 	}
 	if !parsed.Read {
 		req.Unread, req.NoSession, req.NoAlways = true, true, true
@@ -426,21 +424,30 @@ func (g *Gate) Check(ctx context.Context, req ApprovalRequest, p Prompter) error
 		}
 	}
 	// After the run read outside content, a write to a skill or to a memory file is a core hit.
-	// A use of state.db does not change. outsideCore is true when no earlier answer can cover
-	// the request.
-	outsideCore := false
+	// A print of state.db is a core hit too, and a fact about it stays a check case. onceOnly is
+	// true when no earlier answer can cover the request.
+	onceOnly := false
 	if req.Outside {
 		for i := range pats {
-			if IsProtectedPatternID(pats[i].ID) && !IsStateDBPatternID(pats[i].ID) && !pats[i].Core {
-				pats[i].Core, outsideCore = true, true
+			switch {
+			case !IsProtectedPatternID(pats[i].ID) || pats[i].Core || pats[i].Fact:
+			case IsStateDBPatternID(pats[i].ID):
+				// A state.db rule reads no earlier answer, so it does not need onceOnly.
+				pats[i].Core = true
+			default:
+				pats[i].Core, onceOnly = true, true
 			}
 		}
 		// A hit of inline code is core already, so the loop does not see it. No earlier answer
 		// covers a command that has such a hit and inline code.
 		if slices.ContainsFunc(pats, func(p Pattern) bool { return IsProtectedPatternID(p.ID) && !IsStateDBPatternID(p.ID) }) &&
 			(runsInline(parsed) || slices.ContainsFunc(pats, func(p Pattern) bool { return !IsProtectedPatternID(p.ID) && autoRuns(p.ID) })) {
-			outsideCore = true
+			onceOnly = true
 		}
+	}
+	// No earlier answer covers a read of the secrets file that leaves the chat.
+	if slices.ContainsFunc(pats, func(p Pattern) bool { return p.Core && strings.HasPrefix(p.ID, "protected_path_read_") }) {
+		onceOnly = true
 	}
 	// Hermes: approvals.mode=off runs every dangerous command, also in cron.
 	mode, offSource := g.liveMode(ctx, req)
@@ -489,9 +496,9 @@ func (g *Gate) Check(ctx context.Context, req ApprovalRequest, p Prompter) error
 		credential := g.hasCredential(req.Command)
 		pat = pats[0]
 		stateDB := IsStateDBPatternID(pat.ID)
-		if !stateDB && !outsideCore && !req.Member && !credential {
+		if !stateDB && !onceOnly && !req.Member && !credential {
 			var ok bool
-			if pat, ok = g.firstUngranted(ctx, sessionOf(req), pats, req.Via, bind); !ok {
+			if pat, ok = g.firstUngranted(ctx, sessionOf(req), pats, req.Via, bind, req.Outside); !ok {
 				req.PatternID = pats[0].ID
 				g.record(ctx, req, DecisionAllowed, sourceGrant, "")
 				return nil
@@ -502,14 +509,18 @@ func (g *Gate) Check(ctx context.Context, req ApprovalRequest, p Prompter) error
 		if credential || g.grantsOff.Load() {
 			req.NoSession, req.NoAlways = true, true
 		}
+		if req.Outside && autoRuns(pat.ID) {
+			// A session answer never covers this rule after outside content.
+			req.NoSession, req.NoAlways = true, true
+		}
 		if IsProtectedPatternID(pat.ID) || bind == nil {
 			req.NoAlways = true
 		}
 		if stateDB {
 			req.NoSession = true
 		}
-		if outsideCore {
-			// An answer from before the outside content must not cover this write.
+		if onceOnly {
+			// No earlier answer covers this request, and the gate saves no answer of it.
 			req.NoSession, req.NoAlways = true, true
 		}
 		if req.Member {
@@ -535,7 +546,8 @@ func (g *Gate) Check(ctx context.Context, req ApprovalRequest, p Prompter) error
 	}
 	if mode == "smart" && g.Judge != nil && !IsProtectedPatternID(pat.ID) && !core && !req.Unread &&
 		(!req.Member || g.smartMember(req.UserID)) {
-		risky, err := g.Judge.Judge(ctx, req.Command, pat.Description, req.SessionID)
+		// The judge gets the label of a known secret, as the check model does.
+		risky, err := g.Judge.Judge(ctx, g.Redactor.RedactExact(req.Command), pat.Description, req.SessionID)
 		if err != nil {
 			g.logf("approval: the smart judge failed, so the gate asks the user", "pattern", pat.ID, "err", err)
 		}
@@ -769,7 +781,7 @@ func acpSessionSentence(req ApprovalRequest) string {
 	}
 	agent = CleanSummary(agent)
 	switch req.ACPKind {
-	case "edit", "delete", "move", "read":
+	case "edit", "delete", "move", "read", "search":
 		sentence := "Session permits each later file " + req.ACPKind + " of " + agent
 		// filepath.Base gives "." for an empty path, so test the path first.
 		if req.Workdir != "" {

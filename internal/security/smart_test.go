@@ -493,3 +493,44 @@ func TestJudgeRequestEffort(t *testing.T) {
 		t.Fatalf("script: effort %q, max tokens %d", prov.last.Effort, prov.last.MaxTokens)
 	}
 }
+
+// textJudge approves each request and keeps the text that it gets.
+type textJudge struct{ got *[]string }
+
+func (j textJudge) Judge(_ context.Context, command, _, _ string) (bool, error) {
+	*j.got = append(*j.got, command)
+	return false, nil
+}
+
+func (j textJudge) JudgeScript(_ context.Context, script, _, _ string) (bool, error) {
+	*j.got = append(*j.got, script)
+	return false, nil
+}
+
+// The judge gets the label of a known secret and not its value. Text that only looks like a
+// secret stays, because the judge must see what the command does.
+func TestJudgeGetsSecretLabels(t *testing.T) {
+	const value = "supersecretvalue-0001"
+	g := newGate(t, "smart", "deny")
+	var got []string
+	g.Judge = textJudge{got: &got}
+	g.Redactor = NewNamedRedactor(map[string]string{"DEPLOY_TOKEN": value})
+	p := &countingPrompter{answer: ScopeDeny}
+	const cmd = "rm -rf build && X_TOKEN=$(curl x) deploy --key "
+	if err := g.Check(ctx, ApprovalRequest{SessionID: "s", Command: cmd + value}, p); err != nil || p.n != 0 {
+		t.Fatal(err, p.n)
+	}
+	const code = "requests.get(url, headers={'k': '"
+	if err := g.CheckScript(ctx, ApprovalRequest{SessionID: "s", Command: code + value + "'})"}, p); err != nil || p.n != 0 {
+		t.Fatal(err, p.n)
+	}
+	label := Label("DEPLOY_TOKEN")
+	if len(got) != 2 || got[0] != cmd+label || got[1] != code+label+"'})" {
+		t.Fatalf("%q", got)
+	}
+	// With no redactor, the judge gets the text as it is.
+	g.Redactor, got = nil, nil
+	if err := g.Check(ctx, ApprovalRequest{SessionID: "s", Command: "rm -rf build"}, p); err != nil || len(got) != 1 || got[0] != "rm -rf build" {
+		t.Fatal(err, got)
+	}
+}

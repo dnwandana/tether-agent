@@ -56,6 +56,7 @@ func Classify(cmd string, o ClassifyOpts) Class {
 		return c
 	}
 	pats := MatchAllDangerousIn(cmd, parsed, TargetOpts{Workdir: o.Workdir, RelativeUnknown: o.RelativeUnknown})
+	pats = append(pats, parsedRules(parsed, pats)...)
 	if pat, ok := MatchHumanOnlyParsed(cmd, parsed); ok {
 		c.Stage, c.Patterns = StageHumanOnly, []Pattern{pat}
 		return c
@@ -83,6 +84,7 @@ func limitTargetWords(p Parsed) Parsed {
 		return p
 	}
 	p.Read, p.Why, p.CdOutsideMain, p.text = false, whyTooManyWords, true, ""
+	p.ranText = nil
 	p.Cmds = slices.Clone(p.Cmds)
 	for i := range p.Cmds {
 		p.Cmds[i].Data = false
@@ -92,7 +94,7 @@ func limitTargetWords(p Parsed) Parsed {
 
 // targetWordCount returns the count of the words that the target rule tests in p.
 func targetWordCount(p Parsed) int {
-	n := 0
+	n := len(p.inputs)
 	for _, c := range p.Cmds {
 		n += partWords(c)
 	}

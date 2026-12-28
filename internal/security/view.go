@@ -7,7 +7,8 @@ import (
 
 // RuleLine returns the text that the rules read for one simple command: the Argv words and
 // the Redirs, joined with one space. A data command gives only its program word and its
-// redirects, because its arguments are text that does not run.
+// redirects, because its arguments are text that does not run. A text that goes to a file
+// which the same command runs is no data, so such a command gives its arguments.
 func (c SimpleCmd) RuleLine() string {
 	var parts []string
 	if c.Data && len(c.Argv) > 0 {

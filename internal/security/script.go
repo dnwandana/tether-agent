@@ -18,7 +18,8 @@ import (
 // member request ignores an auto chat. In an auto chat, after the run read outside content
 // (req.Outside), a rule that only says that a script runs is a check rule too, and a script with
 // no rule goes to the check model with the rule of execute_code. After the run read outside
-// content, a script that names a skill or a memory file has a core match.
+// content, a script that names a skill or a memory file has a core match. The judge gets the
+// script with a label in place of each known secret.
 func (g *Gate) CheckScript(ctx context.Context, req ApprovalRequest, p Prompter) error {
 	if rule, _, err := g.floorRule(req, g.SudoPasswordSet, Parsed{}); err != nil {
 		req.PatternID = rule
@@ -108,7 +109,7 @@ func (g *Gate) CheckScript(ctx context.Context, req ApprovalRequest, p Prompter)
 	protected := literal && IsProtectedPatternID(pat.ID)
 	if sj, ok := g.Judge.(ScriptJudge); ok && mode == "smart" && !protected && !core &&
 		(!req.Member || g.smartMember(req.UserID)) && utf8.RuneCountInString(req.Command) <= g.scriptMax() {
-		risky, err := sj.JudgeScript(ctx, req.Command, req.Description, req.SessionID)
+		risky, err := sj.JudgeScript(ctx, g.Redactor.RedactExact(req.Command), req.Description, req.SessionID)
 		if err != nil {
 			g.logf("approval: the smart judge failed, so the gate asks the user", "pattern", ScriptPatternID, "err", err)
 		}

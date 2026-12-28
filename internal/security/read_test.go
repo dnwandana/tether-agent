@@ -1,6 +1,7 @@
 package security
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -314,4 +315,55 @@ func lastRound(s string) string {
 		return out[len(out)-1]
 	}
 	return s
+}
+
+// Each part of one element of a pipeline has the pipeline and the place of the element.
+func TestReadCommandPipeline(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"a", "a:0.0"},
+		{"a && b", "a:0.0 b:0.0"},
+		{"a | b |& c; d | e", "a:1.0 b:1.1 c:1.2 d:2.0 e:2.1"},
+		// A wrapper, a block, and a shell with -c keep the place of their element.
+		{"a | timeout 5 b", "a:1.0 timeout:1.1 b:1.1"},
+		{"a | { b; c; }", "a:1.0 b:1.1 c:1.1"},
+		{"a | bash -c 'b' | c", "a:1.0 bash:1.1 b:1.1 c:1.2"},
+		// A pipeline in an element and a substitution have their own values.
+		{"a | (b | c) | d", "a:1.0 b:2.0 c:2.1 d:1.2"},
+		{"a $(b | c) | d $(e)", "a:1.0 b:2.0 c:2.1 d:1.1 e:0.0"},
+	} {
+		p := ReadCommand(tc.in)
+		var got []string
+		for _, c := range p.Cmds {
+			got = append(got, fmt.Sprintf("%s:%d.%d", c.Argv[0], c.pipeline, c.pipeAt))
+		}
+		if s := strings.Join(got, " "); !p.Read || s != tc.want {
+			t.Errorf("%q: %s, want %s", tc.in, s, tc.want)
+		}
+	}
+}
+
+// Each part keeps the body of the here-document that is its input.
+func TestReadCommandHeredocText(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want []string // the text of each part
+	}{
+		{"cat <<EOF\na\nb\nEOF", []string{"a\nb\n"}},
+		{"sh <<-'EOF'\n\tid\n\tEOF\nls", []string{"\tid\n", ""}},
+		{"sudo bash <<EOF\nid\nEOF", []string{"id\n", "id\n"}},
+		{"bash -c \"sh <<EOF\nid\nEOF\"", []string{"", "id\n"}},
+		{"cat <<A <<B\na\nA\nb\nB", []string{"b\n"}},
+		{"cat 3<<EOF\na\nEOF", []string{""}},
+		{"cat <<EOF\nEOF", []string{""}},
+		{"cat <<< x", []string{""}},
+	} {
+		p := ReadCommand(tc.in)
+		var got []string
+		for _, c := range p.Cmds {
+			got = append(got, c.hdoc)
+		}
+		if !p.Read || !slices.Equal(got, tc.want) {
+			t.Errorf("%q: %q, want %q", tc.in, got, tc.want)
+		}
+	}
 }

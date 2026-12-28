@@ -196,3 +196,74 @@ func TestRemovedAlwaysCount(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// After outside content, a session answer covers no script rule. An always answer for one
+// general rule of the command covers each general rule of it.
+func TestGrantsAfterOutsideContent(t *testing.T) {
+	const script, del, push = "script_execution_via_e_c_flag", "recursive_delete", "git_force_push"
+	for _, c := range []struct {
+		name, cmd       string
+		session, always []string // the rules with an earlier answer
+		outside, cron   bool
+		ask             string // the rule of the card, or "" when the command runs
+		once            bool   // the card has the answers Once and Deny only
+	}{
+		{name: "session, no mark", cmd: "python3 -c 'print(1)'", session: []string{script}},
+		{name: "session, mark", cmd: "python3 -c 'print(1)'", session: []string{script}, outside: true, ask: script, once: true},
+		{name: "always, mark", cmd: "python3 -c 'print(1)'", always: []string{script}, outside: true},
+		{name: "session for the first rule, no mark", cmd: "rm -rf build && python3 -c 'print(1)'", session: []string{del}},
+		{name: "session for the first rule, mark", cmd: "rm -rf build && python3 -c 'print(1)'", session: []string{del}, outside: true, ask: script, once: true},
+		{name: "session for another rule, mark", cmd: "git push --force && python3 -c 'print(1)'", session: []string{push}, outside: true, ask: script, once: true},
+		{name: "session for each rule, mark", cmd: "rm -rf build && python3 -c 'print(1)'", session: []string{del, script}, outside: true, ask: script, once: true},
+		{name: "no answer, mark", cmd: "rm -rf build && python3 -c 'print(1)'", outside: true, ask: del},
+		{name: "session for a rule that is no script rule, mark", cmd: "rm -rf build", session: []string{del}, outside: true},
+		{name: "always for the first rule, mark", cmd: "rm -rf build && python3 -c 'print(1)'", always: []string{del}, outside: true},
+		{name: "always for the second rule, no mark", cmd: "rm -rf build && python3 -c 'print(1)'", always: []string{script}},
+		{name: "cron, always, mark", cmd: "rm -rf build && python3 -c 'print(1)'", always: []string{del}, outside: true, cron: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newGate(t, "manual", "deny")
+			g.ChatMode = "guarded"
+			wd, bin := t.TempDir(), fakeBin(t, "rm", "git", "python3")
+			for _, id := range c.session {
+				g.approveSession("s", id)
+			}
+			for _, id := range c.always {
+				bindRow(t, g, id, c.cmd, wd, bin)
+			}
+			req := ApprovalRequest{SessionID: "s", Kind: "chat", Tool: "terminal", Scope: "cli", Command: c.cmd,
+				Workdir: wd, Path: bin, Outside: c.outside}
+			if c.cron {
+				req.Kind = "cron"
+			}
+			p := &countingPrompter{answer: ScopeDeny}
+			err := g.Check(ctx, req, p)
+			if c.ask == "" {
+				if err != nil || p.n != 0 {
+					t.Fatal("want a run with no card:", err, p.n)
+				}
+				return
+			}
+			if err == nil || p.n != 1 || p.last.PatternID != c.ask {
+				t.Fatalf("want a card for %s: %v, %d cards, %s", c.ask, err, p.n, p.last.PatternID)
+			}
+			if once := p.last.NoSession && p.last.NoAlways; once != c.once {
+				t.Fatalf("NoSession %v, NoAlways %v, want once only %v", p.last.NoSession, p.last.NoAlways, c.once)
+			}
+		})
+	}
+}
+
+// A gate with a damaged grant store reads no answer.
+func TestFirstUngrantedWithGrantsOff(t *testing.T) {
+	g := newGate(t, "manual", "deny")
+	g.approveSession("s", "recursive_delete")
+	pats := []Pattern{{ID: "recursive_delete"}}
+	if _, ok := g.firstUngranted(ctx, "s", pats, "", nil, false); ok {
+		t.Fatal("the session answer did not count")
+	}
+	g.setGrantsOff("test")
+	if pat, ok := g.firstUngranted(ctx, "s", pats, "", nil, false); !ok || pat.ID != "recursive_delete" {
+		t.Fatal(pat.ID, ok)
+	}
+}

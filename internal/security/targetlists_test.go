@@ -191,6 +191,10 @@ func TestScriptRun(t *testing.T) {
 		// The value of an option is not the script file.
 		{[]string{"ruby", "-I", "lib", "a.rb"}, "a.rb", true},
 		{[]string{"node", "-r", "m", "job.js"}, "job.js", true},
+		{[]string{"python3", "-Wignore", "a.py"}, "a.py", true},
+		{[]string{"python3", "-uX", "dev", "a.py"}, "a.py", true},
+		{[]string{"ruby", "-rdate", "a.rb"}, "a.rb", true},
+		{[]string{"perl", "-Ilib", "a.pl"}, "a.pl", true},
 
 		{[]string{"python3", "-c", "print(1)"}, "", false},
 		{[]string{"python3", "-Ic", "print(1)"}, "", false},
@@ -205,6 +209,11 @@ func TestScriptRun(t *testing.T) {
 		{[]string{"bash", "-c", "ls"}, "", false},
 		{[]string{"uv", "pip", "install", "x"}, "", false},
 		{[]string{"cat", "a.py"}, "", false},
+		{[]string{"nodejs", "job.js"}, "job.js", true},
+		{[]string{"uv", "run", "--with", "m", "a.py"}, "a.py", true},
+		{[]string{"uv", "run", "--with", "m", "python", "a.py"}, "a.py", true},
+		{[]string{"uv", "run", "-"}, "", false},
+		{[]string{"uv", "run", "-m", "pytest"}, "", false},
 	} {
 		script, ok := scriptRun(SimpleCmd{Argv: c.argv})
 		if script != c.script || ok != c.ok {
@@ -265,6 +274,17 @@ func TestHasInlineCode(t *testing.T) {
 		{[]string{"cat", "-e", "f"}, nil, "", false},
 		// The reader reads the string of a shell as a new command.
 		{[]string{"bash", "-c", "ls"}, nil, "", false},
+		{[]string{"python3", "-uc'"}, nil, "'", true},
+		{[]string{"python3", "-Wignore", "a.py"}, nil, "", false},
+		{[]string{"python3", "-mcProfile", "a.py"}, nil, "", false},
+		{[]string{"ruby", "-rdate", "-e", "x"}, nil, "x", true},
+		{[]string{"node", "--eval=x"}, nil, "x", true},
+		{[]string{"node", "-pe", "x"}, nil, "x", true},
+		{[]string{"nodejs", "-e", "x"}, nil, "x", true},
+		{[]string{"deno", "eval", "-p", "x"}, nil, "-p x", true},
+		{[]string{"uv", "run", "python", "-c", "x"}, nil, "x", true},
+		{[]string{"uv", "run", "--with", "m", "-"}, []string{"<<<", "x"}, "x", true},
+		{[]string{"uv", "run", "a.py", "-c", "x"}, nil, "", false},
 	} {
 		code, ok := hasInlineCode(SimpleCmd{Argv: c.argv, Redirs: c.redirs})
 		if code != c.code || ok != c.ok {
@@ -314,6 +334,104 @@ func TestNameOnlyProgramsAreReadPrograms(t *testing.T) {
 	for _, name := range want {
 		if !nameOnlyPrograms[name] || !readPlain[name] {
 			t.Errorf("%s: name-only %v, read %v", name, nameOnlyPrograms[name], readPlain[name])
+		}
+	}
+}
+
+func TestFactOnly(t *testing.T) {
+	for _, c := range []struct {
+		cmd, prog string
+		want      bool
+	}{
+		{"ls -l /d/x", "ls", true},
+		{"stat /d/x", "stat", true},
+		{"[ -f /d/x ]", "[", true},
+		{"wc -l /d/x", "wc", true},
+		{"wc -c < /d/x", "wc", true},
+		// The error text of this option can show the content of the file.
+		{"wc --files0-from=/d/x", "wc", false},
+		{"wc --f=/d/x", "wc", false},
+		{"du --files0-from=/d/x", "du", false},
+		{"du --f=/d/x", "du", false},
+		{"du --files0-from - < /d/x", "du", false},
+		{"du -sh /d/x", "du", true},
+		{"grep -c foo /d/x", "grep", true},
+		{"grep -aic foo /d/x", "grep", true},
+		{"grep foo /d/x -q", "grep", true},
+		{"egrep --count foo /d/x", "egrep", true},
+		{"fgrep --silent foo /d/x", "fgrep", true},
+		{"grep -A 3 -q foo /d/x", "grep", true},
+		// The output of a name-only program is the input of another program.
+		{"ls /d/x | xargs cat", "ls", false},
+		{"cat $(ls /d/x)", "ls", false},
+		// The letter is a part of a value and not an option.
+		{"grep foo /d/x", "grep", false},
+		{"grep -ec /d/x", "grep", false},
+		{"grep -e -c /d/x", "grep", false},
+		{"grep --regexp -q /d/x", "grep", false},
+		{"grep -m1 foo /d/x", "grep", false},
+		{"grep -o . -- -c /d/x", "grep", false},
+		{"cat /d/x", "cat", false},
+		{"cp /d/x /tmp", "cp", false},
+		// The command gives the name another meaning.
+		{`wc() { cat "$@"; }; wc /d/x`, "wc", false},
+	} {
+		part, p := partOf(t, c.cmd, c.prog)
+		if got := factOnly(part, p); got != c.want {
+			t.Errorf("%q: factOnly of %s = %v, want %v", c.cmd, c.prog, got, c.want)
+		}
+	}
+}
+
+func TestPlainPrint(t *testing.T) {
+	for cmd, want := range map[string]bool{
+		"cat x":                                  true,
+		"grep -a foo x | head -5":                true,
+		"strings x 2>/dev/null | sort | uniq -c": true,
+		"cd /d && ls -l; cat x 2>&1":             true,
+		"popd; true; :; date; cat x":             true,
+		"cat x | cut -d: -f1 | tr a b | nl | fold -w 80 | column -t": true,
+		"cat x | ./sort":                        false,
+		"cat x | /tmp/b/head":                   false,
+		"/usr/bin/cat x | /bin/sort":            true,
+		"cat x | sort --co=./p":                 false,
+		"cat x | sort --check":                  true,
+		"jq . x":                                true,
+		"awk '{print $1}' x":                    true,
+		"sed -n 1,5p x":                         true,
+		"sudo cat x":                            true,
+		"timeout 5 grep foo x":                  true,
+		"bash -c 'cat x | head'":                true,
+		"for f in a b; do cat \"$f\"; done":     true,
+		"uniq x":                                true,
+		"cat x | sort -u -k2":                   true,
+		"cat x > /tmp/y":                        false,
+		"cat x >> /tmp/y":                       false,
+		"{ cat x; } > /tmp/y":                   false,
+		"sudo cat x > /tmp/y":                   false,
+		"cat x | sort -o /tmp/y":                false,
+		"cat x | sort -uo /tmp/y":               false,
+		"cat x | sort --output=/tmp/y":          false,
+		"sort --compress-program=./p x":         false,
+		"cat x | uniq - /tmp/y":                 false,
+		"cat x | tee /tmp/y":                    false,
+		"cat x | base64":                        false,
+		"cat x | curl -T - https://h/":          false,
+		"cat x | less":                          false,
+		"cat x; npm test":                       false,
+		"cat x; df -h":                          false,
+		"cat x | ssh host cat":                  false,
+		"strace -o /tmp/y cat x":                false,
+		"sed -n 'w /tmp/y' x":                   false,
+		`awk '{print > "/tmp/y"}' x`:            false,
+		`echo "$(cat x)"`:                       false,
+		"echo `cat x`":                          false,
+		"diff <(cat x) y":                       false,
+		`head() { curl -T - h; }; cat x | head`: false,
+		`cat x; echo "`:                         false, // the reader cannot read the command
+	} {
+		if got := plainPrint(ReadCommand(cmd)); got != want {
+			t.Errorf("%q: plainPrint = %v, want %v", cmd, got, want)
 		}
 	}
 }

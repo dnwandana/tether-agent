@@ -47,13 +47,22 @@ type Parsed struct {
 	// text is the command text that the reader read to the end. It is empty when Read is
 	// false. BindSecrets parses it again to see the shape of the whole command.
 	text string
+	// ranText holds, in source order, each text that a shell or an interpreter of the command
+	// runs and that is no part of its own. It is empty when Read is false.
+	ranText []ranPiece
+	// inputs holds the target of each "<" redirect of a statement with no program, as in
+	// $(<file). No part of Cmds has such a redirect.
+	inputs []string
+	// forItems holds each word of a "for ... in" list, after quote removal.
+	forItems []string
 }
 
 // SimpleCmd is one simple command after quote removal.
 //
 // Argv holds the program word and its arguments. Redirs holds each redirect operator and its
 // target word. Via and Depth tell which wrappers the command sits behind. Data marks a
-// command that only prints or stores text.
+// command that only prints or stores text. A text that goes to a file which the same command
+// runs is no data.
 type SimpleCmd struct {
 	Argv   []string
 	Redirs []string
@@ -68,6 +77,14 @@ type SimpleCmd struct {
 	// wrapper runs. It is 0 for a part that is not a wrapper, and for a wrapper with no
 	// inner command, such as a bare env or "sh ./x.sh".
 	inner int
+	// pipeline is the number of the pipeline of the part in the command, from 1. It is 0 for
+	// a part in no pipeline. A part in a substitution has the number of its own pipeline.
+	pipeline int
+	// pipeAt is the place of the element of the part in its pipeline, from 0.
+	pipeAt int
+	// hdoc is the body of the here-document that is the input of the part, as the command
+	// text has it. It is empty when the part has no such here-document.
+	hdoc string
 }
 
 const (
@@ -95,6 +112,7 @@ type reader struct {
 	// shadow holds the names that a function or an alias defines. Such a name does not run
 	// the data program.
 	shadow map[string]bool
+	pipes  int // the count of the pipelines
 }
 
 // dataSpan is a part of the raw text of the data command Cmds[cmd].
@@ -116,6 +134,12 @@ type walkCtx struct {
 	outside bool               // the node runs outside the main shell
 	rds     []*syntax.Redirect // the redirects of the statement and of the enclosing statements
 	own     []*syntax.Redirect // the redirects of the statement of the node
+
+	pipeline int // the pipeline of the node, as in SimpleCmd
+	pipeAt   int // the place of the element of the node, as in SimpleCmd
+	// pipeSeq is set only for the left side of a pipeline that is a pipe node itself. It holds
+	// the place of the next element.
+	pipeSeq *int
 }
 
 // ReadCommand reads a shell command as bash does. It finds each simple command, outer and
@@ -137,9 +161,9 @@ func ReadCommand(text string) (res Parsed) {
 	res.Read = res.Why == ""
 	res.CdOutsideMain = res.CdOutsideMain || !res.Read
 	if res.Read {
+		res.text = text
 		r.endData()
 		res.View = buildView(text, r.spans)
-		res.text = text
 		res.shadowed = r.shadow
 	} else {
 		res.View = text
@@ -172,12 +196,21 @@ func (r *reader) parse(text string, wc walkCtx) {
 	r.src = saved
 }
 
-// endData removes the Data mark of each command that can feed a shell, and adds the text of
-// each other data command to the spans. A later statement can change an earlier one, so this
-// step comes after the walk.
+// endData removes the Data mark of each command that can feed a shell, or that writes a file
+// which the same command runs. It adds the text of each other data command to the spans, and
+// it sets ranText. A later statement can change an earlier one, so this step comes after the
+// walk.
 func (r *reader) endData() {
+	// "F=run.sh; bash $F" runs the file run.sh.
+	p := *r.out
+	p.Cmds = resolveVars(p)
+	ran := ranFiles(p)
+	runs := func(file string) bool {
+		ok, _ := ran.runs(file)
+		return ok
+	}
 	for i, c := range r.out.Cmds {
-		if c.Data && (r.noData || r.shadow[c.Argv[0]]) {
+		if c.Data && (r.noData || r.shadow[c.Argv[0]] || slices.ContainsFunc(writtenFiles(p, i), runs)) {
 			r.out.Cmds[i].Data = false
 		}
 	}
@@ -186,6 +219,7 @@ func (r *reader) endData() {
 			r.spans = append(r.spans, d.span)
 		}
 	}
+	r.out.ranText = ranTexts(p, ran)
 }
 
 // fail records why the command cannot be read. The first reason wins.
@@ -210,6 +244,10 @@ func (r *reader) stmt(s *syntax.Stmt, wc walkCtx) {
 		all = append(all, r.redirStrings(rd)...)
 		if r.fdRedirect(rd) {
 			r.noData = true
+		}
+		if s.Cmd == nil && rd.Op == syntax.RdrIn {
+			w, _ := r.word(rd.Word)
+			r.out.inputs = append(r.out.inputs, w)
 		}
 	}
 	if s.Cmd != nil {
@@ -343,6 +381,8 @@ func (r *reader) command(cmd syntax.Command, redirs []string, wc walkCtx) {
 		switch l := c.Loop.(type) {
 		case *syntax.WordIter:
 			for _, w := range l.Items {
+				item, _ := r.word(w)
+				r.out.forItems = append(r.out.forItems, item)
 				r.subst(w, wc)
 			}
 		case *syntax.CStyleLoop:
@@ -372,6 +412,8 @@ func (r *reader) command(cmd syntax.Command, redirs []string, wc walkCtx) {
 			x.piped = true
 			x.outside = true
 			inner.outside = true
+			r.pipe(c, x, inner)
+			return
 		}
 		r.stmt(c.X, x)
 		r.stmt(c.Y, inner)
@@ -380,6 +422,29 @@ func (r *reader) command(cmd syntax.Command, redirs []string, wc walkCtx) {
 	case *syntax.TestDecl:
 		r.stmt(c.Body, inner)
 	}
+}
+
+// pipe walks the two sides of a pipe. The parser gives "a | b | c" as "(a | b) | c". Thus the
+// left side can be a pipe node of the same pipeline. x.pipeSeq is then set, and it holds the
+// place of the next element.
+func (r *reader) pipe(c *syntax.BinaryCmd, x, y walkCtx) {
+	seq := x.pipeSeq
+	if seq == nil {
+		r.pipes++
+		seq = new(int)
+		x.pipeline, y.pipeline = r.pipes, r.pipes
+	}
+	x.pipeSeq, y.pipeSeq = nil, nil
+	if left, ok := c.X.Cmd.(*syntax.BinaryCmd); ok && (left.Op == syntax.Pipe || left.Op == syntax.PipeAll) {
+		x.pipeSeq = seq
+	} else {
+		x.pipeAt = *seq
+		*seq++
+	}
+	r.stmt(c.X, x)
+	y.pipeAt = *seq
+	*seq++
+	r.stmt(c.Y, y)
 }
 
 // assignText returns the Name=value text of a declaration argument.
@@ -428,6 +493,8 @@ func (r *reader) add(c SimpleCmd, lit []bool, wc walkCtx) {
 	idx := len(r.out.Cmds)
 	r.out.Cmds = append(r.out.Cmds, c)
 	r.out.Cmds[idx].outside = wc.outside
+	r.out.Cmds[idx].pipeline, r.out.Cmds[idx].pipeAt = wc.pipeline, wc.pipeAt
+	r.out.Cmds[idx].hdoc = r.hdocText(wc.own)
 	if wc.outside {
 		switch filepath.Base(c.Argv[0]) {
 		case "cd", "pushd", "popd":
@@ -515,6 +582,7 @@ func (r *reader) nested(list []*syntax.Stmt, wc walkCtx) {
 	wc.own = nil
 	wc.inSubst = true
 	wc.outside = true
+	wc.pipeline, wc.pipeAt, wc.pipeSeq = 0, 0, nil
 	r.stmts(list, wc)
 }
 
@@ -826,17 +894,43 @@ func (r *reader) dataSpans(c *syntax.CallExpr, prog string, cmd int, wc walkCtx)
 	}
 }
 
-// heredocSpan adds the body of a heredoc to the data spans. The word of a heredoc ends with
-// the line of the delimiter, and that line stays in the view.
+// heredocSpan adds the body of a heredoc to the data spans.
 func (r *reader) heredocSpan(w *syntax.Word, cmd int) {
+	if sp, ok := r.hdocSpan(w); ok {
+		r.data = append(r.data, dataSpan{cmd, sp})
+	}
+}
+
+// hdocSpan returns the place of the body of a heredoc. The word of a heredoc ends with the
+// line of the delimiter, and that line is not part of the body. ok is false for a body with
+// no line.
+func (r *reader) hdocSpan(w *syntax.Word) (sp span, ok bool) {
 	a, b := int(w.Pos().Offset()), int(w.End().Offset())
 	if a < 0 || b > len(r.src) || a > b {
-		return
+		return span{}, false
 	}
 	body := strings.TrimRight(r.src[a:b], "\n")
-	if i := strings.LastIndexByte(body, '\n'); i >= 0 {
-		r.data = append(r.data, dataSpan{cmd, span{a, a + i + 1}})
+	i := strings.LastIndexByte(body, '\n')
+	if i < 0 {
+		return span{}, false
 	}
+	return span{a, a + i + 1}, true
+}
+
+// hdocText returns the body of the here-document that is the standard input of a statement
+// with the redirects own. It uses the last here-document with no fd number or with the number 0.
+func (r *reader) hdocText(own []*syntax.Redirect) string {
+	for _, rd := range slices.Backward(own) {
+		if rd.Hdoc == nil || (rd.N != nil && rd.N.Value != "0") {
+			continue
+		}
+		sp, ok := r.hdocSpan(rd.Hdoc)
+		if !ok {
+			return ""
+		}
+		return r.src[sp.start:sp.end]
+	}
+	return ""
 }
 
 // expWord is one word of a brace expansion while the reader builds it.

@@ -72,14 +72,14 @@ func setPolicyLocked(p Policy) {
 	for _, n := range p.BoundSecrets {
 		st.bound[strings.ToUpper(n)] = n
 	}
-	st.protected, st.protectedLower = compileProtected(p.ProtectedPaths)
-	st.home, _ = os.UserHomeDir()
 	for _, e := range p.ProtectedPaths {
 		if b := strings.TrimSuffix(e, "/"); e != "" && filepath.Base(b) == "state.db" {
 			st.dataDir = absClean(filepath.Dir(b))
 			break
 		}
 	}
+	st.protected, st.protectedLower = compileProtected(p.ProtectedPaths, st.dataDir)
+	st.home, _ = os.UserHomeDir()
 	st.mentions = compileMentions(p.ProtectedPaths, st)
 	policyPtr.Store(st)
 }
@@ -102,8 +102,9 @@ func ResetPolicy() { SetPolicy(Policy{}) }
 // covers all files in it. A file path also covers the names that start with it, for example
 // state.db-wal. A path in the home folder also matches the "~", "$HOME", and "${HOME}" forms.
 // A state.db path also gets a use rule that matches each command that names it. The snapshots
-// folder of the data dir also gets a use rule.
-func compileProtected(paths []string) ([]Pattern, []string) {
+// folder of the data dir also gets a use rule. The .env file of dataDir also gets a read rule,
+// after its write rule. With an empty dataDir, no read rule exists.
+func compileProtected(paths []string, dataDir string) ([]Pattern, []string) {
 	home, _ := os.UserHomeDir()
 	out := make([]Pattern, 0, len(paths))
 	var lower []string
@@ -140,6 +141,12 @@ func compileProtected(paths []string) ([]Pattern, []string) {
 			out = append(out, newPattern("protected_path_use_"+slug, "use of the Tether Agent database", "(?:"+strings.Join(alts, "|")+")"))
 		}
 		out = append(out, newPattern("protected_path_write_"+slug, "write to protected path "+p, src))
+		if !dir && dataDir != "" && absClean(p) == filepath.Join(dataDir, ".env") {
+			// The regex matches no text. Only the target rule finds a read, because a read
+			// depends on the program.
+			out = append(out, newPattern("protected_path_read_"+slug,
+				"read of the secrets file "+p+" in the shell; read_file shows the names with masked values", `[^\s\S]`))
+		}
 	}
 	return out, lower
 }
@@ -242,15 +249,21 @@ func compileMentions(paths []string, st *policyState) []mentionRule {
 // the folders for the relative form. A nil dirs uses the folder of an execute_code script.
 // The result has one rule for each ID, in policy order. A hit is core, except a hit of the
 // skills folder or of a memory file of the data dir in a text that names no parent folder.
+// A path in a joined form, as in Path.home()/'.tether'/'.env', is also a mention. See
+// joinedPath.
 func mentionHits(text string, dirs []string, st *policyState) []Pattern {
 	if len(st.mentions) == 0 || text == "" {
 		return nil
 	}
 	s := prepare(text)
 	parent := parentMention.MatchString(s)
+	joined := joinedPath.ReplaceAllString(s, "/")
+	names := func(m mentionRule) bool {
+		return m.matches(s, dirs) || (joined != s && m.matches(joined, dirs))
+	}
 	var out []Pattern
 	for _, m := range st.mentions {
-		if !m.matches(s, dirs) || slices.ContainsFunc(out, func(p Pattern) bool { return p.ID == m.result.ID }) {
+		if !names(m) || slices.ContainsFunc(out, func(p Pattern) bool { return p.ID == m.result.ID }) {
 			continue
 		}
 		pat := m.result
@@ -259,6 +272,12 @@ func mentionHits(text string, dirs []string, st *policyState) []Pattern {
 	}
 	return out
 }
+
+// joinedPath finds the join of two path parts in code: a quote, then a "/" or a ",", then a
+// quote, as in Path.home()/'.tether'/'.env' and os.path.join(home, '.tether', '.env'). The end
+// of a call, .expanduser(), and .resolve() can stand before the separator. Two items of a list
+// also match, which is the safe side.
+var joinedPath = regexp.MustCompile(`["'](?:\)|\.expanduser\(\)|\.resolve\(\))*\s*[/,]\s*["']`)
 
 // parentMention finds a parent folder in a prepared text: "..", ".parent", or os.pardir. With
 // it, a script can go from the skills folder to each other entry of the data dir. The text
