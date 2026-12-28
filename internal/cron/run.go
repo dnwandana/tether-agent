@@ -33,8 +33,9 @@ const CronPreamble = "[IMPORTANT: You are running as a scheduled cron job. No us
 var cronRemovedTools = []string{"cronjob", "clarify"}
 
 // draftOnlyPreamble is the sentence that CronPreamble gets for a draft-only run.
-const draftOnlyPreamble = "DRAFT-ONLY: This job can read and write drafts. It cannot send, post, or change " +
-	"anything outside this machine. Put what it would send into a draft or into your final response."
+const draftOnlyPreamble = "DRAFT-ONLY: This job can read and write drafts. It cannot send, post, or fetch a URL. " +
+	"A web search and a media tool send their input to an outside service, so put no private data of this job into them. " +
+	"Put what it would send into a draft or into your final response."
 
 // errAgentTimeout is the cause of the context of an agent turn that reached AgentTimeout.
 // It tells a time-out from a stop of the gateway.
@@ -229,7 +230,9 @@ func (r *Runner) sleep(ctx context.Context, d time.Duration) error {
 // Run runs the job j once and returns the outcome. A script job (NoAgent) makes no model
 // call and creates no session. An agent job creates a fresh session. Its answer is not sent
 // when it is a silence marker (IsSilent). A failure gives Status "error" and an alert text
-// that is always sent. manual is true for Run now. A manual watch run always wakes the model.
+// that is always sent. It also gives a short text for a target that is not private. A time-out,
+// an empty answer, a limit text, and a script that ran give no short text. manual is true for Run now.
+// A manual watch run always wakes the model.
 func (r *Runner) Run(ctx context.Context, j Job, manual bool) RunOutcome {
 	if j.NoAgent {
 		return r.runScriptJob(ctx, j)
@@ -237,13 +240,19 @@ func (r *Runner) Run(ctx context.Context, j Job, manual bool) RunOutcome {
 	o, err := r.runAgentJob(ctx, j, manual)
 	if err != nil {
 		r.log().Error("cron job failed", "job", j.ID, "name", j.Name, "err", err)
-		cause := err.Error()
+		cause, short := err.Error(), provider.ShortCause(err)
+		if short == "error" {
+			short = ""
+		}
+		group := groupAlert(j.Name, short)
 		if r.LimitText != nil {
+			// A limit text is a text of Tether Agent, so each target gets it.
 			if text, ok := r.LimitText(err); ok {
-				cause = text
+				cause, group = text, ""
 			}
 		}
 		o.Text, o.Send, o.Status = fmt.Sprintf("⚠ Cron job %s failed: %s", j.Name, cause), true, StatusError
+		o.GroupText = group
 		o.ErrKey = errKey(err, o.Text)
 	}
 	if r.Cost != nil && len(o.SessionIDs) > 0 {
@@ -260,8 +269,8 @@ func (r *Runner) Run(ctx context.Context, j Job, manual bool) RunOutcome {
 func (r *Runner) runScriptJob(ctx context.Context, j Job) RunOutcome {
 	path, err := ResolveScript(j.Script, r.ScriptsDir)
 	if err != nil {
-		text := fmt.Sprintf("⚠ Cron job %s failed: %v", j.Name, err)
-		return RunOutcome{Text: text, Send: true, Status: StatusError, ErrKey: textKey(text)}
+		text, group := r.scriptAlert(j, scriptRun{err: err})
+		return RunOutcome{Text: text, GroupText: group, Send: true, Status: StatusError, ErrKey: textKey(text)}
 	}
 	hash, changed := checkScriptHash(j, path)
 	if changed {
@@ -318,7 +327,8 @@ func (r *Runner) runAgentJob(ctx context.Context, j Job, manual bool) (RunOutcom
 	o := RunOutcome{Manual: manual, ScriptHash: scriptHash}
 	if j.Watch && sr != nil {
 		if sr.failed() {
-			o.Text, o.Send, o.Status = r.scriptAlert(j, *sr), true, StatusError
+			o.Text, o.GroupText = r.scriptAlert(j, *sr)
+			o.Send, o.Status = true, StatusError
 			if sr.err != nil {
 				o.ErrKey = textKey(o.Text)
 			} else {
@@ -540,13 +550,24 @@ func (r *Runner) writeContinuity(ctx context.Context, b *strings.Builder, j Job)
 	return nil
 }
 
-// scriptAlert returns the alert text of a data script that failed.
-func (r *Runner) scriptAlert(j Job, sr scriptRun) string {
+// groupAlert returns the alert of a failed run for a chat that is not private. It has no path and
+// no part of a provider answer. An empty cause gives no parentheses.
+func groupAlert(name, cause string) string {
+	if cause != "" {
+		cause = " (" + cause + ")"
+	}
+	return fmt.Sprintf("⚠ Cron job %s failed%s. The owner can find the details in the log.", name, cause)
+}
+
+// scriptAlert returns the alert of a script that failed. group is the text for a chat that is not
+// private, or "". The error of a script that cannot run has a path, so the log gets it.
+func (r *Runner) scriptAlert(j Job, sr scriptRun) (text, group string) {
 	if sr.err != nil {
-		return fmt.Sprintf("⚠ Cron job %s failed: %v", j.Name, sr.err)
+		r.log().Error("cron script cannot run", "job", j.ID, "name", j.Name, "err", sr.err)
+		return fmt.Sprintf("⚠ Cron job %s failed: %v", j.Name, sr.err), groupAlert(j.Name, "the script cannot run")
 	}
 	alert, _ := ScriptJobMessage(j, sr.res, r.Script)
-	return alert
+	return alert, ""
 }
 
 // watchWakes applies the decision table of a watch job whose script exited with 0. capped is

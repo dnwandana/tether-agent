@@ -286,7 +286,8 @@ func TestCronSchemaDraftOnlyText(t *testing.T) {
 	if err := json.Unmarshal(CronJobTool{}.Schema().Parameters, &s); err != nil {
 		t.Fatal(err)
 	}
-	want := "Default false. Set true to make the job draft-only: it can read MCP data and search the web, " +
+	want := "Default false. Set true to make the job draft-only: it can read MCP data, search the web, " +
+		"and use the media tools, which send their input to an outside service, " +
 		"and it can write drafts, but it cannot send or fetch a URL. The run has no terminal, execute_code, " +
 		"web_fetch, browser tools, or delegate_task. It has MCP read tools, except a tool that takes a URL " +
 		"or a tool that only the server hint classes as read, " +

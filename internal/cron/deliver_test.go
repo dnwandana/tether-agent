@@ -561,3 +561,27 @@ func TestTargetString(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+
+// A target that is not private gets the short text of a failed run. A private target and the
+// owner chat of a draft-only job get the full text.
+func TestDeliverGroupText(t *testing.T) {
+	o := RunOutcome{Text: "failed: http://10.0.0.4/v1", GroupText: "failed (HTTP 400)", Send: true, Status: StatusError}
+	for private, want := range map[bool]string{false: "failed (HTTP 400)", true: "failed: http://10.0.0.4/v1"} {
+		r := outbound(t, private)
+		if got, err := r.d.Deliver(ctx, groupJob, o); err != nil || got != DeliverySent || !reflect.DeepEqual(r.sent, []string{want}) {
+			t.Errorf("private %v: %q %v %q", private, got, err, r.sent)
+		}
+	}
+	// With no short text, a group gets the text, for example a partial answer.
+	plain := RunOutcome{Text: "report", Send: true, Status: StatusOK}
+	r := outbound(t, false)
+	if _, err := r.d.Deliver(ctx, groupJob, plain); err != nil || !reflect.DeepEqual(r.sent, []string{"report"}) {
+		t.Errorf("%v %q", err, r.sent)
+	}
+	d, calls := draftDeliverer("5")
+	draft := groupJob
+	draft.DraftOnly = true
+	if _, err := d.Deliver(ctx, draft, o); err != nil || len(*calls) != 1 || (*calls)[0].to.ChatID != "5" || (*calls)[0].text != o.Text {
+		t.Errorf("%v %+v", err, *calls)
+	}
+}

@@ -1081,7 +1081,8 @@ func TestBadJobGetsNoScriptCard(t *testing.T) {
 	}
 }
 
-// The dashboard form is an owner call: no card, and the hash of the present file.
+// The dashboard form is an owner call: no card, and the hash of the file at the create. A later
+// edit keeps it.
 func TestOwnerFormStoresTheHashWithNoCard(t *testing.T) {
 	tool := cronScriptTool(t, "check.sh", "echo hi\n")
 	env, asks := cronScriptEnv(false)
@@ -1095,9 +1096,57 @@ func TestOwnerFormStoresTheHashWithNoCard(t *testing.T) {
 		t.Fatal(err)
 	}
 	runToolEnv(t, tool, fmt.Sprintf(`{"action":"update","job_id":%q,"script":"check.sh","no_agent":false,"prompt":"p"}`, j.ID), env)
-	if j = onlyJob(t, tool); len(*asks) != 0 || j.ScriptSHA256 != cronSHA("echo new\n") {
+	if j = onlyJob(t, tool); len(*asks) != 0 || j.ScriptSHA256 != cronSHA("echo hi\n") {
 		t.Fatalf("%+v %+v", *asks, j)
 	}
+}
+
+func TestOwnerFormEditKeepsTheApprovedHash(t *testing.T) {
+	const old, changed = "echo hi\n", "echo new\n"
+	setup := func(t *testing.T) (CronJobTool, *Env, cron.Job) {
+		tool := cronScriptTool(t, "check.sh", old)
+		env, _ := cronScriptEnv(false)
+		env.OwnerForm = true
+		runToolEnv(t, tool, `{"action":"create","schedule":"30m","no_agent":true,"script":"check.sh"}`, env)
+		for name, body := range map[string]string{"check.sh": changed, "next.sh": "echo next\n"} {
+			if err := os.WriteFile(filepath.Join(tool.ScriptsDir, name), []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return tool, env, onlyJob(t, tool)
+	}
+	for name, c := range map[string]struct{ fields, want string }{
+		"the work folder":      {`"workdir":"` + t.TempDir() + `"`, cronSHA(old)},
+		"the same script name": {`"script":" check.sh ","no_agent":false,"prompt":"p"`, cronSHA(old)},
+		"a new script name":    {`"script":"next.sh"`, cronSHA("echo next\n")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tool, env, j := setup(t)
+			runToolEnv(t, tool, fmt.Sprintf(`{"action":"update","job_id":%q,%s}`, j.ID, c.fields), env)
+			if got := onlyJob(t, tool).ScriptSHA256; got != c.want {
+				t.Fatalf("hash %q, want %q", got, c.want)
+			}
+		})
+	}
+	t.Run("a job with no stored hash", func(t *testing.T) {
+		tool, env, j := setup(t)
+		empty := ""
+		if _, err := tool.Store.Update(context.Background(), j.ID, cron.JobPatch{ScriptSHA256: &empty}); err != nil {
+			t.Fatal(err)
+		}
+		runToolEnv(t, tool, fmt.Sprintf(`{"action":"update","job_id":%q,"no_agent":false,"prompt":"p"}`, j.ID), env)
+		if got := onlyJob(t, tool).ScriptSHA256; got != cronSHA(changed) {
+			t.Fatalf("hash %q", got)
+		}
+	})
+	t.Run("a card still approves the present script in a chat", func(t *testing.T) {
+		tool, _, j := setup(t)
+		env, asks := cronScriptEnv(true)
+		runToolEnv(t, tool, fmt.Sprintf(`{"action":"update","job_id":%q,"no_agent":false,"prompt":"p"}`, j.ID), env)
+		if got := onlyJob(t, tool).ScriptSHA256; len(*asks) != 1 || got != cronSHA(changed) {
+			t.Fatalf("%d cards, hash %q", len(*asks), got)
+		}
+	})
 }
 
 func TestCreateStoresTheTelegramUser(t *testing.T) {

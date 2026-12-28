@@ -498,13 +498,13 @@ func (s *Scheduler) runJob(ctx context.Context, j Job) {
 		case j.LastErrorKey != "" && o.ErrKey == j.LastErrorKey:
 			o.Repeat = true
 		case j.LastErrorKey == "":
-			o.Text += "\n\n" + firstAlertLine
+			o.addLine(firstAlertLine)
 		}
 	}
 	runText := o.Text
 	if pausing {
 		o.Pause = true
-		o.Text += "\n\n" + pauseLine(j, n)
+		o.addLine(pauseLine(j, n))
 	}
 	if o.Status == StatusOK && j.FailStreak > 0 {
 		o.RecoveredLine = fmt.Sprintf("✅ Cron job %s works again after %d failed runs.", j.Name, j.FailStreak)
@@ -567,7 +567,8 @@ func (s *Scheduler) wait(ctx context.Context, j Job, o *RunOutcome, ranAt, finis
 		Next: next, End: limitwait.End(since, s.LimitWaitMax), Now: finishedAt}
 	if !ok {
 		if s.LimitWaitMax > 0 {
-			o.Text = fmt.Sprintf("⚠ Cron job %s failed: %s", j.Name, limitwait.EndText(info))
+			// The end text is a text of Tether Agent, so each target gets it.
+			o.Text, o.GroupText = fmt.Sprintf("⚠ Cron job %s failed: %s", j.Name, limitwait.EndText(info)), ""
 		}
 		return StatusNone, false
 	}
@@ -709,6 +710,15 @@ func (s *Scheduler) costMedian(ctx context.Context, jobID string) (m float64, ok
 
 // firstAlertLine ends the first alert of a streak. The next alerts with the same error key are not sent.
 const firstAlertLine = "I send no new alert while the job fails with the same error."
+
+// addLine adds the paragraph line to the text of o, and to its short text when it has one.
+func (o *RunOutcome) addLine(line string) {
+	o.Text += "\n\n" + line
+	// An empty short text stays empty, so a group gets Text.
+	if o.GroupText != "" {
+		o.GroupText += "\n\n" + line
+	}
+}
 
 // willPause reports whether the outcome o of the job j pauses the job: the run failed, and
 // the failures in a row reach Store.FailStreakLimit. A one-shot job stops after this run, so

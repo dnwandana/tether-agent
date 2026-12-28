@@ -368,7 +368,7 @@ Important safety rule: cron-run sessions should not recursively schedule more cr
     },
     "draft_only": {
       "type": "boolean",
-      "description": "Default false. Set true to make the job draft-only: it can read MCP data and search the web, and it can write drafts, but it cannot send or fetch a URL. The run has no terminal, execute_code, web_fetch, browser tools, or delegate_task. It has MCP read tools, except a tool that takes a URL or a tool that only the server hint classes as read, and each MCP draft tool that the owner approved with Always. A draft-only job delivers only to a private chat or local, and it cannot use no_agent. On update, pass false to clear."
+      "description": "Default false. Set true to make the job draft-only: it can read MCP data, search the web, and use the media tools, which send their input to an outside service, and it can write drafts, but it cannot send or fetch a URL. The run has no terminal, execute_code, web_fetch, browser tools, or delegate_task. It has MCP read tools, except a tool that takes a URL or a tool that only the server hint classes as read, and each MCP draft tool that the owner approved with Always. A draft-only job delivers only to a private chat or local, and it cannot use no_agent. On update, pass false to clear."
     },
     "toolsets": {
       "type": "array",
@@ -786,7 +786,7 @@ SKIP: trivial facts, facts that are easy to find again, raw data, and temporary 
     },
     "old_text": {
       "type": "string",
-      "description": "A short unique part of the entry to replace or remove. For remove, old_text can also be the m-<id> of a [BLOCKED m-<id>: …] line."
+      "description": "A short unique part of the entry to replace or remove. For remove, old_text can also be the m-<id> of a [BLOCKED m-<id>: …] line. For an entry of a note, also give the topic that the line names."
     },
     "topic": {
       "type": "string",

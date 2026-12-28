@@ -163,7 +163,7 @@ Important safety rule: cron-run sessions should not recursively schedule more cr
     },
     "script": {"type": "string", "description": "Optional path to a script. A relative path resolves under ~/.tether/scripts/. .sh and .bash files run with bash, other files with python3. In an agent job, the script runs first and its stdout goes into the prompt as data. With no_agent=true, the script IS the job: empty stdout sends nothing; a failure sends an alert, and the next runs that fail with the same error send no new alert. On update, pass an empty string to clear."},
     "no_agent": {"type": "boolean", "description": "Default false: the agent runs the prompt each tick. Set true to skip the model: the scheduler runs the script and delivers its stdout word for word, with zero tokens. Requires script."},
-    "draft_only": {"type": "boolean", "description": "Default false. Set true to make the job draft-only: it can read MCP data and search the web, and it can write drafts, but it cannot send or fetch a URL. The run has no terminal, execute_code, web_fetch, browser tools, or delegate_task. It has MCP read tools, except a tool that takes a URL or a tool that only the server hint classes as read, and each MCP draft tool that the owner approved with Always. A draft-only job delivers only to a private chat or local, and it cannot use no_agent. On update, pass false to clear."},
+    "draft_only": {"type": "boolean", "description": "Default false. Set true to make the job draft-only: it can read MCP data, search the web, and use the media tools, which send their input to an outside service, and it can write drafts, but it cannot send or fetch a URL. The run has no terminal, execute_code, web_fetch, browser tools, or delegate_task. It has MCP read tools, except a tool that takes a URL or a tool that only the server hint classes as read, and each MCP draft tool that the owner approved with Always. A draft-only job delivers only to a private chat or local, and it cannot use no_agent. On update, pass false to clear."},
     "toolsets": {"type": "array", "items": {"type": "string"}, "description": "Optional list of toolset names to restrict the job's agent to (e.g. [\"web\", \"terminal\", \"file\"]). On update, pass an empty array to clear."},
     "workdir": {"type": "string", "description": "Optional absolute path of an existing folder to run the job from. On update, pass an empty string to clear."},
     "watch": {"type": "boolean", "description": "Default false. Set true to wake the model only when the script output changes. The prompt gets the diff. The first run saves the baseline and sends nothing. Needs script and a recurring schedule. Cannot be used with no_agent. A last stdout line {\"wakeAgent\": false} skips the model; {\"wakeAgent\": true} wakes it. With repeat 1, the job waits until a change, runs one time, and ends. On update, pass false to clear."},
@@ -429,6 +429,9 @@ func (t CronJobTool) update(ctx context.Context, a cronArgs, env *Env) (string, 
 			return "", cronErr(err)
 		}
 	}
+	// The form of the owner shows no script text, so an edit with the same script approves no
+	// changed script. The stored hash stays, and the next run of a changed script pauses the job.
+	keepsHash := env != nil && env.OwnerForm && next.Script == strings.TrimSpace(old.Script) && old.ScriptSHA256 != ""
 	extra := ""
 	if clearsDraft {
 		extra = draftNowLine + "\n" + draftAfterLine + "\n"
@@ -437,7 +440,7 @@ func (t CronJobTool) update(ctx context.Context, a cronArgs, env *Env) (string, 
 		extra += t.targetLines(ctx, old.Deliver, *a.Deliver)
 	}
 	switch {
-	case changed && next.Script != "":
+	case changed && next.Script != "" && !keepsHash:
 		hash, err := t.bindScriptWith(ctx, env, next, extra)
 		if err != nil {
 			return "", err
@@ -902,7 +905,8 @@ func (t CronJobTool) bindScript(ctx context.Context, env *Env, j cron.Job) (hash
 }
 
 // bindScriptWith is bindScript with extra lines in the body of the card. Each line of extra
-// ends with a newline.
+// ends with a newline. With env.OwnerForm, it asks nothing. An update from that form does not
+// call it for the same script that has a stored hash.
 func (t CronJobTool) bindScriptWith(ctx context.Context, env *Env, j cron.Job, extra string) (hash string, err error) {
 	if t.afterCheck != nil {
 		t.afterCheck()

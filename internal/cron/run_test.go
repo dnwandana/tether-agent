@@ -1,11 +1,14 @@
 package cron_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -577,8 +580,9 @@ func TestPreScriptErrorIsUntrusted(t *testing.T) {
 	}
 }
 
-const draftOnlySentence = "DRAFT-ONLY: This job can read and write drafts. It cannot send, post, or change " +
-	"anything outside this machine. Put what it would send into a draft or into your final response."
+const draftOnlySentence = "DRAFT-ONLY: This job can read and write drafts. It cannot send, post, or fetch a URL. " +
+	"A web search and a media tool send their input to an outside service, so put no private data of this job into them. " +
+	"Put what it would send into a draft or into your final response."
 
 func TestDraftOnlyRunRemovesToolsAndAddsSentence(t *testing.T) {
 	f := newFixture(t)
@@ -1022,5 +1026,71 @@ func TestScriptChangedAlert(t *testing.T) {
 	if got := cron.ScriptChangedAlert(j, false); got != "⏸ The job nightly (ab12cd34) is paused: its script changed after you approved it. "+
 		"Read the script job.sh on the machine. Then resume the job, or delete it." {
 		t.Fatalf("%q", got)
+	}
+}
+
+// A failed run has a short text for a target that is not private. It has no URL, no part of a
+// provider body, and no path. Text keeps the full error for the run history.
+func TestFailedRunGroupText(t *testing.T) {
+	const tail = ". The owner can find the details in the log."
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("POST http://10.0.0.4/v1: BODY-MARK: %w", &provider.HTTPStatusError{Code: 400}), "⚠ Cron job digest failed (HTTP 400)" + tail},
+		{fmt.Errorf("dial http://10.0.0.4/v1: %w", provider.ErrBeforeFirstByte), "⚠ Cron job digest failed (no connection)" + tail},
+		{errors.New("open /home/u/x: denied"), "⚠ Cron job digest failed" + tail},
+	} {
+		r, _ := runner(t)
+		r.Sleep = func(context.Context, time.Duration) error { return context.Canceled }
+		r.Turn = func(context.Context, cron.CronTurn) (cron.TurnOutput, error) { return cron.TurnOutput{}, c.err }
+		o := r.Run(bg, cron.Job{ID: "j1", Name: "digest", Prompt: "p"}, false)
+		if o.GroupText != c.want || o.Text != "⚠ Cron job digest failed: "+c.err.Error() {
+			t.Errorf("got %q and %q, want %q", o.Text, o.GroupText, c.want)
+		}
+	}
+	// A limit text is a text of Tether Agent, so each target gets it.
+	r, _ := runner(t)
+	r.LimitText = func(error) (string, bool) { return "LT", true }
+	r.Turn = func(context.Context, cron.CronTurn) (cron.TurnOutput, error) {
+		return cron.TurnOutput{}, errors.New("quota")
+	}
+	if o := r.Run(bg, cron.Job{ID: "j1", Name: "digest", Prompt: "p"}, false); o.GroupText != "" || o.Text != "⚠ Cron job digest failed: LT" {
+		t.Errorf("%q and %q", o.Text, o.GroupText)
+	}
+	// A timeout can have a partial answer, so it has no short text.
+	r.AgentTimeout = 50 * time.Millisecond
+	r.Turn = func(ctx context.Context, _ cron.CronTurn) (cron.TurnOutput, error) {
+		<-ctx.Done()
+		return cron.TurnOutput{Final: "partial"}, ctx.Err()
+	}
+	if o := r.Run(bg, cron.Job{ID: "j1", Name: "digest", Prompt: "p"}, false); o.GroupText != "" || !strings.HasSuffix(o.Text, "\n\npartial") {
+		t.Errorf("%q and %q", o.Text, o.GroupText)
+	}
+}
+
+// The error of a missing script has the path of the scripts folder. The short text has none,
+// and the log has the full error.
+func TestMissingScriptGroupText(t *testing.T) {
+	for name, j := range map[string]cron.Job{
+		"script job": {ID: "j1", Name: "w", NoAgent: true, Script: "gone.sh"},
+		"watch job":  {ID: "j1", Name: "w", Watch: true, Script: "gone.sh", Prompt: "p"},
+	} {
+		r, _ := runner(t)
+		var buf bytes.Buffer
+		r.Log = slog.New(slog.NewTextHandler(&buf, nil))
+		o := r.Run(bg, j, false)
+		if o.GroupText != "⚠ Cron job w failed (the script cannot run). The owner can find the details in the log." {
+			t.Errorf("%s: %q", name, o.GroupText)
+		}
+		if !strings.Contains(o.Text, r.ScriptsDir) || o.ErrKey == "" || !strings.Contains(buf.String(), r.ScriptsDir) {
+			t.Errorf("%s: %q, log %s", name, o.Text, buf.String())
+		}
+	}
+	// A script that ran and failed keeps its output for each target.
+	f := newFixture(t)
+	writeScript(t, f.r, "w.sh", "echo broken >&2; exit 3")
+	if o := f.r.Run(bg, watchJob("", ""), false); o.GroupText != "" || !strings.Contains(o.Text, "broken") {
+		t.Errorf("%q and %q", o.Text, o.GroupText)
 	}
 }

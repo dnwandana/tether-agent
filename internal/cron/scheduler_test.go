@@ -1589,3 +1589,28 @@ func TestNoOwnerCheck(t *testing.T) {
 		}
 	}
 }
+
+// groupAlertText is the short alert of the job a with the error "provider down".
+const groupAlertText = "⚠ Cron job a failed. The owner can find the details in the log."
+
+// A group gets the short alert with the line of the first alert and with the pause line. The
+// job row keeps the full error.
+func TestGroupAlertHasTheLines(t *testing.T) {
+	s, clk := scheduler(t)
+	s.Deliver.IsPrivate = NeverPrivate
+	s.Store.RunHistory, s.Store.FailStreakLimit = 50, 2
+	s.Runner.Turn = failTurn
+	id := mustCreate(t, s.Store, Job{Name: "a", Schedule: "30m", Prompt: "x", Enabled: true})
+	failTicks(s, clk, 1)
+	if j := mustGet(t, s.Store, id); j.LastOutput != firstAlert || j.LastErrorKey == "" {
+		t.Fatalf("the row must keep the full text: %+v", j)
+	}
+	failTicks(s, clk, 1)
+	want := []string{groupAlertText + "\n\n" + firstAlertLine, groupAlertText + wantPause(id, 2)}
+	if got := s.sends(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if j := mustGet(t, s.Store, id); j.Enabled || j.LastOutput != "⚠ Cron job a failed: provider down"+wantPause(id, 2) {
+		t.Fatalf("%+v", j)
+	}
+}

@@ -70,7 +70,10 @@ type HeldCardInfo struct {
 // Silent is false. Sources, Hosts, ToolCounts, and Handles come from the agent turn and feed
 // the scan and the guard of the delivery.
 type RunOutcome struct {
-	Text      string
+	Text string
+	// GroupText is the text for a target that is not private, or "" to use Text. A failed run
+	// sets it, because Text can have a path, a URL, or a part of a provider answer.
+	GroupText string
 	Send      bool
 	Status    RunStatus // StatusOK | StatusError (Runner); StatusStopped | StatusWaiting (scheduler)
 	SessionID string
@@ -228,11 +231,11 @@ func resolveTarget(ctx context.Context, j Job, home func(context.Context, bool) 
 	}
 }
 
-// Deliver sends o.Text for the job j and returns the delivery value. A silent outcome gives
-// DeliverySilent, and an outcome with Send false gives DeliveryNone. A local job gives
-// DeliveryLocal and sends nothing, except a pause alert: that goes to the home channel. A
-// failure is logged and returned with DeliveryFailed, so the caller can save last_status
-// 'delivery_failed'. For a target that is not private, Deliver scans the raw text before
+// Deliver sends o.Text for the job j and returns the delivery value. A target that is not
+// private gets o.GroupText when it is set. A silent outcome gives DeliverySilent, and an outcome
+// with Send false gives DeliveryNone. A local job gives DeliveryLocal and sends nothing, except
+// a pause alert: that goes to the home channel. A failure is logged and returned with
+// DeliveryFailed, so the caller can save last_status 'delivery_failed'. For a target that is not private, Deliver scans the raw text before
 // Redact, asks the guard after an outside source, and returns DeliveryHeld when the guard
 // holds the text. A target that TargetAllowed refuses goes to the private chat of the owner,
 // with the note of RefusedNote as the first line. Deliver never panics.
@@ -273,6 +276,9 @@ func (d *Deliverer) Deliver(ctx context.Context, j Job, o RunOutcome) (delivery 
 			return DeliveryFailed, err
 		}
 		t, o.Text = to, withNote(note, o.Text)
+		if o.GroupText != "" {
+			o.GroupText = withNote(note, o.GroupText)
+		}
 	}
 	if local {
 		// resolveTarget returns local before it calls Home, so the pause alert asks Home here.
@@ -296,6 +302,10 @@ func (d *Deliverer) Deliver(ctx context.Context, j Job, o RunOutcome) (delivery 
 	}
 	if d.IsPrivate(ctx, t) {
 		return d.send(ctx, j, t, d.redact(withLines(o.Text, o.RecoveredLine, o.CostLine)), o.NoSound)
+	}
+	// The scan, the hold, and the send below read the short text.
+	if o.GroupText != "" {
+		o.Text = o.GroupText
 	}
 	// Scan reads the raw text. Redact first would leave 10 characters of a token, and the scan would miss it.
 	masked, findings := o.Text, []security.Finding(nil)

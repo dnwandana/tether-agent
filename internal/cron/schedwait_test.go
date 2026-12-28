@@ -346,3 +346,19 @@ func TestLimitUnknownResetAfterALongKnownOne(t *testing.T) {
 		t.Fatalf("the tries must end about 24 hours after the reset: %v %+v", d, j)
 	}
 }
+
+// The end text of a limit wait is a text of Tether Agent, so a group gets it and not the
+// short alert of the run.
+func TestLimitEndTextInAGroup(t *testing.T) {
+	s, clk, fail := waitSched(t)
+	s.Deliver.IsPrivate = NeverPrivate
+	mustCreate(t, s.Store, Job{Name: "a", Schedule: "30m", Prompt: "x", Enabled: true})
+	clk.t = clk.t.Add(31 * time.Minute)
+	reset := clk.t.Add(9 * 24 * time.Hour)
+	*fail = limitErr(reset)
+	s.TickOnce(ctx)
+	want := "⚠ Cron job a failed: " + limitwait.EndText(limitwait.Info{Entry: "primary", ResetAt: reset, Now: clk.t}) + "\n\n" + firstAlertLine
+	if got := s.sends(); len(got) != 1 || got[0] != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
