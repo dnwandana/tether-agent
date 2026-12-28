@@ -162,7 +162,13 @@ func TestBuildApprovalRows(t *testing.T) {
 		{"read", permissionInput{Kind: "read", Title: "Read", Locations: []string{"/w/a.go"}},
 			"claude-code wants to read files", "/w/a.go", false},
 		{"search no locations", permissionInput{Kind: "search", Title: "Search TODO"},
-			"claude-code wants to read files", "Search TODO", false},
+			"claude-code wants to search files", "Search TODO", false},
+		{"search", permissionInput{Kind: "search", Title: "Search TODO", Locations: []string{"/w/a", "/w/b"}},
+			"claude-code wants to search files", "/w/a\n/w/b", false},
+		{"edit no diff with paths", permissionInput{Kind: "edit", Title: "Edit", Locations: []string{"/w/a.go", "/w/b.go"}},
+			"claude-code wants to edit a file", "Edit\n/w/a.go\n/w/b.go", false},
+		{"unread command", permissionInput{Kind: "other", Title: "Do it", CommandUnread: true},
+			"claude-code wants to use a tool (the command could not be read)", "Do it", true},
 		{"switch_mode", permissionInput{Kind: "switch_mode", Title: "Ready to code?", Plan: "1. do x\n2. do y"},
 			"claude-code wants to leave plan mode and start to code", "1. do x\n2. do y", true},
 		{"switch_mode no plan", permissionInput{Kind: "switch_mode", Title: "Ready to code?"},
@@ -501,5 +507,46 @@ func TestBuildApprovalBridgeFolder(t *testing.T) {
 	in.Kind = ""
 	if req, _, _, _ = buildApproval("codex", "s1", in, pathNotes{}, work); req.ACPKind != "other" {
 		t.Fatalf("%+v", req)
+	}
+}
+
+// A card for a shell read of the secrets file has the danger note and no session answer.
+func TestBuildApprovalSecretsFileRead(t *testing.T) {
+	home := realTemp(t)
+	t.Setenv("HOME", home)
+	t.Cleanup(security.ResetPolicy)
+	data, work := filepath.Join(home, ".tether"), filepath.Join(home, "work")
+	security.UpdatePolicy(func(p *security.Policy) { p.ProtectedPaths = security.ProtectedPaths(data, home) })
+	in := permissionInput{Kind: "execute", Title: "Read", Command: "cat ~/.tether/.env", Options: claudeOptions}
+	req, _, _, ok := buildApproval("codex", "s1", in, pathNotes{}, work)
+	want := "codex wants to run a command (dangerous: read of the secrets file " + filepath.Join(data, ".env") +
+		" in the shell; read_file shows the names with masked values)"
+	if !ok || !req.NoSession || req.Description != want {
+		t.Fatalf("%+v", req)
+	}
+	// The file of a project with the same name has no danger note.
+	in.Command = "cat .env"
+	if req, _, _, _ := buildApproval("codex", "s1", in, pathNotes{}, work); req.NoSession || req.Description != "codex wants to run a command" {
+		t.Fatalf("%+v", req)
+	}
+}
+
+// Each spelling of inline code gives the danger note and no session answer.
+func TestBuildApprovalInlineCode(t *testing.T) {
+	for _, c := range []struct{ cmd, note string }{
+		{"python3 -c 1", " (dangerous: script execution via -e/-c flag)"},
+		{"python3 -u -c 1", " (dangerous: script execution via -e/-c flag)"},
+		{"node --eval=1", " (dangerous: script execution via -e/-c flag)"},
+		{"bash -x -c id", " (dangerous: shell command via -c/-lc flag)"},
+	} {
+		in := permissionInput{Kind: "execute", Title: "Run", Command: c.cmd, Options: claudeOptions}
+		req, _, _, ok := buildApproval("claude", "s1", in, pathNotes{}, "")
+		if !ok || !req.NoSession || req.Description != "claude wants to run a command"+c.note {
+			t.Errorf("%q: %+v", c.cmd, req)
+		}
+	}
+	in := permissionInput{Kind: "execute", Title: "Run", Command: "python3 run.py", Options: claudeOptions}
+	if req, _, _, _ := buildApproval("claude", "s1", in, pathNotes{}, ""); req.NoSession || req.Description != "claude wants to run a command" {
+		t.Errorf("a script file: %+v", req)
 	}
 }

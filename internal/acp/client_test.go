@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -434,5 +435,39 @@ func TestAgentGetsTheStopScore(t *testing.T) {
 	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/oom_score_adj", c.pid))
 	if err != nil || strings.TrimSpace(string(b)) != "1000" {
 		t.Fatalf("the agent has the score %q, want 1000 (%v)", b, err)
+	}
+}
+
+func TestUnreadCommandGetsANote(t *testing.T) {
+	for _, c := range []struct {
+		raw    any
+		unread bool
+	}{
+		{map[string]any{"command": "go test"}, false},
+		{map[string]any{"command": []any{"go", "test"}}, false},
+		{map[string]any{"command": ""}, false},
+		{map[string]any{"plan": "x"}, false},
+		{"text", false},
+		{map[string]any{"command": map[string]any{"cmd": "rm -rf /"}}, true},
+		{map[string]any{"command": []any{"rm", 1}}, true},
+		{map[string]any{"command": []any{}}, true},
+		{map[string]any{"command": nil}, true},
+	} {
+		cl := &Client{agentID: "test-agent", log: slog.New(slog.DiscardHandler)}
+		h := &recordHandler{sid: "s1", outcome: permissionOutcome{OptionID: "reject"}}
+		cl.attach(h)
+		req := acpsdk.RequestPermissionRequest{SessionId: "s1", ToolCall: acpsdk.ToolCallUpdate{ToolCallId: "t1",
+			Kind: acpsdk.Ptr(acpsdk.ToolKindOther), RawInput: c.raw}}
+		if _, err := (sdkClient{c: cl}).RequestPermission(context.Background(), req); err != nil {
+			t.Fatal(err)
+		}
+		_, perms := h.got()
+		if len(perms) != 1 || perms[0].CommandUnread != c.unread {
+			t.Fatalf("%v: %+v", c.raw, perms)
+		}
+		pn := notesFor(perms[0], nil, "/w")
+		if pn.NoSession != c.unread || slices.Contains(pn.Notes, "(the command could not be read)") != c.unread {
+			t.Errorf("%v: %+v", c.raw, pn)
+		}
 	}
 }

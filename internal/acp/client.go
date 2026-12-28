@@ -72,6 +72,9 @@ type permissionInput struct {
 	RawPaths []string
 	// CommandWords holds the items of a rawInput "command" list. It is nil for a string.
 	CommandWords []string
+	// CommandUnread is true when rawInput has a "command" that is neither a string nor a list
+	// of strings, or that is an empty list.
+	CommandUnread bool
 }
 
 // permissionOutcome is the answer to a permission request. An empty OptionID counts as
@@ -559,6 +562,10 @@ func (s sdkClient) RequestPermission(ctx context.Context, p acpsdk.RequestPermis
 	if m, ok := tc.RawInput.(map[string]any); ok {
 		in.Command = commandText(m["command"])
 		in.CommandWords = commandWords(m["command"])
+		if v, ok := m["command"]; ok {
+			_, isString := v.(string)
+			in.CommandUnread = !isString && len(commandWords(v)) == 0
+		}
 		if v, ok := m["plan"].(string); ok {
 			in.Plan = v
 		}

@@ -175,7 +175,8 @@ type pathNotes struct {
 
 // notesFor returns the path notes of a request. With a cwd that is not empty, a path outside
 // cwd gets a note. The note shows the path as one clean line, because the agent
-// controls the path text. An edit, delete, or move request with no path also gets a note.
+// controls the path text. An edit, delete, or move request with no path also gets a note,
+// and so does a request with a command that cannot be read.
 func notesFor(in permissionInput, paths []string, cwd string) pathNotes {
 	var pn pathNotes
 	if cwd != "" {
@@ -190,6 +191,9 @@ func notesFor(in permissionInput, paths []string, cwd string) pathNotes {
 		case "edit", "delete", "move":
 			pn.Notes = append(pn.Notes, "(the request names no path)")
 		}
+	}
+	if in.CommandUnread {
+		pn.Notes = append(pn.Notes, "(the command could not be read)")
 	}
 	pn.NoSession = len(pn.Notes) > 0
 	return pn
@@ -274,8 +278,10 @@ func verbFor(kind string) string {
 		return "move a file"
 	case "fetch":
 		return "fetch a URL"
-	case "read", "search":
+	case "read":
 		return "read files"
+	case "search":
+		return "search files"
 	case "switch_mode":
 		return "leave plan mode and start to code"
 	default:
@@ -283,7 +289,8 @@ func verbFor(kind string) string {
 	}
 }
 
-// bodyFor returns the text of the code block of the approval message.
+// bodyFor returns the text of the code block of the approval message. An edit with no diff
+// gives the title and then each location.
 func bodyFor(in permissionInput) string {
 	switch in.Kind {
 	case "execute":
@@ -293,6 +300,9 @@ func bodyFor(in permissionInput) string {
 	case "edit":
 		if len(in.Diffs) > 0 {
 			return editBody(in.Diffs)
+		}
+		if len(in.Locations) > 0 {
+			return strings.Join(append([]string{in.Title}, in.Locations...), "\n")
 		}
 	case "delete", "move", "read", "search":
 		if len(in.Locations) > 0 {
