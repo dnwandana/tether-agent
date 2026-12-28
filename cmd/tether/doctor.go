@@ -10,6 +10,7 @@ import (
 
 	"github.com/dnwandana/tether-agent/internal/db"
 	"github.com/dnwandana/tether-agent/internal/issues"
+	"github.com/dnwandana/tether-agent/internal/security"
 	"github.com/dnwandana/tether-agent/internal/setup"
 )
 
@@ -49,7 +50,8 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 
 // runIssues prints the failure report of the last days. It opens state.db
 // read-only, so it never migrates and works while the gateway runs. It always
-// returns 0, because it is a report.
+// returns 0, because it is a report. An item holds stored text, so it removes
+// each control rune before the print.
 func runIssues(dir string, days int, stdout, stderr io.Writer) int {
 	d, err := db.OpenReadOnly(filepath.Join(dir, "state.db"))
 	if err != nil {
@@ -61,6 +63,10 @@ func runIssues(dir string, days int, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "doctor --issues: %v\n", err)
 		return 0
+	}
+	for i := range r.Items {
+		r.Items[i].Kind = security.CleanSummary(r.Items[i].Kind)
+		r.Items[i].Text = security.CleanSummary(r.Items[i].Text)
 	}
 	fmt.Fprint(stdout, issues.Format(r))
 	return 0

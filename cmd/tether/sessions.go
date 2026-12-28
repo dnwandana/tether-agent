@@ -113,7 +113,8 @@ func runSessions(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// sessionsList prints the 50 newest sessions in tab-separated columns.
+// sessionsList prints the 50 newest sessions in tab-separated columns. It removes each
+// control rune from a title, because the title can change the terminal.
 func sessionsList(ctx context.Context, st *sessions.Store, stdout, stderr io.Writer) int {
 	list, err := st.ListNewest(ctx, 50)
 	if err != nil {
@@ -122,7 +123,7 @@ func sessionsList(ctx context.Context, st *sessions.Store, stdout, stderr io.Wri
 	}
 	fmt.Fprintln(stdout, "id\ttitle\tkind\tlast_active\tmessages")
 	for _, s := range list {
-		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%d\n", s.ID, s.Title, s.Kind,
+		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%d\n", s.ID, security.CleanSummary(s.Title), s.Kind,
 			s.LastActive.Local().Format(time.DateTime), s.MessageCount)
 	}
 	return 0
@@ -130,7 +131,9 @@ func sessionsList(ctx context.Context, st *sessions.Store, stdout, stderr io.Wri
 
 // sessionsTrace prints one finished turn of the session in tab-separated lines, with
 // each model call and each tool call. It also prints each inner call of a script after its
-// execute_code line. A turn that still runs is skipped.
+// execute_code line. A turn that still runs is skipped. Each stored text goes through
+// security.CleanSummary, so it prints no control rune. CleanSummary also cuts a text at
+// 200 characters.
 func sessionsTrace(ctx context.Context, st *sessions.Store, id string, back int, stdout, stderr io.Writer) int {
 	markers, err := st.Markers(ctx)
 	if err != nil {
@@ -159,8 +162,10 @@ func sessionsTrace(ctx context.Context, st *sessions.Store, id string, back int,
 		return 1
 	}
 	title := "New session"
-	if sess, err := st.Get(ctx, id); err == nil && sess.Title != "" {
-		title = sess.Title
+	if sess, err := st.Get(ctx, id); err == nil {
+		if t := security.CleanSummary(sess.Title); t != "" {
+			title = t
+		}
 	}
 	text := agent.OwnerWords(tr.UserText)
 	if text == "" {
@@ -180,7 +185,7 @@ func sessionsTrace(ctx context.Context, st *sessions.Store, id string, back int,
 	w("start\t%s\n", tr.Start.Local().Format(time.DateTime))
 	w("time\t%s\n", obs.FormatElapsed(tr.End.Sub(tr.Start)))
 	w("cost\t$%.2f\n", tr.Cost)
-	w("message\t%s\n", text)
+	w("message\t%s\n", security.CleanSummary(text))
 	w("\npart\tcount\ttime\tcost\n")
 	w("model\t%d\t%s\t$%.2f\n", tr.Model.Count, timeOr(tr.Model.Time), tr.Model.Cost)
 	if tr.Subagents.Count > 0 {
@@ -196,7 +201,7 @@ func sessionsTrace(ctx context.Context, st *sessions.Store, id string, back int,
 			if tr.NoTimes {
 				cell = "no data"
 			}
-			w("%s\t%d\t%d\t%s\n", t.Name, t.Count, t.Errors, cell)
+			w("%s\t%d\t%d\t%s\n", security.CleanSummary(t.Name), t.Count, t.Errors, cell)
 		}
 	}
 	if len(tr.Approvals) > 0 {
@@ -233,16 +238,16 @@ func sessionsTrace(ctx context.Context, st *sessions.Store, id string, back int,
 			failed = "interrupted"
 		}
 		w("%s\t", c.At.Local().Format("15:04:05"))
-		fmt.Fprintln(stdout, strings.TrimRight(strings.Join([]string{kind, name, elapsed, cost, failed}, "\t"), "\t"))
+		fmt.Fprintln(stdout, strings.TrimRight(strings.Join([]string{kind, security.CleanSummary(name), elapsed, cost, failed}, "\t"), "\t"))
 		for _, in := range c.Inner {
 			failed := ""
 			if in.IsError {
 				failed = "yes"
 			}
 			w("%s\t", in.At.Local().Format("15:04:05"))
-			fmt.Fprintln(stdout, strings.TrimRight(strings.Join([]string{"script", fmt.Sprintf("#%d %s", in.Seq, in.Tool),
+			fmt.Fprintln(stdout, strings.TrimRight(strings.Join([]string{"script", fmt.Sprintf("#%d %s", in.Seq, security.CleanSummary(in.Tool)),
 				obs.FormatElapsed(time.Duration(in.DurationMS) * time.Millisecond), "", failed,
-				st.Redactor.Redact(in.ArgsHead)}, "\t"), "\t"))
+				security.CleanSummary(st.Redactor.Redact(in.ArgsHead))}, "\t"), "\t"))
 		}
 	}
 	return 0

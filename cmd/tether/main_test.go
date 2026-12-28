@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/dnwandana/tether-agent/internal/app"
 	"github.com/dnwandana/tether-agent/internal/config"
@@ -2621,6 +2622,80 @@ func TestDoctorIssues(t *testing.T) {
 		errb.Reset()
 		if code := run(args, &out, &errb); code != 2 || !strings.Contains(errb.String(), "--days") {
 			t.Fatalf("%v: exit %d: %s", args, code, errb.String())
+		}
+	}
+}
+
+// hiddenRunes returns the control runes and the format runes of s, except "\n" and "\t".
+func hiddenRunes(s string) []rune {
+	var out []rune
+	for _, r := range s {
+		if r != '\n' && r != '\t' && unicode.In(r, unicode.Cc, unicode.Cf) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func TestReportsPrintNoControlRune(t *testing.T) {
+	t.Setenv("TETHER_HOME", t.TempDir())
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("MY_SECRET=hunter2-super-secret-value\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	d, err := db.Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const bad = "\x1b]0;own\x07\x1b[2J\r\u202e\u200b\tX"
+	st := sessions.New(d)
+	sess, err := st.Create(ctx, sessions.Session{Key: "cli:user", Source: "cli", Title: "title" + bad})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Now().Add(-time.Hour)
+	at := func(sec int) int64 { return t0.Add(time.Duration(sec) * time.Second).UnixMilli() }
+	calls := `[{"ID":"call_0","Name":"execute_code","Args":"{}"}]`
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, 'user', ?, ?)`, []any{sess.ID, "message" + bad, at(0)}},
+		{`INSERT INTO messages (session_id, role, model, tool_calls, timestamp) VALUES (?, 'assistant', ?, ?, ?)`, []any{sess.ID, "model" + bad, calls, at(1)}},
+		{`INSERT INTO messages (session_id, role, content, tool_call_id, tool_name, is_error, duration_ms, timestamp)
+			VALUES (?, 'tool', ?, 'call_0', ?, 1, 3000, ?)`, []any{sess.ID, "failure" + bad, "tool" + bad, at(4)}},
+		{`INSERT INTO messages (session_id, role, model, timestamp) VALUES (?, 'assistant', 'm1', ?)`, []any{sess.ID, at(5)}},
+	} {
+		if _, err := d.ExecContext(ctx, q.sql, q.args...); err != nil {
+			t.Fatal(q.sql, err)
+		}
+	}
+	if err := st.RecordCodeCall(ctx, sessions.CodeCall{SessionID: sess.ID, ToolCallID: "call_0", Seq: 1, Tool: "inner" + bad,
+		ArgsHead: "echo hunter2-super-secret-value" + bad, At: time.UnixMilli(at(2))}); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	for _, c := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"doctor", "--issues"}, []string{"tool X", "failure"}},
+		{[]string{"sessions", "list"}, []string{"\ttitle X\t"}},
+		{[]string{"sessions", "trace", sess.ID}, []string{"title\ttitle X\n", "message\tmessage X\n", "\nmodel\t2\t",
+			"\tmodel\tmodel X\t", "\ttool\ttool X\t", "\ntool X\t1\t1\t", "\t#1 inner X\t", "echo «MY_SECRET» X\n"}},
+	} {
+		var out, errb bytes.Buffer
+		if code := run(append(c.args, "--data-dir", dir), &out, &errb); code != 0 {
+			t.Fatalf("%v: exit %d: %s", c.args, code, errb.String())
+		}
+		if bad := hiddenRunes(out.String()); len(bad) != 0 {
+			t.Errorf("%v: control runes %q in\n%q", c.args, bad, out.String())
+		}
+		for _, w := range c.want {
+			if !strings.Contains(out.String(), w) {
+				t.Errorf("%v: missing %q in\n%s", c.args, w, out.String())
+			}
 		}
 	}
 }
