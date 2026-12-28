@@ -36,7 +36,7 @@ type Held struct {
 // NewHeld returns a Held on d.
 func NewHeld(d *db.DB) *Held { return &Held{db: d, now: time.Now} }
 
-// heldOp mirrors memory.Op without the func field Mask, which json cannot store.
+// heldOp mirrors memory.Op without the func fields Mask and NoteMask, which json cannot store.
 type heldOp struct {
 	Action       string   `json:"action"`
 	Target       string   `json:"target"`

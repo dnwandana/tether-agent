@@ -19,7 +19,8 @@ const errTidyTopic = "memory tidy removes only entries of memory, user, and rule
 // "file", the entry goes from the note to the file. The destination is
 // written first, so a failed write keeps two copies and never loses the
 // entry. With op.To "file", the entry passes the threat scan and the block list
-// before the write. Call it with the lock held.
+// before the write. The list of an ambiguous match shows the line of op.Mask or
+// of op.NoteMask in place of a blocked entry. Call it with the lock held.
 func (s *Store) move(ctx context.Context, op Op, path string, limit int, entries []string, oldText, topic string) (Result, error) {
 	if op.To == "note" {
 		i, err := find(entries, oldText, op.Exact, op.Mask)
@@ -36,7 +37,7 @@ func (s *Store) move(ctx context.Context, op Op, path string, limit int, entries
 	if err != nil {
 		return Result{}, err
 	}
-	i, err := find(n.Entries, oldText, false, nil)
+	i, err := find(n.Entries, oldText, false, op.NoteMask.forTopic(topic))
 	if err != nil {
 		return Result{}, err
 	}
@@ -77,8 +78,10 @@ func (s *Store) move(ctx context.Context, op Op, path string, limit int, entries
 }
 
 // NoteEntry returns the one entry of the note topic that oldText selects, with the rule of
-// a move into a file. It takes no lock and writes nothing.
-func (s *Store) NoteEntry(topic, oldText string) (string, error) {
+// a move into a file. It takes no lock and writes nothing. mask applies to the error only:
+// the list of an ambiguous match shows the line of a non-nil mask in place of a blocked
+// entry. The entry of one match is the stored text.
+func (s *Store) NoteEntry(topic, oldText string, mask NoteMask) (string, error) {
 	oldText = strings.TrimSpace(oldText)
 	if oldText == "" {
 		return "", errors.New("old_text is required for move")
@@ -94,7 +97,7 @@ func (s *Store) NoteEntry(topic, oldText string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	i, err := find(n.Entries, oldText, false, nil)
+	i, err := find(n.Entries, oldText, false, mask.forTopic(t))
 	if err != nil {
 		return "", err
 	}

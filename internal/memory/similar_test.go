@@ -56,3 +56,13 @@ func TestAddResultListsSimilar(t *testing.T) {
 		t.Fatalf("%q", res.Text)
 	}
 }
+
+func TestAddResultMasksSimilar(t *testing.T) {
+	s := open(t)
+	apply(t, s, Op{Action: "add", Target: TargetMemory, Content: procedure})
+	mask := func(e string) (string, bool) { return "[BLOCKED x]", e == procedure }
+	res := apply(t, s, Op{Action: "add", Target: TargetMemory, Content: newUpdate, Mask: mask})
+	if !strings.HasSuffix(res.Text, "\n"+similarHead+"\n- [BLOCKED x]") || strings.Contains(res.Text, "fast-forward") {
+		t.Fatalf("%q", res.Text)
+	}
+}

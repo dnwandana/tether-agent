@@ -609,14 +609,15 @@ func answerHeld(ctx context.Context, c *CommandCtx, heldID int64, save bool) {
 // heldEntryPresent checks that the entry that a held replace, remove, or move names is
 // still there. An add needs no entry. The note entry of a tidy move must be equal to the
 // stored entry, because the card showed only that text. A held tidy replace matches its whole
-// entry, so the general check covers it.
+// entry, so the general check covers it. NoteEntry gets no mask, because only the owner sees
+// the result.
 func heldEntryPresent(m *memory.Store, h learn.HeldWrite) bool {
 	op := h.Op
 	if isTidyMove(h) {
 		if h.MatchedEntry == "" {
 			return false
 		}
-		entry, err := m.NoteEntry(op.Topic, h.MatchedEntry)
+		entry, err := m.NoteEntry(op.Topic, h.MatchedEntry, nil)
 		return err == nil && entry == h.MatchedEntry
 	}
 	switch op.Action {

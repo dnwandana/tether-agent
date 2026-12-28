@@ -83,16 +83,29 @@ func tidyUsed(entries []string) int {
 }
 
 // tidyPrompt returns the last user message of the tidy run: TidyPrompt, the memory files, the
-// inbox notes, and the topic list.
+// inbox notes, and the topic list. An entry that the memory threat scan matches shows only
+// its block line. The line of an entry of the memory and of the user profile asks for a remove,
+// because the tidy can archive it by its ID. The line of an owner rule and of an inbox note
+// entry does not, because the store refuses a tidy remove of a rule and a tidy remove with a
+// topic.
 func tidyPrompt(m *memory.Store) (string, error) {
 	parts := []string{TidyPrompt}
 	for _, f := range tidyFiles {
+		blockLine := tools.MemoryBlockedLineWithin
+		if f.target == memory.TargetRule {
+			blockLine = tools.MemoryRuleBlockedLine
+		}
 		entries, err := m.ReadEntries(f.target)
 		if err != nil {
 			return "", fmt.Errorf("cannot read the %s file: %w", f.target, err)
 		}
 		lines := []string{fmt.Sprintf("## %s (target %s, %d/%d)", f.header, f.target, tidyUsed(entries), m.Limit(f.target))}
 		for _, e := range entries {
+			// The block line has the ID of the entry.
+			if line, blocked := blockLine(e, m.EntryLimit()); blocked {
+				lines = append(lines, "- "+line)
+				continue
+			}
 			lines = append(lines, "- "+memory.EntryID(e)+": "+e)
 		}
 		if len(entries) == 0 {
@@ -108,7 +121,7 @@ func tidyPrompt(m *memory.Store) (string, error) {
 		if !strings.HasPrefix(topic, "inbox-") {
 			continue
 		}
-		body, err := m.Read(topic, 0, memory.MaxReadChars)
+		body, err := m.ReadMasked(topic, 0, memory.MaxReadChars, tools.MemoryInboxBlockedLine)
 		if err != nil {
 			return "", fmt.Errorf("cannot read the note %s: %w", topic, err)
 		}

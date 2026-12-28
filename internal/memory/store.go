@@ -93,13 +93,15 @@ type Op struct {
 	// Topic is the note for add, replace, and remove. A blank topic means
 	// no topic.
 	Topic string
-	// Exact makes OldText match only a tier-1 entry that is equal to it.
-	// A remove by entry ID sets it, so a blocked entry that is a part of
+	// Exact makes OldText match only an entry that is equal to it: a tier-1
+	// entry, or with Topic an entry of that note. A remove by entry ID sets it, so a blocked entry that is a part of
 	// another entry does not give two matches.
 	Exact bool
 	// Mask, when set, returns the line that replaces a blocked tier-1 entry
 	// in an error text, so the error does not show the raw entry.
 	Mask func(entry string) (line string, blocked bool)
+	// NoteMask is Mask for the entries of the notes.
+	NoteMask NoteMask
 	// Source is the origin of the change. See the Source constants.
 	Source string
 	// SessionID is the session that made the change, or "".
@@ -302,7 +304,9 @@ func (s *Store) ApplyContext(ctx context.Context, op Op) (Result, error) {
 	case op.Action == ActionArchive:
 		var i int
 		if i, err = find(entries, oldText, op.Exact, op.Mask); err == nil && i < 0 {
-			err = fmt.Errorf("no entry matches %q in %s", oldText, op.Target)
+			if err = errNoEqualEntry(op.Target); !op.Exact {
+				err = fmt.Errorf("no entry matches %q in %s", oldText, op.Target)
+			}
 		}
 		if err == nil {
 			res, err = s.moveToNote(ctx, op, path, limit, entries, i, archiveTopic(op.Target))
@@ -323,9 +327,17 @@ func (s *Store) ApplyContext(ctx context.Context, op Op) (Result, error) {
 	return res, err
 }
 
+// errNoEqualEntry is the error of an exact match that finds no entry in the file of target. It
+// does not quote the given text, because the text can be a blocked entry.
+func errNoEqualEntry(target string) error {
+	return fmt.Errorf("no entry in %s is equal to the given entry; read the memory again", target)
+}
+
 // change makes a replace or a remove. With a topic, it looks only in that
 // note. With no topic, it looks in tier 1 of op.Target first, and then in
-// the notes. Call it with the lock held.
+// the notes. With op.Exact and a topic, the entry must be equal to oldText. The
+// list of an ambiguous match shows the line of op.Mask or of op.NoteMask in
+// place of a blocked entry. Call it with the lock held.
 func (s *Store) change(ctx context.Context, op Op, path string, limit int, entries []string, content, oldText, topic string) (Result, error) {
 	var n note
 	var i int
@@ -334,8 +346,12 @@ func (s *Store) change(ctx context.Context, op Op, path string, limit int, entri
 		if n, err = s.openNote(topic); err != nil {
 			return Result{}, err
 		}
-		if i, err = find(n.Entries, oldText, false, nil); err != nil {
+		if i, err = find(n.Entries, oldText, op.Exact, op.NoteMask.forTopic(topic)); err != nil {
 			return Result{}, err
+		}
+		if i < 0 && op.Exact {
+			// The error does not quote oldText, because it can be a blocked entry.
+			return Result{}, fmt.Errorf("no entry in note %s is equal to the given entry; read the note again", topic)
 		}
 		if i < 0 {
 			return Result{}, fmt.Errorf("no entry matches %q in note %s", oldText, topic)
@@ -350,15 +366,14 @@ func (s *Store) change(ctx context.Context, op Op, path string, limit int, entri
 		return Result{}, fmt.Errorf("no entry matches %q in rule", oldText)
 	}
 	if i < 0 && op.Exact {
-		// The error does not quote oldText, because it can be a blocked entry.
-		return Result{}, fmt.Errorf("no entry in %s is equal to the given entry; read the memory again", op.Target)
+		return Result{}, errNoEqualEntry(op.Target)
 	}
 	if i < 0 {
 		var (
 			skipped int
 			stop    string
 		)
-		if n, i, skipped, stop, err = s.findInNotes(oldText); err != nil {
+		if n, i, skipped, stop, err = s.findInNotes(oldText, op.NoteMask); err != nil {
 			return Result{}, err
 		}
 		if n.Topic == "" && (skipped > 0 || stop != "") {
@@ -491,6 +506,23 @@ func (s *Store) openNote(topic string) (note, error) {
 	return n, err
 }
 
+// NoteEntries returns the raw entries of the note of topic, read from disk. It
+// takes no lock.
+func (s *Store) NoteEntries(topic string) ([]string, error) {
+	t, err := topicOf(topic)
+	if err != nil {
+		return nil, err
+	}
+	if t == "" {
+		return nil, fmt.Errorf("the topic %q has no letters a-z or digits; use a topic from the topic list", topic)
+	}
+	n, err := s.openNote(t)
+	if err != nil {
+		return nil, err
+	}
+	return n.Entries, nil
+}
+
 // findInNotes returns the note and the index of the one note entry that
 // contains oldText. It reads the notes in name order, with the note and byte
 // limits of a search (eachNote) and the size limit maxChangeBytes. Two entries
@@ -498,8 +530,9 @@ func (s *Store) openNote(topic string) (note, error) {
 // match gives a note with an empty topic. A note that is too large, binary, or
 // not readable is skipped, and skipped counts these notes, so that one bad note
 // does not stop a change in the other notes. stop is the limit that stopped the
-// read, or "".
-func (s *Store) findInNotes(oldText string) (note, int, int, string, error) {
+// read, or "". The list of an ambiguous match shows the line of a non-nil mask
+// in place of a blocked entry.
+func (s *Store) findInNotes(oldText string, mask NoteMask) (note, int, int, string, error) {
 	names, _, err := s.listNotes()
 	if errors.Is(err, errNotesNotFolder) {
 		return note{}, 0, 0, "", nil
@@ -541,7 +574,14 @@ func (s *Store) findInNotes(oldText string) (note, int, int, string, error) {
 	}
 	lines := make([]string, len(shown))
 	for j, p := range previews(texts) {
-		lines[j] = shown[j].n.Topic + ": " + p
+		topic := shown[j].n.Topic
+		if mask != nil {
+			// The mask gets the full entry, because a cut entry can pass the scan.
+			if line, blocked := mask(topic, texts[j]); blocked {
+				p = line
+			}
+		}
+		lines[j] = topic + ": " + p
 	}
 	if len(hits) > 10 {
 		lines = append(lines, fmt.Sprintf("and %d more", len(hits)-10))
@@ -552,7 +592,8 @@ func (s *Store) findInNotes(oldText string) (note, int, int, string, error) {
 
 // add appends content to tier 1 of op.Target or to a note. An entry with no
 // topic that does not fit in the cap goes to the inbox note, so an add is
-// never refused because of the cap. Call it with the lock held.
+// never refused because of the cap. The list of similar entries shows the line
+// of op.Mask in place of a blocked entry. Call it with the lock held.
 func (s *Store) add(ctx context.Context, op Op, path string, limit int, entries []string, content string) (Result, error) {
 	topic, topicLine := "", ""
 	if strings.TrimSpace(op.Topic) != "" {
@@ -573,7 +614,7 @@ func (s *Store) add(ctx context.Context, op Op, path string, limit int, entries 
 				return Result{}, err
 			}
 			ids := s.recordIDs(ctx, op, Edit{Target: op.Target, Idx: -1, Action: ActionAdd, NewText: content})
-			return Result{Text: s.summary(op.Target, next, limit, "Entry added.") + similarLines(entries, content), Tier1Changed: true, EditIDs: ids}, nil
+			return Result{Text: s.summary(op.Target, next, limit, "Entry added.") + similarLines(entries, content, op.Mask), Tier1Changed: true, EditIDs: ids}, nil
 		}
 		if op.Target == TargetRule {
 			return Result{}, rulesFull(entries, limit)

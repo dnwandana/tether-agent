@@ -20,11 +20,29 @@ const MaxReadChars = 32000
 // maxTopics is the largest number of topics that Topics returns.
 const maxTopics = 2000
 
+// NoteMask returns the line that replaces a blocked entry of the note topic. blocked is
+// false for an entry that shows as it is.
+type NoteMask func(topic, entry string) (line string, blocked bool)
+
+// forTopic returns m for the entries of the note topic, or nil for a nil m.
+func (m NoteMask) forTopic(topic string) func(entry string) (string, bool) {
+	if m == nil {
+		return nil
+	}
+	return func(entry string) (string, bool) { return m(topic, entry) }
+}
+
 // Read returns the note topic as a header line and numbered entries, from
 // the entry from. The result has at most min(maxChars, Store.ReadMaxChars)
 // runes; maxChars <= 0 means Store.ReadMaxChars, and a ReadMaxChars of 0
-// means MaxReadChars. It takes no lock.
+// means MaxReadChars. It shows the raw text of each entry. It takes no lock.
 func (s *Store) Read(topic string, from, maxChars int) (string, error) {
+	return s.ReadMasked(topic, from, maxChars, nil)
+}
+
+// ReadMasked is Read with mask applied to each entry, before the cut at the limit.
+// mask gets the normalized topic. A nil mask shows each entry as it is.
+func (s *Store) ReadMasked(topic string, from, maxChars int, mask NoteMask) (string, error) {
 	if strings.TrimSpace(topic) == "" {
 		return "", errors.New("topic is required for read")
 	}
@@ -78,7 +96,13 @@ func (s *Store) Read(topic string, from, maxChars int) (string, error) {
 
 	total := utf8.RuneCountInString(b.String())
 	for i := from; i <= count; i++ {
-		line := "\n" + fmt.Sprintf("%d. %s", i, n.Entries[i-1])
+		entry := n.Entries[i-1]
+		if mask != nil {
+			if blockLine, blocked := mask(t, entry); blocked {
+				entry = blockLine
+			}
+		}
+		line := "\n" + fmt.Sprintf("%d. %s", i, entry)
 		runes := utf8.RuneCountInString(line)
 		if i == count && total+runes <= limit {
 			b.WriteString(line)

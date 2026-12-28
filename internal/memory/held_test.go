@@ -32,11 +32,11 @@ func TestHeldNoteOutOfTopicsAndSearch(t *testing.T) {
 	if got, err := s.Topics(); err != nil || !slices.Equal(got, []string{"rpc"}) {
 		t.Fatal(got, err)
 	}
-	out, err := s.SearchMasked("evil", nil)
+	out, err := s.SearchMasked("evil", nil, nil)
 	if err != nil || strings.Contains(out, "held-memory") || !strings.Contains(out, "note rpc") {
 		t.Fatalf("%q %v", out, err)
 	}
-	out, err = s.SearchMasked("nothing-matches", nil)
+	out, err = s.SearchMasked("nothing-matches", nil, nil)
 	if err != nil || strings.Contains(out, "held-memory") || !strings.Contains(out, "The notes are: rpc.") {
 		t.Fatalf("%q %v", out, err)
 	}

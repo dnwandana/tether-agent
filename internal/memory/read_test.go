@@ -381,3 +381,36 @@ func TestReadCutsAtMaxChars(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+// noteMaskFake blocks an entry with the word "hostile" and names the topic in its line.
+func noteMaskFake(topic, entry string) (string, bool) {
+	if strings.Contains(entry, "hostile") {
+		return "[BLOCKED in " + topic + "]", true
+	}
+	return "", false
+}
+
+func TestReadMasked(t *testing.T) {
+	s := open(t)
+	hostile := "hostile line one\n2. line two\n" + strings.Repeat("x", 400)
+	writeReadFile(t, s, "rpc.md", readFront+strings.Join([]string{"Helius RPC", hostile, "QuickNode RPC"}, Separator))
+	const head = "note rpc (type memory, modified 2026-11-04T09:12:44Z), 3 entries:"
+	for _, c := range []struct {
+		from, max int
+		want      string
+	}{
+		{1, 0, head + "\n1. Helius RPC\n2. [BLOCKED in rpc]\n3. QuickNode RPC"},
+		{2, 0, head + "\n2. [BLOCKED in rpc]\n3. QuickNode RPC"},
+		// The mask runs before the cut, so the block line fits in 200 characters.
+		{2, 200, head + "\n2. [BLOCKED in rpc]\n3. QuickNode RPC"},
+	} {
+		got, err := s.ReadMasked("RPC", c.from, c.max, noteMaskFake)
+		if err != nil || got != c.want {
+			t.Errorf("from %d, max %d: %q %v", c.from, c.max, got, err)
+		}
+	}
+	// Read shows the raw text, because the dashboard uses it.
+	if got := mustRead(t, s, "rpc", 2, 0); !strings.Contains(got, "\n2. hostile line one\n2. line two\n") {
+		t.Fatalf("%q", got)
+	}
+}

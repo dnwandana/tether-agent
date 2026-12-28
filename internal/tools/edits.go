@@ -12,8 +12,9 @@ import (
 type EditRef struct {
 	Kind string
 	ID   int64
-	// Old is the stored entry that a held write of a memory tidy moves or replaces. New is
-	// the stored text of its add or its replace, and "" for a move. Other refs leave them empty.
+	// Old is the stored entry that a held write of a memory tidy moves or replaces, or that a
+	// held remove by ID removes. New is the stored text of the add or the replace of a tidy, and
+	// "" for a move. Other refs leave them empty.
 	Old, New string
 }
 

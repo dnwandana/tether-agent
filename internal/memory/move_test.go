@@ -237,3 +237,24 @@ func TestCheckBlockedKeepsItsRules(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestMoveErrorsMaskBlockedEntries(t *testing.T) {
+	s := open(t)
+	apply(t, s, Op{Action: "add", Target: TargetMemory, Topic: "ops", Content: "deploy hostile text"})
+	apply(t, s, Op{Action: "add", Target: TargetMemory, Topic: "ops", Content: "deploy via scp"})
+	const want = "1. [BLOCKED in ops]\n2. deploy via scp"
+	op := Op{Action: ActionMove, To: "file", Target: TargetMemory, Topic: "Ops", OldText: "deploy", Source: SourceChat, NoteMask: noteMaskFake}
+	if err := applyErr(t, s, op); !strings.Contains(err, want) || strings.Contains(err, "hostile") {
+		t.Fatal(err)
+	}
+	if _, err := s.NoteEntry("Ops", "deploy", noteMaskFake); err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "hostile") {
+		t.Fatal(err)
+	}
+	if _, err := s.NoteEntry("ops", "deploy", nil); err == nil || !strings.Contains(err.Error(), "1. deploy hostile text") {
+		t.Fatal(err)
+	}
+	// The entry of one match stays raw, because the held row needs it.
+	if entry, err := s.NoteEntry("ops", "hostile", noteMaskFake); err != nil || entry != "deploy hostile text" {
+		t.Fatalf("%q %v", entry, err)
+	}
+}

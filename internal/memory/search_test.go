@@ -283,30 +283,18 @@ func TestSearchReportsUnreadableTierOneFile(t *testing.T) {
 	}
 }
 
-func TestSearchMaskedTierOneOnly(t *testing.T) {
-	dir := t.TempDir()
-	s, err := Open(dir, 2200, 1375, 1000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "memory.md"), []byte("secret plan alpha\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Apply(Op{Action: ActionAdd, Target: TargetMemory, Topic: "plans", Content: "secret alpha note"}); err != nil {
-		t.Fatal(err)
-	}
-	mask := func(e string) (string, bool) {
-		if strings.Contains(e, "secret") {
-			return "[BLOCKED x]", true
-		}
-		return "", false
-	}
-	out, err := s.SearchMasked("alpha", mask)
-	if err != nil || !strings.Contains(out, "memory.md\n   [BLOCKED x]") || strings.Contains(out, "secret plan") ||
-		!strings.Contains(out, "secret [alpha] note") {
+func TestSearchMaskedUsesOneMaskForEachTier(t *testing.T) {
+	s := open(t)
+	apply(t, s, Op{Action: ActionAdd, Target: TargetMemory, Content: "secret plan alpha"})
+	apply(t, s, Op{Action: ActionAdd, Target: TargetMemory, Topic: "plans", Content: "hostile alpha note"})
+	apply(t, s, Op{Action: ActionAdd, Target: TargetMemory, Topic: "clean", Content: "clean alpha note"})
+	mask := func(e string) (string, bool) { return "[BLOCKED x]", strings.Contains(e, "secret") }
+	out, err := s.SearchMasked("alpha", mask, noteMaskFake)
+	if err != nil || !strings.Contains(out, "memory.md\n   [BLOCKED x]") || !strings.Contains(out, "\n   [BLOCKED in plans]") ||
+		!strings.Contains(out, "clean [alpha] note") || strings.Contains(out, "secret") || strings.Contains(out, "hostile") {
 		t.Fatal(out, err)
 	}
-	if out, _ := s.Search("alpha"); !strings.Contains(out, "secret plan [alpha]") {
+	if out := mustSearch(t, s, "alpha"); !strings.Contains(out, "secret plan [alpha]") || !strings.Contains(out, "hostile [alpha] note") {
 		t.Fatal(out)
 	}
 }
@@ -360,7 +348,7 @@ func TestSearchRuleFile(t *testing.T) {
 	if err != nil || len(hits) != 1 || hits[0].File != "rules.md" {
 		t.Fatalf("%+v %v", hits, err)
 	}
-	out, err := s.SearchMasked("release", func(string) (string, bool) { return "[MASKED]", true })
+	out, err := s.SearchMasked("release", func(string) (string, bool) { return "[MASKED]", true }, nil)
 	if err != nil || !strings.Contains(out, "1. rules.md\n   [MASKED]") {
 		t.Fatalf("%q %v", out, err)
 	}

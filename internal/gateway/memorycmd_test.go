@@ -812,7 +812,7 @@ func TestMemoryHeldAndSaveOfATidyMove(t *testing.T) {
 	if got := e.mem.Entries("rule"); !slices.Equal(got, []string{tidyEntry}) {
 		t.Fatal(got)
 	}
-	if _, err := e.mem.NoteEntry("inbox-user", "Never send a file"); err == nil {
+	if _, err := e.mem.NoteEntry("inbox-user", "Never send a file", nil); err == nil {
 		t.Fatal("the entry must leave the note at Save")
 	}
 	var found bool

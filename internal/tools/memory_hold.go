@@ -99,7 +99,8 @@ func heldNoteErr(topic string) error {
 // move of a memory tidy into a memory file, and the writes of holdTidyWrite. It returns held
 // true with the tool text when it holds the write. It returns an error when the write is
 // refused. It refuses each write of a cron run that read outside content, because no owner
-// watches that run.
+// watches that run. The edit of a held remove by ID keeps the full entry for the card, because
+// the arguments of the call have the ID only.
 func (t MemoryTool) maybeHold(ctx context.Context, env *Env, op memory.Op) (out string, held bool, err error) {
 	if cronOutside(env) {
 		return "", false, toolErr("this cron run read outside content, so it cannot write memory. Put the fact in the output of the job. The owner can save it.")
@@ -140,7 +141,12 @@ func (t MemoryTool) maybeHold(ctx context.Context, env *Env, op memory.Op) (out 
 	if err != nil {
 		return "", false, toolErr("%v", err)
 	}
-	AddEdit(env, "held", id)
+	ref := EditRef{Kind: "held", ID: id}
+	// Only a remove by ID sets Exact on this path.
+	if op.Action == memory.ActionRemove && op.Exact {
+		ref.Old = op.OldText
+	}
+	addEditRef(env, ref)
 	out = HeldResultPrefix + " this turn read outside content (" + strings.Join(sources, ", ")
 	if len(facts.Hosts) > 0 {
 		out += " " + strings.Join(facts.Hosts, ", ")
@@ -151,14 +157,15 @@ func (t MemoryTool) maybeHold(ctx context.Context, env *Env, op memory.Op) (out 
 
 // holdTidyMove holds a move of a memory tidy into a memory file, also when the run read no
 // outside content. The held row has the full note entry, so the owner sees the text that
-// moves.
+// moves. The error of an ambiguous match shows the line of op.NoteMask in place of a
+// blocked entry.
 func (t MemoryTool) holdTidyMove(ctx context.Context, env *Env, op memory.Op) (out string, held bool, err error) {
 	if t.Held == nil {
 		return "", false, toolErr("the held-write store is not set, so a move of a memory tidy into a memory file is refused")
 	}
 	// The stored row and the repeat test use one spelling of the topic.
 	op.Topic = NormTopic(op.Topic)
-	entry, err := t.Store.NoteEntry(op.Topic, op.OldText)
+	entry, err := t.Store.NoteEntry(op.Topic, op.OldText, op.NoteMask)
 	if err != nil {
 		return "", false, toolErr("%v", err)
 	}

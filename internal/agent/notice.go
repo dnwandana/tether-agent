@@ -492,7 +492,8 @@ func ruleEdit(e memory.Edit) bool {
 // of the caller. A chat turn with on sends only the rule edits. The line has the memory edits
 // that refs name and the skill copies. It makes no notices row. It goes to card, or to notify
 // when card is nil. The held writes of refs and held send their own cards, with a row, after
-// the line.
+// the line. The card of a held remove shows the stored entry of the ref when the ref has one,
+// because a remove by ID names no text.
 func (a *Agent) sendCard(ctx context.Context, sessionKey string, caller cardCaller, refs []tools.EditRef, copies []skills.Copy,
 	held []heldCall, facts tools.OutsideFacts, card func(Notice), notify func(string)) {
 	send := func(text string, items []learn.NoticeItem) {
@@ -515,11 +516,11 @@ func (a *Agent) sendCard(ctx context.Context, sessionKey string, caller cardCall
 	mode := a.memoryNotifications()
 	readEdits := mode == "verbose" || mode == "on"
 	var edits []memory.Edit
-	var heldIDs []int64
+	var heldRefs []tools.EditRef
 	for _, ref := range refs {
 		switch ref.Kind {
 		case "held":
-			heldIDs = append(heldIDs, ref.ID)
+			heldRefs = append(heldRefs, ref)
 		case "memory":
 			if !readEdits || a.Memory == nil || a.Memory.History == nil {
 				continue
@@ -543,10 +544,16 @@ func (a *Agent) sendCard(ctx context.Context, sessionKey string, caller cardCall
 			notify(text)
 		}
 	}
-	for i, id := range heldIDs {
-		if i < len(held) {
-			send(heldCardText(held[i], facts), []learn.NoticeItem{{Kind: "held", ID: id}})
+	// The held refs and the held calls have the same order.
+	for i, ref := range heldRefs {
+		if i >= len(held) {
+			break
 		}
+		h := held[i]
+		if h.Action == memory.ActionRemove && ref.Old != "" {
+			h.OldText = ref.Old
+		}
+		send(heldCardText(h, facts), []learn.NoticeItem{{Kind: "held", ID: ref.ID}})
 	}
 }
 

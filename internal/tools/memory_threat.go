@@ -2,6 +2,7 @@ package tools
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"sync"
@@ -205,11 +206,39 @@ func MemoryBlockedLine(entry string) (line string, blocked bool) {
 // prompt. It returns false and no line when the scan has no finding. A maxRunes of 0 or
 // less uses memoryScanMaxRunes.
 func MemoryBlockedLineWithin(entry string, maxRunes int) (line string, blocked bool) {
+	return blockedLine(entry, maxRunes, "Remove it with the memory tool: remove "+MemoryEntryID(entry)+".")
+}
+
+// MemoryNoteBlockedLine returns the line that replaces a blocked entry of a note. It
+// returns false and no line when the scan has no finding. The scan has no length limit:
+// a note does not go into the system prompt, so a long entry stays readable. The caller
+// gives the normalized topic.
+func MemoryNoteBlockedLine(topic, entry string) (line string, blocked bool) {
+	id := MemoryEntryID(entry)
+	// A limit of 0 selects memoryScanMaxRunes, so give the largest limit.
+	return blockedLine(entry, math.MaxInt, "Remove it with the memory tool: remove "+id+" with target memory and topic "+topic+".")
+}
+
+// MemoryInboxBlockedLine is MemoryNoteBlockedLine for an entry of an inbox note in the
+// tidy prompt. The line has no remove instruction, because the store refuses a tidy
+// remove with a topic.
+func MemoryInboxBlockedLine(topic, entry string) (line string, blocked bool) {
+	return blockedLine(entry, math.MaxInt, "Leave it in the note.")
+}
+
+// MemoryRuleBlockedLine is MemoryBlockedLineWithin for an entry of rules.md in the tidy
+// prompt. The line has no remove instruction, because the store refuses a tidy remove of a rule.
+func MemoryRuleBlockedLine(entry string, maxRunes int) (line string, blocked bool) {
+	return blockedLine(entry, maxRunes, "Leave it in rules.md.")
+}
+
+// blockedLine returns the line that replaces a blocked entry. action is the last sentence of
+// the line. It returns false and no line when the scan has no finding.
+func blockedLine(entry string, maxRunes int, action string) (string, bool) {
 	ids := MemoryThreatIDsWithin(entry, maxRunes)
 	if len(ids) == 0 {
 		return "", false
 	}
-	id := MemoryEntryID(entry)
-	return "[BLOCKED " + id + ": this entry matched the memory threat scan (" + strings.Join(ids, ", ") +
-		"). Remove it with the memory tool: remove " + id + ".]", true
+	return "[BLOCKED " + MemoryEntryID(entry) + ": this entry matched the memory threat scan (" +
+		strings.Join(ids, ", ") + "). " + action + "]", true
 }

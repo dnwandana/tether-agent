@@ -15,8 +15,9 @@ const similarHead = "Similar entries (check that they are still true; replace or
 const similarShow = 100
 
 // SimilarEntry is one entry that is like a new entry. ID is the entry ID of
-// the full entry. Text is the first 100 runes of the entry.
-type SimilarEntry struct{ ID, Text string }
+// the full entry. Text is the first 100 runes of the entry. Entry is the full
+// entry.
+type SimilarEntry struct{ ID, Text, Entry string }
 
 // SimilarEntries returns at most max entries that share words with newEntry,
 // most shared words first. An entry that equals newEntry is not in the list.
@@ -49,14 +50,16 @@ func SimilarEntries(entries []string, newEntry string, max int) []SimilarEntry {
 		if r := []rune(text); len(r) > similarShow {
 			text = string(r[:similarShow]) + "…"
 		}
-		out = append(out, SimilarEntry{ID: EntryID(h.e), Text: text})
+		out = append(out, SimilarEntry{ID: EntryID(h.e), Text: text, Entry: h.e})
 	}
 	return out
 }
 
 // similarLines returns the lines for the add result, with a newline first, or
-// "" when no entry is similar. It lists at most 2 entries.
-func similarLines(entries []string, newEntry string) string {
+// "" when no entry is similar. It lists at most 2 entries. A non-nil mask gives
+// the line that replaces a blocked entry. The mask gets the full entry, because
+// a cut entry can pass the scan.
+func similarLines(entries []string, newEntry string, mask func(string) (string, bool)) string {
 	list := SimilarEntries(entries, newEntry, 2)
 	if len(list) == 0 {
 		return ""
@@ -64,6 +67,13 @@ func similarLines(entries []string, newEntry string) string {
 	var b strings.Builder
 	b.WriteString("\n" + similarHead)
 	for _, e := range list {
+		if mask != nil {
+			if line, blocked := mask(e.Entry); blocked {
+				b.WriteString("\n- ")
+				b.WriteString(line)
+				continue
+			}
+		}
 		fmt.Fprintf(&b, "\n- %s \"%s\"", e.ID, e.Text)
 	}
 	return b.String()

@@ -1021,3 +1021,49 @@ func TestWriteAtomicKeepsRules(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestNoteErrorsMaskBlockedEntries(t *testing.T) {
+	s := open(t)
+	apply(t, s, Op{Action: "add", Target: "memory", Topic: "ops", Content: "deploy hostile text"})
+	apply(t, s, Op{Action: "add", Target: "memory", Topic: "ops", Content: "deploy via scp"})
+	apply(t, s, Op{Action: "add", Target: "memory", Topic: "rpc", Content: "deploy the node"})
+	for _, action := range []string{"replace", "remove"} {
+		op := Op{Action: action, Target: "memory", Topic: "Ops", OldText: "deploy", Content: "x", NoteMask: noteMaskFake}
+		if err := applyErr(t, s, op); !strings.Contains(err, "1. [BLOCKED in ops]\n2. deploy via scp") || strings.Contains(err, "hostile") {
+			t.Fatal(action, err)
+		}
+		op.Topic = ""
+		if err := applyErr(t, s, op); !strings.Contains(err, "ops: [BLOCKED in ops]\nops: deploy via scp\nrpc: deploy the node") || strings.Contains(err, "hostile") {
+			t.Fatal(action, err)
+		}
+	}
+	// A nil mask shows each entry, as for the owner.
+	if err := applyErr(t, s, Op{Action: "remove", Target: "memory", Topic: "ops", OldText: "deploy"}); !strings.Contains(err, "1. deploy hostile text") {
+		t.Fatal(err)
+	}
+}
+
+func TestNoteEntriesAndExactRemove(t *testing.T) {
+	s := open(t)
+	for _, e := range []string{"hostile", "hostile and more", "clean"} {
+		apply(t, s, Op{Action: "add", Target: "memory", Topic: "ops", Content: e})
+	}
+	if got, err := s.NoteEntries("Ops"); err != nil || !slices.Equal(got, []string{"hostile", "hostile and more", "clean"}) {
+		t.Fatalf("%q %v", got, err)
+	}
+	if _, err := s.NoteEntries("nope"); err == nil || err.Error() != `no note "nope". The notes are: ops.` {
+		t.Fatal(err)
+	}
+	if _, err := s.NoteEntries("!!!"); err == nil || err.Error() != `the topic "!!!" has no letters a-z or digits; use a topic from the topic list` {
+		t.Fatal(err)
+	}
+	remove := Op{Action: "remove", Target: "memory", Topic: "ops", OldText: "hostile", Exact: true}
+	apply(t, s, remove)
+	if got := noteOf(t, s, "ops").Entries; !slices.Equal(got, []string{"hostile and more", "clean"}) {
+		t.Fatalf("%q", got)
+	}
+	// The error does not quote the text, because it can be a blocked entry.
+	if err := applyErr(t, s, remove); err != "no entry in note ops is equal to the given entry; read the note again" {
+		t.Fatal(err)
+	}
+}

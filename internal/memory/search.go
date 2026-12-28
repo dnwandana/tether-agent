@@ -26,7 +26,8 @@ const (
 type searchSource struct {
 	name   string // "memory.md", "user_profile.md", or the topic
 	isNote bool
-	// tier1 is true for rules.md, memory.md, and user_profile.md, the files that a mask applies to.
+	// tier1 is true for rules.md, memory.md, and user_profile.md, the files that the entry
+	// mask applies to. A note has its own mask.
 	tier1    bool
 	typ      string
 	modified time.Time
@@ -39,9 +40,9 @@ type searchSource struct {
 }
 
 // Search returns the entries of tier 1 and of the notes that match the words
-// of query, best first. It takes no lock.
+// of query, best first. It shows the raw text of each entry. It takes no lock.
 func (s *Store) Search(query string) (string, error) {
-	return s.SearchMasked(query, nil)
+	return s.SearchMasked(query, nil, nil)
 }
 
 // rank reads the sources and returns the hits of the query words, best first, with no cap.
@@ -110,9 +111,10 @@ func (s *Store) rank(query string) (hits []searchSource, words, names []string, 
 	return hits, words, names, skipped, stop, unread, nil
 }
 
-// SearchMasked is Search with mask applied to the entries of memory.md and
-// user_profile.md. A nil mask shows each entry as it is.
-func (s *Store) SearchMasked(query string, mask func(entry string) (string, bool)) (string, error) {
+// SearchMasked is Search with mask applied to the entries of rules.md, memory.md, and
+// user_profile.md, and noteMask applied to the entries of the notes. A nil mask shows
+// each entry of its files as it is.
+func (s *Store) SearchMasked(query string, mask func(entry string) (string, bool), noteMask NoteMask) (string, error) {
 	hits, words, names, skipped, stop, unread, err := s.rank(query)
 	if err != nil {
 		return "", err
@@ -136,6 +138,9 @@ func (s *Store) SearchMasked(query string, mask func(entry string) (string, bool
 			body, masked := "", false
 			if h.tier1 && mask != nil {
 				body, masked = mask(h.best)
+			}
+			if h.isNote && noteMask != nil {
+				body, masked = noteMask(h.name, h.best)
 			}
 			if !masked {
 				body = snippet(h.best, words)

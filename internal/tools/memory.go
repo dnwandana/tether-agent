@@ -21,7 +21,7 @@ const noteChangeLine = "A search and a read show this change at once. A new note
 // MemoryTool is the memory tool.
 type MemoryTool struct {
 	Store *memory.Store
-	// MaxChars caps a read result (context.tool_output_max_chars). Store.Read
+	// MaxChars caps a read result (context.tool_output_max_chars). Store.ReadMasked
 	// also caps it at memory.MaxReadChars.
 	MaxChars int
 	// Quotes checks the quote of a write to the user profile or the rules. A nil
@@ -107,7 +107,7 @@ func (MemoryTool) Schema() provider.ToolSchema {
     "action": {"type": "string", "enum": ["add", "replace", "remove", "move", "search", "read"], "description": "The action to do."},
     "target": {"type": "string", "enum": ["memory", "user", "rule"], "description": "The store: 'memory' for your facts, 'user' for the user profile, 'rule' for the rules of the owner. Required for add, replace, remove, and move."},
     "content": {"type": "string", "description": "The entry text. Required for add and replace."},
-    "old_text": {"type": "string", "description": "A short unique part of the entry to replace or remove. For remove, old_text can also be the m-<id> of a [BLOCKED m-<id>: …] line."},
+    "old_text": {"type": "string", "description": "A short unique part of the entry to replace or remove. For remove, old_text can also be the m-<id> of a [BLOCKED m-<id>: …] line. For an entry of a note, also give the topic that the line names."},
     "topic": {"type": "string", "description": "The note topic: lowercase words joined by '-', for example 'rpc-providers'. For add, the entry goes to this note. For replace and remove, only this note is searched. For read, the note to open."},
     "query": {"type": "string", "description": "The words to find. Required for search."},
     "from": {"type": "integer", "description": "For read: the number of the first entry to show. The default is 1."},
@@ -123,8 +123,21 @@ func (MemoryTool) Schema() provider.ToolSchema {
 // memoryEntryIDRe matches the ID of a blocked entry.
 var memoryEntryIDRe = regexp.MustCompile(`^m-[0-9a-f]{8}$`)
 
-// entryByID returns the entry of the target file that has the ID id.
-func (t MemoryTool) entryByID(target, id string) (string, error) {
+// entryByID returns the entry that has the ID id: an entry of the note topic, or with a
+// blank topic an entry of the target file.
+func (t MemoryTool) entryByID(target, topic, id string) (string, error) {
+	if strings.TrimSpace(topic) != "" {
+		entries, err := t.Store.NoteEntries(topic)
+		if err != nil {
+			return "", toolErr("%v", err)
+		}
+		for _, e := range entries {
+			if MemoryEntryID(e) == id {
+				return e, nil
+			}
+		}
+		return "", toolErr("no entry in note %s has the ID %s", NormTopic(topic), id)
+	}
 	entries, err := t.Store.ReadEntries(target)
 	if err != nil {
 		return "", toolErr("%v", err)
@@ -157,7 +170,7 @@ func (t MemoryTool) Run(ctx context.Context, raw json.RawMessage, env *Env) (str
 	mask := func(e string) (string, bool) { return MemoryBlockedLineWithin(e, limit) }
 	switch a.Action {
 	case "search":
-		out, err := t.Store.SearchMasked(a.Query, mask)
+		out, err := t.Store.SearchMasked(a.Query, mask, MemoryNoteBlockedLine)
 		if err != nil {
 			return "", toolErr("%v", err)
 		}
@@ -166,7 +179,7 @@ func (t MemoryTool) Run(ctx context.Context, raw json.RawMessage, env *Env) (str
 		if heldTopic(a.Topic) {
 			return "", heldNoteErr(a.Topic)
 		}
-		out, err := t.Store.Read(a.Topic, a.From, t.MaxChars)
+		out, err := t.Store.ReadMasked(a.Topic, a.From, t.MaxChars, MemoryNoteBlockedLine)
 		if err != nil {
 			return "", toolErr("%v", err)
 		}
@@ -198,12 +211,13 @@ func (t MemoryTool) Run(ctx context.Context, raw json.RawMessage, env *Env) (str
 		if env != nil {
 			sessionID = env.SessionID
 		}
-		// Mask keeps the raw text of a blocked entry out of an error text.
+		// The masks keep the raw text of a blocked entry out of a result.
 		op := memory.Op{Action: a.Action, Target: a.Target, Topic: a.Topic, Content: a.Content, OldText: a.OldText, Mask: mask,
-			Source: source, SessionID: sessionID, Quote: a.Quote, Until: a.Until, To: a.To}
-		if a.Action == "remove" && a.Topic == "" {
+			NoteMask: MemoryNoteBlockedLine,
+			Source:   source, SessionID: sessionID, Quote: a.Quote, Until: a.Until, To: a.To}
+		if a.Action == "remove" {
 			if id := strings.TrimSpace(a.OldText); memoryEntryIDRe.MatchString(id) {
-				entry, err := t.entryByID(a.Target, id)
+				entry, err := t.entryByID(a.Target, a.Topic, id)
 				if err != nil {
 					return "", err
 				}
